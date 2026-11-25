@@ -41,10 +41,10 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 
 | Option | What it does |
 |---|---|
-| `--budgets` | The percentages of the suite to keep (default `75 50 25`) |
+| `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
 | `--draws` | How many random suites per budget (default 30) |
 | `--seed` | The seed of the random draws |
-| `--passing-only` | Lets both selectors pick only from tests that passed alone |
+| `--passing-only` | Limits every pick to tests that passed alone |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
 
 ### Selecting the fewest tests

@@ -11,7 +11,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite |
-| `selection/report.md` | Coverage lost per budget, for Selected and Random |
+| `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
 | `selection/selection.json` | Every smaller suite with its tests, items and requests |
 
 With code coverage it also holds:
