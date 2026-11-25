@@ -334,10 +334,6 @@ class SelectCommand(CoverCommand):
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
             rule = FILLING_RULES[args.filling_rule]
-            prefix = ""
-            if rule.uses_traffic:
-                meta = recording.meta()
-                prefix = meta.get("restcov_base_path") or ApiDescription.load(Path(meta["spec"])).server_prefix
             study = SelectionStudy(
                 recording,
                 coverage,
@@ -348,7 +344,6 @@ class SelectCommand(CoverCommand):
                 args.passing_only,
                 code,
                 filling_rule=rule,
-                base_path=prefix.rstrip("/"),
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
