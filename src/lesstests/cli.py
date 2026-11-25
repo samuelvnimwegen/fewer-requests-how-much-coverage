@@ -13,6 +13,7 @@ from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
+from lesstests.faults.inventory import FaultInventory
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
@@ -441,6 +442,29 @@ class BenchCommand:
         print(report)
 
 
+class FaultsCommand:
+    """List the response faults received by recorded tests."""
+
+    name = "faults"
+    help = "list response fault families and count their receivers"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, output file and optional kept test ids."""
+        parser.add_argument("--recording", type=Path, required=True)
+        parser.add_argument("--out", type=Path, required=True, help="write the families to this JSON file")
+        parser.add_argument("--kept", type=Path, help="text file with one kept test id per line")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Save the inventory and print its counts."""
+        recording = Recording(args.recording)
+        meta = recording.meta()
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        inventory = FaultInventory.build(recording, api)
+        kept = set(args.kept.read_text(encoding="utf-8").splitlines()) if args.kept else None
+        inventory.save(args.out)
+        print(json.dumps(inventory.report(kept), indent=2))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -448,6 +472,7 @@ COMMANDS: tuple[Command, ...] = (
     MergeCommand(),
     PlanCommand(),
     BenchCommand(),
+    FaultsCommand(),
 )
 
 
