@@ -310,6 +310,9 @@ class StudyReport:
         versions = self._result["versions"]
         reference = CodeKept.from_dict(versions[0]["code"]).reference
         full = [str(reference.of(kind)) for kind in CodeKept.KINDS]
+        yardstick = any("code_ceiling" in version for version in versions)
+        extra = " Ceiling lines | Gap closed | Solver |" if yardstick else ""
+        blanks = "  |  |  |" if yardstick else ""
         lines = [
             "## Server code kept per budget",
             "",
@@ -319,14 +322,21 @@ class StudyReport:
             "`code-lost.md` names them and every lost method. Rank counts Selected and all draws. "
             "Rank 1 keeps the most code. Ties share the better rank.",
             "",
-            "| Budget | Kept | Version | Lines | Branches | Methods | Classes lost | Methods lost |",
-            "|---|---:|---|---:|---:|---:|---:|---:|",
-            f"| 100% | {self._result['tests']} | Full suite | " + " | ".join(full) + " |  |  |",
+            "| Budget | Kept | Version | Lines | Branches | Methods | Classes lost | Methods lost |" + extra,
+            "|---|---:|---|---:|---:|---:|---:|---:|" + ("---:|---:|---|" if yardstick else ""),
+            f"| 100% | {self._result['tests']} | Full suite | " + " | ".join(full) + " |  |  |" + blanks,
         ]
         for label, selected, baselines in self._by_budget():
             code = CodeKept.from_dict(selected["code"])
             kept = [f"{code.share(kind):.1%}" for kind in CodeKept.KINDS]
             kept += [str(len(code.lost_classes)), str(len(code.lost_methods))]
+            if yardstick:
+                ceiling = selected["code_ceiling"]
+                gap = selected["gap_closed"]
+                status = ceiling["status"]
+                if status.startswith("time limit"):
+                    status += f" (upper bound {ceiling['bound']:g}, gap {ceiling['gap']:.1%})"
+                kept += [str(ceiling["lines"]), "n/a" if gap is None else f"{gap:.1%}", status]
             lines.append(f"| {label} | {selected['kept']} | Selected | " + " | ".join(kept) + " |")
             for baseline, drawn in baselines.items():
                 name = self._baseline_label(baseline)
@@ -335,7 +345,15 @@ class StudyReport:
                     self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
                     for kind in CodeKept.KINDS
                 ]
-                lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |  |  |")
+                lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |  |  |" + blanks)
+        if yardstick:
+            lines += [
+                "",
+                "The ceiling picks on server lines. It is a white box yardstick and never part of the method. "
+                "Gap closed is `(Selected - Random) / (Ceiling - Random)`, using line counts and the Random mean. "
+                "At a time limit it uses the best suite found. With no draws or no gap it is n/a. "
+                "The solver bounds, gaps, times and minimum covers are in selection.json.",
+            ]
         return lines
 
     def code_lost(self) -> str:
