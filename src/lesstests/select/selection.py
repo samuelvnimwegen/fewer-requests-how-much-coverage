@@ -5,7 +5,7 @@ import random
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -80,20 +80,6 @@ class CoverageMatrix:
         self.items: list[CoverageItem] = sorted({item for test in self.tests for item in coverage.per_test[test].items})
         index = {item: number for number, item in enumerate(self.items)}
         self.reaches = [sorted(index[item] for item in coverage.per_test[test].items) for test in self.tests]
-
-
-class Selector(Protocol):
-    """Picks a given number of tests from a matrix."""
-
-    name: str
-
-    def select(self, matrix: CoverageMatrix, size: int) -> list[JavaTest]:
-        """Pick tests.
-
-        Returns:
-            The picked tests.
-        """
-        ...
 
 
 class RandomSelector:
@@ -276,7 +262,7 @@ class SmallestCover:
         indicators = np.zeros(variables - len(tests))
         count = np.r_[np.ones(len(tests)), indicators]
         bounds = Bounds(0, 1)
-        options = {"mip_rel_gap": 0.0} if traffic is not None else None
+        options = {"mip_rel_gap": 0.0}
 
         # The group indicators are whole numbers too. A fraction inside the solver's tolerance would count as an item.
         whole = np.ones(variables)
