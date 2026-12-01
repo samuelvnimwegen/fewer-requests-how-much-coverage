@@ -312,7 +312,7 @@ class FaultRun:
         digest = hashlib.sha256(json.dumps(facts, sort_keys=True).encode() + images + java)
         paths = [Path(meta["spec"]), recording.folder / "meta.json", *recording.tests_folder.glob("*.json")]
         paths.extend(recording.project_folder.rglob("*"))
-        paths.extend([*SUPPORT.iterdir(), *SUPPORT.parent.glob("*.py")])
+        paths.extend([*SUPPORT.iterdir(), *SUPPORT.parent.rglob("*.py")])
         for path in sorted(p for p in paths if p.is_file()):
             digest.update(os.fsencode(path) + b"\0" + hashlib.sha256(path.read_bytes()).digest())
         return digest.hexdigest()

@@ -187,7 +187,9 @@ def test_identity(tmp_path: Path) -> None:
         patch("lesstests.faults.run.SUPPORT", support),
     ):
         keys = [run.identity({})]
-        for f in (rec.project_folder / "A.java", spec, support / "helper.java"):
+        runner = support.parent / "faults" / "run.py"
+        runner.parent.mkdir()
+        for f in (rec.project_folder / "A.java", spec, support / "helper.java", runner):
             f.write_text("changed")
             keys.append(run.identity({}))
         rec.save(RecordedTest(JavaTest("pets", "a"), Outcome.PASSED, 1, []))
