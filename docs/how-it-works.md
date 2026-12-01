@@ -33,9 +33,9 @@ RESTCov measures every test alone and the whole suite. The tool reads the covere
 
 ## 3. Select
 
-At each budget, an integer program keeps the tests that reach the most coverage items, and among those the ones with the fewest requests. Random keeps tests at random over 30 draws.
+At each budget, an integer program keeps the tests that reach the most coverage items, and among those the ones with the fewest requests. Random draws 30 suites of the same size. A second baseline also matches how many tests send each number of requests.
 
-Both only drop tests, so the recording is enough and nothing runs again. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items.
+All three pick from the recording. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items.
 
 ## 4. Merge
 

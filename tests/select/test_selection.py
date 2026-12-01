@@ -2,6 +2,7 @@ import pytest
 
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
+from lesstests.select.baselines import LengthMatchedRandom
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, RandomSelector, SmallestCover
 from lesstests.subject.java import JavaTest
 
@@ -135,3 +136,19 @@ def test_a_tiny_traffic_share_still_needs_a_test_that_shows_an_item() -> None:
     traffic = TrafficCoverage({"fields": {(str(i),): {wide} for i in range(100_000)}})
     target = CoverageSet.union(candidates.values())
     assert SmallestCover().select(candidates, {wide: 5, other: 1}, target, traffic, 0.00001) == [other, wide]
+
+
+def test_matched_draw_samples_each_exact_length_without_replacement() -> None:
+    """Requirement: Matched draws repeat by seed and keep the exact test lengths of Selected."""
+    lengths = {str(i): i // 5 for i in range(20)}
+    lengths["only_long_test"] = 10
+    matrix = _matrix(dict.fromkeys(lengths, set()), lengths)
+    selected = [_test(str(i)) for i in (0, 1, 6, 10, 11, 12)]
+    selected.append(_test("only_long_test"))
+    baseline = LengthMatchedRandom()
+    draws = [baseline.draw(matrix, selected, seed) for seed in (1, 1, 2)]
+    assert draws[0] == draws[1] != draws[2]
+    for draw in draws:
+        assert len(set(draw)) == len(selected)
+        assert _test("only_long_test") in draw
+        assert sorted(lengths[test.method] for test in draw) == [0, 0, 1, 2, 2, 2, 10]

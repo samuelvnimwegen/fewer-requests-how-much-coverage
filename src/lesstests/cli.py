@@ -16,7 +16,7 @@ from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
-from lesstests.select.selection import Budget, CoverOptions
+from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
 
@@ -297,10 +297,19 @@ class SelectCommand(CoverCommand):
     name = "select"
     help = "compare Selected with Random at each budget, from the recording alone"
 
+    @staticmethod
+    def budget(value: str) -> Budget | CoverBudget:
+        """Read a percentage or the smallest cover budget.
+
+        Returns:
+            The requested budget.
+        """
+        return CoverBudget() if value == "cover" else Budget(float(value) / 100)
+
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording, RESTCov, the budgets and the draws."""
         super().add_arguments(parser)
-        parser.add_argument("--budgets", type=float, nargs="+", help="percentages to keep")
+        parser.add_argument("--budgets", nargs="+", type=self.budget, help="percentages to keep or cover")
         parser.add_argument("--draws", type=int, help="random draws per budget")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--passing-only", action="store_true", help="only pick tests that passed alone")
@@ -322,7 +331,7 @@ class SelectCommand(CoverCommand):
         if options is not None:
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
-            budgets = [Budget(percent / 100) for percent in args.budgets or [75, 50, 25]]
+            budgets = args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)]
             draws = 30 if args.draws is None else args.draws
             seed = 1 if args.seed is None else args.seed
             SelectionStudy(recording, coverage, restcov, budgets, draws, seed, args.passing_only, code).run(out)
