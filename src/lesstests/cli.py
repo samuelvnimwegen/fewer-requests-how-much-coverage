@@ -13,6 +13,8 @@ from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
+from lesstests.faults.inventory import FaultInventory
+from lesstests.faults.run import FaultPlan, FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
@@ -507,6 +509,88 @@ class BenchCommand:
         print(report)
 
 
+class FaultsCommand:
+    """List the response faults received by recorded tests."""
+
+    name = "faults"
+    help = "list response fault families and count their receivers"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, output file and optional kept test ids."""
+        parser.add_argument("--recording", type=Path, required=True)
+        parser.add_argument("--out", type=Path, required=True, help="write the families to this JSON file")
+        parser.add_argument("--kept", type=Path, help="text file with one kept test id per line")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Save the inventory and print its counts."""
+        recording = Recording(args.recording)
+        meta = recording.meta()
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        inventory = FaultInventory.build(recording, api)
+        kept = (
+            {line.strip() for line in args.kept.read_text(encoding="utf-8").splitlines() if line.strip()}
+            if args.kept
+            else None
+        )
+        report = inventory.report(kept)
+        inventory.save(args.out)
+        print(json.dumps(report, indent=2))
+
+
+class FaultPlanCommand:
+    """Draw response faults offline."""
+
+    name = "fault-plan"
+    help = "sample response faults and estimate their run time"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the sampling frame and size."""
+        parser.add_argument("--recording", type=Path, required=True)
+        parser.add_argument("--out", type=Path, required=True)
+        parser.add_argument("--size", type=BenchCommand.at_least_one, required=True)
+        parser.add_argument("--seed", type=int, default=25)
+        parser.add_argument("--test-limit", type=BenchCommand.at_least_one, default=3)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Save the reproducible plan and print its costs."""
+        plan = FaultPlan.build(Recording(args.recording), args.size, args.seed, args.test_limit)
+        plan.save(args.out)
+        print(json.dumps(plan.report(), indent=2))
+
+
+class FaultRunCommand:
+    """Execute a saved plan with explicit permission."""
+
+    name = "fault-run"
+    help = "run isolated tests against the planned faults"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the saved plan, results folder and early gate."""
+        parser.add_argument("--plan", type=Path, required=True)
+        parser.add_argument("--out", type=Path, required=True)
+        parser.allow_abbrev = False
+        parser.add_argument("--live", action="store_true")
+        parser.add_argument("--gate", action="store_true", help="check the verdict mix after 20 families")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the cost before connecting to the service.
+
+        Raises:
+            SystemExit: If the run lacks explicit consent or would write into the recording.
+        """
+        plan = FaultPlan.load(args.plan)
+        print(f"Recording: {plan.recording}\n{json.dumps(plan.report(), indent=2)}", flush=True)
+        if not args.live:
+            raise SystemExit("Pass --live to start this fault run")
+        folder = args.out.resolve()
+        if folder.is_relative_to(Path(plan.recording)):
+            raise SystemExit("Choose a results folder outside the recording")
+        experiment = FaultRun(plan, folder)
+        env = EnvFile.read(args.env_file)
+        experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -515,6 +599,9 @@ COMMANDS: tuple[Command, ...] = (
     MergeCommand(),
     PlanCommand(),
     BenchCommand(),
+    FaultsCommand(),
+    FaultPlanCommand(),
+    FaultRunCommand(),
 )
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
 
+from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import JvmSettings, MavenProject
@@ -57,6 +58,16 @@ class _LoggingServer(ThreadingHTTPServer):
     def __init__(self, listen: Address, handler: type[BaseHTTPRequestHandler], log: "ExchangeLog") -> None:
         super().__init__((listen.host, listen.port), handler)
         self.log = log
+        self.fault: ProxyFault | None = None
+
+    def response(self, exchange: Exchange) -> HttpResponse:
+        """Apply the configured fault.
+
+        Returns:
+            The response the client receives, including any requested edit.
+        """
+        fault = self.fault
+        return fault.apply(exchange) if fault is not None else exchange.response
 
 
 class _ForwardingHandler(BaseHTTPRequestHandler):
@@ -72,10 +83,13 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """Keep the console quiet, the recording holds every exchange."""
 
     def _forward(self) -> None:
+        fault = self._proxy.fault
+        token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
+        log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
         try:
             body = self._read_body()
         except (OSError, ValueError) as error:
-            self._proxy.log.fail(f"{self._label()}: unreadable request body: {error}")
+            log.fail(f"{self._label()}: unreadable request body: {error}")
 
             # The rest of a broken body is still on the connection, so it can't carry another request.
             self.close_connection = True
@@ -86,13 +100,27 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         try:
             response = self._send_upstream(request)
         except (OSError, http.client.HTTPException) as error:
-            self._proxy.log.fail(f"{self._label()}: {error}")
+            log.fail(f"{self._label()}: {error}")
             self.send_error(502, "Upstream service unreachable")
             return
-        self._keep(Exchange(request, response))
+        exchange = Exchange(request, response)
+        response = self._keep(exchange)
+        matched = fault if fault and fault.execution and fault.hit and fault.hit.exchange is exchange else None
+        try:
+            self._send_response(response, matched)
+        except OSError as error:
+            log.fail(f"{self._label()}: response write failed: {error}")
+            self.close_connection = True
+            return
+        if matched:
+            matched.sent = True
+
+    def _send_response(self, response: HttpResponse, matched: ProxyFault | None) -> None:
 
         # The plain send_response adds its own Server and Date, which would double the upstream ones.
         self.send_response_only(response.status, response.reason)
+        if matched:
+            self.send_header("X-Lesstests-Execution", matched.receipt)
         if self.command == "HEAD":
             for key, value in response.headers.without(*HOP_BY_HOP).pairs:
                 self.send_header(key, value)
@@ -122,9 +150,15 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """
         return HttpRequest(self.command, self.path, Headers(tuple(self.headers.items())), body)
 
-    def _keep(self, exchange: Exchange) -> None:
-        """Store one finished exchange."""
-        self._proxy.log.add(exchange)
+    def _keep(self, exchange: Exchange) -> HttpResponse:
+        """Store the response the client receives.
+
+        Returns:
+            The response to forward after recording any edit.
+        """
+        response = self._proxy.response(exchange)
+        self._proxy.log.add(Exchange(exchange.request, response))
+        return response
 
     def _connect(self) -> http.client.HTTPConnection:
         """Open a fresh connection to where the request goes.
@@ -150,7 +184,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The answer.
         """
         connection.putrequest(request.method, request.target, skip_host=True, skip_accept_encoding=True)
-        for key, value in request.headers.without(*HOP_BY_HOP, "content-length").pairs:
+        for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
             connection.putheader(key, value)
         if request.body.data or request.method in ("POST", "PUT", "PATCH"):
             connection.putheader("Content-Length", str(len(request.body.data)))
@@ -242,9 +276,12 @@ class _TunnelHandler(_ForwardingHandler):
             headers = Headers((("Host", self._authority), *headers.pairs))
         return HttpRequest(self.command, self._origin_form(self.path), headers, body)
 
-    def _keep(self, exchange: Exchange) -> None:
-        if self._host.lower() not in self._intercepting.passthrough:
-            self._proxy.log.add(self._intercepting.redactor.apply(exchange))
+    def _keep(self, exchange: Exchange) -> HttpResponse:
+        if self._host.lower() in self._intercepting.passthrough:
+            return exchange.response
+        response = self._proxy.response(exchange)
+        self._proxy.log.add(self._intercepting.redactor.apply(Exchange(exchange.request, response)))
+        return response
 
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context
@@ -363,10 +400,11 @@ class ExchangeLog:
 class Proxy:
     """Runs a logging server in a background thread. Subclasses say which server, a reverse or an intercepting one."""
 
-    def __init__(self, listen: Address) -> None:
+    def __init__(self, listen: Address, fault: ProxyFault | None = None) -> None:
         """Set up the proxy without opening the port yet."""
         self._listen = listen
         self.log = ExchangeLog()
+        self._fault = fault
         self._server: _LoggingServer | None = None
         self._thread: threading.Thread | None = None
 
@@ -378,9 +416,17 @@ class Proxy:
         """
         raise NotImplementedError
 
+    def arm(self, fault: ProxyFault | None) -> None:
+        """Select the fault for a running proxy."""
+        if self._server is not None:
+            if fault is not None:
+                self.log = self._server.log = ExchangeLog()
+            self._server.fault = fault
+
     def start(self) -> None:
         """Open the port and serve in a background thread."""
         self._server = self._make_server()
+        self._server.fault = self._fault
         self._thread = threading.Thread(target=self._server.serve_forever, name="lesstests-proxy", daemon=True)
         self._thread.start()
 
@@ -427,9 +473,11 @@ class RecordingProxy(Proxy):
     Example: the tests call `localhost:8081`, so the proxy listens there and forwards to the service on 8082.
     """
 
-    def __init__(self, listen: Address, upstream: Address, timeout: float = 60.0) -> None:
+    def __init__(
+        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: ProxyFault | None = None
+    ) -> None:
         """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
-        super().__init__(listen)
+        super().__init__(listen, fault)
         self._upstream = upstream
         self._timeout = timeout
 
@@ -452,9 +500,10 @@ class InterceptingProxy(Proxy):
         authority: CertificateAuthority,
         passthrough: frozenset[str] = frozenset(),
         upstream_context: ssl.SSLContext | None = None,
+        fault: ProxyFault | None = None,
     ) -> None:
         """Set up the proxy without opening the port yet."""
-        super().__init__(listen)
+        super().__init__(listen, fault)
         self._authority = authority
         self._passthrough = frozenset(host.lower() for host in passthrough)
         self._redactor = Redactor(self.REDACTED_HEADERS)
