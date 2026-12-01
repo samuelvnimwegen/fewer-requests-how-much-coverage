@@ -7,10 +7,12 @@ from typing import Any
 import pytest
 from fake_restcov import FakeRestCov
 
-from lesstests import cli, jacoco, subjects
-from lesstests.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.java import JavaTest, MavenProject, Outcome
-from lesstests.recording import RecordedTest, Recording
+from lesstests import cli
+from lesstests.coverage import jacoco
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject import subjects
+from lesstests.subject.java import JavaTest, MavenProject, Outcome
 
 
 def _recording(folder: Path) -> Recording:

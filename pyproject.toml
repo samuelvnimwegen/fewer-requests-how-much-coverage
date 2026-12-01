@@ -29,6 +29,10 @@ packages = ["src/lesstests"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Every test folder imports the fakes in `tests/`, like `fake_restcov`.
+pythonpath = ["tests"]
+# Two test folders may hold a file with the same name, such as `test_study.py`.
+addopts = ["--import-mode=importlib"]
 markers = ["live: needs Docker, Java and Maven, skipped unless LESSTESTS_LIVE=1"]
 
 [tool.ruff]
@@ -51,5 +55,6 @@ quote-style = "double"
 
 [tool.basedpyright]
 include = ["src", "tests"]
+extraPaths = ["tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
