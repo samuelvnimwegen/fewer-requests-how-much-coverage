@@ -14,6 +14,7 @@ from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.faults.inventory import FaultInventory
+from lesstests.faults.plan import FaultPlanner
 from lesstests.faults.run import FaultPlan, FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
@@ -553,7 +554,7 @@ class FaultPlanCommand:
 
     def run(self, args: argparse.Namespace) -> None:
         """Save the reproducible plan and print its costs."""
-        plan = FaultPlan.build(Recording(args.recording), args.size, args.seed, args.test_limit)
+        plan = FaultPlanner.build(Recording(args.recording), args.size, args.seed, args.test_limit)
         plan.save(args.out)
         print(json.dumps(plan.report(), indent=2))
 

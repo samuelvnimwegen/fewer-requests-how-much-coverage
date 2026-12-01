@@ -1,0 +1,62 @@
+import json
+from pathlib import Path
+
+from lesstests.cli import main
+from lesstests.faults.run import FaultPlan
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject.java import JavaTest, Outcome
+
+
+def _record(tmp_path: Path, operations: list[str], targets: list[str]) -> Path:
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"openapi": "3.0.0", "paths": {path: {"get": {}} for path in operations}}))
+    recording = Recording(tmp_path / "recording")
+    recording.write_meta({"spec": str(spec)})
+    response = HttpResponse(200, "", Headers(), Body())
+    exchanges = [Exchange(HttpRequest("GET", target, Headers(), Body()), response) for target in targets]
+    for index in range(4):
+        recording.save(RecordedTest(JavaTest("pets", str(index)), Outcome.PASSED, 1, exchanges))
+    return recording.folder
+
+
+def _draw(folder: Path, seed: int, size: int, limit: int = 1) -> FaultPlan:
+    path = folder.parent / "plan.json"
+    main(
+        [
+            "fault-plan",
+            "--recording",
+            str(folder),
+            "--seed",
+            str(seed),
+            "--size",
+            str(size),
+            "--test-limit",
+            str(limit),
+            "--out",
+            str(path),
+        ]
+    )
+    return FaultPlan.load(path)
+
+
+def test_independent_receivers(tmp_path: Path) -> None:
+    """Requirement: The first receiver can have the same index as the first family."""
+    paths = [f"/pet{i}" for i in range(4)]
+    folder = _record(tmp_path, paths, paths)
+
+    # Taking opposite ends of two identical shuffles makes a matching index impossible.
+    trials = [_draw(folder, seed, 1).trials[0] for seed in range(16)]
+    assert any(trial.tests == [f"pets.{paths.index(trial.family.operation.split()[1])}"] for trial in trials)
+    assert _draw(folder, 8, 1).trials == [trials[8]]
+    assert _draw(folder, 8, 1, 4).trials[0].family == trials[8].family
+
+
+def test_operations_take_turns_inside_a_kind(tmp_path: Path) -> None:
+    """Requirement: Every eligible operation gets a turn before a busy operation gets a second turn."""
+    paths = ["/pets", "/orders", "/users"]
+    folder = _record(tmp_path, paths, [f"/pets?command={i}" for i in range(20)] + paths[1:])
+    plan = _draw(folder, 25, 100)
+    assert {trial.family.operation for trial in plan.trials[:3]} == {f"GET {path}" for path in paths}
+    assert len({trial.family for trial in plan.trials}) == 22
+    assert _draw(folder, 25, 3).trials == plan.trials[:3]
