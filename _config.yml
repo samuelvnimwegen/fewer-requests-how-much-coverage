@@ -3,6 +3,7 @@
 exclude:
   - src/
   - tests/
+  - docs/
   - pyproject.toml
   - uv.lock
   - Gemfile
