@@ -9,12 +9,14 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
-from typing import Self, cast
+from typing import TYPE_CHECKING, Self, cast
 
-from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import JvmSettings, MavenProject
+
+if TYPE_CHECKING:
+    from lesstests.faults.faults import ProxyFault
 
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 
@@ -115,7 +117,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if matched:
             matched.sent = True
 
-    def _send_response(self, response: HttpResponse, matched: ProxyFault | None) -> None:
+    def _send_response(self, response: HttpResponse, matched: "ProxyFault | None") -> None:
 
         # The plain send_response adds its own Server and Date, which would double the upstream ones.
         self.send_response_only(response.status, response.reason)
@@ -400,7 +402,7 @@ class ExchangeLog:
 class Proxy:
     """Runs a logging server in a background thread. Subclasses say which server, a reverse or an intercepting one."""
 
-    def __init__(self, listen: Address, fault: ProxyFault | None = None) -> None:
+    def __init__(self, listen: Address, fault: "ProxyFault | None" = None) -> None:
         """Set up the proxy without opening the port yet."""
         self._listen = listen
         self.log = ExchangeLog()
@@ -416,7 +418,7 @@ class Proxy:
         """
         raise NotImplementedError
 
-    def arm(self, fault: ProxyFault | None) -> None:
+    def arm(self, fault: "ProxyFault | None") -> None:
         """Select the fault for a running proxy."""
         if self._server is not None:
             if fault is not None:
@@ -474,7 +476,7 @@ class RecordingProxy(Proxy):
     """
 
     def __init__(
-        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: ProxyFault | None = None
+        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: "ProxyFault | None" = None
     ) -> None:
         """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
         super().__init__(listen, fault)
@@ -500,7 +502,7 @@ class InterceptingProxy(Proxy):
         authority: CertificateAuthority,
         passthrough: frozenset[str] = frozenset(),
         upstream_context: ssl.SSLContext | None = None,
-        fault: ProxyFault | None = None,
+        fault: "ProxyFault | None" = None,
     ) -> None:
         """Set up the proxy without opening the port yet."""
         super().__init__(listen, fault)

@@ -6,17 +6,21 @@ from collections.abc import Iterator
 from itertools import islice, pairwise
 from pathlib import Path
 from statistics import median
+from typing import Self
 
 from lesstests.faults.faults import FaultFamily
 from lesstests.faults.inventory import FaultInventory
-from lesstests.faults.run import FaultPlan, FaultTrial
+from lesstests.faults.run import FaultPlan as _SavedFaultPlan
+from lesstests.faults.run import FaultTrial
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import Outcome
 
 
-class FaultPlanner:
+class FaultPlan(_SavedFaultPlan):
     """Give each kind and each operation within it a turn."""
+
+    __slots__ = ()
 
     @staticmethod
     def _rounds(groups: list[Iterator[FaultFamily]], rng: random.Random) -> Iterator[FaultFamily]:
@@ -34,7 +38,7 @@ class FaultPlanner:
                 active.append(group)
 
     @classmethod
-    def build(cls, recording: Recording, size: int, seed: int, limit: int = 3) -> FaultPlan:
+    def build(cls, recording: Recording, size: int, seed: int, limit: int = 3) -> Self:
         """Sample passing receivers and estimate the cost of the schedule.
 
         Returns:
@@ -80,4 +84,4 @@ class FaultPlanner:
         counts = dict(Counter(f.kind for f in inventory.receivers))
         reset = median(gaps) if gaps else None
         times = {r.test.id: r.seconds for r in records}
-        return FaultPlan(str(recording.folder.resolve()), seed, limit, dict(population), trials, counts, reset, times)
+        return cls(str(recording.folder.resolve()), seed, limit, dict(population), trials, counts, reset, times)

@@ -70,3 +70,4 @@ def test_operations_take_turns_inside_a_kind(tmp_path: Path) -> None:
     assert {trial.family.operation for trial in plan.trials[:3]} == {f"GET {path}" for path in paths}
     assert len({trial.family for trial in plan.trials}) == 22
     assert _draw(folder, 25, 3).trials == plan.trials[:3]
+    assert FaultPlan.build(Recording(folder), 100, 25, 1) == plan
