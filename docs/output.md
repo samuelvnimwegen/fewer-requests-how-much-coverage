@@ -40,3 +40,17 @@ With code coverage, `rounds/` also holds a dump per merged copy, and `merged/` t
 ## The plan folder
 
 The plan folder holds `meta.json`, which names the recording's project copy for the benchmark, `plan.json`, `plan.md` and `bench/`.
+
+## Response fault measurements
+
+`faults --out` writes a JSON array with the family and receiver IDs in each row. `fault-plan --out` writes the ordered schedule plus counts and time estimates for the full plan and its first 20 families.
+
+| Path in the `fault-run --out` folder | What it holds |
+|---|---|
+| `kills.json` | The planned family count, receiver limit and one row per completed family. Each row gives the family, IDs of tests with confirmed catches, the verdict and the name of its evidence file. |
+| `family-1.json`, `family-2.json`, … | A checkpoint for each family, keyed by test ID. Each pair includes its healthy control and, when run, the changed reply's edits, receipt, outcome and any repeat. |
+| `identity.json` | The fingerprint used to check whether the run can resume |
+
+A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
+
+**Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.

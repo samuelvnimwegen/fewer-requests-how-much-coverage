@@ -65,3 +65,13 @@ With `record --code-coverage`, the PetStore or Fineract server runs with the JaC
 * **Code kept.** The code a version keeps of a reference is what both cover, which is the version plus the reference minus both joined, since JaCoCo joins coverage probe by probe. A line counts as kept when both reached it, even through other branches.
 
 Select still picks tests on RESTCov only. `select`, `plan` and Bench then report lines, branches and methods kept next to the RESTCov items, and Bench compares each run with the Original run of its round.
+
+## Testing what a client catches in a response
+
+`faults` groups matching responses by API operation, command query value, original status, field path and edit. For example, dropping the ID from a successful pet lookup is one family. A receiver is a test whose recording contains a reply the proxy could change that way.
+
+`fault-plan` gives each eligible kind of change a turn. Within a kind, each operation gets a turn before any gets a second, while it still has families left. One seed controls the family order and a separate random draw of passing receivers. The time estimate counts a healthy run and a changed run for each pair. It estimates reset time from gaps in the recording and leaves out compilation and repeats.
+
+`fault-run` resets the service before each test. The healthy control must pass and the selected test method must acknowledge the matching reply. The proxy then changes one matching reply on a fresh run and checks for a client receipt again. An assertion failure or client error counts as caught only if it repeats with the same failure kind and class under another passing control.
+
+Catching a changed reply shows what the client checked. On two small datasets, FastAPI and Restful-Booker, response faults ranked small suites poorly against server faults, so a caught response fault is no proof of a server bug.
