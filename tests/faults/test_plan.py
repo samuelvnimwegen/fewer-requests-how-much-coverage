@@ -9,6 +9,11 @@ from lesstests.subject.java import JavaTest, Outcome
 
 
 def _record(tmp_path: Path, operations: list[str], targets: list[str]) -> Path:
+    """Record four passing tests with the same responses.
+
+    Returns:
+        The folder containing the recording.
+    """
     spec = tmp_path / "spec.json"
     spec.write_text(json.dumps({"openapi": "3.0.0", "paths": {path: {"get": {}} for path in operations}}))
     recording = Recording(tmp_path / "recording")
@@ -21,6 +26,11 @@ def _record(tmp_path: Path, operations: list[str], targets: list[str]) -> Path:
 
 
 def _draw(folder: Path, seed: int, size: int, limit: int = 1) -> FaultPlan:
+    """Draw families through the command line.
+
+    Returns:
+        The plan loaded from the saved schedule.
+    """
     path = folder.parent / "plan.json"
     main(
         [
