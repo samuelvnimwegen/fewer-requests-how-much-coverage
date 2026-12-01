@@ -45,3 +45,7 @@ I rewrote the scope after the first review and went through every comment in the
 * I measure less. Black box coverage is the only measure, and every metric says what it counts and which research question it answers.
 * The text says "we" instead of "I", "assertion" instead of "check", and uses concrete words instead of vague ones.
 * The title has a more concrete subtitle, and a footnote lists four alternative titles for discussion.
+
+## The tool
+
+This repository also holds `lesstests`, the tool I'm building for the thesis. It records a REST API test suite through a proxy and cuts it down by black box coverage. The code is on the `development` branch, and [its documentation](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/development/docs) explains how it works.
