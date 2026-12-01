@@ -1,4 +1,4 @@
-# Less Tests More Power: scope description
+# Fewer Requests, How Much Coverage?
 
 I keep every version of the scope description for my master's thesis here. I'm doing the thesis at the University of Antwerp in the LORE research group. My promotor is Prof. Serge Demeyer and my daily supervisor is Tolgahan Bardakci.
 
@@ -8,8 +8,32 @@ Newest first.
 
 | Version | Date | Status | PDF |
 |---|---|---|---|
-| 1.1 | 20 October 2026 | Waiting for review | [Scope v1.1](versions/v1.1/Scope_Samuel_van_Nimwegen_v1.1.pdf) |
+| 1.3 | 22 November 2026 | Will be sent to Prof. Demeyer | [Scope v1.3](versions/v1.3/Scope_Samuel_van_Nimwegen_v1.3.pdf) |
+| 1.2 | 12 November 2026 | Reviewed, replaced by 1.3 | [Scope v1.2](versions/v1.2/Scope_Samuel_van_Nimwegen_v1.2.pdf) |
+| 1.1 | 20 October 2026 | Reviewed, replaced by 1.2 | [Scope v1.1](versions/v1.1/Scope_Samuel_van_Nimwegen_v1.1.pdf) |
 | 1.0 | 29 September 2026 | Reviewed, replaced by 1.1 | [Scope v1.0](versions/v1.0/Scope_Samuel_van_Nimwegen_v1.0.pdf) |
+
+## What changed in 1.3
+
+I worked in the suggestions on scope 1.2. This is the version that will be sent to Prof. Demeyer.
+
+* The text says "test suite reduction" instead of "test selection". The subtitle is now "Shared Setup and Test Suite Reduction for REST APIs", and the step of the tool is called Reduce.
+* There are three research questions instead of five. One is about sharing setup, one about test suite reduction and one about boundary values.
+* The break even runs moved to the question about sharing setup, next to requests, resets and run time.
+* The Experiments have one paragraph per research question. Random, Greedy and FAST-R are the baselines for the reduced suites, and random valid values are the control for boundary values.
+* "Assertions kept" is no longer a metric of its own. A test that loses an assertion in a shared run is counted under "Tests run alone".
+
+## What changed in 1.2
+
+I went through every comment in the second review.
+
+* The title and subtitle are the ones from the review.
+* Every research question asks one thing, and the text never makes a research question do something. There are five now, and boundary values got their own RQ4.
+* The data grew. The study uses all five APIs of Besjes et al., and EvoMaster generates a suite for the three APIs that run locally. That makes 13 suites.
+* Select can also build a regression suite and a smoke suite.
+* Greedy and FAST-R join Random as test suite reduction baselines.
+* Replay compares the answers a test gets with the answers it got when it ran alone. That's how the scope handles tests that depend on each other in a shared run.
+* Table 1 has proper column titles and corrected test counts, and the metrics follow the five new research questions.
 
 ## What changed in 1.1
 

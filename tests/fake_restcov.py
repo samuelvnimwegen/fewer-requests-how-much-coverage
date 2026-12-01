@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from lesstests.coverage import CoverageItem, CoverageSet, Criterion, RestCov, RestCovReport
+from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, RestCov, RestCovReport
 
 
 class FakeReport(RestCovReport):

@@ -1,3 +1,5 @@
+"""The `lesstests` command line: one class per subcommand."""
+
 import argparse
 import json
 import os
@@ -6,17 +8,17 @@ import sys
 from pathlib import Path
 from typing import Any, Protocol
 
-from lesstests.api import ApiDescription
-from lesstests.bench import Benchmark, BenchReport, BenchRun
-from lesstests.code_coverage import BenchCode, RecordingCode
-from lesstests.coverage import RestCov, SuiteCoverage
-from lesstests.jacoco import JaCoCo
-from lesstests.merge_study import MergeFolder, MergeStudy, PlanStudy
-from lesstests.recording import RecordedTest, Recorder, Recording
-from lesstests.selection import Budget, CoverOptions
-from lesstests.study import CoverStudy, SelectionStudy
-from lesstests.subjects import SUBJECTS, Runners, SuiteCatalog
-from lesstests.versions import VersionPlan
+from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
+from lesstests.bench.versions import VersionPlan
+from lesstests.coverage.code import BenchCode, RecordingCode
+from lesstests.coverage.jacoco import JaCoCo
+from lesstests.coverage.restcov import RestCov, SuiteCoverage
+from lesstests.http.api import ApiDescription
+from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
+from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.select.selection import Budget, CoverOptions
+from lesstests.select.study import CoverStudy, SelectionStudy
+from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
 
 
 class Command(Protocol):
