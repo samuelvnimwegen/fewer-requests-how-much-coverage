@@ -45,7 +45,12 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--draws` | How many random suites per budget (default 30) |
 | `--seed` | The seed of the random draws |
 | `--passing-only` | Limits every pick to tests that passed alone |
+| `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
+
+### Filling a leftover budget
+
+With `select --filling-rule most-new-values`, Select keeps the smallest cover and spends the remaining places on request fields, values and statuses the kept tests haven't shown. `most-different` looks for request and response patterns outside the span of the kept tests. `random-fill` samples the remaining tests with the study seed. The two traffic rules break tied scores by full test ID. `cover-twice` gives as many items as possible a second hit and breaks ties by fewer requests. If the cover exceeds the budget, Select keeps the most items possible within that budget. The default, `fewest-requests`, uses the original solver at every size.
 
 ### Selecting the fewest tests
 

@@ -16,6 +16,7 @@ from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
@@ -310,6 +311,7 @@ class SelectCommand(CoverCommand):
         """Declare the recording, RESTCov, the budgets and the draws."""
         super().add_arguments(parser)
         parser.add_argument("--budgets", nargs="+", type=self.budget, help="percentages to keep or cover")
+        parser.add_argument("--filling-rule", choices=FILLING_RULES, default=FewestRequests.name)
         parser.add_argument("--draws", type=int, help="random draws per budget")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--passing-only", action="store_true", help="only pick tests that passed alone")
@@ -331,10 +333,19 @@ class SelectCommand(CoverCommand):
         if options is not None:
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
-            budgets = args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)]
-            draws = 30 if args.draws is None else args.draws
-            seed = 1 if args.seed is None else args.seed
-            SelectionStudy(recording, coverage, restcov, budgets, draws, seed, args.passing_only, code).run(out)
+            rule = FILLING_RULES[args.filling_rule]
+            study = SelectionStudy(
+                recording,
+                coverage,
+                restcov,
+                args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
+                30 if args.draws is None else args.draws,
+                1 if args.seed is None else args.seed,
+                args.passing_only,
+                code,
+                filling_rule=rule,
+            )
+            study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
 
 
