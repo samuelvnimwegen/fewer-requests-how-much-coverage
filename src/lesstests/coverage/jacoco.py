@@ -10,7 +10,9 @@ from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, Self
+from uuid import uuid4
 
+from lesstests.subject.lane import Lane
 from lesstests.subject.service import ContainerSpec
 
 
@@ -273,7 +275,9 @@ class ServerClasses:
         Raises:
             RuntimeError: If docker fails, or the image holds none of the locations.
         """
-        created = subprocess.run(["docker", "create", self.image], capture_output=True, text=True)
+        lane = Lane.current()
+        name = ["--name", lane.name(f"lesstests-classes-{uuid4().hex}")] if lane.number else []
+        created = subprocess.run(["docker", "create", *name, self.image], capture_output=True, text=True)
         if created.returncode != 0:
             raise RuntimeError(f"docker create {self.image} failed:\n{created.stderr[-2000:]}")
         container = created.stdout.strip()

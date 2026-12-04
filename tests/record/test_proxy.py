@@ -421,3 +421,12 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     tls.close()
     time.sleep(0.3)
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_lane_proxy_forwards_fixed_port_targets_to_its_own_backend(upstream: Address) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream, forward_proxy=True) as proxy:
+        status, body = _call(proxy.port, "GET", "http://localhost:8081/pets/find?q=1")
+        exchanges, errors = proxy.log.take()
+    assert status == 200 and body == b"GET /pets/find?q=1 "
+    assert exchanges[0].request.target == "/pets/find?q=1"
+    assert not errors

@@ -52,3 +52,12 @@ The proxy's certificate authority is in `~/.cache/lesstests/ca`.
 Code coverage needs the `lib` folder of a JaCoCo release with `jacocoagent.jar` and `jacococli.jar` (0.8.14 or newer, for Fineract's Java 25 classes), given with `--jacoco` or `LESSTESTS_JACOCO`.
 
 The helper runs on the `java` on the PATH, which needs to be 16 or newer, so the Java 21 above works. Google Drive has no code coverage, since its server isn't ours to run.
+
+## Parallel runs
+
+Set `LESSTESTS_LANE` to a nonnegative whole number before running a command.
+For example, `LESSTESTS_LANE=1 lesstests record ...` uses ports 8191, 8192
+and 8193 for Fineract. Each lane adds 100 times its number to every local
+port. Docker container and network names end in `-lane1` in that example.
+An unset value or zero uses the default ports and names. Give concurrent runs
+different lanes and separate output folders.

@@ -1,6 +1,6 @@
 """PetStore, Google Drive and Fineract: where their suites live and how a run reaches each API."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -22,6 +22,7 @@ from lesstests.subject.java import (
     SuiteFinder,
     TestNgLauncher,
 )
+from lesstests.subject.lane import Lane
 from lesstests.subject.service import (
     ContainerSpec,
     DatabaseService,
@@ -267,6 +268,8 @@ class Runners:
         """
         timeouts = subject.timeouts
         launcher = subject.toolchain.launcher()
+        if isinstance(subject, LocalSubject) and isinstance(project, MavenProject) and Lane.current().number:
+            settings = settings.merged(JvmSettings(classpath=(project.compile_listener(output),)))
         return JvmRunner(project, output, timeouts.test, settings, launcher, timeouts.suite)
 
 
@@ -308,6 +311,7 @@ class ServerAgent:
         code = subject.server_code
         if code is None:
             raise ValueError(f"{subject.name} has no server the tool runs, so it has no code coverage")
+        code = replace(code, port=Lane.current().port(code.port))
         return code.container(container, jacoco), code.agent(jacoco, container.image)
 
 
@@ -350,9 +354,19 @@ class LocalSubject:
             The connection.
         """
         container, code = ServerAgent.attach(self, self.container, jacoco)
-        service = DockerService(container, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        return Connection(service, proxy, JvmSettings(env=dict(env)), code)
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        service = DockerService(container, lane.port(self.service_port), lane.name(f"lesstests-{self.name}"))
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request, forward_proxy=bool(lane.number))
+        settings = JvmSettings(env=dict(env))
+        if lane.number:
+            settings = settings.merged(
+                JvmSettings(
+                    properties={"lesstests.proxy.host": listen.host, "lesstests.proxy.port": str(listen.port)},
+                    listeners=(MavenProject.LISTENER,),
+                )
+            )
+        return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:
         """The image the container runs.
@@ -422,9 +436,12 @@ class LiveSubject:
         missing = [name for name in self.required_env if not env.get(name)]
         if missing:
             raise ValueError(f"{self.name} needs {', '.join(missing)}. Pass them with --env-file")
-        authority = CertificateAuthority.load_or_create(self.ca_folder)
-        truststore = authority.java_truststore(self.ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
-        proxy = InterceptingProxy(self.listen, authority, self.passthrough)
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        ca_folder = self.ca_folder.with_name(lane.name(self.ca_folder.name))
+        authority = CertificateAuthority.load_or_create(ca_folder)
+        truststore = authority.java_truststore(ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
+        proxy = InterceptingProxy(listen, authority, self.passthrough)
         settings = proxy.jvm_settings(truststore, self.TRUSTSTORE_PASSWORD).merged(JvmSettings(env=dict(env)))
         return Connection(RemoteService(self.host), proxy, settings)
 
@@ -500,9 +517,14 @@ class ServerSubject:
             The connection.
         """
         app, code = ServerAgent.attach(self, self.app, jacoco)
-        service = DatabaseService(app, self.database, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        settings = JvmSettings(env=dict(env), public_env={**self.address.env(self.listen), **self.test_env})
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        name = f"lesstests-{self.name}"
+        service = DatabaseService(
+            app, self.database, lane.port(self.service_port), lane.name(name), db_name=lane.name(f"{name}-db")
+        )
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
+        settings = JvmSettings(env=dict(env), public_env={**self.address.env(listen), **self.test_env})
         return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:

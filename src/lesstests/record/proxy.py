@@ -144,13 +144,26 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """
         return f"{self.command} {self.path}"
 
+    @staticmethod
+    def _origin_form(target: str) -> str:
+        """Turn `https://host/a?b` into `/a?b`, the form RESTCov reads.
+
+        Returns:
+            The path with its query.
+        """
+        if not target.startswith(("http://", "https://")):
+            return target
+        rest = target.split("://", 1)[1]
+        return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+
     def _request(self, body: Body) -> HttpRequest:
         """Build the request as it goes upstream and into the log.
 
         Returns:
             The request.
         """
-        return HttpRequest(self.command, self.path, Headers(tuple(self.headers.items())), body)
+        target = self._origin_form(self.path) if cast("_ProxyServer", self.server).forward_proxy else self.path
+        return HttpRequest(self.command, target, Headers(tuple(self.headers.items())), body)
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
         """Store the response the client receives.
@@ -217,8 +230,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
 
 class _ProxyServer(_LoggingServer):
-    def __init__(self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float) -> None:
+    def __init__(
+        self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float, forward_proxy: bool
+    ) -> None:
         super().__init__(listen, _ForwardingHandler, log)
+        self.forward_proxy = forward_proxy
         self.upstream = upstream
         self.timeout = timeout
 
@@ -314,18 +330,6 @@ class _TunnelHandler(_ForwardingHandler):
             # The host closed an idle connection before reading the request, so one fresh try is safe.
             self._open = self._connect()
             return self._talk(self._open, request)
-
-    @staticmethod
-    def _origin_form(target: str) -> str:
-        """Turn `https://host/a?b` into `/a?b`, the form RESTCov reads.
-
-        Returns:
-            The path with its query.
-        """
-        if "://" not in target:
-            return target
-        rest = target.split("://", 1)[1]
-        return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
 
 
 class _ConnectHandler(BaseHTTPRequestHandler):
@@ -476,15 +480,22 @@ class RecordingProxy(Proxy):
     """
 
     def __init__(
-        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: "ProxyFault | None" = None
+        self,
+        listen: Address,
+        upstream: Address,
+        timeout: float = 60.0,
+        fault: "ProxyFault | None" = None,
+        *,
+        forward_proxy: bool = False,
     ) -> None:
         """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
         super().__init__(listen, fault)
+        self._forward_proxy = forward_proxy
         self._upstream = upstream
         self._timeout = timeout
 
     def _make_server(self) -> _LoggingServer:
-        return _ProxyServer(self._listen, self._upstream, self.log, self._timeout)
+        return _ProxyServer(self._listen, self._upstream, self.log, self._timeout, self._forward_proxy)
 
 
 class InterceptingProxy(Proxy):
