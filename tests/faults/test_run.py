@@ -217,3 +217,8 @@ def test_seeded_receivers(tmp_path: Path) -> None:
     assert first.trials != FaultPlan.build(rec, 100, 26).trials
     assert all(len(set(t.tests)) == 3 and "pets.0" not in t.tests for t in first.trials)
     assert first.report()["healthy_controls"] == 3 * len(first.trials)
+    path = tmp_path / "plan.json"
+    main(["fault-plan", "--recording", str(rec.folder), "--size", "100", "--test-limit", "12", "--out", str(path)])
+    plan = FaultPlan.load(path)
+    expected = {f"pets.{index}" for index in range(1, 12)}
+    assert plan.trials and all(set(trial.tests) == expected for trial in plan.trials)

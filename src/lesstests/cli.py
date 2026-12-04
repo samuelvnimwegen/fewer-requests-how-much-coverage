@@ -14,7 +14,8 @@ from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.faults.inventory import FaultInventory
-from lesstests.faults.run import FaultPlan, FaultRun, FaultSession
+from lesstests.faults.plan import FaultPlan
+from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
@@ -517,7 +518,7 @@ class FaultsCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording, output file and optional kept test ids."""
-        parser.add_argument("--recording", type=Path, required=True)
+        parser.add_argument("--recording", type=Path, required=True, help="folder containing the recorded tests")
         parser.add_argument("--out", type=Path, required=True, help="write the families to this JSON file")
         parser.add_argument("--kept", type=Path, help="text file with one kept test id per line")
 
@@ -545,11 +546,13 @@ class FaultPlanCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Choose the sampling frame and size."""
-        parser.add_argument("--recording", type=Path, required=True)
-        parser.add_argument("--out", type=Path, required=True)
-        parser.add_argument("--size", type=BenchCommand.at_least_one, required=True)
-        parser.add_argument("--seed", type=int, default=25)
-        parser.add_argument("--test-limit", type=BenchCommand.at_least_one, default=3)
+        parser.add_argument("--recording", type=Path, required=True, help="folder containing the recorded tests")
+        parser.add_argument("--out", type=Path, required=True, help="write the sampled schedule to this JSON file")
+        parser.add_argument("--size", type=BenchCommand.at_least_one, required=True, help="maximum families to sample")
+        parser.add_argument("--seed", type=int, default=25, help="seed for family and receiver draws (default 25)")
+        parser.add_argument(
+            "--test-limit", type=BenchCommand.at_least_one, default=3, help="maximum tests per family (default 3)"
+        )
 
     def run(self, args: argparse.Namespace) -> None:
         """Save the reproducible plan and print its costs."""
@@ -566,10 +569,12 @@ class FaultRunCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Choose the saved plan, results folder and early gate."""
-        parser.add_argument("--plan", type=Path, required=True)
-        parser.add_argument("--out", type=Path, required=True)
+        parser.add_argument("--plan", type=Path, required=True, help="saved fault plan JSON file")
+        parser.add_argument(
+            "--out", type=Path, required=True, help="results folder outside the recording, also used to resume"
+        )
         parser.allow_abbrev = False
-        parser.add_argument("--live", action="store_true")
+        parser.add_argument("--live", action="store_true", help="start the service and run the tests")
         parser.add_argument("--gate", action="store_true", help="check the verdict mix after 20 families")
         EnvFile.add_argument(parser)
 

@@ -93,3 +93,49 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `--env-file` | A file of `NAME=value` lines the tests read, such as OAuth credentials |
 
 `bench` keeps the runs it already made, so a stopped benchmark resumes. It refuses a folder that holds runs of another plan, and a folder with runs that had the agent switched the other way.
+
+## faults
+
+List the response changes that the proxy could have made in the recording. The example uses the PetStore recording from the full run above.
+
+```bash
+uv run lesstests faults --recording runs/petstore-single --out runs/families.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | Read the saved tests and the API description named in the recording |
+| `--out` | Write one JSON row per family with the IDs of all tests that received a matching response |
+| `--kept` | Read one kept test ID per line and print how many families lost every receiver |
+
+## fault-plan
+
+Draw a schedule without starting a service. Only tests that passed with no proxy errors can enter it.
+
+```bash
+uv run lesstests fault-plan --recording runs/petstore-single --size 20 --seed 25 --test-limit 3 --out runs/fault-plan.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | Read the same recording used by `faults` |
+| `--out` | Write the ordered families, chosen tests and cost estimate to this JSON file |
+| `--size` | Maximum number of families to draw, at least 1 |
+| `--seed` | Reproduce both draws on the same recording (default 25) |
+| `--test-limit` | Maximum number of distinct tests to try per family, at least 1 (default 3) |
+
+## fault-run
+
+Run the saved schedule against PetStore or Fineract. Spell out `--live` in full. Without it the command prints the estimate and exits before starting the service.
+
+```bash
+uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results --gate --live
+```
+
+| Option | What it does |
+|---|---|
+| `--plan` | Read a saved fault plan |
+| `--out` | Write results outside the recording. Use the same folder to resume a matching run. |
+| `--live` | Start the service and execute the tests |
+| `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
+| `--env-file` | Read `NAME=value` lines for the tests |
