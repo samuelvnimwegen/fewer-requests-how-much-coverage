@@ -187,7 +187,7 @@ class FineractOrigins(RunIds):
         prefix = next(
             (p for p in HELPER_PREFIX.get((group, key), ()) if isinstance(value, str) and value.startswith(p)), None
         )
-        if prefix is not None and create:
+        if prefix is not None and create and 200 <= sent.status < 300:
             return Origin("generated", (group, key, prefix))
         kind = PRODUCTS.get(group) if key == "productId" else BODY_REFS.get(key)
         parent = ""
@@ -202,15 +202,18 @@ class FineractOrigins(RunIds):
         if kind is None and key.endswith("AccountId") and group in {"loanproducts", "savingsproducts", "taxes"}:
             kind = "glaccounts"
         text = self.as_id(value)
-        if kind is None and self.names_id(key) and text in self.issued:
+        external = path.startswith("?") and key == "externalId"
+        if kind is None and self.names_id(key) and not external and text in self.issued:
             return ("unknown kind", "", text)
         return self.kind_of(kind, text, parent) if kind and text else None
 
     def learn(self, sent: SentRequest) -> None:
-        """Remember the ids that creates and reads of known kinds issued, and every id as the default does."""
-        super().learn(sent)
+        """Remember the ids that v1 creates and reads issued, by kind and as the default does."""
         parts = FineractRoutes.parts(sent)
-        if not 200 <= sent.status < 300 or parts is None:
+        if parts is None:
+            return
+        super().learn(sent)
+        if not 200 <= sent.status < 300:
             return
         answer = sent.answer if isinstance(sent.answer, dict) else {}
         if sent.method == "POST" and sent.command is None and len(parts) == 2 and parts[1] in COLLECTIONS:
@@ -222,9 +225,8 @@ class FineractOrigins(RunIds):
             kind, parent = f"{parts[1]}/{parts[3]}", parts[2]
             if sent.method == "POST":
                 self._add(kind, answer.get("resourceId"), parent)
-            rows = (
-                sent.answer if isinstance(sent.answer, list) else answer.get("pageItems") or answer.get("content") or ()
-            )
+            rows = sent.answer if isinstance(sent.answer, list) else answer.get("pageItems") or answer.get("content")
+            rows = rows if isinstance(rows, list) else ()
             for row in rows:
                 self._add(kind, row.get("id") if isinstance(row, dict) else None, parent)
         if sent.method == "POST" and slots and parts[1] in CHILDREN and len(parts) == 3:
