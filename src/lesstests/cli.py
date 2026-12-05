@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
+from lesstests.cases.run import LostCases, RecordingCases
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
@@ -596,6 +597,36 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class CasesCommand:
+    """List the request cases of one recording that another recording never sends."""
+
+    name = "cases"
+    help = "list the request cases of the original recording that the new recording never sends"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the two recordings."""
+        parser.add_argument("--original", type=Path, required=True, help="the recording whose cases must stay")
+        parser.add_argument("--new", type=Path, required=True, help="the recording that should still send them")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print one line per lost case and a count.
+
+        Raises:
+            SystemExit: With code 1 when a case is lost.
+        """
+        original = RecordingCases.read(Recording(args.original.resolve()))
+        new = RecordingCases.read(Recording(args.new.resolve()))
+        for name, cases in (("original", original), ("new", new)):
+            if cases.failed:
+                print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
+        report = LostCases(original, new)
+        for line in report.lines():
+            print(line)
+        print(report.summary())
+        if report.lost:
+            raise SystemExit(1)
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +638,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    CasesCommand(),
 )
 
 
