@@ -1,7 +1,7 @@
 """One HTTP request with its answer, in a form that survives a round trip through JSON."""
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Self
 
 
@@ -164,18 +164,22 @@ class HttpResponse:
 
 @dataclass(frozen=True, slots=True)
 class Exchange:
-    """A request and the answer it got."""
+    """A request and the answer it got, with the wall clock time in nanoseconds the proxy got the request."""
 
     request: HttpRequest
     response: HttpResponse
+    sent_ns: int | None = field(default=None, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the exchange into JSON friendly data.
 
         Returns:
-            The exchange as a dict.
+            The exchange as a dict, with `sent_ns` only when the time is known.
         """
-        return {"request": self.request.to_dict(), "response": self.response.to_dict()}
+        raw: dict[str, Any] = {"request": self.request.to_dict(), "response": self.response.to_dict()}
+        if self.sent_ns is not None:
+            raw["sent_ns"] = self.sent_ns
+        return raw
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Self:
@@ -183,5 +187,11 @@ class Exchange:
 
         Returns:
             The exchange.
+
+        Raises:
+            ValueError: If the time is there but not a whole number.
         """
-        return cls(HttpRequest.from_dict(raw["request"]), HttpResponse.from_dict(raw["response"]))
+        sent_ns = raw.get("sent_ns")
+        if sent_ns is not None and type(sent_ns) is not int:
+            raise ValueError(f"sent_ns is not a whole number: {sent_ns!r}")
+        return cls(HttpRequest.from_dict(raw["request"]), HttpResponse.from_dict(raw["response"]), sent_ns)

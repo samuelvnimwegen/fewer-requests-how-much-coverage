@@ -166,9 +166,16 @@ class Recording:
 
         Returns:
             The records, sorted by test.
+
+        Raises:
+            ValueError: If a file is not a test record, naming the file.
         """
-        paths = sorted(self.tests_folder.glob("*.json"))
-        records = [RecordedTest.from_dict(json.loads(path.read_text(encoding="utf-8"))) for path in paths]
+        records = []
+        for path in sorted(self.tests_folder.glob("*.json")):
+            try:
+                records.append(RecordedTest.from_dict(json.loads(path.read_text(encoding="utf-8"))))
+            except (KeyError, ValueError, TypeError) as error:
+                raise ValueError(f"{path}: not a test record: {error}") from error
         return sorted(records, key=lambda record: record.test)
 
     def logs_of(self, test: JavaTest) -> Path:

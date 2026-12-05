@@ -54,3 +54,31 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## The frame file
+
+Every exchange that `record` stores has `sent_ns`, the wall clock time in nanoseconds the proxy got the request. A frame file says when each test body and hook ran on the same clock. It holds one JSON object per line, one line per finished frame.
+
+| Field | What it holds |
+|---|---|
+| `kind` | `body`, `before-test`, `after-test`, or `shared` for a class or module fixture |
+| `hook` | The hook or fixture, such as `pkg.Ext#beforeEach`, and empty for a body |
+| `test` | The test id, and empty for a shared fixture |
+| `group` | The test class or module |
+| `start_ns` and `end_ns` | When the frame started and ended |
+| `thread` | The thread it ran on, which may be left out |
+
+Every field but `thread` must be there, the times as whole numbers and the rest as text. The reader stops at the first line that breaks this and names it.
+
+`hooks --out` writes one JSON object.
+
+| Key | What it holds |
+|---|---|
+| `requests` | All requests of the recording |
+| `near_edge` and `margin_ms` | The requests within `margin_ms` of any frame edge |
+| `places` | The requests per place, `outside` included |
+| `hook_share` | The part of all requests that hooks around a test sent, as a fraction between 0 and 1 |
+| `hooks` | One row per hook of each class or module with its `kind`, `group`, `hook`, `calls` and `requests` |
+| `candidates` | The rows of `hooks` around a test with at least one request |
+
+A fixture that sets up and tears down counts two calls.

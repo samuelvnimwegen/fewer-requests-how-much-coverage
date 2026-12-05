@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import math
 import os
 import re
 import sys
@@ -16,6 +17,8 @@ from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
+from lesstests.hooks.frames import FrameFile
+from lesstests.hooks.split import HookSplit
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
@@ -596,6 +599,61 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class HooksCommand:
+    """Say where the requests of a recording come from, without running anything."""
+
+    name = "hooks"
+    help = "split the requests of a recording by test body, hook around a test and shared fixture"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, its frame file, the edge margin and the JSON file."""
+        parser.add_argument("--recording", type=Path, required=True, help="a recording whose exchanges have times")
+        parser.add_argument("--frames", type=Path, help="the frame file (default frames.jsonl in the recording)")
+        parser.add_argument("--margin-ms", type=self.margin, default=5.0, help="how close to a frame edge is near")
+        parser.add_argument("--out", type=Path, help="also write the split to this JSON file")
+
+    @staticmethod
+    def margin(text: str) -> float:
+        """Read a margin in milliseconds.
+
+        Returns:
+            The margin.
+
+        Raises:
+            ArgumentTypeError: If it is negative or not a finite number.
+        """
+        value = float(text)
+        if not math.isfinite(value) or value < 0:
+            raise argparse.ArgumentTypeError(f"{text} is not a finite number of at least 0")
+        return value
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the split and save it when asked.
+
+        Raises:
+            SystemExit: If an input is missing or broken, or the output would replace an input.
+        """
+        recording = Recording(args.recording)
+        frames_path = args.frames or recording.folder / "frames.jsonl"
+        if not recording.tests_folder.is_dir():
+            raise SystemExit(f"{recording.folder} holds no recorded tests")
+        if args.out:
+            out = args.out.resolve()
+            if out == frames_path.resolve() or out.is_relative_to(recording.tests_folder.resolve()):
+                raise SystemExit(f"{args.out} is an input of the recording")
+            if not out.parent.is_dir():
+                raise SystemExit(f"{out.parent} does not exist")
+        try:
+            frames = FrameFile(frames_path).read()
+            exchanges = [exchange for record in recording.records() for exchange in record.exchanges]
+            split = HookSplit.join(frames, exchanges, round(args.margin_ms * 1e6))
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        print(split.report())
+        if args.out:
+            args.out.write_text(json.dumps(split.to_dict(), indent=1) + "\n", encoding="utf-8")
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +665,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    HooksCommand(),
 )
 
 

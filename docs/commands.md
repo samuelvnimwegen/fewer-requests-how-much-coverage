@@ -139,3 +139,20 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## hooks
+
+Say where the requests of a recording come from, without running anything. It needs a recording whose exchanges have times, which `record` writes since this version, and a [frame file](output.md#the-frame-file) from a helper that watched the same run.
+
+```bash
+uv run lesstests hooks --recording runs/fineract --out runs/fineract-hooks.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording |
+| `--frames` | The frame file, by default `frames.jsonl` in the recording |
+| `--margin-ms` | How close to a frame edge a request counts as near one (default 5) |
+| `--out` | Also write the counts, every hook and the candidates to this JSON file |
+
+It prints the requests per place, the share that hooks around a test sent and one line per hook of each class or module with its calls and requests. A candidate is a hook around a test that sent at least one request.
