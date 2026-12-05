@@ -72,6 +72,13 @@ Select still picks tests on RESTCov only. `select`, `plan` and Bench then report
 
 `fault-plan` gives each eligible kind of change a turn. Within a kind, each operation gets a turn before any gets a second, while it still has families left. One seed controls the family order and a separate random draw of passing receivers. The time estimate counts a healthy run and a changed run for each pair. It estimates reset time from gaps in the recording and leaves out compilation and repeats.
 
+A family can carry a rule that limits it to one case of its operation. Without a rule the proxy changes the first reply that the family matches. With a rule it changes the first matching reply that the rule allows, and leaves the others alone. There are two kinds of rule.
+
+* **Request values.** The rule lists top level fields of the JSON request body with their values. It allows the reply to a request that has every one of them. More fields in the request do not matter. A request without a JSON object as body is never allowed.
+* **True value.** The rule gives the value that the changed field has in the reply of the server. A number equals the same number in another spelling, so 1200 fits 1200.0. A boolean never equals a number.
+
+When the field path runs through a list, one reply has several places with that path. A true value rule allows the reply as soon as one of these places holds the value, and the proxy then changes every place of the path in that reply, also the places with another value. A true value rule also can't tell two cases apart that return the same value in the same field. A rule on a value that the server or the clock made, such as an ID or a date, fits no reply on another run, so such a family changes nothing.
+
 `fault-run` resets the service before each test. The healthy control must pass and the selected test method must acknowledge the matching reply. The proxy then changes one matching reply on a fresh run and checks for a client receipt again. An assertion failure or client error counts as caught only if it repeats with the same failure kind and class under another passing control.
 
 Catching a changed reply shows what the client checked. On two small datasets, FastAPI and Restful-Booker, response faults ranked small suites poorly against server faults, so a caught response fault is no proof of a server bug.
