@@ -66,7 +66,7 @@ class CaseRule(ABC):
         """
         kinds: dict[str, type[CaseRule]] = {kind.KEY: kind for kind in (RequestValues, TrueValue)}
         if not isinstance(raw, dict) or len(raw) != 1 or not raw.keys() <= kinds.keys():
-            raise ValueError(f"A case rule has exactly one of {', '.join(kinds)}, not {json.dumps(raw)}")
+            raise ValueError(f"A case rule has exactly one of {', '.join(kinds)}, not {raw!r}")
         key, values = next(iter(raw.items()))
         return kinds[key].read(CaseRule._strict(values))
 
@@ -80,7 +80,7 @@ class CaseRule(ABC):
         Raises:
             ValueError: If the values nest too deep, or hold a number that a float cannot hold exactly.
         """
-        if depth > cls.DEPTH:
+        if isinstance(value, (dict, list)) and depth >= cls.DEPTH:
             raise ValueError(f"A case rule nests deeper than {cls.DEPTH} levels")
         if isinstance(value, dict):
             return {name: cls._strict(member, depth + 1) for name, member in value.items()}
@@ -104,6 +104,18 @@ class CaseRule(ABC):
         return value
 
     @staticmethod
+    def exact(token: str) -> Decimal | float:
+        """Read a number of a plan file with its exact value.
+
+        Returns:
+            The decimal, or a float for a token that no decimal can hold, such as NaN with a huge exponent.
+        """
+        try:
+            return Decimal(token)
+        except ArithmeticError:
+            return float(token)
+
+    @staticmethod
     def _refuse(token: str) -> Any:
         """Refuse NaN and the infinities, which are no JSON.
 
@@ -120,11 +132,13 @@ class CaseRule(ABC):
             The decoded value, or None when the body is not JSON or has an encoding the tool can't decode.
         """
         data = exchange.request.body.data
-        encoding = (exchange.request.headers.get("content-encoding") or "identity").lower().strip()
-        if encoding not in ("gzip", "identity"):
+        headers = (value for name, value in exchange.request.headers.pairs if name.lower() == "content-encoding")
+        codings = [coding.strip().lower() for value in headers for coding in value.split(",")]
+        codings = [coding for coding in codings if coding not in ("", "identity")]
+        if codings not in ([], ["gzip"]):
             return None
         try:
-            text = gzip.decompress(data) if encoding == "gzip" else data
+            text = gzip.decompress(data) if codings else data
             return json.loads(text, parse_float=Decimal, parse_constant=cls._refuse)
         except (OSError, EOFError, zlib.error, ArithmeticError, ValueError, RecursionError):
             return None

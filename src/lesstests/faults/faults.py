@@ -350,7 +350,7 @@ class JsonDocument:
             )
             document._walk(value, (), tokens)
             return document
-        except (OSError, EOFError, zlib.error, ValueError, RecursionError):
+        except (OSError, EOFError, zlib.error, ArithmeticError, ValueError, RecursionError):
             return None
 
     def _walk(self, value: Any, path: tuple[str | int, ...], tokens: Iterator[re.Match[str]]) -> Location:

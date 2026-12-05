@@ -10,7 +10,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
-from decimal import Decimal
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
@@ -21,6 +20,7 @@ from uuid import uuid4
 
 from lesstests.faults.faults import FaultFamily, ProxyFault
 from lesstests.faults.inventory import FaultInventory
+from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
@@ -161,9 +161,15 @@ class FaultPlan:
         raw.pop("report")
         raw.pop("first_20")
 
-        # Only a family holds a rule, so only the families are read with exact numbers.
-        exact = json.loads(text, parse_float=Decimal, parse_constant=Decimal)
-        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in exact["trials"]]
+        rows = raw["trials"]
+
+        # Only the content of a rule is read with exact numbers. Every other value is read as before.
+        if any("rule" in row["family"] for row in rows):
+            exact = json.loads(text, parse_float=CaseRule.exact, parse_constant=CaseRule.exact)
+            for row, precise in zip(rows, exact["trials"], strict=True):
+                if "rule" in row["family"]:
+                    row["family"]["rule"] = precise["family"]["rule"]
+        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in rows]
         return cls(**raw)
 
 

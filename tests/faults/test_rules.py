@@ -298,3 +298,62 @@ def test_deep_rule_is_refused() -> None:
         nested = [nested]
     rule = CaseRule.from_dict({"request": {"x": nested}})
     assert rule.allows({"x": nested}, ()) and json.dumps(rule.to_dict())
+
+
+def test_plan_values_outside_a_rule_load_as_before(tmp_path: Path) -> None:
+    """Requirement: Only the content of a rule is read exactly, with or without rules in the plan."""
+    for rule in (None, TrueValue(7)):
+        trial = FaultTrial(_family(("total",), "missing field", rule), ["loans.a"])
+        path = tmp_path / "plan.json"
+        FaultPlan(str(tmp_path), 25, 3, {}, [trial], {}, 2.5, {"loans.a": 1.25}).save(path)
+        text = path.read_text().replace('"status": 200', '"status": 200.0')
+        path.write_text(text.replace('"reset_seconds": 2.5', '"reset_seconds": 1e99999999999999999999'))
+        plan = FaultPlan.load(path)
+        assert plan.trials == [trial] and type(plan.trials[0].family.status) is float
+        assert plan.reset_seconds == float("inf")
+        plan.save(path)
+        assert '"status": 200.0' in path.read_text()
+    path.write_text(path.read_text().replace('"true_value": 7', '"true_value": 1e99999999999999999999'))
+    with pytest.raises(ValueError, match="Cannot keep the number"):
+        FaultPlan.load(path)
+
+
+def test_huge_reply_number_passes_through() -> None:
+    """Requirement: A reply number that no decimal can hold leaves the reply unchanged and the fault armed."""
+    exchange = _exchange({})
+    data = b'{"v":1,"w":1e99999999999999999999}'
+    exchange = replace(exchange, response=replace(exchange.response, body=Body(data)))
+    fault = ProxyFault(API, _family(("v",), "wrong value.number", TrueValue(1)))
+    assert fault.apply(exchange) is exchange.response
+    assert not fault.applied
+
+
+@pytest.mark.parametrize(
+    ("codings", "allowed"),
+    [
+        ((("Content-Encoding", "identity"), ("content-encoding", "br")), False),
+        ((("Content-Encoding", "identity, br"),), False),
+        ((("Content-Encoding", "gzip"), ("Content-Encoding", "gzip")), False),
+        ((("Content-Encoding", "identity"), ("Content-Encoding", " Identity ")), True),
+    ],
+)
+def test_every_content_encoding_header_counts(codings: tuple[tuple[str, str], ...], allowed: bool) -> None:
+    """Requirement: All content encoding headers are read in order before a request rule reads the body."""
+    fault = ProxyFault(API, _family(("total",), "wrong value.number", RequestValues((("x", 1),))))
+    coded = _exchange({"total": 1}, b'{"x": 1}')
+    fault.apply(replace(coded, request=replace(coded.request, headers=Headers(codings))))
+    assert fault.applied == allowed
+
+
+def test_depth_limit_counts_containers() -> None:
+    """Requirement: Eight containers load, nine do not, and an unknown rule gives a clear error."""
+    eight: Any = []
+    for _ in range(7):
+        eight = [eight]
+    assert CaseRule.from_dict({"true_value": eight}) == TrueValue(eight)
+    with pytest.raises(ValueError, match="nests deeper than 8 levels"):
+        CaseRule.from_dict({"true_value": [eight]})
+    with pytest.raises(ValueError, match="exactly one of request, true_value, not {'bad': 1.5}"):
+        CaseRule.from_dict({"bad": 1.5})
+    with pytest.raises(ValueError, match="exactly one of"):
+        CaseRule.from_dict({"bad": float("nan")})
