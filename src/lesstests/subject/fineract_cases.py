@@ -71,12 +71,13 @@ class FineractRoutes:
 
     @classmethod
     def parts(cls, sent: SentRequest) -> tuple[str, ...]:
-        """Drop the server prefix.
+        """Drop the leading empty segment and the server prefix.
 
         Returns:
-            The path segments after `/fineract-provider/api`.
+            The path segments after `/fineract-provider/api`, like `("v1", "loans", "5")`.
         """
         parts = tuple(SentRequest.segment(part) for part in sent.parts)
+        parts = parts[1:] if parts[:1] == ("",) else parts
         return parts[2:] if parts[:2] == cls.PREFIX else parts
 
     @staticmethod
@@ -102,8 +103,11 @@ class FineractRoutes:
 class FineractOrigins(RunIds):
     """Tells ids apart by the kind of resource that issued them, and marks Fineract's generated names.
 
-    A client id and a loan id with the same number stay apart. An id the run never issued stays a literal.
+    A client id and a loan id with the same number stay apart. An id the run never issued stays a literal. An id
+    of a kind this class does not know falls back to the default rule.
     """
+
+    UNKNOWN = Origin("id", ("of unknown kind", "from the run"))
 
     def __init__(self) -> None:
         """Start with no issued id."""
@@ -126,18 +130,26 @@ class FineractOrigins(RunIds):
         """
         parts = FineractRoutes.parts(sent)
         route, fields, origins = list(parts), [], {}
-        for slot in FineractRoutes.slots(parts):
-            name = f"@{slot.index}"
-            fields.append((name, parts[slot.index]))
+        slots = {slot.index: slot for slot in FineractRoutes.slots(parts)}
+        for index, part in enumerate(parts):
+            slot = slots.get(index)
+            if slot is None and part not in self.issued:
+                continue
+            name = f"@{index}"
+            fields.append((name, part))
+            if slot is None:
+                origins[name] = self.UNKNOWN
+                route[index] = "{id}"
+                continue
             parent = parts[slot.parent] if slot.parent is not None else ""
-            if origin := self.kind_of(slot.kind, parts[slot.index], parent):
+            if origin := self.kind_of(slot.kind, part, parent):
                 origins[name] = origin
-            route[slot.index] = "{" + slot.kind.rsplit("/", 1)[-1] + "}"
+            route[index] = "{" + slot.kind.rsplit("/", 1)[-1] + "}"
         for path, key, value in sent.fields():
             fields.append((path, value))
             if origin := self.field(parts, key, value):
                 origins[path] = origin
-        return Inputs(tuple(route), fields, origins)
+        return Inputs(("", *route), fields, origins)
 
     def field(self, parts: tuple[str, ...], key: str | None, value: Any) -> Origin | None:
         """Find the origin of one body or query value.
@@ -157,10 +169,13 @@ class FineractOrigins(RunIds):
         if kind is None and key.endswith("AccountId") and group in {"loanproducts", "savingsproducts", "taxes"}:
             kind = "glaccounts"
         text = self.as_id(value)
+        if kind is None and self.names_id(key) and text in self.issued:
+            return self.UNKNOWN
         return self.kind_of(kind, text) if kind and text else None
 
     def learn(self, sent: SentRequest) -> None:
-        """Remember the ids that creates and reads of known kinds issued."""
+        """Remember the ids that creates and reads of known kinds issued, and every id as the default does."""
+        super().learn(sent)
         if not 200 <= sent.status < 300:
             return
         parts = FineractRoutes.parts(sent)
