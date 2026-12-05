@@ -161,4 +161,4 @@ GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
 12 original cases, 10 kept, 2 lost, 3 new
 ```
 
-An input in angle brackets, like `<id from the run>`, stands for a value the run made. The command exits with 1 when a case is lost and with 0 when none is. It warns when a recording holds tests that did not pass, since their traffic stops early.
+An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command always uses the default origins. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
