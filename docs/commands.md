@@ -139,3 +139,26 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## cases
+
+List the request cases of one recording that another recording never sends. The example compares a recording with a recording of a rewritten suite.
+
+```bash
+uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewrite
+```
+
+| Option | What it does |
+|---|---|
+| `--original` | The recording whose cases must stay |
+| `--new` | The recording that should still send them |
+
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+
+```text
+POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
+GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
+12 original cases, 10 kept, 2 lost, 3 new
+```
+
+An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command always uses the default origins. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
