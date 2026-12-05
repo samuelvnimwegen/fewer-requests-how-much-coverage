@@ -623,6 +623,8 @@ class CasesCommand:
             if not recording.has_meta and not recording.tests_folder.is_dir():
                 raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
         name = args.subject or (recordings[0].meta().get("subject") if recordings[0].has_meta else None)
+        if name is not None and name not in SUBJECTS:
+            print(f"The recording names an unknown subject {name}, so the default origins apply", file=sys.stderr)
         origins = SUBJECTS[name].case_origins if name in SUBJECTS else RunIds
         original, new = (RecordingCases.read(recording, origins) for recording in recordings)
         for name, cases in (("original", original), ("new", new)):
