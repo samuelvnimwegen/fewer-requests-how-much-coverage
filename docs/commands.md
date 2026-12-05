@@ -152,6 +152,9 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 |---|---|
 | `--original` | The recording whose cases must stay |
 | `--new` | The recording that should still send them |
+| `--removal` | Also prints what removal of whole original tests keeps at the new recording's request count |
+| `--draws` | How many random fills to draw with `--removal` (default 30) |
+| `--seed` | The seed of the random fills (default 1) |
 
 It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
 
@@ -162,3 +165,11 @@ GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
 ```
 
 An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command always uses the default origins. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
+
+With `--removal` three lines follow the count. They give the cases the new recording keeps with its requests, the best set of whole original tests within the same requests, and the median and best of the random fills.
+
+```text
+At 48 requests the new recording keeps 10 of 12 original cases.
+Best removal of whole tests: 9 cases with 5 tests and 46 requests
+30 random fills: median 7 cases, best 9
+```
