@@ -151,3 +151,16 @@ def test_the_command_exits_with_one_when_a_case_is_lost(tmp_path: Path, capsys: 
         main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "b")])
     assert stopped.value.code == 1
     assert 'name="Rex" [new sends "Max"]' in capsys.readouterr().out
+
+
+def test_an_id_field_inside_an_array_is_found_by_its_own_name() -> None:
+    assert [RunIds.key_of(path) for path in ("rows[0].ownerId", "?ownerId", "ids[2]", "a[1].b[0]")] == [
+        "ownerId",
+        "ownerId",
+        "ids",
+        "b",
+    ]
+    ids = RunIds()
+    ids.learn(_sent(_exchange("POST", "/tags", answer={"resourceId": 15})))
+    sent = _sent(_exchange("POST", "/groups", {"tags": [{"tagId": 15, "rank": 15}]}))
+    assert set(ids.inputs(sent).origins) == {"tags[0].tagId"}

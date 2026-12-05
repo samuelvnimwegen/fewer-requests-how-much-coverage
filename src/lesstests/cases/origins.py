@@ -1,5 +1,6 @@
 """Where the values of a request came from."""
 
+import re
 from typing import Any, Protocol
 
 from lesstests.cases.case import Inputs, Origin, SentRequest
@@ -44,6 +45,15 @@ class RunIds:
         return key.lower() == "id" or key.endswith(("Id", "ID", "_id"))
 
     @staticmethod
+    def key_of(path: str) -> str:
+        """Find the field name at the end of a field path.
+
+        Returns:
+            The name, like `ownerId` for `rows[0].ownerId`, `?ownerId` or `ids[2]` with `ids`.
+        """
+        return re.sub(r"(\[\d+\])+$", "", path.lstrip("?")).rsplit(".", 1)[-1]
+
+    @staticmethod
     def as_id(value: Any) -> str | None:
         """Read a value that can be an id.
 
@@ -70,8 +80,7 @@ class RunIds:
             route.append(part)
         for path, value in sent.fields():
             fields.append((path, value))
-            key = path.rstrip("]").rsplit("[", 1)[0].rsplit(".", 1)[-1].lstrip("?")
-            if self.names_id(key) and self.as_id(value) in self.issued:
+            if self.names_id(self.key_of(path)) and self.as_id(value) in self.issued:
                 origins[path] = self.ORIGIN
         return Inputs(tuple(route), fields, origins)
 
