@@ -14,7 +14,7 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.run import FaultPlan as _SavedFaultPlan
 from lesstests.faults.run import FaultTrial
 from lesstests.http.api import ApiDescription
-from lesstests.record.recording import EveryClass, Recording
+from lesstests.record.recording import EveryClass, RecordedTest, Recording
 from lesstests.subject.java import Outcome
 from lesstests.subject.subjects import SUBJECTS
 
@@ -39,6 +39,40 @@ class FaultPlan(_SavedFaultPlan):
                 yield family
                 active.append(group)
 
+    @staticmethod
+    def _sound(record: RecordedTest) -> bool:
+        """Check one recorded test.
+
+        Returns:
+            Whether it passed with no proxy errors.
+        """
+        return record.outcome == Outcome.PASSED and not record.errors
+
+    @staticmethod
+    def _evidence(
+        recording: Recording, records: list[RecordedTest], healthy: Sequence[Recording]
+    ) -> list[list[RecordedTest]]:
+        """Read the other healthy recordings that check the rules of a case draw.
+
+        Returns:
+            The records of each of them.
+
+        Raises:
+            ValueError: If none is given, or one is the recording of the draw or holds other tests.
+        """
+        if not healthy:
+            raise ValueError("Case families need at least one other healthy recording of the same tests")
+        tests = {record.test.id for record in records}
+        evidence = []
+        for other in healthy:
+            if other.folder.resolve() == recording.folder.resolve():
+                raise ValueError(f"{other.folder} is the recording of the draw, so it cannot check the draw")
+            rows = other.records()
+            if not tests or {record.test.id for record in rows} != tests:
+                raise ValueError(f"{other.folder} does not hold the same tests as the recording of the draw")
+            evidence.append(rows)
+        return evidence
+
     @classmethod
     def build(
         cls,
@@ -57,21 +91,16 @@ class FaultPlan(_SavedFaultPlan):
             seed: The seed of every draw.
             limit: The most tests per family.
             cases: The number of case families, which carry a rule.
-            healthy: Other healthy recordings of the same tests. A rule must fit the same answers in each.
+            healthy: Other healthy recordings of the same tests, which check each rule.
 
         Returns:
             A plan in the format read by the live runner.
-
-        Raises:
-            ValueError: If case families are asked for without another healthy recording.
         """
-        if cases and not healthy:
-            raise ValueError("Case families need at least one other healthy recording of the same tests")
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         inventory = FaultInventory.build(recording, api)
         records = recording.records()
-        passing = {r.test.id for r in records if r.outcome == Outcome.PASSED and not r.errors}
+        passing = {r.test.id for r in records if cls._sound(r)}
         groups: dict[str, dict[str, list[FaultFamily]]] = defaultdict(lambda: defaultdict(list))
         population: Counter[str] = Counter()
         for family, receivers in inventory.receivers.items():
@@ -94,8 +123,12 @@ class FaultPlan(_SavedFaultPlan):
             chosen = ChosenValues(
                 frozenset(name.lower() for name in subject.made_up_fields) if subject else frozenset()
             )
-            others = [AnswerIndex(other.records(), api) for other in healthy]
-            draw = CaseDraw(AnswerIndex(records, api), others, chosen, passing, seed)
+            evidence = cls._evidence(recording, records, healthy)
+
+            # A test that failed in one recording gives no evidence that a rule fits it in every run.
+            sound = passing.intersection(*({r.test.id for r in rows if cls._sound(r)} for rows in evidence))
+            others = [AnswerIndex(rows, api) for rows in evidence]
+            draw = CaseDraw(AnswerIndex(records, api), others, chosen, sound, seed)
             drawn = draw.draw(cases)
             facts = {
                 "stability_checked_against": [str(other.folder.resolve()) for other in healthy],

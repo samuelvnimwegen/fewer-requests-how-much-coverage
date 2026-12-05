@@ -175,3 +175,32 @@ def test_cases_need_another_recording(tmp_path: Path) -> None:
     plan = FaultPlan.load(path)
     assert len(plan.trials) == 2 and plan.cases == {}
     assert plan.report()["case_families"] == {"sampled": 0}
+
+
+def test_another_recording_must_give_real_evidence(tmp_path: Path) -> None:
+    """Requirement: The recording of the draw, another set of tests or a failed test never checks a rule."""
+    first, second = _record(tmp_path / "one"), _record(tmp_path / "two")
+    alias = tmp_path / "alias"
+    alias.symlink_to(first.folder, target_is_directory=True)
+    for folder in (first.folder, alias):
+        with pytest.raises(ValueError, match="is the recording of the draw"):
+            FaultPlan.build(first, 2, 25, 3, 4, [Recording(folder)])
+    (second.tests_folder / "loans.b.json").unlink()
+    with pytest.raises(ValueError, match="does not hold the same tests"):
+        FaultPlan.build(first, 2, 25, 3, 4, [second])
+    empty = Recording(tmp_path / "empty" / "recording")
+    empty.tests_folder.mkdir(parents=True)
+    with pytest.raises(ValueError, match="does not hold the same tests"):
+        FaultPlan.build(first, 2, 25, 3, 4, [empty])
+    third = _record(tmp_path / "three")
+    broken = next(record for record in third.records() if record.test.id == "loans.a")
+    broken.errors.append("proxy failure")
+    third.save(broken)
+    failed = next(record for record in third.records() if record.test.id == "loans.c")
+    failed.outcome = Outcome.FAILED
+    third.save(failed)
+    rows = _receivers(_draw(tmp_path, first, third))
+    assert rows["TrueValue", 2000, "total"] == ["loans.b"]
+    assert rows["TrueValue", "loan.active", "state"] == ["loans.b"]
+    assert not any({"loans.a", "loans.c"} & set(tests) for tests in rows.values())
+    assert ("TrueValue", 1000, "total") not in rows
