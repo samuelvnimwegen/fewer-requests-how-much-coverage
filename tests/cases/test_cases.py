@@ -1,5 +1,6 @@
 import gzip
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -75,10 +76,10 @@ def test_a_gzip_body_is_read_as_json() -> None:
 
 def test_equal_numbers_meet_but_strings_and_origins_do_not() -> None:
     sent = _sent(_exchange("POST", "/pets"))
-    whole = Case.of(sent, Inputs(("pets",), [("price", 100)]))
-    assert whole == Case.of(sent, Inputs(("pets",), [("price", 100.0)]))
-    assert whole != Case.of(sent, Inputs(("pets",), [("price", "100")]))
-    origin = Case.of(sent, Inputs(("pets",), [("price", 1)], {"price": Origin("clock day", ("+1",))}))
+    whole = Case.of(sent, Inputs(("", "pets"), [("price", 100)]))
+    assert whole == Case.of(sent, Inputs(("", "pets"), [("price", 100.0)]))
+    assert whole != Case.of(sent, Inputs(("", "pets"), [("price", "100")]))
+    origin = Case.of(sent, Inputs(("", "pets"), [("price", 1)], {"price": Origin("clock day", ("+1",))}))
     assert origin.fields == (("price", Origin("clock day", ("+1",))),)
     assert origin.line == "POST /pets -> 200 price=<clock day +1>"
 
@@ -89,8 +90,8 @@ def test_an_id_from_an_earlier_answer_is_made_by_the_run() -> None:
     assert ids.inputs(create).origins == {}
     ids.learn(create)
     read = ids.inputs(_sent(_exchange("PUT", "/pets/7/tags/x1?ownerId=7&count=7", {"petId": 7, "age": 7})))
-    assert read.route == ("pets", "{id}", "tags", "{id}")
-    assert set(read.origins) == {"@1", "@3", "?ownerId", "petId"}
+    assert read.route == ("", "pets", "{id}", "tags", "{id}")
+    assert set(read.origins) == {"@2", "@4", "?ownerId", "petId"}
     assert dict(read.fields)["age"] == 7
 
 
@@ -122,7 +123,7 @@ def test_tests_are_read_in_the_order_they_ran(tmp_path: Path) -> None:
         ("b_makes", [_exchange("POST", "/pets", answer={"id": 4}, date="Sat, 05 Dec 2026 09:00:01 GMT")]),
     )
     read = RecordingCases.read(recording)
-    assert {case.route for case in read.by_test["api.PetTest.a_reads"]} == {("pets", "{id}")}
+    assert {case.route for case in read.by_test["api.PetTest.a_reads"]} == {("", "pets", "{id}")}
 
 
 def test_lost_lines_name_the_changed_inputs_and_the_test(tmp_path: Path) -> None:
@@ -191,7 +192,7 @@ def test_order_falls_back_to_the_save_time_and_mixes_date_forms(tmp_path: Path) 
         ("a_read", [_exchange("GET", "/pets/4", date="Sat, 05 Dec 2026 09:00:01 GMT")]),
     )
     read = RecordingCases.read(recording)
-    assert {case.route for case in read.by_test["api.PetTest.a_read"]} == {("pets", "{id}")}
+    assert {case.route for case in read.by_test["api.PetTest.a_read"]} == {("", "pets", "{id}")}
 
 
 def test_null_bodies_meet_and_stay_apart_from_raw_bytes(tmp_path: Path) -> None:
@@ -220,7 +221,7 @@ def test_numbers_are_exact_and_whole_decimals_are_ids(tmp_path: Path) -> None:
     assert _lines(tmp_path / "2", [post(big)], [post(other)])[-1] == "1 original cases, 0 kept, 1 lost, 1 new"
     ids = RunIds()
     ids.learn(_sent(_exchange("POST", "/pets", answer={"id": 7.0})))
-    assert ids.inputs(_sent(_exchange("GET", "/pets/7"))).route == ("pets", "{id}")
+    assert ids.inputs(_sent(_exchange("GET", "/pets/7"))).route == ("", "pets", "{id}")
 
 
 def test_query_names_and_positions_stay_apart_and_print_on_one_line(tmp_path: Path) -> None:
@@ -284,3 +285,60 @@ def test_a_repeated_id_in_one_request_stays_visible() -> None:
     )
     assert same != other
     assert "<id 2 from the run>" in other.line
+
+
+def test_a_test_without_a_date_uses_its_save_time(tmp_path: Path) -> None:
+    folder = tmp_path / "a"
+    _recording(folder, ("make", [_exchange("POST", "/pets", answer={"id": 7}, date="")]))
+
+    os.utime(folder / "tests" / "api.PetTest.make.json", ns=(10**18, 10**18))
+    _recording(folder, ("read", [_exchange("GET", "/pets/7", date="Sat, 05 Dec 2026 09:00:01 GMT")]))
+    read = RecordingCases.read(Recording(folder))
+    assert {case.route for case in read.by_test["api.PetTest.read"]} == {("", "pets", "{id}")}
+
+
+def test_an_unreadable_date_counts_as_missing() -> None:
+    assert _sent(_exchange("GET", "/a", date="Sat, 05 Dec 10000 09:00:01 GMT")).when is None
+
+
+def test_odd_strings_print_on_one_ascii_line(tmp_path: Path) -> None:
+    lines = _lines(tmp_path, [_exchange("POST", "/a", {"x": "\ud800", "y": "a b"})], [])
+    assert lines[0].isascii()
+    assert len(lines) == 2
+
+
+def test_undecodable_query_bytes_stay_apart(tmp_path: Path) -> None:
+    lines = _lines(
+        tmp_path, [_exchange("GET", "/a?tag=%FF"), _exchange("GET", "/a?%FF=x")], [_exchange("GET", "/a?tag=%FE")]
+    )
+    assert lines[-1] == "2 original cases, 0 kept, 2 lost, 1 new"
+    assert all(line.isascii() for line in lines)
+
+
+def test_numbers_keep_every_digit_and_huge_ones_do_not_break(tmp_path: Path) -> None:
+    def post(text: str) -> Exchange:
+        return Exchange(
+            HttpRequest("POST", "/n", Headers(), Body(text.encode())), HttpResponse(200, "", Headers(), Body(b""))
+        )
+
+    fine = '{"a": 0.12345678901234567890123456781}'
+    assert _lines(tmp_path / "1", [post(fine)], [post(fine.replace("781", "782"))])[-1].endswith("1 lost, 1 new")
+    digits = "7" * 4301
+    huge = [post(f'{{"a": {digits}, "b": 1e5000}}')]
+    assert _lines(tmp_path / "2", huge, [post(f'{{ "a" : {digits} , "b": 10e4999 }}')])[-1].endswith("0 lost, 0 new")
+    ids = RunIds()
+    ids.learn(_sent(_exchange("POST", "/pets", answer={"id": 1})))
+    ids.learn(_sent(_exchange("POST", "/pets", answer={"id": 1})))
+
+
+def test_leading_empty_segments_and_a_star_target_stay_as_sent(tmp_path: Path) -> None:
+    lines = _lines(tmp_path, [_exchange("GET", "/a"), _exchange("OPTIONS", "*")], [_exchange("GET", "///a")])
+    assert lines[:2] == ["GET /a -> 200  [PetTest.t #1]", "OPTIONS * -> 200  [PetTest.t #2]"]
+
+
+def test_deeply_nested_bodies_are_read(tmp_path: Path) -> None:
+    deep: object = 1
+    for _ in range(1500):
+        deep = [deep]
+    sent = _sent(_exchange("POST", "/a", {"x": deep}))
+    assert list(sent.fields()) == [("x" + "[0]" * 1500, "x", 1)]

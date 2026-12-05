@@ -54,7 +54,7 @@ class RunIds:
         if isinstance(value, bool):
             return None
         text = Json.number(value) if isinstance(value, int | Decimal) else None
-        return text if text is not None and "." not in text else None
+        return text if text is not None and "." not in text and "e-" not in text else None
 
     def inputs(self, sent: SentRequest) -> Inputs:
         """Put `{id}` in the route for each issued id and mark the id fields the run made.

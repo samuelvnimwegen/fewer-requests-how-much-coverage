@@ -45,26 +45,33 @@ class Json:
         try:
             if "gzip" in (headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return json.loads(data, parse_float=Decimal)
+            return json.loads(data, parse_float=Decimal, parse_int=Decimal)
         except (ValueError, OSError, EOFError, zlib.error, RecursionError):
             return cls.NOT_JSON
 
     @staticmethod
     def number(value: int | float | Decimal) -> str | None:
-        """Write a number so equal numbers give equal text.
+        """Write a number from its digits and exponent, without rounding, so equal numbers give equal text.
 
         Returns:
-            The text, or None for a value that is no finite number.
+            The text, like `100`, `0.5` or `12e40`, or None for a value that is no finite number.
         """
-        if type(value) is int:
-            return str(value)
-        if type(value) is float:
-            value = Decimal(repr(value))
-        if isinstance(value, Decimal) and value.is_finite():
-            if value == value.to_integral_value():
-                return str(int(value))
-            return format(value.normalize(), "f")
-        return None
+        number = value if isinstance(value, Decimal) else Decimal(repr(value) if type(value) is float else value)
+        if not number.is_finite():
+            return None
+        sign, numerals, exponent = number.as_tuple()
+        digits = "".join(map(str, numerals)).lstrip("0")
+        if not digits:
+            return "0"
+        kept = digits.rstrip("0")
+        exponent = int(exponent) + len(digits) - len(kept)
+        sign_text = "-" if sign else ""
+        if 0 <= exponent <= 20:
+            return sign_text + kept + "0" * exponent
+        if -40 <= exponent < 0:
+            padded = kept.rjust(1 - exponent, "0")
+            return f"{sign_text}{padded[:exponent]}.{padded[exponent:]}"
+        return f"{sign_text}{kept}e{exponent}"
 
     @classmethod
     def text(cls, value: Any) -> str:
@@ -76,7 +83,7 @@ class Json:
         number = cls.number(value) if isinstance(value, int | float | Decimal) and not isinstance(value, bool) else None
         if number is not None:
             return number
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(slots=True)
@@ -97,14 +104,14 @@ class SentRequest:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The path segments as sent, still percent encoded, with empty segments kept."""
-        path = urlsplit(self.exchange.request.target).path
-        return tuple(path.split("/")[1:])
+        """The path split at each `/` as sent, still percent encoded. `/a` gives `("", "a")` and `*` gives `("*",)`."""
+        return tuple(self.exchange.request.target.split("?", 1)[0].split("#", 1)[0].split("/"))
 
     @property
     def query(self) -> list[tuple[str, str]]:
-        """The query arguments in the order they were sent."""
-        return parse_qsl(urlsplit(self.exchange.request.target).query, keep_blank_values=True)
+        """The query arguments in the order they were sent, with bytes that are no UTF-8 kept apart."""
+        query = urlsplit(self.exchange.request.target).query
+        return parse_qsl(query, keep_blank_values=True, errors="surrogateescape")
 
     @property
     def command(self) -> str | None:
@@ -134,8 +141,11 @@ class SentRequest:
     @property
     def when(self) -> int | None:
         """The `Date` header of the answer as seconds since 1970, or None."""
-        parsed = parsedate_tz(self.exchange.response.headers.get("Date") or "")
-        return mktime_tz(parsed) if parsed else None
+        try:
+            parsed = parsedate_tz(self.exchange.response.headers.get("Date") or "")
+            return mktime_tz(parsed) if parsed else None
+        except (ValueError, OverflowError):
+            return None
 
     @staticmethod
     def segment(part: str) -> str:
@@ -175,21 +185,24 @@ class SentRequest:
 
     @classmethod
     def _leaves(cls, node: Any, path: str, name: str | None) -> Iterator[tuple[str, str | None, Any]]:
-        """Walk nested JSON. Empty containers are leaves too.
+        """Walk nested JSON in key and array order with a stack, so deep nesting can't hit the recursion limit.
 
         Yields:
-            A field path, the name of the key that holds the value, and the value.
+            A field path, the name of the key that holds the value, and the value. Empty containers are leaves too.
         """
-        if isinstance(node, dict) and node:
-            for key in sorted(node):
-                shown = key if key.isidentifier() else f"[{json.dumps(key)}]"
-                joined = path + ("." if path and key.isidentifier() else "") + shown
-                yield from cls._leaves(node[key], joined, key)
-        elif isinstance(node, list) and node:
-            for index, value in enumerate(node):
-                yield from cls._leaves(value, f"{path}[{index}]", name)
-        else:
-            yield path or "$", name, node
+        stack = [(node, path, name)]
+        while stack:
+            node, path, name = stack.pop()
+            if isinstance(node, dict) and node:
+                children = []
+                for key in sorted(node):
+                    shown = key if key.isidentifier() else f"[{json.dumps(key)}]"
+                    children.append((node[key], path + ("." if path and key.isidentifier() else "") + shown, key))
+                stack.extend(reversed(children))
+            elif isinstance(node, list) and node:
+                stack.extend(reversed([(value, f"{path}[{index}]", name) for index, value in enumerate(node)]))
+            else:
+                yield path or "$", name, node
 
 
 type Input = str | Origin
@@ -238,7 +251,7 @@ class Case:
     @property
     def heading(self) -> str:
         """The operation, command and status on one line."""
-        route = "/" + "/".join(self.route)
+        route = "/".join(self.route)
         command = f" command={json.dumps(self.command)}" if self.command is not None else ""
         return f"{self.method} {json.dumps(route)[1:-1]}{command} -> {self.status}"
 

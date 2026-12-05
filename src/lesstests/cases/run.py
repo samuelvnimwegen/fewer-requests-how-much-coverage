@@ -1,6 +1,5 @@
 """The cases of a recording, and the cases one recording loses against another."""
 
-import math
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -68,7 +67,7 @@ class RecordingCases:
 
     @staticmethod
     def _started(recording: Recording, record: RecordedTest) -> tuple[float, int, str]:
-        """Sort key for run order. A test without a `Date` header sorts by the time its record was saved.
+        """Sort key for run order. A test without a readable `Date` header uses the time its record was saved.
 
         Returns:
             The time of the first answer, the save time of the record and the test id.
@@ -76,7 +75,7 @@ class RecordingCases:
         first = SentRequest(record.test.id, 1, record.exchanges[0]).when if record.exchanges else None
         path = recording.tests_folder / f"{record.test.id}.json"
         saved = path.stat().st_mtime_ns if path.exists() else 0
-        return (math.inf if first is None else first, saved, record.test.id)
+        return (saved / 1e9 if first is None else first, saved, record.test.id)
 
     @property
     def all(self) -> set[Case]:
