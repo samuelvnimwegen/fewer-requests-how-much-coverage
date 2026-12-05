@@ -152,7 +152,7 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 |---|---|
 | `--original` | The recording whose cases must stay |
 | `--new` | The recording that should still send them |
-| `--subject` | Whose origins to use, by default the subject in the original recording's `meta.json` |
+| `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
 
 It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
 
@@ -162,4 +162,4 @@ GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
 12 original cases, 10 kept, 2 lost, 3 new
 ```
 
-An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command uses the origins of the subject, and says so on stderr when the recording names a subject the tool does not know. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
+An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command uses the origins of the subject, and says so on stderr when the original names a subject the tool does not know or its `meta.json` can't be read. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
