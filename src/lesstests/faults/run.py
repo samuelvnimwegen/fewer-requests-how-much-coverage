@@ -23,6 +23,7 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
+from lesstests.subject.lane import Lane
 from lesstests.subject.subjects import SUBJECTS, Connection, Runners
 
 CATCHES = ("assertion failure", "client error")
@@ -195,9 +196,9 @@ class FaultSession:
             project.prepare()
             runner = Runners.of(subject, project, root / "reports", connection.settings)
             with connection.proxy:
-                name = f"lesstests-{subject.name}"
+                name = Lane.current().name(f"lesstests-{subject.name}")
                 existing = subprocess.check_output(["docker", "ps", "-a", "--format", "{{.Names}}"], text=True)
-                if {name, name + "-db"}.intersection(existing.splitlines()):
+                if {name, Lane.current().name(f"lesstests-{subject.name}-db")}.intersection(existing.splitlines()):
                     raise RuntimeError(f"Existing {name} containers must be checked before starting")
                 try:
                     connection.service.start()
