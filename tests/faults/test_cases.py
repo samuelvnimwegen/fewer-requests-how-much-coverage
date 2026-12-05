@@ -1,0 +1,177 @@
+import json
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lesstests.cli import main
+from lesstests.faults.cases import ChosenValues
+from lesstests.faults.plan import FaultPlan
+from lesstests.faults.rules import RequestValues, TrueValue
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject.java import JavaTest, Outcome
+
+# Only test d has a fee, so a rule on the fee allows every answer in which the fee can be changed.
+ANSWERS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "a": ({"amount": 1000, "clientId": 7, "name": "x"}, {"total": 1000, "state": "loan.active", "resourceId": 1}),
+    "b": ({"amount": 2000, "clientId": 8, "name": "y"}, {"total": 2000, "state": "loan.active", "resourceId": 2}),
+    "c": ({"amount": 2000, "clientId": 9, "name": "z"}, {"total": 2000, "state": "loan.closed", "version": 3}),
+    "d": (
+        {"amount": 3000, "clientId": 9, "name": "w"},
+        {"total": 3000, "state": "loan.closed", "fee": 5, "version": 4},
+    ),
+}
+
+
+def _record(folder: Path, changed: dict[str, dict[str, Any]] | None = None, subject: str | None = None) -> Recording:
+    """Record one loan request per test, with some answers replaced.
+
+    Returns:
+        The recording.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    spec = folder / "spec.json"
+    spec.write_text(json.dumps({"openapi": "3.0.0", "paths": {"/loans": {"post": {}}}}))
+    recording = Recording(folder / "recording")
+    recording.write_meta({"spec": str(spec)} | ({"subject": subject} if subject else {}))
+    for name, (request, answer) in ANSWERS.items():
+        answer = (changed or {}).get(name, answer)
+        response = HttpResponse(200, "", Headers(), Body(json.dumps(answer).encode()))
+        exchange = Exchange(HttpRequest("POST", "/loans", Headers(), Body(json.dumps(request).encode())), response)
+        recording.save(RecordedTest(JavaTest("loans", name), Outcome.PASSED, 1, [exchange]))
+    return recording
+
+
+def _draw(tmp_path: Path, first: Recording, second: Recording, cases: int = 100, seed: int = 25) -> FaultPlan:
+    """Draw case families through the command line.
+
+    Returns:
+        The plan loaded from the saved schedule.
+    """
+    path = tmp_path / "plan.json"
+    arguments = ["fault-plan", "--recording", str(first.folder), "--size", "2", "--seed", str(seed), "--out", str(path)]
+    main([*arguments, "--cases", str(cases), "--healthy", str(second.folder)])
+    return FaultPlan.load(path)
+
+
+def _receivers(plan: FaultPlan) -> dict[tuple[Any, ...], list[str]]:
+    """List the case families by rule.
+
+    Returns:
+        The receivers per rule and changed field.
+    """
+    rows = {}
+    for trial in plan.trials:
+        if (rule := trial.family.rule) is not None:
+            value = rule.values if isinstance(rule, RequestValues) else rule.value if isinstance(rule, TrueValue) else 0
+            rows[type(rule).__name__, value, trial.family.path[-1]] = trial.tests
+    return rows
+
+
+def test_chosen_values() -> None:
+    """Requirement: Ids, dates, texts and names of the subject never enter a rule."""
+    chosen = ChosenValues(frozenset({"version"}))
+    body = {"amount": 5, "fixed": True, "name": "x", "loanId": 3, "id": 1, "submittedOnDate": 4, "version": 2, "x": []}
+    assert chosen.of_request(body) == (("amount", 5), ("fixed", True))
+    assert chosen.of_request([1]) == ()
+    assert chosen.of_request({"rate": Decimal("2.5"), "odd": Decimal("0.10000000000000001")}) == (("rate", 2.5),)
+    assert ChosenValues().of_request({"version": 2, "expectedDisbursementDate": 1}) == (("version", 2),)
+    assert chosen.true_value(("items", None, "total"), 2.5)
+    assert chosen.true_value(("state",), "loan.active")
+    for path, value in [
+        (("state",), "active"),
+        (("state",), "My name."),
+        (("flag",), True),
+        (("total", None), 5),
+        ((), 5),
+        (("timeline", "total"), 5),
+        (("officeId",), 5),
+        (("version",), 5),
+    ]:
+        assert not chosen.true_value(path, value)
+
+
+def test_draw_keeps_narrow_rules_with_their_receivers(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A drawn rule allows a part of the answers in which its field can be changed."""
+    plan = _draw(tmp_path, _record(tmp_path / "one"), _record(tmp_path / "two"))
+    rows = _receivers(plan)
+    values = {key[:2]: tests for key, tests in rows.items() if key[0] == "TrueValue"}
+    assert values == {
+        ("TrueValue", 1000): ["loans.a"],
+        ("TrueValue", 2000): ["loans.b", "loans.c"],
+        ("TrueValue", 3000): ["loans.d"],
+        ("TrueValue", "loan.active"): ["loans.a", "loans.b"],
+        ("TrueValue", "loan.closed"): ["loans.c", "loans.d"],
+        ("TrueValue", 3): ["loans.c"],
+        ("TrueValue", 4): ["loans.d"],
+    }
+    requests = {key[1]: tests for key, tests in rows.items() if key[0] == "RequestValues"}
+    assert (
+        requests.items()
+        <= {
+            (("amount", 1000),): ["loans.a"],
+            (("amount", 2000),): ["loans.b", "loans.c"],
+            (("amount", 3000),): ["loans.d"],
+        }.items()
+    )
+    assert len(requests) >= 2
+    assert all(key[2] not in {"fee", "resourceId"} or key[0] == "RequestValues" for key in rows)
+    assert all(trial.family.change != "status" for trial in plan.trials if trial.family.rule)
+    assert sum(trial.family.rule is None for trial in plan.trials) == 2
+    assert plan.trials[0].family.rule is not None and plan.trials[1].family.rule is None
+    report = json.loads(capsys.readouterr().out)["case_families"]
+    assert report["rejected"]["no narrowing"] >= 1
+    assert report["sampled"] == len(rows) == sum(report["drawn"].values())
+    assert report["stability_checked_against"] == [str((tmp_path / "two" / "recording").resolve())]
+
+
+def test_no_rule_on_a_field_that_only_its_own_case_has(tmp_path: Path) -> None:
+    """Requirement: A rule that fits one answer of four is rejected when only that answer has the field."""
+    for seed in range(8):
+        rows = _receivers(_draw(tmp_path, _record(tmp_path / "one"), _record(tmp_path / "two"), seed=seed))
+        assert not any(key[2] == "fee" for key in rows)
+        assert ("RequestValues", (("amount", 3000),), "fee") not in rows
+
+
+def test_unstable_value_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A rule must fit the same answers of every test in the other healthy recording."""
+    other = _record(tmp_path / "two", {"b": {"total": 2500, "state": "loan.active", "resourceId": 2}})
+    rows = _receivers(_draw(tmp_path, _record(tmp_path / "one"), other))
+    assert ("TrueValue", 2000, "total") not in rows
+    assert rows["TrueValue", 1000, "total"] == ["loans.a"]
+    assert json.loads(capsys.readouterr().out)["case_families"]["rejected"]["not stable"] == 1
+
+
+def test_split_seed_and_subject_names(tmp_path: Path) -> None:
+    """Requirement: The draw splits over both rule kinds, repeats with its seed and leaves out names of the subject."""
+    first, second = _record(tmp_path / "one"), _record(tmp_path / "two")
+    plan = _draw(tmp_path, first, second, cases=2)
+    assert sorted(type(trial.family.rule).__name__ for trial in plan.trials if trial.family.rule) == [
+        "RequestValues",
+        "TrueValue",
+    ]
+    assert plan == _draw(tmp_path, first, second, cases=2)
+    assert FaultPlan.build(first, 2, 25, 3, 2, [second]) == plan
+    assert any(
+        _draw(tmp_path, first, second, seed=seed).trials != _draw(tmp_path, first, second).trials for seed in (1, 2)
+    )
+    named = _draw(tmp_path, _record(tmp_path / "three", subject="fineract"), second)
+    assert ("TrueValue", 3, "version") in _receivers(_draw(tmp_path, first, second))
+    assert ("TrueValue", 3, "version") not in _receivers(named)
+    assert ("TrueValue", 1000, "total") in _receivers(named)
+
+
+def test_cases_need_another_recording(tmp_path: Path) -> None:
+    """Requirement: No case family is drawn without a second healthy recording, and a plan without cases needs none."""
+    recording = _record(tmp_path / "one")
+    path = tmp_path / "plan.json"
+    arguments = ["fault-plan", "--recording", str(recording.folder), "--size", "2", "--out", str(path)]
+    with pytest.raises(ValueError, match="at least one other healthy recording"):
+        main([*arguments, "--cases", "4"])
+    assert not path.exists()
+    main(arguments)
+    plan = FaultPlan.load(path)
+    assert len(plan.trials) == 2 and plan.cases == {}
+    assert plan.report()["case_families"] == {"sampled": 0}

@@ -123,6 +123,14 @@ uv run lesstests fault-plan --recording runs/petstore-single --size 20 --seed 25
 | `--size` | Maximum number of families to draw, at least 1 |
 | `--seed` | Reproduce both draws on the same recording (default 25) |
 | `--test-limit` | Maximum number of distinct tests to try per family, at least 1 (default 3) |
+| `--cases` | Number of families limited to one case to draw on top of `--size` (default 0). Needs `--healthy`. |
+| `--healthy` | One or more other healthy recordings of the same tests. A rule is kept only when it fits the same replies of every test in each of them. |
+
+With `--cases` the plan holds families with a rule next to the whole operation families, in turns. This example draws 12 of them and checks them against a second recording.
+
+```bash
+uv run lesstests fault-plan --recording runs/petstore-single --healthy runs/petstore-single-again --size 20 --cases 12 --out runs/fault-plan.json
+```
 
 ## fault-run
 

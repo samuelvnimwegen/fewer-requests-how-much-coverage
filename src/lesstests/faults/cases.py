@@ -5,6 +5,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import lru_cache
 from itertools import zip_longest
 from typing import Any, ClassVar
@@ -43,9 +44,14 @@ class ChosenValues:
         Returns:
             The chosen fields with their values, in name order.
         """
-        if not isinstance(body, dict):
-            return ()
-        chosen = {k: v for k, v in body.items() if isinstance(v, (bool, int, float)) and not self.made_up(k)}
+        chosen: dict[str, Any] = {}
+        for name, value in body.items() if isinstance(body, dict) else ():
+            if isinstance(value, (bool, int, float, Decimal)) and not self.made_up(name):
+                try:
+                    # A saved plan holds a decimal as a float, so one that a float cannot hold exactly is left out.
+                    chosen[name] = CaseRule.number(str(value)) if isinstance(value, Decimal) else value
+                except ValueError:
+                    continue
         return tuple(sorted(chosen.items()))
 
     def true_value(self, path: FieldPath, value: Any) -> bool:
