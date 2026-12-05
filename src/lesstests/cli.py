@@ -10,6 +10,7 @@ from typing import Any, Protocol
 
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
+from lesstests.cases.origins import RunIds
 from lesstests.cases.run import LostCases, RecordingCases
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
@@ -607,6 +608,25 @@ class CasesCommand:
         """Declare the two recordings."""
         parser.add_argument("--original", type=Path, required=True, help="the recording whose cases must stay")
         parser.add_argument("--new", type=Path, required=True, help="the recording that should still send them")
+        parser.add_argument(
+            "--subject", choices=sorted(SUBJECTS), help="whose origins to use, by default the recording's"
+        )
+
+    @staticmethod
+    def subject(recording: Recording) -> str | None:
+        """Read the subject of the original recording. Both recordings get its origins.
+
+        Returns:
+            The subject name, or None when the facts name none the tool knows, with a word on stderr.
+        """
+        try:
+            name = recording.meta().get("subject") if recording.has_meta else None
+        except (ValueError, OSError, AttributeError):
+            name = "unreadable"
+        if name is not None and (not isinstance(name, str) or name not in SUBJECTS):
+            print(f"The recording names no known subject ({name!r}), so the default origins apply", file=sys.stderr)
+            return None
+        return name
 
     def run(self, args: argparse.Namespace) -> None:
         """Print one line per lost case and a count.
@@ -618,7 +638,9 @@ class CasesCommand:
         for recording in recordings:
             if not recording.has_meta and not recording.tests_folder.is_dir():
                 raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
-        original, new = (RecordingCases.read(recording) for recording in recordings)
+        name = args.subject or self.subject(recordings[0])
+        origins = SUBJECTS[name].case_origins if name in SUBJECTS else RunIds
+        original, new = (RecordingCases.read(recording, origins) for recording in recordings)
         for name, cases in (("original", original), ("new", new)):
             if cases.failed:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)

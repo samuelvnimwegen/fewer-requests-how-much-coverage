@@ -86,7 +86,7 @@ A request case is one request seen by its operation, its `command` query argumen
 
 Some values change from run to run without the test choosing them, such as an id the server hands out. Comparing them as literals would make two runs of the same suite differ. So each value can get an origin in place of its literal, and two values with the same origin are equal.
 
-Origins come from a class that follows the `Origins` protocol. Each recording gets a fresh one. The command line always uses the default below. Another class can only be passed in from Python for now.
+Origins come from a class that follows the `Origins` protocol. Each recording gets a fresh one. Each subject names its class, and the default below is the fallback for a subject without one, a recording without a subject or a subject the tool does not know.
 
 A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer. A test without a readable `Date` uses the time its record was saved in its place. Equal times go by the save time, then by the test id. A copied recording loses the save times, and a recorder clock that differs from the server clock can turn the order around when both kinds of time are mixed.
 
@@ -99,5 +99,15 @@ This default can't know a few things.
 * A fixed literal that happens to equal an issued id gets the origin by mistake. A plain number in a path is taken for an id as soon as the run issued that number.
 * An id the server hands out under another name, or only in a header, stays a literal.
 * Tests that start in the same second are read in the order of their ids, which may not be the order they ran.
+
+### The Fineract profile
+
+Fineract has its own origins, written by hand for this one API from its routes and its test helpers. Nothing checks them against the test source, so they can be wrong in a few ways. They only apply under `/fineract-provider/api/v1`. Any other path gets the default rule.
+
+* **Typed ids.** A create of a known collection, like `POST /v1/loans`, issues a `resourceId` of that kind, and so do list and paged reads of a loan's charges and transactions. A charge or transaction of a loan belongs to that loan, and a paid charge is looked up under its loan. A path slot or a known body key, like `clientId` or `paymentTypeId`, only gets an origin when the run issued the same number as that kind. So a client id and a loan id with the same number stay apart, and a client id sent where a loan id belongs stays a literal.
+* **Numbered ids.** Ids are numbered by kind and parent within one request, so roles `[5, 5]` and `[5, 6]` stay apart. A number in the path or under an id key of a kind the profile does not know falls back to the default rule with the same numbering. Words in a path never do.
+* **Generated values.** A few fields count as made by the run on a successful create body, such as GL account names and product names. Others count by the prefix the helpers put in front of a random tail, such as `TAX_GRP_` or `EXT_`, and the prefix stays in the case. A test that chooses such a value on purpose loses that choice.
+* **Credentials.** Fields named like `password` or `token` count only as a credential.
+* **What it misses.** Client names, generators that only some test classes use, such as random user names, and dates taken from the clock still count as literals. The table of routes and keys also misses routes it was never written for.
 
 A case says nothing about server state, about what the test asserts on the answer, or about headers other than credentials.
