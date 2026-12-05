@@ -18,6 +18,7 @@ from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
+from lesstests.record.callback_share import CallbackShare
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
@@ -398,6 +399,22 @@ class CodeCeilingCommand:
         print(report.markdown())
 
 
+class CallbackShareCommand:
+    """Report how many requests of a recording came from outside the test bodies."""
+
+    name = "callback-share"
+    help = "count the requests that test bodies sent and those sent outside them, per class"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording and the number of senders to list."""
+        parser.add_argument("--recording", required=True, type=Path)
+        parser.add_argument("--top", type=int, default=10, help="how many of the biggest senders to list")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the report."""
+        print(CallbackShare.of(Recording(args.recording.resolve())).report(args.top))
+
+
 class MergeCommand(RecordingCommand):
     """Merges tests that hit the same operation and status, then plans the Select and Select + Merge versions."""
 
@@ -601,6 +618,7 @@ COMMANDS: tuple[Command, ...] = (
     CoverageCommand(),
     SelectCommand(),
     CodeCeilingCommand(),
+    CallbackShareCommand(),
     MergeCommand(),
     PlanCommand(),
     BenchCommand(),

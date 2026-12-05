@@ -60,6 +60,48 @@ class RecordedTest:
         )
 
 
+@dataclass(slots=True)
+class OutsideRecord:
+    """Exchanges that no test body sent, such as those of a JUnit callback or a class fixture.
+
+    `owner` is the test id or class name the exchanges ran under, or empty when no test or class was running.
+    `callback` names the callback or fixture as far as the run could tell.
+    """
+
+    owner: str
+    callback: str
+    exchanges: list[Exchange] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def requests(self) -> int:
+        """The number of requests that reached the service."""
+        return len(self.exchanges)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the record into JSON friendly data.
+
+        Returns:
+            The record as a dict.
+        """
+        return {
+            "owner": self.owner,
+            "callback": self.callback,
+            "exchanges": [exchange.to_dict() for exchange in self.exchanges],
+            "errors": self.errors,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> Self:
+        """Read a record saved by `to_dict`.
+
+        Returns:
+            The record.
+        """
+        exchanges = [Exchange.from_dict(exchange) for exchange in raw["exchanges"]]
+        return cls(raw["owner"], raw["callback"], exchanges, list(raw["errors"]))
+
+
 class RestCovLogFolder:
     """A folder of numbered `-request.txt` and `-response.txt` files, the log format RESTCov reads."""
 
@@ -170,6 +212,27 @@ class Recording:
         paths = sorted(self.tests_folder.glob("*.json"))
         records = [RecordedTest.from_dict(json.loads(path.read_text(encoding="utf-8"))) for path in paths]
         return sorted(records, key=lambda record: record.test)
+
+    @property
+    def outside_file(self) -> Path:
+        """Where the exchanges that no test body sent live."""
+        return self.folder / "outside.json"
+
+    def save_outside(self, records: Iterable[OutsideRecord]) -> None:
+        """Write the records of exchanges outside any test body, replacing older ones."""
+        self.folder.mkdir(parents=True, exist_ok=True)
+        raw = [record.to_dict() for record in records]
+        self.outside_file.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+
+    def outside_records(self) -> list[OutsideRecord]:
+        """Read the records of exchanges outside any test body.
+
+        Returns:
+            The records in saved order, or none when the run kept no such file.
+        """
+        if not self.outside_file.exists():
+            return []
+        return [OutsideRecord.from_dict(raw) for raw in json.loads(self.outside_file.read_text(encoding="utf-8"))]
 
     def logs_of(self, test: JavaTest) -> Path:
         """Find the RESTCov log folder of one test.
