@@ -9,6 +9,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `meta.json` | The subject, suite, image and start and end time |
 | `tests/` | One JSON file per test with its outcome, run time and every exchange |
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
+| `outside.json` | Exchanges that no test body sent, if the run kept them apart. Each record names the test or class it ran under and the callback or fixture as far as the run could tell. |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite |
 | `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |

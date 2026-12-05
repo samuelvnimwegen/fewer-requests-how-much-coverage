@@ -49,6 +49,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/proxy.py` | The proxies between the tests and the API |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
+| `record/callback_share.py` | The requests sent inside and outside the test bodies of a recording |
 | `subject/java.py` | The Java tests, the compiled copy of their project and the JVM that runs them |
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, Google Drive and Fineract |

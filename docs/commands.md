@@ -72,6 +72,34 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
 
+## callback-share
+
+Count how many requests the test bodies of a recording sent, and how many were sent outside any test body. JUnit callbacks and class fixtures send such requests, for example an extension that cleans up before and after every test. A large outside share says that running that cleanup once per class instead of around every test may be worth a try.
+
+```bash
+uv run lesstests callback-share --recording runs/fineract --top 5
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording to read |
+| `--top` | How many of the biggest senders to list (default 10) |
+
+The output first lists the biggest senders. Each line gives the requests, the test class and the callback or fixture as far as the run could tell. Then it prints one line per test class and one for the sum.
+
+```text
+requests  biggest senders outside a test body
+       8  it.LoanTest  before each CleanupExtension
+       3  it.LoanTest  after each CleanupExtension
+
+    body  outside  share  class
+       2        0   0.0%  it.FundTest
+       4       11  73.3%  it.LoanTest
+       6       11  64.7%  sum
+```
+
+A request counts as outside only when the recording keeps it apart from every test body, in `outside.json`. The command never guesses from the path what a request is for. A recording without that file counts every request as body traffic. Requests that ran outside any test class go under `(no class)`.
+
 ## merge
 
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
