@@ -9,7 +9,7 @@ import subprocess
 from collections import Counter, defaultdict
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
@@ -58,6 +58,7 @@ class FaultPlan:
     inventory: dict[str, int]
     reset_seconds: float | None
     times: dict[str, float]
+    cases: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def build(cls, recording: Recording, size: int, seed: int, limit: int = 3) -> Self:
@@ -127,6 +128,7 @@ class FaultPlan:
             },
             "eligible": self.population,
             "sampled": dict(Counter(t.family.kind for t in trials)),
+            "case_families": {**self.cases, "sampled": sum(t.family.rule is not None for t in trials)},
             "inventory_total": sum(self.inventory.values()),
             "eligible_total": sum(self.population.values()),
             "families": len(trials),

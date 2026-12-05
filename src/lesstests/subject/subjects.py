@@ -220,6 +220,11 @@ class Subject(Protocol):
         """What JaCoCo measures of the server, or None when the tool can't run the server, like a live API."""
         ...
 
+    @property
+    def made_up_fields(self) -> tuple[str, ...]:
+        """Field names whose values the server makes, on top of ids and dates. No fault rule uses them."""
+        ...
+
     def spec_path(self, source: Path, copy: Path) -> Path:
         """Find the API description, in the source project or, when the build makes it, in the built copy.
 
@@ -326,6 +331,7 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    made_up_fields: tuple[str, ...] = ()
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the source project.
@@ -382,6 +388,7 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    made_up_fields: tuple[str, ...] = ()
 
     TRUSTSTORE_PASSWORD = "lesstests"
 
@@ -476,6 +483,7 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    made_up_fields: tuple[str, ...] = ()
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the built copy.
@@ -623,6 +631,8 @@ FINERACT = ServerSubject(
     server_code=ServerCode(
         "org.apache.fineract", ("/app/classes", "/app/libs/fineract-*.jar"), port=8093, idle_seconds=16 * 60.0
     ),
+    # A job counts its runs in `version`, and an error echoes the values it was given in `args`.
+    made_up_fields=("version", "args"),
 )
 
 SUBJECTS: dict[str, Subject] = {subject.name: subject for subject in (PETSTORE, GOOGLE_DRIVE, FINERACT)}

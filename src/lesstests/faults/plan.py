@@ -2,12 +2,13 @@
 
 import random
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterator
-from itertools import islice, pairwise
+from collections.abc import Iterator, Sequence
+from itertools import islice, pairwise, zip_longest
 from pathlib import Path
 from statistics import median
 from typing import Self
 
+from lesstests.faults.cases import AnswerIndex, CaseDraw, ChosenValues
 from lesstests.faults.faults import FaultFamily
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.run import FaultPlan as _SavedFaultPlan
@@ -15,6 +16,7 @@ from lesstests.faults.run import FaultTrial
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import Outcome
+from lesstests.subject.subjects import SUBJECTS
 
 
 class FaultPlan(_SavedFaultPlan):
@@ -38,12 +40,33 @@ class FaultPlan(_SavedFaultPlan):
                 active.append(group)
 
     @classmethod
-    def build(cls, recording: Recording, size: int, seed: int, limit: int = 3) -> Self:
+    def build(
+        cls,
+        recording: Recording,
+        size: int,
+        seed: int,
+        limit: int = 3,
+        cases: int = 0,
+        healthy: Sequence[Recording] = (),
+    ) -> Self:
         """Sample passing receivers and estimate the cost of the schedule.
+
+        Args:
+            recording: The recording to draw from.
+            size: The number of whole operation families.
+            seed: The seed of every draw.
+            limit: The most tests per family.
+            cases: The number of case families, which carry a rule.
+            healthy: Other healthy recordings of the same tests. A rule must fit the same answers in each.
 
         Returns:
             A plan in the format read by the live runner.
+
+        Raises:
+            ValueError: If case families are asked for without another healthy recording.
         """
+        if cases and not healthy:
+            raise ValueError("Case families need at least one other healthy recording of the same tests")
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         inventory = FaultInventory.build(recording, api)
@@ -63,9 +86,27 @@ class FaultPlan(_SavedFaultPlan):
             for bucket in operations.values():
                 families.shuffle(bucket)
             kinds.append(cls._rounds([iter(bucket) for bucket in operations.values()], families))
+        whole = [(f, inventory.receivers[f] & passing) for f in islice(cls._rounds(kinds, families), size)]
+        drawn: list[tuple[FaultFamily, set[str]]] = []
+        facts: dict[str, object] = {}
+        if cases:
+            subject = SUBJECTS.get(meta.get("subject", ""))
+            chosen = ChosenValues(
+                frozenset(name.lower() for name in subject.made_up_fields) if subject else frozenset()
+            )
+            others = [AnswerIndex(other.records(), api) for other in healthy]
+            draw = CaseDraw(AnswerIndex(records, api), others, chosen, passing, seed)
+            drawn = draw.draw(cases)
+            facts = {
+                "stability_checked_against": [str(other.folder.resolve()) for other in healthy],
+                "drawn": dict(Counter(next(iter(f.rule.to_dict())) for f, _ in drawn if f.rule)),
+                "rejected": dict(draw.rejected),
+            }
         trials = []
-        for family in islice(cls._rounds(kinds, families), size):
-            tests = sorted(inventory.receivers[family] & passing)
+
+        # A case family and a whole operation family take turns, so a plan prefix holds both.
+        for family, receivers in (item for pair in zip_longest(drawn, whole) for item in pair if item):
+            tests = sorted(receivers)
             if len(tests) > limit:
                 tests = sorted(receivers_rng.sample(tests, limit))
             trials.append(FaultTrial(family, tests))
@@ -84,4 +125,5 @@ class FaultPlan(_SavedFaultPlan):
         counts = dict(Counter(f.kind for f in inventory.receivers))
         reset = median(gaps) if gaps else None
         times = {r.test.id: r.seconds for r in records}
-        return cls(str(recording.folder.resolve()), seed, limit, dict(population), trials, counts, reset, times)
+        folder = str(recording.folder.resolve())
+        return cls(folder, seed, limit, dict(population), trials, counts, reset, times, facts)

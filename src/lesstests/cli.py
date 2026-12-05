@@ -553,10 +553,15 @@ class FaultPlanCommand:
         parser.add_argument(
             "--test-limit", type=BenchCommand.at_least_one, default=3, help="maximum tests per family (default 3)"
         )
+        parser.add_argument("--cases", type=int, default=0, help="families limited to one case to add (default 0)")
+        parser.add_argument(
+            "--healthy", type=Path, nargs="+", default=[], help="other healthy recordings of the same tests"
+        )
 
     def run(self, args: argparse.Namespace) -> None:
-        """Save the reproducible plan and print its costs."""
-        plan = FaultPlan.build(Recording(args.recording), args.size, args.seed, args.test_limit)
+        """Save the reproducible plan and print its costs. Case families need `--healthy`."""
+        healthy = [Recording(folder) for folder in args.healthy]
+        plan = FaultPlan.build(Recording(args.recording), args.size, args.seed, args.test_limit, args.cases, healthy)
         plan.save(args.out)
         print(json.dumps(plan.report(), indent=2))
 
