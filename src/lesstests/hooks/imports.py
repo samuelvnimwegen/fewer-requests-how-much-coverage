@@ -28,32 +28,44 @@ class Trace:
         self.starts: list[tuple[int, str]] = []
         self.outcomes: dict[str, Outcome] = {}
         self._open: dict[Hashable, tuple[int, Frame]] = {}
+        self._running: dict[str, int] = {}
 
-    def start_test(self, ns: int, test: str) -> None:
+    def start_test(self, ns: int, test: str, line: int) -> None:
         """Note that a test started, once per run of it."""
         self.starts.append((ns, test))
         self.outcomes.setdefault(test, Outcome.PASSED)
+        self._running[test] = line
 
-    def end_test(self, test: str, outcome: Outcome) -> None:
-        """Keep the worst outcome over every run of a test."""
+    def end_test(self, test: str, outcome: Outcome, final: bool = True) -> None:
+        """Keep the worst outcome over every run of a test. A final outcome means the run finished."""
         known = self.outcomes.get(test, Outcome.PASSED)
         self.outcomes[test] = min(known, outcome, key=self.WORST_FIRST.index)
+        if final:
+            self._running.pop(test, None)
 
     def open(self, key: Hashable, line: int, frame: Frame) -> None:
-        """Open a frame. Its end time gets set when it closes."""
-        self._open[key] = (line, frame)
-
-    def close(self, key: Hashable, line: int, ns: int) -> None:
-        """Close a frame.
+        """Open a frame. Its end time gets set when it closes.
 
         Raises:
-            ValueError: If the frame never opened or ends before it starts.
+            ValueError: If the same frame is open already.
+        """
+        if key in self._open:
+            raise ValueError(f"{self.source}:{line}: the frame of line {self._open[key][0]} starts again")
+        self._open[key] = (line, frame)
+
+    def close(self, key: Hashable, line: int, ns: int, test: str | None = None) -> None:
+        """Close a frame. A `test` other than the one the frame opened for means the trace can't tell the owner.
+
+        Raises:
+            ValueError: If the frame never opened, ends before it starts or changes its test.
         """
         if key not in self._open:
             raise ValueError(f"{self.source}:{line}: an end without a start")
         opened, frame = self._open.pop(key)
         if ns < frame.start_ns:
             raise ValueError(f"{self.source}:{line}: the frame of line {opened} ends before it starts")
+        if test is not None and test != frame.test:
+            raise ValueError(f"{self.source}:{line}: the trace can't tell the owner of the frame of line {opened}")
         self.frames.append(Frame(frame.kind, frame.hook, frame.test, frame.group, frame.start_ns, ns, frame.thread))
 
     def finish(self) -> Self:
@@ -63,11 +75,14 @@ class Trace:
             The trace.
 
         Raises:
-            ValueError: If a frame never ended or the run holds no test.
+            ValueError: If a frame never ended, a test never finished or the run holds no test.
         """
         if self._open:
             line = min(line for line, _ in self._open.values())
             raise ValueError(f"{self.source}:{line}: {len(self._open)} frames started and never ended")
+        if self._running:
+            line = min(self._running.values())
+            raise ValueError(f"{self.source}:{line}: {len(self._running)} tests started and never finished")
         if not self.starts:
             raise ValueError(f"{self.source} holds no test")
         return self
@@ -81,6 +96,20 @@ class HelperRun(ABC):
     def __init__(self, folder: Path) -> None:
         """Point at the run folder."""
         self.folder = folder
+
+    @staticmethod
+    def whole(value: object, path: Path, line: int, name: str = "ns") -> int:
+        """Check that a time is a whole number.
+
+        Returns:
+            The time.
+
+        Raises:
+            ValueError: If it is not, naming the file and line.
+        """
+        if type(value) is not int:
+            raise ValueError(f"{path}:{line}: {name} is not a whole number: {value!r}")
+        return value
 
     @abstractmethod
     def trace(self) -> Trace:
@@ -141,7 +170,7 @@ class JavaAgentRun(HelperRun):
         """Pair start and end events. The agent logs a constructor before its test starts, so it counts as shared.
 
         Returns:
-            The trace.
+            The trace. A `skip` row says the agent left a hook out, so it makes no frame.
         """
         path = self.folder / "hoist-events.tsv"
         trace = Trace(path)
@@ -151,10 +180,10 @@ class JavaAgentRun(HelperRun):
             test = "" if current == "-" else current.replace("#", ".")
             if kind == "class" and phase == "start":
                 classes[thread].append(current)
-            elif kind == "class" and classes[thread]:
-                classes[thread].pop()
+            elif kind == "class":
+                self._leave(classes, thread, current)
             elif kind == "test" and phase == "start":
-                trace.start_test(int(ns), test)
+                trace.start_test(int(ns), test, number)
             elif kind == "test":
                 trace.end_test(test, self.OUTCOMES.get(detail[0], Outcome.ERROR))
             elif kind in self.KINDS and phase == "start":
@@ -163,10 +192,20 @@ class JavaAgentRun(HelperRun):
                 group = (classes[thread] or [""])[-1] if shared else test.rsplit(".", 1)[0]
                 hook = "" if frame_kind is FrameKind.BODY else callback
                 frame = Frame(frame_kind, hook, "" if shared else test, group, int(ns), int(ns), thread)
-                trace.open((kind, callback, current, thread), number, frame)
-            elif kind in self.KINDS:
-                trace.close((kind, callback, current, thread), number, int(ns))
+                trace.open((kind, callback, thread), number, frame)
+            elif kind in self.KINDS and phase == "end":
+                trace.close(
+                    (kind, callback, thread), number, int(ns), "" if self.KINDS[kind] is FrameKind.SHARED else test
+                )
         return trace.finish()
+
+    @staticmethod
+    def _leave(classes: dict[str, list[str]], thread: str, name: str) -> None:
+        """Take a class off the stack it is on, its own thread first, since a class may end on another thread."""
+        for stack in [classes[thread], *classes.values()]:
+            if name in stack:
+                del stack[len(stack) - 1 - stack[::-1].index(name)]
+                return
 
     def exchanges(self) -> list[Exchange]:
         """Read the proxy rows, leaving out requests that got no answer.
@@ -174,8 +213,13 @@ class JavaAgentRun(HelperRun):
         Returns:
             The exchanges.
         """
-        rows = [json.loads(line) for line in (self.folder / "proxy.jsonl").read_text(encoding="utf-8").splitlines()]
-        return [Exchange.from_dict({**row["exchange"], "sent_ns": row["ns"]}) for row in rows if "exchange" in row]
+        path = self.folder / "proxy.jsonl"
+        found = []
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
+            row = json.loads(line) if line.strip() else {}
+            if "exchange" in row:
+                found.append(Exchange.from_dict({**row["exchange"], "sent_ns": self.whole(row["ns"], path, number)}))
+        return found
 
 
 class PytestPluginRun(HelperRun):
@@ -190,12 +234,12 @@ class PytestPluginRun(HelperRun):
 
     @staticmethod
     def _escape(text: str) -> str:
-        """Hide `%`, `.` and `/` the way a URL does, so a test id splits at the right dot.
+        """Hide `%`, `.`, `/` and `:` the way a URL does, so a test id splits at the right dot and `::`.
 
         Returns:
             The text.
         """
-        return text.replace("%", "%25").replace(".", "%2E").replace("/", "%2F")
+        return text.replace("%", "%25").replace(".", "%2E").replace("/", "%2F").replace(":", "%3A")
 
     @classmethod
     def test_id(cls, node: str) -> str:
@@ -207,10 +251,15 @@ class PytestPluginRun(HelperRun):
         Raises:
             ValueError: If the node is not in a Python file.
         """
-        path, *names = node.split("::")
-        if not path.endswith(".py") or not names:
+        path, separator, rest = node.partition(".py::")
+        if not separator or not rest:
             raise ValueError(f"not a test in a Python file: {node}")
-        module = ".".join(cls._escape(part) for part in path.removesuffix(".py").split("/"))
+
+        # A parameter id may hold `::`, so only the part before `[` names classes.
+        name, bracket, parameters = rest.partition("[")
+        names = name.split("::")
+        names[-1] += bracket + parameters
+        module = ".".join(cls._escape(part) for part in path.split("/"))
         *classes, method = [cls._escape(name) for name in names]
         return "::".join([module, *classes]) + "." + method
 
@@ -233,18 +282,31 @@ class PytestPluginRun(HelperRun):
 
         Returns:
             The trace.
+
+        Raises:
+            ValueError: If a collected test never finished.
         """
         path = self.folder / "events.jsonl"
         trace = Trace(path)
         last = ""
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        collected: list[str] = []
+        finished: set[str] = set()
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
+            if not line.strip():
+                continue
             event = json.loads(line)
+            self.whole(event["ns"], path, number)
             test = self.test_id(event["test"]) if event.get("test") else ""
+            if event["event"] == "collection":
+                collected = [self.test_id(node) for node in event["order"]]
             if test and test != last:
-                trace.start_test(event["ns"], test)
+                trace.start_test(event["ns"], test, number)
                 last = test
             if event["event"] == "result":
-                trace.end_test(test, self.OUTCOMES.get(event["outcome"], Outcome.ERROR))
+                final = event["when"] == "teardown"
+                trace.end_test(test, self.OUTCOMES.get(event["outcome"], Outcome.ERROR), final)
+                if final:
+                    finished.add(test)
             if event["event"] not in ("start", "end") or event.get("suppressed"):
                 continue
             key = (event["phase"], event.get("key") or test)
@@ -260,6 +322,9 @@ class PytestPluginRun(HelperRun):
             owner = "" if kind is FrameKind.SHARED else test
             group = test.rsplit(".", 1)[0]
             trace.open(key, number, Frame(kind, event.get("key", ""), owner, group, event["ns"], event["ns"]))
+        unfinished = [test for test in collected if test not in finished]
+        if unfinished:
+            raise ValueError(f"{path}: {len(unfinished)} of {len(collected)} collected tests never finished")
         return trace.finish()
 
     def exchanges(self) -> list[Exchange]:
@@ -268,9 +333,10 @@ class PytestPluginRun(HelperRun):
         Returns:
             The exchanges.
         """
+        path = self.folder / "exchanges.jsonl"
         found = []
-        for line in (self.folder / "exchanges.jsonl").read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
+        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
+            row = json.loads(line) if line.strip() else {}
             if "status" not in row:
                 continue
             request = HttpRequest(
@@ -281,7 +347,7 @@ class PytestPluginRun(HelperRun):
             )
             body = Body(base64.b64decode(row.get("response_body_b64", "")))
             response = HttpResponse(row["status"], "", Headers.from_list(row["response_headers"]), body)
-            found.append(Exchange(request, response, row["arrival_ns"]))
+            found.append(Exchange(request, response, self.whole(row["arrival_ns"], path, number, "arrival_ns")))
         return found
 
 

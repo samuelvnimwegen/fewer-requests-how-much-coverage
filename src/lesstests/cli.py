@@ -698,6 +698,8 @@ class HooksImportCommand:
             recording = HELPERS[args.helper](args.run).write(args.out)
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from error
+        except KeyError as error:
+            raise SystemExit(f"{args.run}: a row lacks the field {error}") from error
         print(f"Wrote {len(recording.records())} tests and their frames to {args.out}")
 
 

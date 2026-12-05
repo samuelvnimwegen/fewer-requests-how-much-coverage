@@ -167,6 +167,6 @@ uv run lesstests hooks-import --helper pytest-plugin --run runs/qdrant-observe -
 
 * Each exchange lands in the record of the test that started last before it, counting every run of a test. `hooks` ignores which record holds it. Requests that got no answer are left out.
 * A test keeps its worst outcome over all its runs. JUnit's `ABORTED` counts as skipped.
-* A JUnit constructor counts as `shared`, since the agent logs it before its test starts.
-* A pytest node id becomes a test id like `t.test_a::T.test_b[0%2E5]` for `t/test_a.py::T::test_b[0.5]`. A `%`, `.` or `/` in a name is written as `%25`, `%2E` or `%2F`, so two cases never share an id. A fixture setup that the plugin suppressed ran no code, so it makes no frame.
-* The import stops before it writes anything when a frame ends before it starts, ends without a start or never ends.
+* A JUnit constructor counts as `shared`, since the agent logs it before its test starts. A `skip` row says the agent left a hook out, so it makes no frame. A class leaves the class stack when it ends, even on another thread.
+* A pytest node id becomes a test id like `t.test_a::T.test_b[0%2E5]` for `t/test_a.py::T::test_b[0.5]`. A `%`, `.`, `/` or `:` in a name is written as `%25`, `%2E`, `%2F` or `%3A`, so two cases never share an id and every id turns back into its node id. A fixture setup that the plugin suppressed ran no code, so it makes no frame.
+* The import stops before it writes anything when a frame ends before it starts, ends without a start, starts again before it ends, never ends or ends for another test than it started for. It also stops when a test never finished, a pytest test has no teardown report or a time is not a whole number, so a run that was cut off never imports.
