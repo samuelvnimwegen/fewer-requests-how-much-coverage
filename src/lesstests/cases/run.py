@@ -19,8 +19,8 @@ class RecordingCases:
 
     by_test: dict[str, set[Case]]
     witness: dict[Case, SentRequest] = field(default_factory=dict)
-    requests: dict[str, int] = field(default_factory=dict)
     failed: list[str] = field(default_factory=list)
+    requests: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def read(cls, recording: Recording, origins: Callable[[], Origins] = RunIds) -> "RecordingCases":
@@ -31,8 +31,15 @@ class RecordingCases:
 
         Returns:
             The cases.
+
+        Raises:
+            ValueError: If two records carry the same test id.
         """
         records = sorted(recording.records(), key=lambda record: cls._started(recording, record))
+
+        # Two records of one test would add up their cases but keep one request count.
+        if len({record.test.id for record in records}) != len(records):
+            raise ValueError(f"{recording.folder} holds two records with the same test id")
         rule = origins()
         cases = cls({record.test.id: set() for record in records})
         users = (SentRequest(r.test.id, 0, ex).user for r in records for ex in r.exchanges)

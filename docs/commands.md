@@ -170,6 +170,6 @@ With `--removal` three lines follow the count. They give the cases the new recor
 
 ```text
 At 48 requests the new recording keeps 10 of 12 original cases.
-Best removal of whole tests: 9 cases with 5 tests and 46 requests
-30 random fills: median 7 cases, best 9
+Most cases that whole original tests keep within 48 requests: 9 cases with 5 tests and 46 requests
+30 random fills within 48 requests: median 7 cases, best 9
 ```

@@ -624,7 +624,10 @@ class CasesCommand:
         for recording in recordings:
             if not recording.has_meta and not recording.tests_folder.is_dir():
                 raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
-        original, new = (RecordingCases.read(recording) for recording in recordings)
+        try:
+            original, new = (RecordingCases.read(recording) for recording in recordings)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
         for name, cases in (("original", original), ("new", new)):
             if cases.failed:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
@@ -647,9 +650,13 @@ class CasesCommand:
         kept = len(original.all & new.all)
         print(f"At {budget} requests the new recording keeps {kept} of {len(original.all)} original cases.")
         print(
-            f"Best removal of whole tests: {best.cases} cases with {len(best.tests)} tests and {best.requests} requests"
+            f"Most cases that whole original tests keep within {budget} requests: "
+            f"{best.cases} cases with {len(best.tests)} tests and {best.requests} requests"
         )
-        print(f"{draws} random fills: median {fills.median:g} cases, best {fills.best}")
+
+        # A median of an even number of draws can end in a half, and `:g` would turn a big one into 1e+06.
+        median = f"{fills.median:.1f}".removesuffix(".0")
+        print(f"{draws} random fills within {budget} requests: median {median} cases, best {fills.best}")
 
 
 COMMANDS: tuple[Command, ...] = (

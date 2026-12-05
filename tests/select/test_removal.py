@@ -83,9 +83,32 @@ def test_the_command_prints_removal_at_the_new_request_count(
     assert capsys.readouterr().out.splitlines() == [
         "3 original cases, 3 kept, 0 lost, 0 new",
         "At 3 requests the new recording keeps 3 of 3 original cases.",
-        "Best removal of whole tests: 2 cases with 1 tests and 2 requests",
-        "4 random fills: median 1 cases, best 2",
+        "Most cases that whole original tests keep within 3 requests: 2 cases with 1 tests and 2 requests",
+        "4 random fills within 3 requests: median 1 cases, best 2",
     ]
+
+
+def test_the_command_counts_requests_and_kept_cases_apart(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _save(tmp_path / "a", {"one": ["/a", "/b"], "two": ["/c", "/c", "/c"]})
+    _save(tmp_path / "b", {"loop": ["/a", "/a", "/b", "/new"]})
+    arguments = ["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "b"), "--removal"]
+    with pytest.raises(SystemExit) as stopped:
+        main([*arguments, "--draws", "2", "--seed", "4"])
+    assert stopped.value.code == 1
+    assert capsys.readouterr().out.splitlines()[-4:] == [
+        "3 original cases, 2 kept, 1 lost, 1 new",
+        "At 4 requests the new recording keeps 2 of 3 original cases.",
+        "Most cases that whole original tests keep within 4 requests: 2 cases with 1 tests and 2 requests",
+        "2 random fills within 4 requests: median 1.5 cases, best 2",
+    ]
+
+
+def test_two_records_of_one_test_are_refused(tmp_path: Path) -> None:
+    _save(tmp_path / "a", {"one": ["/a"]})
+    record = next((tmp_path / "a" / "tests").iterdir())
+    record.with_name("copy" + record.suffix).write_bytes(record.read_bytes())
+    with pytest.raises(SystemExit, match="same test id"):
+        main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "a")])
 
 
 def test_a_budget_of_zero_keeps_only_tests_without_requests() -> None:
@@ -133,5 +156,6 @@ def test_a_negative_budget_or_no_draws_is_refused(budget: int, draws: int) -> No
 
 def test_the_command_refuses_zero_draws(tmp_path: Path) -> None:
     _save(tmp_path / "a", {"one": ["/a"]})
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stopped:
         main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "a"), "--removal", "--draws", "0"])
+    assert stopped.value.code == 2

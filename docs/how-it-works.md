@@ -102,6 +102,8 @@ This default can't know a few things.
 
 `cases --removal` asks what simply cutting whole original tests would keep with the same number of requests as the new recording. A test costs the requests it sent and keeps every case it sent. An integer program finds the set of whole tests with the most cases within that budget, and among those the one with the fewest requests. It uses the same reach constraint as Select and checks its answer by counting the cases of the chosen tests again. The random baseline shuffles the tests with a seed and keeps each one that still fits, once per draw. These are random greedy fills, not uniform samples of the sets that fit.
 
+The comparison is only fair when a value that changes from run to run has an origin. With the default origins a random name or a date stays a literal. A second recording of the same tests then already loses cases, while a set of whole original tests keeps its own literals. On an API whose tests make such values, read the numbers only with origins written for that API.
+
 Removal is scored on the original recording. A kept test gets every case it sent in the full run, and nobody runs the kept tests again, so a test that needed an earlier test's data could send other traffic on its own. Each test pays for its own requests. A class setup that a whole class shares would be paid once, but the tool runs every test alone, so its recordings hold no shared setup and the program has none.
 
 A case says nothing about server state, about what the test asserts on the answer, or about headers other than credentials.
