@@ -92,6 +92,7 @@ def _raw(port: int, data: bytes) -> bytes:
 
 
 def test_proxy_passes_requests_on_and_records_them(upstream: Address) -> None:
+    before = time.time_ns()
     with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
         assert _call(proxy.port, "GET", "/v2/pet/findByStatus?status=sold") == (
             200,
@@ -106,6 +107,8 @@ def test_proxy_passes_requests_on_and_records_them(upstream: Address) -> None:
     ]
     assert exchanges[1].request.body.data == b'{"id": 1}'
     assert exchanges[1].response.headers.get("Content-Type") == "text/plain"
+    times = [exchange.sent_ns or 0 for exchange in exchanges]
+    assert before <= times[0] <= times[1] <= time.time_ns()
 
 
 def test_proxy_sends_armed_status_once(upstream: Address) -> None:
