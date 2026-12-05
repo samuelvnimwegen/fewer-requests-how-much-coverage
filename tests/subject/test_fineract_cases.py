@@ -255,3 +255,41 @@ def test_group_members_are_clients() -> None:
         _exchange("POST", "/groups", {"clientMembers": [8]}),
     )
     assert group.origins["clientMembers[0]"].detail[0] == "clients"
+
+
+def test_a_paged_answer_without_rows_is_skipped() -> None:
+    _run(_exchange("GET", "/loans/5/transactions", answer={"pageItems": 1}))
+
+
+def test_external_id_queries_stay_literal() -> None:
+    *_, payroll, archive = _cases(
+        _exchange("GET", "/clients", answer=[{"externalId": "EXT_PAYROLL"}, {"externalId": "EXT_ARCHIVE"}]),
+        _exchange("GET", "/clients?externalId=EXT_PAYROLL"),
+        _exchange("GET", "/clients?externalId=EXT_ARCHIVE"),
+    )
+    assert payroll != archive
+
+
+def test_ids_from_outside_v1_are_not_known_in_v1() -> None:
+    def raw(target: str, answer: object = None) -> Exchange:
+        return Exchange(
+            HttpRequest("POST" if answer else "GET", target, Headers(), Body(b"")),
+            HttpResponse(200, "", Headers(), Body(json.dumps(answer).encode())),
+        )
+
+    v2 = "/fineract-provider/api/v2/loans"
+    *_, seven, eight = _cases(
+        raw(v2, {"resourceId": 7}),
+        raw(v2, {"resourceId": 8}),
+        raw(API + "/loans/external-id/7"),
+        raw(API + "/loans/external-id/8"),
+    )
+    assert seven != eight
+
+
+def test_helper_prefixes_count_only_on_a_successful_create() -> None:
+    first, second = _cases(
+        _exchange("POST", "/charges", {"name": "FEE_x"}, status=400),
+        _exchange("POST", "/charges", {"name": "FEE_y"}, status=400),
+    )
+    assert first != second
