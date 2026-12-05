@@ -165,12 +165,15 @@ Turn a run of one of the two research helpers into a recording with a frame file
 uv run lesstests hooks-import --helper pytest-plugin --run runs/qdrant-observe --out runs/qdrant
 ```
 
+* The import reads only the rows of the two helper versions it knows. Any other event kind, phase or row shape stops it with the line, such as the `setUp` and `leftover_threads` rows of a newer pytest plugin, since a guess would give a wrong split.
+* It then stops when tests ran but no frame is a test body, when a frame has no hook or test name, or when every request sent during a test body falls under `shared`. Each of these means it misread the trace.
 * Each exchange lands in the record of the test that started last before it, counting every run of a test. `hooks` ignores which record holds it. Requests that got no answer are left out.
 * A test keeps its worst outcome over all its runs. JUnit's `ABORTED` counts as skipped.
 * A JUnit constructor counts as `shared`, since the agent logs it before its test starts. A `skip` row says the agent left a hook out, so it makes no frame. A class leaves the class stack when it ends, even on another thread.
 * A pytest node id becomes a test id like `t.test_a::T.test_b[0%2E5]` for `t/test_a.py::T::test_b[0.5]`. A `%`, `.`, `/` or `:` in a name is written as `%25`, `%2E`, `%2F` or `%3A`, so two cases never share an id and every id turns back into its node id. A fixture setup that the plugin suppressed ran no code, so it makes no frame.
-* The import stops before it writes anything when a frame ends before it starts, ends without a start, starts again before it ends, never ends or ends for another test than it started for. It also stops when a run of a test never finished or a time is not a whole number, so a run that was cut off never imports. It builds the recording in a hidden folder next to `--out` and only renames it at the end.
-* A pytest run in which some collected tests never ran stopped early or was cut off, and the two look the same in the events. The import refuses it and says so. `--stopped-early` imports the tests that ran, which is right after `pytest -x` or `--maxfail`.
+* The import stops before it writes anything when a frame ends before it starts, ends without a start, starts again before it ends, never ends or ends for another test than it started for. It also stops when a run of a test or a class never finished, two tests overlap, an end without a test id finds no container with children on its thread, or a time is not a whole number, so a run that was cut off never imports.
+* It builds the recording in `.<name>.importing` next to `--out` and first removes such a folder left by a killed import. It claims `--out` with an empty folder before the rename, so it never replaces a folder someone else made.
+* A pytest run in which some collected tests never ran stopped early or was cut off, and the two look the same in the events. The import refuses it and says so. `--stopped-early` imports the tests that ran, which is right after `pytest -x` or `--maxfail`. It still needs a failed test, since a kill leaves none.
 * A test id longer than 200 bytes gets cut and ends in a hash, so it fits in a file name. Such an id does not turn back into its node id.
 
 What the import can't tell apart:
@@ -178,4 +181,5 @@ What the import can't tell apart:
 * JUnit dynamic tests, test templates and parameterized tests share the id of their method, so they make one record with the worst outcome. Each run still needs its own end.
 * A disabled test never starts, so it gets no record.
 * A doctest in a `.py` file imports like any test. A doctest in a text file has no `.py` path, so the import refuses it.
-* Tests that run at the same time on several threads can change the test a callback reports while it runs. The import then refuses the run, since it can't tell the owner of that frame.
+* Tests that run at the same time are refused, since the agent can't pair their ends with their starts.
+* The newer pytest plugin with unittest `setUp` and `tearDown` rows is refused, not read.

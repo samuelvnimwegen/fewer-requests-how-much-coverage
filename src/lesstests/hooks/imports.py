@@ -6,15 +6,16 @@ import hashlib
 import json
 import re
 import shutil
-import tempfile
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Hashable
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, Self
 from urllib.parse import unquote
 
 from lesstests.hooks.frames import Frame, FrameFile, FrameKind
+from lesstests.hooks.split import HookSplit
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject.java import JavaTest, Outcome
@@ -32,22 +33,38 @@ class Trace:
         self.starts: list[tuple[int, str]] = []
         self.outcomes: dict[str, Outcome] = {}
         self._open: dict[Hashable, tuple[int, Frame]] = {}
-        self._running: dict[str, list[int]] = defaultdict(list)
+        self._running: dict[str, list[tuple[int, str, list[bool]]]] = defaultdict(list)
 
-    def start_test(self, ns: int, test: str, line: int) -> None:
-        """Note that a test started, once per run of it."""
+    def start_test(self, ns: int, test: str, line: int, thread: str = "") -> None:
+        """Note that a test started, once per run of it. A start of the running test is a child of it.
+
+        Raises:
+            ValueError: If another test is still running, since then the trace can't pair ends with starts.
+        """
+        other = next((name for name, runs in self._running.items() if runs and name != test), None)
+        if other is not None:
+            raise ValueError(
+                f"{self.source}:{line}: {test} starts while {other} runs, and the import can't pair overlapping tests"
+            )
+        if self._running[test]:
+            self._running[test][-1][2][0] = True
         self.starts.append((ns, test))
         self.outcomes.setdefault(test, Outcome.PASSED)
-        self._running[test].append(line)
+        self._running[test].append((line, thread, [False]))
 
-    def end_test(self, test: str, outcome: Outcome, final: bool = True) -> None:
-        """Keep the worst outcome over every run of a test. A final outcome means the run finished."""
+    def end_test(self, test: str, outcome: Outcome, final: bool = True, thread: str = "") -> None:
+        """Keep the worst outcome over every run of a test. A final outcome means the run finished.
+
+        Raises:
+            ValueError: If an end without a test id finds no container with children open on its thread.
+        """
         if not test:
-            # A JUnit container, such as a parameterized method, ends with no id. It ends the run that started last.
-            open_runs = [(lines[-1], name) for name, lines in self._running.items() if lines]
-            if not open_runs:
-                return
-            test = max(open_runs)[1]
+            # A JUnit container, such as a parameterized method, ends with no id after its children.
+            runs = self._running.items()
+            found = [(run[-1][0], name) for name, run in runs if run and run[-1][1] == thread and run[-1][2][0]]
+            if not found:
+                raise ValueError(f"{self.source}: an end without a test id finds no open container on thread {thread}")
+            test = max(found)[1]
         known = self.outcomes.get(test, Outcome.PASSED)
         self.outcomes[test] = min(known, outcome, key=self.WORST_FIRST.index)
         # A JUnit factory and its children share one id, so every start needs its own end.
@@ -91,7 +108,7 @@ class Trace:
         if self._open:
             line = min(line for line, _ in self._open.values())
             raise ValueError(f"{self.source}:{line}: {len(self._open)} frames started and never ended")
-        running = sorted(line for lines in self._running.values() for line in lines)
+        running = sorted(run[0] for runs in self._running.values() for run in runs)
         if running:
             raise ValueError(f"{self.source}:{running[0]}: {len(running)} test runs started and never finished")
         if not self.starts:
@@ -153,9 +170,11 @@ class HelperRun(ABC):
         if len(test.encode()) <= cls.LONGEST_ID:
             return test
         class_name, method = test.rsplit(".", 1)
-        digest = hashlib.sha256(test.encode()).hexdigest()[:16]
-        room = cls.LONGEST_ID - len(class_name.encode()) - 18
-        return f"{class_name}.{method.encode()[: max(room, 8)].decode(errors='ignore')}~{digest}"
+        class_name, method = (
+            class_name.encode()[:120].decode(errors="ignore"),
+            method.encode()[:60].decode(errors="ignore"),
+        )
+        return f"{class_name}.{method}~{hashlib.sha256(test.encode()).hexdigest()[:16]}"
 
     def write(self, out: Path) -> Recording:
         """Write a recording with `frames.jsonl`. Each exchange goes to the record of the test that started last.
@@ -172,25 +191,59 @@ class HelperRun(ABC):
             if not (self.folder / name).is_file():
                 raise ValueError(f"{self.folder}: the run has no {name}, so it is no {self.name} run")
         trace, exchanges = self.trace(), self.exchanges()
+        self.check(trace, exchanges)
         starts = sorted(trace.starts, key=lambda start: start[0])
         times = [ns for ns, _ in starts]
         owned: dict[str, list[Exchange]] = defaultdict(list)
         for exchange in exchanges:
             at = bisect.bisect_right(times, exchange.sent_ns or 0)
             owned[starts[max(at - 1, 0)][1]].append(exchange)
-        partial = Path(tempfile.mkdtemp(prefix=f".{out.name}.", dir=out.parent))
+        # A staging folder left by an import that was killed goes first.
+        staging, claimed = out.parent / f".{out.name}.importing", False
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir()
         try:
-            recording = Recording(partial)
+            recording = Recording(staging)
             recording.write_meta({"imported_from": str(self.folder), "helper": self.name})
             for test in dict.fromkeys(test for _, test in starts):
                 record = RecordedTest(JavaTest.from_id(self.safe_id(test)), trace.outcomes[test], 0.0, owned[test])
                 recording.save(record)
-            FrameFile(partial / "frames.jsonl").write(trace.frames)
-            partial.rename(out)
+            frames = [replace(frame, test=self.safe_id(frame.test)) if frame.test else frame for frame in trace.frames]
+            FrameFile(staging / "frames.jsonl").write(frames)
+
+            # The empty folder claims the name, since a rename would replace an empty folder someone else made.
+            out.mkdir()
+            claimed = True
+            staging.rename(out)
         except BaseException:
-            shutil.rmtree(partial, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
+            if claimed:
+                out.rmdir()
             raise
         return Recording(out)
+
+    def check(self, trace: Trace, exchanges: list[Exchange]) -> None:
+        """Stop on a result that only a misread trace gives.
+
+        Raises:
+            ValueError: If tests ran without a body frame, a frame has no name, or every request sent while a body
+                ran falls under shared.
+        """
+        bodies = sorted((frame.start_ns, frame.end_ns) for frame in trace.frames if frame.kind is FrameKind.BODY)
+        if not bodies and any(outcome is not Outcome.SKIPPED for outcome in trace.outcomes.values()):
+            raise ValueError(f"{self.folder}: tests ran but the trace has no test body, so it can't be split")
+        nameless = [frame for frame in trace.frames if not (frame.test if frame.kind is FrameKind.BODY else frame.hook)]
+        if nameless:
+            raise ValueError(f"{self.folder}: a {nameless[0].kind} frame has no name, so the import misreads the run")
+        starts = [start for start, _ in bodies]
+        inside = []
+        for placed in HookSplit.join(trace.frames, exchanges).placed:
+            at = placed.exchange.sent_ns or 0
+            index = bisect.bisect_right(starts, at) - 1
+            if index >= 0 and at < bodies[index][1]:
+                inside.append(placed.place)
+        if inside and set(inside) == {FrameKind.SHARED.value}:
+            raise ValueError(f"{self.folder}: all {len(inside)} requests sent while a test body ran fall under shared")
 
 
 class JavaAgentRun(HelperRun):
@@ -205,6 +258,13 @@ class JavaAgentRun(HelperRun):
         "beforeAll": FrameKind.SHARED,
         "afterAll": FrameKind.SHARED,
         "construct": FrameKind.SHARED,
+    }
+    # The rows the agent of the research run writes. A `plan` row has the class in its phase column.
+    PHASES: ClassVar[dict[str, set[str]]] = {
+        "agent": {"start"},
+        "class": {"start"},
+        "test": {"start", "end"},
+        "shuffle": {"done", "error"},
     }
     OUTCOMES: ClassVar[dict[str, Outcome]] = {
         "SUCCESSFUL": Outcome.PASSED,
@@ -230,23 +290,31 @@ class JavaAgentRun(HelperRun):
                 raise ValueError(f"{path}:{number}: ns is not a whole number: {text!r}")
             ns = int(text)
             test = "" if current == "-" else current.replace("#", ".")
+            phases = self.PHASES.get(kind, {"start", "end", "skip"} if kind in self.KINDS else set())
+            if kind != "plan" and phase not in phases and not (kind == "class" and phase.startswith("end")):
+                raise ValueError(
+                    f"{path}:{number}: the import does not know the row {kind} {phase}, so another helper wrote it"
+                )
             if kind == "class" and phase == "start":
                 classes[thread].append(current)
             elif kind == "class":
                 self._leave(classes, thread, current)
             elif kind == "test" and phase == "start":
-                trace.start_test(ns, test, number)
+                trace.start_test(ns, test, number, thread)
             elif kind == "test":
-                trace.end_test(test, self.OUTCOMES.get(detail[0], Outcome.ERROR))
+                trace.end_test(test, self.OUTCOMES.get(detail[0], Outcome.ERROR), thread=thread)
             elif kind in self.KINDS and phase == "start":
                 frame_kind = self.KINDS[kind]
                 shared = frame_kind is FrameKind.SHARED
                 group = (classes[thread] or [""])[-1] if shared else test.rsplit(".", 1)[0]
-                hook = "" if frame_kind is FrameKind.BODY else callback
+                hook = "" if frame_kind is FrameKind.BODY or callback == "-" else callback
                 frame = Frame(frame_kind, hook, "" if shared else test, group, ns, ns, thread)
                 trace.open((kind, callback, thread), number, frame)
             elif kind in self.KINDS and phase == "end":
                 trace.close((kind, callback, thread), number, ns, "" if self.KINDS[kind] is FrameKind.SHARED else test)
+        unended = [name for stack in classes.values() for name in stack]
+        if unended:
+            raise ValueError(f"{path}: the class {unended[0]} never ended, so the run was cut off")
         return trace.finish()
 
     @staticmethod
@@ -277,9 +345,12 @@ class PytestPluginRun(HelperRun):
 
     name = "pytest-plugin"
     FILES = ("events.jsonl", "exchanges.jsonl")
+    SHAPES: ClassVar[set[tuple[str, str | None]]] = {("collection", None), ("result", None)}
 
     # The path ends at the last `.py::` before any bracket. A class may hold brackets, the function name can't.
-    NODE = re.compile(r"(?P<path>[^\[]*\.py)::(?P<classes>(?:[^:]+::)*)(?P<function>[^:\[\]]+)(?P<parameters>\[.*\])?")
+    NODE = re.compile(
+        r"(?P<path>[^\[]*\.py)::(?P<classes>(?:[^:\[\]]+(?:\[[^\]]*\])?::)*)(?P<function>[^:\[\]]+)(?P<parameters>\[.*\])?"
+    )
     OUTCOMES: ClassVar[dict[str, Outcome]] = {
         "passed": Outcome.PASSED,
         "failed": Outcome.FAILED,
@@ -340,11 +411,18 @@ class PytestPluginRun(HelperRun):
         trace = Trace(path)
         last = ""
         collected: list[str] = []
+        suppressed: set[tuple[str, str]] = set()
         for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), start=1):
             if not line.strip():
                 continue
             event = json.loads(line)
             self.whole(event["ns"], path, number)
+            shape = (event["event"], event.get("phase"))
+            fixture = shape[1] in ("setup", "teardown") and {"key", "scope"} <= event.keys()
+            if shape not in self.SHAPES and not (shape[0] in ("start", "end") and (shape[1] == "body" or fixture)):
+                raise ValueError(
+                    f"{path}:{number}: the import does not know this row, so another helper wrote it: {line[:150]}"
+                )
             test = self.test_id(event["test"]) if event.get("test") else ""
             if event["event"] == "collection":
                 collected = [self.test_id(node) for node in event["order"]]
@@ -357,9 +435,13 @@ class PytestPluginRun(HelperRun):
 
                 # A node that runs again after its teardown is a new run.
                 last = "" if final else last
+            key = (event.get("phase", ""), event.get("key") or test)
+            if event["event"] == "end" and (key in suppressed) != bool(event.get("suppressed")):
+                raise ValueError(f"{path}:{number}: a suppressed start with an ordinary end, or the other way round")
+            if event.get("suppressed"):
+                (suppressed.add if event["event"] == "start" else suppressed.discard)(key)
             if event["event"] not in ("start", "end") or event.get("suppressed"):
                 continue
-            key = (event["phase"], event.get("key") or test)
             if event["event"] == "end":
                 trace.close(key, number, event["ns"])
                 continue
@@ -373,6 +455,9 @@ class PytestPluginRun(HelperRun):
             group = test.rsplit(".", 1)[0]
             trace.open(key, number, Frame(kind, event.get("key", ""), owner, group, event["ns"], event["ns"]))
         never = [test for test in collected if test not in trace.outcomes]
+        failed = {Outcome.FAILED, Outcome.ERROR} & set(trace.outcomes.values())
+        if never and self.stopped_early and not failed:
+            raise ValueError(f"{path}: --stopped-early, but no test failed, so the run was cut off instead")
         if never and not self.stopped_early:
             raise ValueError(
                 f"{path}: {len(never)} of {len(collected)} collected tests never ran, so the run stopped early or was"

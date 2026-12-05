@@ -526,9 +526,15 @@ class FaultsCommand:
         parser.add_argument("--kept", type=Path, help="text file with one kept test id per line")
 
     def run(self, args: argparse.Namespace) -> None:
-        """Save the inventory and print its counts."""
+        """Save the inventory and print its counts.
+
+        Raises:
+            SystemExit: If the recording names no API description.
+        """
         recording = Recording(args.recording)
         meta = recording.meta()
+        if "spec" not in meta:
+            raise SystemExit(f"{args.recording} has no API description, as with a recording from hooks-import")
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         inventory = FaultInventory.build(recording, api)
         kept = (
