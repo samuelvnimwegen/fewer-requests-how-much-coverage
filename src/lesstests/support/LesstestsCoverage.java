@@ -96,6 +96,19 @@ public final class LesstestsCoverage {
                     }));
                     out.println();
                 }
+                if (group.owners) {
+                    bundle.getPackages().forEach(pkg -> pkg.getClasses().forEach(type -> {
+                        String file = pkg.getName() + "/" + type.getSourceFileName() + ":";
+                        for (IMethodCoverage method : type.getMethods()) {
+                            for (int line = method.getFirstLine(); line >= 0 && line <= method.getLastLine(); line++) {
+                                if (method.getLine(line).getInstructionCounter().getCoveredCount() > 0) {
+                                    out.println(String.join("\t", "owner", group.name, file + line,
+                                        type.getName().replace('/', '.'), method.getName() + method.getDesc()));
+                                }
+                            }
+                        }
+                    }));
+                }
                 if (group.methods) {
                     for (String method : coveredMethods(bundle)) {
                         out.println(String.join("\t", "method", group.name, method));
@@ -293,10 +306,10 @@ public final class LesstestsCoverage {
         }
     }
 
-    private record Group(String name, boolean masked, boolean methods, boolean lines, List<Path> files) {
+    private record Group(String name, boolean masked, boolean methods, boolean lines, boolean owners, List<Path> files) {
     }
 
-    /** A job file: "classes PATH", "package PREFIX", "idle PATH", "group NAME MASKED METHODS LINES" then "exec PATH". */
+    /** A job file: "classes PATH", "package PREFIX", "idle PATH", "group NAME MASKED METHODS LINES OWNERS" then "exec PATH". */
     private record Job(List<Path> locations, String prefix, Path idle, List<Group> groups) {
 
         static Job read(Path path) throws IOException {
@@ -315,7 +328,7 @@ public final class LesstestsCoverage {
                     case "idle" -> idle = Path.of(parts[1]);
                     case "group" -> groups.add(
                         new Group(parts[1], parts[2].equals("1"), parts[3].equals("1"),
-                            parts.length > 4 && parts[4].equals("1"), new ArrayList<>()));
+                            parts.length > 4 && parts[4].equals("1"), parts.length > 5 && parts[5].equals("1"), new ArrayList<>()));
                     case "exec" -> groups.get(groups.size() - 1).files.add(Path.of(parts[1]));
                     default -> throw new IllegalArgumentException("Unknown job line: " + line);
                 }

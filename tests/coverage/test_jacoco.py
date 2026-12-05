@@ -417,3 +417,15 @@ def test_the_counter_reads_line_ids_for_each_group(tmp_path: Path) -> None:
     out = tmp_path / "counts.tsv"
     out.write_text("group\tg0\t2\t5\t0\t0\t0\t0\nlines\tg0\t3\t4\n")
     assert CodeCounter._read(out)["g0"].lines == {3, 4}
+
+
+def test_the_counter_reads_one_owner_for_each_covered_line(tmp_path: Path) -> None:
+    """A line that two methods cover keeps the owner that sorts first."""
+    out = tmp_path / "counts.tsv"
+    rows = [
+        "group\tg0\t2\t5\t0\t0\t0\t0",
+        "owner\tg0\ta/B.java:7\ta.B\trun()V",
+        "owner\tg0\ta/B.java:7\ta.B\tlambda$0()V",
+    ]
+    out.write_text("\n".join(rows) + "\n")
+    assert CodeCounter._read(out)["g0"].line_owners == {"a/B.java:7": ("a.B", "lambda$0()V")}

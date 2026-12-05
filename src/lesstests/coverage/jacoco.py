@@ -442,6 +442,7 @@ class GroupCount:
     methods: set[str] = field(default_factory=set)
     missing: set[str] = field(default_factory=set)
     lines: set[int] = field(default_factory=set)
+    line_owners: dict[str, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -515,9 +516,15 @@ class CodeCounter:
         return result
 
     def count(
-        self, groups: dict[frozenset[Path], bool], masked: bool = True, list_lines: bool = False
+        self,
+        groups: dict[frozenset[Path], bool],
+        masked: bool = True,
+        list_lines: bool = False,
+        list_owners: bool = False,
     ) -> dict[frozenset[Path], GroupCount]:
         """Count groups of files. Each group flag lists methods. list_lines adds line ids shared across this call.
+
+        list_owners adds the class and method that own each covered line.
 
         Returns:
             The counts by group.
@@ -529,7 +536,9 @@ class CodeCounter:
             if masked and self._idle is not None:
                 lines.append(f"idle\t{self._idle}")
             for files, methods in groups.items():
-                lines.append(f"group\t{names[files]}\t{int(masked)}\t{int(methods)}\t{int(list_lines)}")
+                lines.append(
+                    f"group\t{names[files]}\t{int(masked)}\t{int(methods)}\t{int(list_lines)}\t{int(list_owners)}"
+                )
                 lines += [f"exec\t{path}" for path in sorted(files)]
             job.write_text("\n".join(lines) + "\n", encoding="utf-8")
             self._jacoco.count(job, out)
@@ -555,6 +564,10 @@ class CodeCounter:
                 counts[parts[1]] = GroupCount(CodeCounts(*numbers[0::2]), CodeCounts(*numbers[1::2]))
             elif parts[0] == "lines":
                 counts[parts[1]].lines.update(map(int, parts[2:]))
+            elif parts[0] == "owner":
+                owners = counts[parts[1]].line_owners
+                owner = (parts[3], parts[4])
+                owners[parts[2]] = min(owner, owners.get(parts[2], owner))
             elif parts[0] == "method":
                 counts[parts[1]].methods.add(parts[2])
             elif parts[0] == "missing":
