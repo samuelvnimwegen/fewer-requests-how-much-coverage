@@ -63,8 +63,11 @@ class CaseRemoval:
             The exact best set of whole tests.
 
         Raises:
+            ValueError: If the budget is below zero.
             RuntimeError: If the solver finds no plan or its count differs from a recount.
         """
+        if budget < 0:
+            raise ValueError(f"A request budget can't be below zero, not {budget}")
         tests = [test for test in self.tests if self.requests[test] <= budget]
         found = sorted({case for test in tests for case in self.cases[test]}, key=lambda case: case.line)
         if not found:
@@ -102,7 +105,14 @@ class CaseRemoval:
 
         Returns:
             One fill per draw.
+
+        Raises:
+            ValueError: If there are no draws or the budget is below zero.
         """
+        if draws < 1 or budget < 0:
+            raise ValueError(
+                f"Random fills need at least one draw and a budget of zero or more, not {draws} and {budget}"
+            )
         rng = random.Random(seed)
         fills = []
         for _ in range(draws):
