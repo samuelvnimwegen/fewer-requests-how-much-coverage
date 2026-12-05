@@ -239,3 +239,62 @@ def test_run_counts_what_the_proxy_sent(tmp_path: Path, capsys: pytest.CaptureFi
     assert pairs["sent"] and pairs["edits"] and not pairs["applied"] and pairs["verdict"] == "not applied"
     assert rows[0]["family"]["rule"] == {"request": {"amount": 1000, "fixed": True}}
     assert "Family 2: unresolved, 0 changed answers" in capsys.readouterr().out
+
+
+def test_exact_numbers_stay_inside_rules(tmp_path: Path) -> None:
+    """Requirement: A plan number outside a rule loads as before, and a rule refuses NaN and the infinities."""
+    trial = FaultTrial(_family(("total",), "missing field", TrueValue(7)), ["loans.a"])
+    path = tmp_path / "plan.json"
+    FaultPlan(str(tmp_path), 25, 3, {}, [trial], {}, 2.5, {"loans.a": 1.25}).save(path)
+    saved = path.read_text()
+    path.write_text(saved.replace('"reset_seconds": 2.5', '"reset_seconds": 0.10000000000000001'))
+    plan = FaultPlan.load(path)
+    assert plan.reset_seconds == 0.1 and plan.trials == [trial]
+    for constant in ("NaN", "Infinity", "-Infinity", '[1, {"x": NaN}]'):
+        path.write_text(saved.replace('"true_value": 7', f'"true_value": {constant}'))
+        with pytest.raises(ValueError, match="Cannot keep the number"):
+            FaultPlan.load(path)
+    with pytest.raises(ValueError, match="Cannot keep the number nan"):
+        CaseRule.from_dict({"request": {"x": float("nan")}})
+
+
+def test_true_value_reads_reply_numbers_exactly() -> None:
+    """Requirement: A rule compares a reply number that a float cannot hold, and no other family edits that reply."""
+    exchange = _exchange({})
+    data = b'{"v":9007199254740993.0,"w":1.5}'
+    exchange = replace(exchange, response=replace(exchange.response, body=Body(data)))
+    near = ProxyFault(API, _family(("v",), "missing field", TrueValue(9007199254740992)))
+    assert near.apply(exchange) is exchange.response
+    fault = ProxyFault(API, _family(("v",), "missing field", TrueValue(9007199254740993)))
+    assert fault.apply(exchange).body.data == b'{"w":1.5}'
+    other = ProxyFault(API, _family(("w",), "wrong value.number", TrueValue(1.5)))
+    assert other.apply(exchange).body.data == b'{"v":9007199254740993.0,"w":2.5}'
+    for family in (_family(("v",), "missing field", None), _family(("v",), "wrong value.number", TrueValue(1))):
+        plain = ProxyFault(API, family)
+        assert plain.apply(exchange) is exchange.response
+        assert not plain.applied
+
+
+def test_unknown_request_encoding_keeps_the_fault_armed() -> None:
+    """Requirement: A request that names an encoding the tool can't decode never fits a request rule."""
+    fault = ProxyFault(API, _family(("total",), "wrong value.number", RequestValues((("x", 1),))))
+    coded = _exchange({"total": 1}, b'{"x": 1}')
+    coded = replace(coded, request=replace(coded.request, headers=Headers((("Content-Encoding", "br"),))))
+    assert fault.apply(coded) is coded.response
+    assert not fault.applied
+    assert json.loads(fault.apply(_exchange({"total": 1}, b'{"x": 1}')).body.data) == {"total": 2}
+
+
+def test_deep_rule_is_refused() -> None:
+    """Requirement: A rule nested deeper than the limit stops the load with a clear error."""
+    deep: Any = 1
+    for _ in range(600):
+        deep = {"x": deep}
+    for raw in ({"request": deep}, {"true_value": [deep]}):
+        with pytest.raises(ValueError, match="nests deeper than 8 levels"):
+            CaseRule.from_dict(raw)
+    nested: Any = 1
+    for _ in range(7):
+        nested = [nested]
+    rule = CaseRule.from_dict({"request": {"x": nested}})
+    assert rule.allows({"x": nested}, ()) and json.dumps(rule.to_dict())

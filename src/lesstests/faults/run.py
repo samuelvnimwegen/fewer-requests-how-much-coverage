@@ -10,6 +10,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
+from decimal import Decimal
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
@@ -20,7 +21,6 @@ from uuid import uuid4
 
 from lesstests.faults.faults import FaultFamily, ProxyFault
 from lesstests.faults.inventory import FaultInventory
-from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
@@ -156,10 +156,14 @@ class FaultPlan:
 
         Returns: The ordered schedule.
         """
-        raw = json.loads(path.read_text(encoding="utf-8"), parse_float=CaseRule.number)
+        text = path.read_text(encoding="utf-8")
+        raw = json.loads(text)
         raw.pop("report")
         raw.pop("first_20")
-        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in raw["trials"]]
+
+        # Only a family holds a rule, so only the families are read with exact numbers.
+        exact = json.loads(text, parse_float=Decimal, parse_constant=Decimal)
+        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in exact["trials"]]
         return cls(**raw)
 
 

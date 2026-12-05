@@ -19,6 +19,9 @@ class CaseRule(ABC):
 
     KEY: ClassVar[str]
 
+    # A deeper rule would overflow the stack when it is compared or saved, and no real request needs it.
+    DEPTH: ClassVar[int] = 8
+
     @abstractmethod
     def allows(self, request: Any, values: Sequence[Any]) -> bool:
         """Check one answer that the family matches.
@@ -65,7 +68,25 @@ class CaseRule(ABC):
         if not isinstance(raw, dict) or len(raw) != 1 or not raw.keys() <= kinds.keys():
             raise ValueError(f"A case rule has exactly one of {', '.join(kinds)}, not {json.dumps(raw)}")
         key, values = next(iter(raw.items()))
-        return kinds[key].read(values)
+        return kinds[key].read(CaseRule._strict(values))
+
+    @classmethod
+    def _strict(cls, value: Any, depth: int = 0) -> Any:
+        """Check the saved values of a rule and turn each exact decimal into a float.
+
+        Returns:
+            The values with plain JSON numbers.
+
+        Raises:
+            ValueError: If the values nest too deep, or hold a number that a float cannot hold exactly.
+        """
+        if depth > cls.DEPTH:
+            raise ValueError(f"A case rule nests deeper than {cls.DEPTH} levels")
+        if isinstance(value, dict):
+            return {name: cls._strict(member, depth + 1) for name, member in value.items()}
+        if isinstance(value, list):
+            return [cls._strict(item, depth + 1) for item in value]
+        return cls.number(str(value)) if isinstance(value, (float, Decimal)) else value
 
     @staticmethod
     def number(token: str) -> float:
@@ -96,10 +117,12 @@ class CaseRule(ABC):
         """Decode the JSON body of a request, after gzip when the request says so. Decimals stay exact.
 
         Returns:
-            The decoded value, or None when the body is not JSON.
+            The decoded value, or None when the body is not JSON or has an encoding the tool can't decode.
         """
         data = exchange.request.body.data
         encoding = (exchange.request.headers.get("content-encoding") or "identity").lower().strip()
+        if encoding not in ("gzip", "identity"):
+            return None
         try:
             text = gzip.decompress(data) if encoding == "gzip" else data
             return json.loads(text, parse_float=Decimal, parse_constant=cls._refuse)

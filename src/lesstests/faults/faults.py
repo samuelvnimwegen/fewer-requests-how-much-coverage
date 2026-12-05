@@ -286,6 +286,18 @@ class JsonDocument:
             raise ValueError("Cannot preserve this number")
         return value
 
+    @classmethod
+    def _exact(cls, token: str) -> float | Decimal:
+        """Read a JSON decimal for a rule. A number that a float cannot hold stays a decimal.
+
+        Returns:
+            The number with its exact value.
+        """
+        try:
+            return cls._number(token)
+        except ValueError:
+            return Decimal(token)
+
     @staticmethod
     def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         """Keep each named member.
@@ -302,8 +314,12 @@ class JsonDocument:
         return value
 
     @classmethod
-    def read(cls, exchange: Exchange) -> Self | None:
+    def read(cls, exchange: Exchange, exact: bool = False) -> Self | None:
         """Validate the whole document before offering a body edit.
+
+        Args:
+            exchange: The request and the answer of the server.
+            exact: Keep a number that a float cannot hold as a decimal, so a rule can compare it.
 
         Returns:
             The indexed document if the response supports body edits.
@@ -324,7 +340,7 @@ class JsonDocument:
             text = data.decode(charset, errors="surrogatepass")
             value = json.loads(
                 text.removeprefix("\ufeff"),
-                parse_float=cls._number,
+                parse_float=cls._exact if exact else cls._number,
                 parse_constant=cls._number,
                 object_pairs_hook=cls._object,
             )
@@ -491,7 +507,7 @@ class ProxyFault:
                 status = HTTPStatus.BAD_REQUEST if 200 <= response.status < 300 else HTTPStatus.OK
                 self._hit = FaultHit(exchange, (Edit((), str(response.status), str(status.value)),))
                 return response if self.observe else replace(response, status=status.value, reason=status.phrase)
-            document = JsonDocument.read(exchange)
+            document = JsonDocument.read(exchange, exact=self._family.rule is not None)
             matches = [c for c in faults.candidates(document) if c.family == self._whole] if document else []
 
             # A true value rule looks at every place the family matches, and one hit changes them all.
