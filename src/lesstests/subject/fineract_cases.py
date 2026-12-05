@@ -44,7 +44,15 @@ HELPER_PREFIX = {
     ("offices", "name"): ("O_",),
     ("roles", "name"): ("TEST_ROLE_",),
     ("taxes", "name"): ("TAX_COMP_", "TAX_GRP_"),
+    ("clients", "externalId"): ("EXT_",),
 }
+
+# Fields that Fineract's test helpers always fill with a random value, in every test class.
+GENERATED = frozenset({
+    ("glaccounts", "name"), ("clients", "firstname"), ("clients", "lastname"), ("loanproducts", "name"),
+    ("loanproducts", "shortName"), ("working-capital-loan-products", "name"),
+    ("working-capital-loan-products", "shortName"), ("savingsproducts", "shortName"),
+})  # fmt: skip
 
 
 @dataclass(frozen=True, slots=True)
@@ -142,7 +150,8 @@ class FineractOrigins(RunIds):
         if key.lower() in CREDENTIALS:
             return Origin("credential")
         group = parts[1] if len(parts) > 1 else ""
-        if isinstance(value, str) and value.startswith(HELPER_PREFIX.get((group, key), ("\0",))):
+        made = (group, key) in GENERATED and len(parts) == 2
+        if isinstance(value, str) and (made or value.startswith(HELPER_PREFIX.get((group, key), ("\0",)))):
             return Origin("generated", (group, key))
         kind = PRODUCTS.get(group) if key == "productId" else BODY_REFS.get(key)
         if kind is None and key.endswith("AccountId") and group in {"loanproducts", "savingsproducts", "taxes"}:
