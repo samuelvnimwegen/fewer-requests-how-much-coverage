@@ -95,13 +95,7 @@ class FaultPlan(_SavedFaultPlan):
     ) -> Self:
         """Sample passing receivers and estimate the cost of the schedule.
 
-        Args:
-            recording: The recording to draw from.
-            size: The number of whole operation families.
-            seed: The seed of every draw.
-            limit: The most tests per family.
-            cases: The number of case families, which carry a rule.
-            healthy: Other healthy recordings of the same tests, which check each rule.
+        `cases` adds families with a rule on top of `size`. The other `healthy` recordings check each rule.
 
         Returns:
             A plan in the format read by the live runner.

@@ -26,7 +26,7 @@ class ChosenValues:
 
     # Ids and dates differ from run to run, so a rule on them would fit no answer of the next run.
     MADE_UP: ClassVar[re.Pattern[str]] = re.compile(
-        r"^(?i:id)$|(Id|Ids|ID|_id|_ids)$|(?i:date|time)|[dD]ay|[mM]onth|[yY]ear|On$"
+        r"^(?i:id)$|(Id|Ids|ID|_id|_ids|On|At)$|(?i:uuid|guid|date|time|created|updated|modified)|[dD]ay|[mM]onth|[yY]ear"
     )
     CODE: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z]+(\.[A-Za-z]+)+")
 

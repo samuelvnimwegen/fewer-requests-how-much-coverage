@@ -76,6 +76,9 @@ def test_chosen_values() -> None:
     body = {"amount": 5, "fixed": True, "name": "x", "loanId": 3, "id": 1, "submittedOnDate": 4, "version": 2, "x": []}
     assert chosen.of_request(body) == (("amount", 5), ("fixed", True))
     assert chosen.of_request([1]) == ()
+    stamped = {"accountUuid": 5, "createdAt": 6, "lastModified": 1, "timestamp": 2, "GUID": 3, "updated": 7, "rate": 4}
+    assert chosen.of_request(stamped) == (("rate", 4),)
+    assert not chosen.true_value(("createdAt",), 5) and not chosen.true_value(("account_uuid", "total"), 5)
     assert chosen.of_request({"rate": Decimal("2.5"), "odd": Decimal("0.10000000000000001")}) == (("rate", 2.5),)
     assert ChosenValues().of_request({"version": 2, "expectedDisbursementDate": 1}) == (("version", 2),)
     assert chosen.true_value(("items", None, "total"), 2.5)
