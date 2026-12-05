@@ -174,7 +174,20 @@ def test_cases_need_another_recording(tmp_path: Path) -> None:
     main(arguments)
     plan = FaultPlan.load(path)
     assert len(plan.trials) == 2 and plan.cases == {}
-    assert plan.report()["case_families"] == {"sampled": 0}
+    saved = json.loads(path.read_text())
+    assert list(saved) == [
+        "recording",
+        "seed",
+        "test_limit",
+        "population",
+        "trials",
+        "inventory",
+        "reset_seconds",
+        "times",
+        "report",
+        "first_20",
+    ]
+    assert '"cases"' not in path.read_text() and "case_families" not in path.read_text()
 
 
 def test_another_recording_must_give_real_evidence(tmp_path: Path) -> None:
@@ -204,3 +217,25 @@ def test_another_recording_must_give_real_evidence(tmp_path: Path) -> None:
     assert rows["TrueValue", "loan.active", "state"] == ["loans.b"]
     assert not any({"loans.a", "loans.c"} & set(tests) for tests in rows.values())
     assert ("TrueValue", 1000, "total") not in rows
+
+
+def test_a_value_that_moves_between_calls_is_not_stable(tmp_path: Path) -> None:
+    """Requirement: A rule must hit the same calls of a test in every recording, not only as many."""
+
+    def record(folder: Path, totals: tuple[int, int]) -> Recording:
+        recording = _record(folder)
+        calls = [
+            Exchange(
+                HttpRequest("POST", "/loans", Headers(), Body(json.dumps({"clientId": client}).encode())),
+                HttpResponse(200, "", Headers(), Body(json.dumps({"total": total, "state": "loan.open"}).encode())),
+            )
+            for client, total in zip((10, 20), totals, strict=True)
+        ]
+        recording.save(RecordedTest(JavaTest("loans", "e"), Outcome.PASSED, 1, calls))
+        return recording
+
+    moved = _receivers(_draw(tmp_path, record(tmp_path / "one", (1, 2)), record(tmp_path / "two", (2, 1))))
+    assert ("TrueValue", 1, "total") not in moved and ("TrueValue", 2, "total") not in moved
+    assert moved["TrueValue", 1000, "total"] == ["loans.a"]
+    same = _receivers(_draw(tmp_path, record(tmp_path / "three", (1, 2)), record(tmp_path / "four", (1, 2))))
+    assert same["TrueValue", 1, "total"] == same["TrueValue", 2, "total"] == ["loans.e"]

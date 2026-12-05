@@ -118,7 +118,7 @@ class FaultPlan:
         pairs = [t for trial in trials for t in trial.tests]
         runs = 2 * len(pairs)
         jvm = 2 * sum(self.times[t] for t in pairs)
-        return {
+        report = {
             "seed": self.seed,
             "test_limit": self.test_limit,
             "interpretation": "Not caught by the sampled tests leaves other receivers unknown.",
@@ -128,7 +128,6 @@ class FaultPlan:
             },
             "eligible": self.population,
             "sampled": dict(Counter(t.family.kind for t in trials)),
-            "case_families": {**self.cases, "sampled": sum(t.family.rule is not None for t in trials)},
             "inventory_total": sum(self.inventory.values()),
             "eligible_total": sum(self.population.values()),
             "families": len(trials),
@@ -138,6 +137,9 @@ class FaultPlan:
             "cost_basis": "One control and one fault per pair before exclusions or repeat checks on catches.",
             "estimated_seconds": None if self.reset_seconds is None else jvm + runs * self.reset_seconds,
         }
+        if self.cases:
+            report["case_families"] = {**self.cases, "sampled": sum(t.family.rule is not None for t in trials)}
+        return report
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the plan into JSON friendly data.
@@ -145,7 +147,12 @@ class FaultPlan:
         Returns:
             The plan as a dict, with each rule under the key of its kind.
         """
-        return {**asdict(self), "trials": [trial.to_dict() for trial in self.trials]}
+        data = {**asdict(self), "trials": [trial.to_dict() for trial in self.trials]}
+
+        # A plan without a case draw keeps the format it had before case draws existed.
+        if not self.cases:
+            del data["cases"]
+        return data
 
     def save(self, path: Path) -> None:
         """Write the plan with its short report."""

@@ -94,18 +94,20 @@ class AnswerIndex:
                 group = (operation.name, faults.status.command, faults.status.status)
                 self.groups[group].append(Answer(record.test.id, CaseRule.request_of(exchange), dict(fields)))
 
-    def hits(self, family: FaultFamily) -> Counter[str]:
-        """Count the answers that the proxy could change for a family with its rule.
+    def hits(self, family: FaultFamily) -> dict[str, list[int]]:
+        """Find the answers that the proxy could change for a family with its rule.
 
         Returns:
-            The number of such answers per test.
+            Per test, the places of these answers among its calls of the operation with that command and status.
         """
-        hits: Counter[str] = Counter()
+        hits: dict[str, list[int]] = defaultdict(list)
+        calls: Counter[str] = Counter()
         for answer in self.groups.get((family.operation, family.command, family.status), ()):
             values = answer.fields.get((family.path, family.change))
             if values is not None and (family.rule is None or family.rule.allows(answer.request, values)):
-                hits[answer.test] += 1
-        return hits
+                hits[answer.test].append(calls[answer.test])
+            calls[answer.test] += 1
+        return dict(hits)
 
 
 class CaseDraw:
@@ -170,10 +172,13 @@ class CaseDraw:
             The passing tests that receive the family, or no test when a check rejects it.
         """
         hits = self._index.hits(family)
+        changeable = self._index.hits(family.whole)
 
         # An answer without the field can't be changed at all, so it must not make a rule look narrow.
-        if hits.total() >= self._index.hits(family.whole).total():
+        if sum(map(len, hits.values())) >= sum(map(len, changeable.values())):
             self.rejected["no narrowing"] += 1
+
+        # Equal counts are not enough, since a value can move to another call of the same test between runs.
         elif any(other.hits(family) != hits for other in self._others):
             self.rejected["not stable"] += 1
         elif self._passing.isdisjoint(hits):
