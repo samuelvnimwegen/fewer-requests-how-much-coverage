@@ -36,6 +36,14 @@ class FaultTrial:
     family: FaultFamily
     tests: list[str]
 
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the trial into JSON friendly data.
+
+        Returns:
+            The family with its rule and the chosen tests.
+        """
+        return {"family": self.family.to_dict(), "tests": self.tests}
+
 
 @dataclass(slots=True)
 class FaultPlan:
@@ -128,9 +136,17 @@ class FaultPlan:
             "estimated_seconds": None if self.reset_seconds is None else jvm + runs * self.reset_seconds,
         }
 
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the plan into JSON friendly data.
+
+        Returns:
+            The plan as a dict, with each rule under the key of its kind.
+        """
+        return {**asdict(self), "trials": [trial.to_dict() for trial in self.trials]}
+
     def save(self, path: Path) -> None:
         """Write the plan with its short report."""
-        data = {**asdict(self), "report": self.report(), "first_20": self.report(20)}
+        data = {**self.to_dict(), "report": self.report(), "first_20": self.report(20)}
         path.write_text(json.dumps(data, indent=1))
 
     @classmethod
@@ -308,7 +324,7 @@ class FaultRun:
         java = subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT)
         names = "JAVA_HOME JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS DOCKER_HOST DOCKER_CONTEXT"
         settings = {k: os.getenv(k) for k in names.split()}
-        facts = [asdict(self.plan), version("lesstests"), env, settings]
+        facts = [self.plan.to_dict(), version("lesstests"), env, settings]
         digest = hashlib.sha256(json.dumps(facts, sort_keys=True).encode() + images + java)
         paths = [Path(meta["spec"]), recording.folder / "meta.json", *recording.tests_folder.glob("*.json")]
         paths.extend(recording.project_folder.rglob("*"))
@@ -352,10 +368,14 @@ class FaultRun:
                 verdicts = {p["verdict"] for p in pairs.values() if not p.get("excluded")}
                 fallback = "not caught by the sampled tests" if verdicts == {"passed"} else "unresolved"
                 verdict = next((k for k in CATCHES if k in verdicts), fallback)
-                rows.append(dict(family=asdict(trial.family), caught=caught, verdict=verdict, pairs=checkpoint.name))
+
+                # A fault changes one answer per run, so this counts the fault runs that got their change.
+                changed = sum(bool(p.get("applied")) for p in pairs.values())
+                row = dict(family=trial.family.to_dict(), caught=caught, verdict=verdict, changed_answers=changed)
+                rows.append({**row, "pairs": checkpoint.name})
                 self._write(path, summary)
                 if index <= 20:
-                    print(f"Family {index}: {verdict}", flush=True)
+                    print(f"Family {index}: {verdict}, {changed} changed answers", flush=True)
                 if index == 20:
                     mix = Counter(r["verdict"] for r in rows)
                     print(f"First 20 families: {dict(mix)}", flush=True)

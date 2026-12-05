@@ -6,7 +6,7 @@ import re
 import threading
 import zlib
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from http import HTTPStatus
@@ -14,6 +14,7 @@ from typing import Any, Self
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Body, Exchange, HttpResponse
 
@@ -22,13 +23,14 @@ type FieldPath = tuple[str | None, ...]
 
 @dataclass(frozen=True, slots=True)
 class FaultFamily:
-    """A response location shared by tests calling the same operation."""
+    """A response location shared by tests calling the same operation. A rule limits it to one case."""
 
     operation: str
     command: str | None
     status: int
     path: FieldPath
     change: str
+    rule: CaseRule | None = None
 
     @property
     def kind(self) -> str:
@@ -46,7 +48,44 @@ class FaultFamily:
         Returns:
             The fault to arm at the proxy.
         """
-        return cls(row["operation"], row["command"], row["status"], tuple(row["path"]), row["change"])
+        rule = CaseRule.from_dict(row["rule"]) if row.get("rule") else None
+        return cls(row["operation"], row["command"], row["status"], tuple(row["path"]), row["change"], rule)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the family into JSON friendly data. A family without a rule has no `rule` key.
+
+        Returns:
+            The family as a dict.
+        """
+        row = {
+            "operation": self.operation,
+            "command": self.command,
+            "status": self.status,
+            "path": list(self.path),
+            "change": self.change,
+        }
+        return row if self.rule is None else {**row, "rule": self.rule.to_dict()}
+
+    @property
+    def whole(self) -> Self:
+        """Drop the rule.
+
+        Returns:
+            The family of every answer at this location.
+        """
+        return replace(self, rule=None)
+
+    def allows(self, exchange: Exchange, values: Iterable[Any] = ()) -> bool:
+        """Ask the rule about one answer that the family matches.
+
+        Args:
+            exchange: The request and the answer of the server.
+            values: The true values at the places the family changes.
+
+        Returns:
+            Whether this answer gets the change. A family without a rule allows every answer.
+        """
+        return self.rule is None or self.rule.allows(CaseRule.request_of(exchange), tuple(values))
 
 
 @dataclass(slots=True)
@@ -398,7 +437,7 @@ class ResponseFaults:
 
 
 class ProxyFault:
-    """Apply one family once across the proxy's concurrent handlers."""
+    """Apply one family once across the proxy's concurrent handlers, to the first answer its rule allows."""
 
     def __init__(self, api: ApiDescription, family: FaultFamily, execution: str = "", observe: bool = False) -> None:
         """Arm the proxy with a family from the inventory."""
@@ -408,6 +447,7 @@ class ProxyFault:
         self.sent = False
         self._api = api
         self._family = family
+        self._whole = family.whole
         self._hit: FaultHit | None = None
         self._lock = threading.Lock()
 
@@ -445,12 +485,17 @@ class ProxyFault:
             if operation is None or operation.name != self._family.operation:
                 return response
             faults = ResponseFaults(operation.name, exchange)
-            if faults.status == self._family:
+            if faults.status == self._whole:
+                if not self._family.allows(exchange):
+                    return response
                 status = HTTPStatus.BAD_REQUEST if 200 <= response.status < 300 else HTTPStatus.OK
                 self._hit = FaultHit(exchange, (Edit((), str(response.status), str(status.value)),))
                 return response if self.observe else replace(response, status=status.value, reason=status.phrase)
             document = JsonDocument.read(exchange)
-            if document and (matches := [c for c in faults.candidates(document) if c.family == self._family]):
+            matches = [c for c in faults.candidates(document) if c.family == self._whole] if document else []
+
+            # A true value rule looks at every place of the folded path, and one hit changes them all.
+            if document and matches and self._family.allows(exchange, (c.location.value for c in matches)):
                 changed, edits = document.rewrite(response, matches)
                 self._hit = FaultHit(exchange, edits)
                 return response if self.observe else changed
