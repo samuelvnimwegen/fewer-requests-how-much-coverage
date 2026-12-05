@@ -141,7 +141,23 @@ def test_the_command_picks_the_origins_of_the_subject(
 def test_an_unknown_subject_is_named_on_stderr(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _save(tmp_path / "a", "AAAA", {"subject": "unknown"})
     main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "a")])
-    assert "unknown subject unknown" in capsys.readouterr().err
+    assert "no known subject ('unknown')" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ['{"subject": []}', '{"subject": "fin', "[1]"])
+def test_unreadable_facts_fall_back_to_the_default(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], text: str
+) -> None:
+    _save(tmp_path / "a", "AAAA", None)
+    (tmp_path / "a" / "meta.json").write_text(text, encoding="utf-8")
+    main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "a")])
+    assert "default origins apply" in capsys.readouterr().err
+
+
+def test_the_new_recording_gets_the_origins_of_the_original(tmp_path: Path) -> None:
+    _save(tmp_path / "a", "AAAA", {"subject": "fineract"})
+    _save(tmp_path / "b", "BBBB", {"subject": "petstore"})
+    main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "b")])
 
 
 def _cases(*exchanges: Exchange) -> list:
