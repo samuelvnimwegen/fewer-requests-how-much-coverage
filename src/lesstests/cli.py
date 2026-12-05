@@ -553,10 +553,27 @@ class FaultPlanCommand:
         parser.add_argument(
             "--test-limit", type=BenchCommand.at_least_one, default=3, help="maximum tests per family (default 3)"
         )
-        parser.add_argument("--cases", type=int, default=0, help="families limited to one case to add (default 0)")
+        parser.add_argument(
+            "--cases", type=self.not_negative, default=0, help="families limited to one case to add (default 0)"
+        )
         parser.add_argument(
             "--healthy", type=Path, nargs="+", default=[], help="other healthy recordings of the same tests"
         )
+
+    @staticmethod
+    def not_negative(text: str) -> int:
+        """Read a number of case families.
+
+        Returns:
+            The number.
+
+        Raises:
+            argparse.ArgumentTypeError: If the number is below zero.
+        """
+        number = int(text)
+        if number < 0:
+            raise argparse.ArgumentTypeError("must be 0 or more")
+        return number
 
     def run(self, args: argparse.Namespace) -> None:
         """Save the reproducible plan and print its costs. Case families need `--healthy`."""

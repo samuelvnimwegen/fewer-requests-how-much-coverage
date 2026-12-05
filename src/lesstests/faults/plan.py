@@ -49,6 +49,16 @@ class FaultPlan(_SavedFaultPlan):
         return record.outcome == Outcome.PASSED and not record.errors
 
     @staticmethod
+    def _trial(family: FaultFamily, receivers: set[str], limit: int, rng: random.Random) -> FaultTrial:
+        """Sample the tests of one family.
+
+        Returns:
+            The family with at most `limit` of its receivers.
+        """
+        tests = sorted(receivers)
+        return FaultTrial(family, sorted(rng.sample(tests, limit)) if len(tests) > limit else tests)
+
+    @staticmethod
     def _evidence(
         recording: Recording, records: list[RecordedTest], healthy: Sequence[Recording]
     ) -> list[list[RecordedTest]]:
@@ -95,7 +105,12 @@ class FaultPlan(_SavedFaultPlan):
 
         Returns:
             A plan in the format read by the live runner.
+
+        Raises:
+            ValueError: If the number of case families is below zero.
         """
+        if cases < 0:
+            raise ValueError("The number of case families must be 0 or more")
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         inventory = FaultInventory.build(recording, api)
@@ -115,8 +130,11 @@ class FaultPlan(_SavedFaultPlan):
             for bucket in operations.values():
                 families.shuffle(bucket)
             kinds.append(cls._rounds([iter(bucket) for bucket in operations.values()], families))
-        whole = [(f, inventory.receivers[f] & passing) for f in islice(cls._rounds(kinds, families), size)]
-        drawn: list[tuple[FaultFamily, set[str]]] = []
+        whole = [
+            cls._trial(f, inventory.receivers[f] & passing, limit, receivers_rng)
+            for f in islice(cls._rounds(kinds, families), size)
+        ]
+        drawn: list[FaultTrial] = []
         facts: dict[str, object] = {}
         if cases:
             subject = SUBJECTS.get(meta.get("subject", ""))
@@ -129,20 +147,18 @@ class FaultPlan(_SavedFaultPlan):
             sound = passing.intersection(*({r.test.id for r in rows if cls._sound(r)} for rows in evidence))
             others = [AnswerIndex(rows, api) for rows in evidence]
             draw = CaseDraw(AnswerIndex(records, api), others, chosen, sound, seed)
-            drawn = draw.draw(cases)
+
+            # The case families sample with a generator of their own, so they leave the other receivers alone.
+            case_rng = random.Random(f"case receivers:{seed}")
+            drawn = [cls._trial(family, tests, limit, case_rng) for family, tests in draw.draw(cases)]
             facts = {
+                "asked": cases,
                 "stability_checked_against": [str(other.folder.resolve()) for other in healthy],
-                "drawn": dict(Counter(next(iter(f.rule.to_dict())) for f, _ in drawn if f.rule)),
                 "rejected": dict(draw.rejected),
             }
-        trials = []
 
         # A case family and a whole operation family take turns, so a plan prefix holds both.
-        for family, receivers in (item for pair in zip_longest(drawn, whole) for item in pair if item):
-            tests = sorted(receivers)
-            if len(tests) > limit:
-                tests = sorted(receivers_rng.sample(tests, limit))
-            trials.append(FaultTrial(family, tests))
+        trials = [trial for pair in zip_longest(drawn, whole) for trial in pair if trial]
 
         class_reset = meta.get("reset") == EveryClass.NAME
         ordered = sorted(

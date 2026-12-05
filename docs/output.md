@@ -45,9 +45,9 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 
 `faults --out` writes a JSON array with the family and receiver IDs in each row. `fault-plan --out` writes the ordered schedule plus counts and time estimates for the full plan and its first 20 families.
 
-A family in the plan may have a `rule` key that limits it to one case. A family without that key covers every reply at its location, and a plan written before rules existed loads unchanged. Only a missing key means no rule. A rule that is empty, has two kinds or has an unknown kind stops the load. `fault-plan --cases` draws rules, and a rule can also be added to the plan file by hand.
+A plan drawn without `--cases` has none of these fields and keeps the format it had before. A family in the plan may have a `rule` key that limits it to one case. A family without that key covers every reply at its location, and a plan written before rules existed loads unchanged. Only a missing key means no rule. A rule that is empty, has two kinds or has an unknown kind stops the load. `fault-plan --cases` draws rules, and a rule can also be added to the plan file by hand.
 
-The report of the plan has a `case_families` block. `sampled` is the number of families with a rule in the plan and `drawn` splits them by kind of rule. `rejected` counts the rules that a check turned down before enough were found: `no narrowing`, `not stable` and `no passing receiver`. `stability_checked_against` lists the other healthy recordings.
+The report of the plan has a `case_families` block. `asked` is the number that `--cases` asked for and `missing` is how many of them the draw could not find. `sampled` is the number of families with a rule in the reported part of the plan and `drawn` splits those by kind of rule, so both count the first 20 families only in `first_20`. `rejected` counts the rules that a check turned down before enough were found: `no narrowing`, `not stable` and `no passing receiver`. `stability_checked_against` lists the other healthy recordings.
 
 | Rule in the plan | What it allows |
 |---|---|

@@ -239,3 +239,40 @@ def test_a_value_that_moves_between_calls_is_not_stable(tmp_path: Path) -> None:
     assert moved["TrueValue", 1000, "total"] == ["loans.a"]
     same = _receivers(_draw(tmp_path, record(tmp_path / "three", (1, 2)), record(tmp_path / "four", (1, 2))))
     assert same["TrueValue", 1, "total"] == same["TrueValue", 2, "total"] == ["loans.e"]
+
+
+def test_negative_cases_are_refused(tmp_path: Path) -> None:
+    """Requirement: A number of case families below zero stops the command line and the builder."""
+    first, second = _record(tmp_path / "one"), _record(tmp_path / "two")
+    arguments = ["fault-plan", "--recording", str(first.folder), "--size", "2", "--out", str(tmp_path / "plan.json")]
+    with pytest.raises(SystemExit) as refused:
+        main([*arguments, "--cases", "-1", "--healthy", str(second.folder)])
+    assert refused.value.code == 2
+    with pytest.raises(ValueError, match="must be 0 or more"):
+        FaultPlan.build(first, 2, 25, 3, -1, [second])
+
+
+def test_cases_leave_the_whole_operation_trials_alone(tmp_path: Path) -> None:
+    """Requirement: Adding case families changes no family and no receiver of the whole operation draw."""
+    first, second = _record(tmp_path / "one"), _record(tmp_path / "two")
+    for seed in range(6):
+        plain = FaultPlan.build(first, 5, seed, 1)
+        mixed = FaultPlan.build(first, 5, seed, 1, 8, [second])
+        assert [trial for trial in mixed.trials if trial.family.rule is None] == plain.trials
+        assert all(len(trial.tests) == 1 for trial in mixed.trials)
+    limited = [FaultPlan.build(first, 5, seed, 1, 8, [second]) for seed in range(6)]
+    picks = {tuple(t.tests) for plan in limited for t in plan.trials if t.family.rule == TrueValue("loan.active")}
+    assert picks == {("loans.a",), ("loans.b",)}
+
+
+def test_report_tells_a_shortfall(tmp_path: Path) -> None:
+    """Requirement: The report gives the asked and missing case families and counts the kinds of its own prefix."""
+    plan = FaultPlan.build(_record(tmp_path / "one"), 2, 25, 3, 100, [_record(tmp_path / "two")])
+    found = sum(trial.family.rule is not None for trial in plan.trials)
+    report = plan.report()["case_families"]
+    assert 0 < found < 100
+    assert (report["asked"], report["missing"], report["sampled"]) == (100, 100 - found, found)
+    assert sum(report["drawn"].values()) == found
+    prefix = plan.report(3)["case_families"]
+    assert (prefix["asked"], prefix["missing"], prefix["sampled"]) == (100, 100 - found, 2)
+    assert prefix["drawn"] == {"request": 1, "true_value": 1}

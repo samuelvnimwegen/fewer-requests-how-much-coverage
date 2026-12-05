@@ -138,7 +138,14 @@ class FaultPlan:
             "estimated_seconds": None if self.reset_seconds is None else jvm + runs * self.reset_seconds,
         }
         if self.cases:
-            report["case_families"] = {**self.cases, "sampled": sum(t.family.rule is not None for t in trials)}
+            rules = [t.family.rule for t in trials if t.family.rule is not None]
+            found = sum(t.family.rule is not None for t in self.trials)
+            report["case_families"] = {
+                **self.cases,
+                "missing": self.cases.get("asked", found) - found,
+                "sampled": len(rules),
+                "drawn": dict(Counter(rule.KEY for rule in rules)),
+            }
         return report
 
     def to_dict(self) -> dict[str, Any]:
