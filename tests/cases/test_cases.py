@@ -134,7 +134,7 @@ def test_lost_lines_name_the_changed_inputs_and_the_test(tmp_path: Path) -> None
     new = _recording(tmp_path / "b", ("make", [_exchange("POST", "/pets", {"name": "Rex", "age": 3})]))
     report = LostCases(RecordingCases.read(original), RecordingCases.read(new))
     assert report.lines() == [
-        'DELETE /pets/1 -> 404  [PetTest.make #2]',
+        "DELETE /pets/1 -> 404  [PetTest.make #2]",
         'GET /pets -> 200 $user="another user"  [PetTest.other #1]',
         'GET /pets -> 200 $user="no user"  [PetTest.other #2]',
         "POST /pets -> 200 age=2 [new sends 3]  [PetTest.make #1]",
