@@ -1,13 +1,16 @@
 """PetStore, Google Drive and Fineract: where their suites live and how a run reaches each API."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.cases.origins import Origins, RunIds
 from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
 from lesstests.record.proxy import Address, InterceptingProxy, Proxy, RecordingProxy
 from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
+from lesstests.subject.fineract_cases import FineractOrigins
 from lesstests.subject.java import (
     BuiltProject,
     GradleProject,
@@ -216,6 +219,11 @@ class Subject(Protocol):
         ...
 
     @property
+    def case_origins(self) -> Callable[[], Origins]:
+        """Makes the class that says where the values of a request came from, for `cases`."""
+        ...
+
+    @property
     def server_code(self) -> ServerCode | None:
         """What JaCoCo measures of the server, or None when the tool can't run the server, like a live API."""
         ...
@@ -326,6 +334,7 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the source project.
@@ -382,6 +391,7 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    case_origins: Callable[[], Origins] = RunIds
 
     TRUSTSTORE_PASSWORD = "lesstests"
 
@@ -476,6 +486,7 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the built copy.
@@ -623,6 +634,7 @@ FINERACT = ServerSubject(
     server_code=ServerCode(
         "org.apache.fineract", ("/app/classes", "/app/libs/fineract-*.jar"), port=8093, idle_seconds=16 * 60.0
     ),
+    case_origins=FineractOrigins,
 )
 
 SUBJECTS: dict[str, Subject] = {subject.name: subject for subject in (PETSTORE, GOOGLE_DRIVE, FINERACT)}
