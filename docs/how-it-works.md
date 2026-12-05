@@ -75,3 +75,25 @@ Select still picks tests on RESTCov only. `select`, `plan` and Bench then report
 `fault-run` resets the service before each test. The healthy control must pass and the selected test method must acknowledge the matching reply. The proxy then changes one matching reply on a fresh run and checks for a client receipt again. An assertion failure or client error counts as caught only if it repeats with the same failure kind and class under another passing control.
 
 Catching a changed reply shows what the client checked. On two small datasets, FastAPI and Restful-Booker, response faults ranked small suites poorly against server faults, so a caught response fault is no proof of a server bug.
+
+## Request cases
+
+A request case is one request seen by its operation, its `command` query argument, the status it got and the inputs the test chose. The inputs are the path, the JSON body leaves and the query arguments. Arrays keep their order. Equal JSON numbers such as `100` and `100.0` are the same input, but a JSON string stays a string. A body that is not JSON counts by its hash. Credentials only count as a mark: the first user of the recording, another user or no user.
+
+`cases` builds the cases of two recordings and lists the cases of the original that the new one never sends. Coverage items count parameter names, so a rewritten suite and a cut one can look the same there. Cases also see the values.
+
+### Where a value came from
+
+Some values change from run to run without the test choosing them, such as an id the server hands out. Comparing them as literals would make two runs of the same suite differ. So each value can get an origin in place of its literal, and two values with the same origin are equal.
+
+Origins come from a class that follows the `Origins` protocol, and a subject can bring its own. Each recording gets a fresh one and is read in the order its tests ran, taken from the `Date` header of each test's first answer. The default knows only what holds for any API. A successful answer that holds a whole number or a string under a key named `id`, or ending in `Id`, `ID` or `_id`, issues that value as an id. A later request that sends it as a path segment, or under such a key, uses an id made by the run. Every other value stays as sent.
+
+This default can't know a few things.
+
+* A generated name, a random string or today's date stays a literal, so two runs of the same suite can differ on it. Only a profile written for the API can say which helper made such a value.
+* It doesn't know which kind of resource an id points to. A client id and a loan id from the run look the same.
+* A fixed literal that happens to equal an issued id gets the origin by mistake.
+* An id the server hands out under another name, or only in a header, stays a literal.
+* Tests that start in the same second are read in the order of their ids, which may not be the order they ran.
+
+A case says nothing about server state, about what the test asserts on the answer, or about headers other than credentials.
