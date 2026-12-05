@@ -612,6 +612,22 @@ class CasesCommand:
             "--subject", choices=sorted(SUBJECTS), help="whose origins to use, by default the recording's"
         )
 
+    @staticmethod
+    def subject(recording: Recording) -> str | None:
+        """Read the subject of the original recording. Both recordings get its origins.
+
+        Returns:
+            The subject name, or None when the facts name none the tool knows, with a word on stderr.
+        """
+        try:
+            name = recording.meta().get("subject") if recording.has_meta else None
+        except (ValueError, OSError, AttributeError):
+            name = "unreadable"
+        if name is not None and (not isinstance(name, str) or name not in SUBJECTS):
+            print(f"The recording names no known subject ({name!r}), so the default origins apply", file=sys.stderr)
+            return None
+        return name
+
     def run(self, args: argparse.Namespace) -> None:
         """Print one line per lost case and a count.
 
@@ -622,9 +638,7 @@ class CasesCommand:
         for recording in recordings:
             if not recording.has_meta and not recording.tests_folder.is_dir():
                 raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
-        name = args.subject or (recordings[0].meta().get("subject") if recordings[0].has_meta else None)
-        if name is not None and name not in SUBJECTS:
-            print(f"The recording names an unknown subject {name}, so the default origins apply", file=sys.stderr)
+        name = args.subject or self.subject(recordings[0])
         origins = SUBJECTS[name].case_origins if name in SUBJECTS else RunIds
         original, new = (RecordingCases.read(recording, origins) for recording in recordings)
         for name, cases in (("original", original), ("new", new)):
