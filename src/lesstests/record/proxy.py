@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Self, cast
+from urllib.parse import urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
@@ -151,10 +152,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         Returns:
             The path with its query.
         """
-        if not target.startswith(("http://", "https://")):
+        if not target.lower().startswith(("http://", "https://")):
             return target
-        rest = target.split("://", 1)[1]
-        return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
+        parts = urlsplit(target)
+        path = parts.path or "/"
+        return f"{path}?{parts.query}" if parts.query else path
 
     def _request(self, body: Body) -> HttpRequest:
         """Build the request as it goes upstream and into the log.

@@ -392,6 +392,9 @@ def test_absolute_targets_turn_into_origin_form() -> None:
     assert _TunnelHandler._origin_form("https://www.googleapis.com/drive/v3/files?q=1") == "/drive/v3/files?q=1"
     assert _TunnelHandler._origin_form("https://www.googleapis.com") == "/"
     assert _TunnelHandler._origin_form("/files") == "/files"
+    assert _TunnelHandler._origin_form("http://localhost:8081?next=/a") == "/?next=/a"
+    assert _TunnelHandler._origin_form("HTTP://localhost:8081/a") == "/a"
+    assert _TunnelHandler._origin_form("/a?u=http://x/y") == "/a?u=http://x/y"
 
 
 def test_jvm_settings_point_the_listener_at_the_running_proxy(intercepting: InterceptingProxy) -> None:

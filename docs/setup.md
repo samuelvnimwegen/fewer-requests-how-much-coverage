@@ -71,6 +71,20 @@ listener sends REST Assured requests to the lane's proxy instead. A test that
 opens its own connection without REST Assured still reaches the port of lane
 zero, so keep such a suite in lane zero.
 
+Lanes only move what the tool starts. Three things stay shared.
+
+* A test that opens a fixed port of its own on the host collides with the same
+  test in another lane. Fineract's `CreditBureauTest` does this with a mock
+  server.
+* Two commands that read the same recording at the same time can write the
+  same cache files inside it. Give each one its own copy of the recording.
+* Two Google Drive runs with the same account see each other's files and
+  trash. Each lane has its own certificate authority folder, which ends in
+  `-lane1` for lane 1, but the account is still one.
+
+With Fineract in a lane above zero, the env file must not set the backend
+address to another value than the lane's. The command stops when it does.
+
 Recorded paths of a live API changed with this feature in one small way. A
-request target is only cut down to its path when it starts with `http://` or
-`https://`. A path that carries a URL in its query now stays whole.
+request target is only cut down to its path and query when it starts with
+`http://` or `https://`. A path that carries a URL in its query now stays whole.

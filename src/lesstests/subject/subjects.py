@@ -269,7 +269,8 @@ class Runners:
         timeouts = subject.timeouts
         launcher = subject.toolchain.launcher()
         if isinstance(subject, LocalSubject) and isinstance(project, MavenProject) and Lane.current().number:
-            settings = settings.merged(JvmSettings(classpath=(project.compile_listener(output),)))
+            # A fault run writes its flags into this properties dict for every trial, so the dict must stay shared.
+            settings = replace(settings, classpath=(*settings.classpath, project.compile_listener(output)))
         return JvmRunner(project, output, timeouts.test, settings, launcher, timeouts.suite)
 
 
@@ -515,16 +516,25 @@ class ServerSubject:
 
         Returns:
             The connection.
+
+        Raises:
+            ValueError: If a lane above zero is set and `env` points the tests at another address.
         """
         app, code = ServerAgent.attach(self, self.app, jacoco)
         lane = Lane.current()
         listen = replace(self.listen, port=lane.port(self.listen.port))
+        address = self.address.env(listen)
+
+        # The secret env wins over the public one in the test JVM, so a stale port there would reach another lane.
+        clash = sorted(key for key in address if lane.number and env.get(key, address[key]) != address[key])
+        if clash:
+            raise ValueError(f"LESSTESTS_LANE={lane.number} sets {', '.join(clash)}, so the env file must not")
         name = f"lesstests-{self.name}"
         service = DatabaseService(
             app, self.database, lane.port(self.service_port), lane.name(name), db_name=lane.name(f"{name}-db")
         )
         proxy = RecordingProxy(listen, service.address, self.timeouts.request)
-        settings = JvmSettings(env=dict(env), public_env={**self.address.env(listen), **self.test_env})
+        settings = JvmSettings(env=dict(env), public_env={**address, **self.test_env})
         return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:

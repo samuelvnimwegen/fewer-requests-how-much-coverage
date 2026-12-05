@@ -74,6 +74,24 @@ def test_listener_is_compiled_only_in_a_lane(
     assert len(runner._settings.classpath) == compiled
 
 
+def test_listener_classpath_keeps_the_shared_properties(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LESSTESTS_LANE", "1")
+    monkeypatch.setattr(MavenProject, "compile_listener", lambda _project, output: output)
+    settings = JvmSettings()
+    runner = Runners.of(PETSTORE, MavenProject(tmp_path / "source", tmp_path / "work", ()), tmp_path, settings)
+    settings.properties["lesstests.execution"] = "token"
+    assert "-Dlesstests.execution=token" in runner._settings.java_arguments()
+
+
+def test_env_file_cannot_send_a_lane_to_another_port(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LESSTESTS_LANE", "1")
+    with pytest.raises(ValueError, match="BACKEND_PORT"):
+        FINERACT.connect({"BACKEND_PORT": "8091"})
+    environment = FINERACT.connect({"BACKEND_PORT": "8191"}).settings.environment()
+    assert environment is not None
+    assert environment["BACKEND_PORT"] == "8191"
+
+
 def test_live_subject_moves_only_local_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("LESSTESTS_LANE", "1")
     subject = replace(GOOGLE_DRIVE, ca_folder=tmp_path / "ca")
