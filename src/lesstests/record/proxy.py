@@ -5,6 +5,7 @@ import http.client
 import socket
 import ssl
 import threading
+import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -45,6 +46,7 @@ class Redactor:
         return Exchange(
             HttpRequest(request.method, request.target, self._hide(request.headers), request.body),
             HttpResponse(response.status, response.reason, self._hide(response.headers), response.body),
+            exchange.sent_ns,
         )
 
     def _hide(self, headers: Headers) -> Headers:
@@ -88,6 +90,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         fault = self._proxy.fault
         token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
         log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
+        sent_ns = time.time_ns()
         try:
             body = self._read_body()
         except (OSError, ValueError) as error:
@@ -105,7 +108,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             log.fail(f"{self._label()}: {error}")
             self.send_error(502, "Upstream service unreachable")
             return
-        exchange = Exchange(request, response)
+        exchange = Exchange(request, response, sent_ns)
         response = self._keep(exchange)
         matched = fault if fault and fault.execution and fault.hit and fault.hit.exchange is exchange else None
         try:
@@ -159,7 +162,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The response to forward after recording any edit.
         """
         response = self._proxy.response(exchange)
-        self._proxy.log.add(Exchange(exchange.request, response))
+        self._proxy.log.add(Exchange(exchange.request, response, exchange.sent_ns))
         return response
 
     def _connect(self) -> http.client.HTTPConnection:
@@ -282,7 +285,7 @@ class _TunnelHandler(_ForwardingHandler):
         if self._host.lower() in self._intercepting.passthrough:
             return exchange.response
         response = self._proxy.response(exchange)
-        self._proxy.log.add(self._intercepting.redactor.apply(Exchange(exchange.request, response)))
+        self._proxy.log.add(self._intercepting.redactor.apply(Exchange(exchange.request, response, exchange.sent_ns)))
         return response
 
     def _connect(self) -> http.client.HTTPConnection:

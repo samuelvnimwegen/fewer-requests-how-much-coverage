@@ -75,3 +75,9 @@ Select still picks tests on RESTCov only. `select`, `plan` and Bench then report
 `fault-run` resets the service before each test. The healthy control must pass and the selected test method must acknowledge the matching reply. The proxy then changes one matching reply on a fresh run and checks for a client receipt again. An assertion failure or client error counts as caught only if it repeats with the same failure kind and class under another passing control.
 
 Catching a changed reply shows what the client checked. On two small datasets, FastAPI and Restful-Booker, response faults ranked small suites poorly against server faults, so a caught response fault is no proof of a server bug.
+
+## Where the requests come from
+
+`hooks` sorts the exchanges and the frames by time. Each exchange goes to the innermost frame open when the proxy got it, which is the one that started last, or the one that ends first when two start together. A frame holds its start time but not its end time, so a request at the very end of a body belongs to what comes next. When two frames start and end at the same time, the kind decides in the order `body`, `before-test`, `after-test`, `shared`, then the names, never the order in the file. A request outside every frame is its own place, `outside`.
+
+The proxy knows no thread or test, so the join trusts the clock alone. A request close to a frame edge can land in the wrong frame, for example when the helper reads the clock a little late or the request runs on a worker thread. So the report counts the requests within 5 ms of any frame edge.

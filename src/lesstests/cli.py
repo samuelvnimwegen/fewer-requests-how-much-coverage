@@ -16,6 +16,8 @@ from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
+from lesstests.hooks.frames import FrameFile
+from lesstests.hooks.split import HookSplit
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
@@ -596,6 +598,81 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class HooksCommand:
+    """Say where the requests of a recording come from, without running anything."""
+
+    name = "hooks"
+    help = "split the requests of a recording by test body, hook around a test and shared fixture"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, its frame file, the edge margin and the JSON file."""
+        parser.add_argument("--recording", type=Path, required=True, help="a recording whose exchanges have times")
+        parser.add_argument("--frames", type=Path, help="the frame file (default frames.jsonl in the recording)")
+        parser.add_argument("--margin-ms", type=self.margin, default=5.0, help="how close to a frame edge is near")
+        parser.add_argument("--out", type=Path, help="also write the split to this JSON file")
+
+    @staticmethod
+    def margin(text: str) -> float:
+        """Read a margin in milliseconds.
+
+        Returns:
+            The margin.
+
+        Raises:
+            ArgumentTypeError: If it is not between 0 and one hour, which also catches `nan` and `inf`.
+        """
+        value = float(text)
+        if not 0 <= value <= 3_600_000:
+            raise argparse.ArgumentTypeError(f"{text} is not a number of milliseconds from 0 to one hour")
+        return value
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the split and save it when asked.
+
+        Raises:
+            SystemExit: If an input is missing or broken, or the output can't be written.
+        """
+        recording = Recording(args.recording)
+        frames_path = args.frames or recording.folder / "frames.jsonl"
+        if not recording.tests_folder.is_dir():
+            raise SystemExit(f"{recording.folder} holds no recorded tests")
+        if args.out:
+            self.check_out(args.out, recording, frames_path)
+        try:
+            frames = FrameFile(frames_path).read()
+            exchanges = [exchange for record in recording.records() for exchange in record.exchanges]
+            split = HookSplit.join(frames, exchanges, round(args.margin_ms * 1e6))
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        print(split.report())
+        if args.out:
+            try:
+                args.out.write_text(json.dumps(split.to_dict(), indent=1) + "\n", encoding="utf-8")
+            except OSError as error:
+                raise SystemExit(f"{args.out}: {error}") from error
+
+    @staticmethod
+    def check_out(out: Path, recording: Recording, frames: Path) -> None:
+        """Refuse an output that is an input of the recording by path or by file identity, or would become a record.
+
+        Raises:
+            SystemExit: If the output is an input, a new record or a folder, or its folder can't be reached.
+        """
+        inputs = [frames, recording.folder / "meta.json", *recording.tests_folder.glob("*.json")]
+        try:
+            target = out.resolve()
+            named = target in {path.resolve() for path in inputs}
+            same = out.exists() and any(path.exists() and path.samefile(out) for path in inputs)
+            record = target.parent == recording.tests_folder.resolve() and target.suffix == ".json"
+            usable = target.parent.is_dir() and not target.is_dir()
+        except (OSError, RuntimeError) as error:
+            raise SystemExit(f"{out}: {error}") from error
+        if named or same or record:
+            raise SystemExit(f"{out} is an input of the recording")
+        if not usable:
+            raise SystemExit(f"{out} is a folder or its folder does not exist")
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +684,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    HooksCommand(),
 )
 
 
