@@ -50,13 +50,18 @@ class RecordedTest:
 
         Returns:
             The record.
+
+        Raises:
+            ValueError: If an exchange is broken, naming its index.
         """
+        exchanges = []
+        for index, exchange in enumerate(raw["exchanges"]):
+            try:
+                exchanges.append(Exchange.from_dict(exchange))
+            except ValueError as error:
+                raise ValueError(f"exchange {index}: {error}") from error
         return cls(
-            JavaTest.from_id(raw["test"]),
-            Outcome(raw["outcome"]),
-            raw["seconds"],
-            [Exchange.from_dict(exchange) for exchange in raw["exchanges"]],
-            list(raw["errors"]),
+            JavaTest.from_id(raw["test"]), Outcome(raw["outcome"]), raw["seconds"], exchanges, list(raw["errors"])
         )
 
 

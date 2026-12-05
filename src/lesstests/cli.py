@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import math
 import os
 import re
 import sys
@@ -620,29 +619,25 @@ class HooksCommand:
             The margin.
 
         Raises:
-            ArgumentTypeError: If it is negative or not a finite number.
+            ArgumentTypeError: If it is not between 0 and one hour, which also catches `nan` and `inf`.
         """
         value = float(text)
-        if not math.isfinite(value) or value < 0:
-            raise argparse.ArgumentTypeError(f"{text} is not a finite number of at least 0")
+        if not 0 <= value <= 3_600_000:
+            raise argparse.ArgumentTypeError(f"{text} is not a number of milliseconds from 0 to one hour")
         return value
 
     def run(self, args: argparse.Namespace) -> None:
         """Print the split and save it when asked.
 
         Raises:
-            SystemExit: If an input is missing or broken, or the output would replace an input.
+            SystemExit: If an input is missing or broken, or the output can't be written.
         """
         recording = Recording(args.recording)
         frames_path = args.frames or recording.folder / "frames.jsonl"
         if not recording.tests_folder.is_dir():
             raise SystemExit(f"{recording.folder} holds no recorded tests")
         if args.out:
-            out = args.out.resolve()
-            if out == frames_path.resolve() or out.is_relative_to(recording.tests_folder.resolve()):
-                raise SystemExit(f"{args.out} is an input of the recording")
-            if not out.parent.is_dir():
-                raise SystemExit(f"{out.parent} does not exist")
+            self.check_out(args.out, recording, frames_path)
         try:
             frames = FrameFile(frames_path).read()
             exchanges = [exchange for record in recording.records() for exchange in record.exchanges]
@@ -651,7 +646,31 @@ class HooksCommand:
             raise SystemExit(str(error)) from error
         print(split.report())
         if args.out:
-            args.out.write_text(json.dumps(split.to_dict(), indent=1) + "\n", encoding="utf-8")
+            try:
+                args.out.write_text(json.dumps(split.to_dict(), indent=1) + "\n", encoding="utf-8")
+            except OSError as error:
+                raise SystemExit(f"{args.out}: {error}") from error
+
+    @staticmethod
+    def check_out(out: Path, recording: Recording, frames: Path) -> None:
+        """Refuse an output that is an input of the recording by path or by file identity, or would become a record.
+
+        Raises:
+            SystemExit: If the output is an input, a new record or a folder, or its folder can't be reached.
+        """
+        inputs = [frames, recording.folder / "meta.json", *recording.tests_folder.glob("*.json")]
+        try:
+            target = out.resolve()
+            named = target in {path.resolve() for path in inputs}
+            same = out.exists() and any(path.exists() and path.samefile(out) for path in inputs)
+            record = target.parent == recording.tests_folder.resolve() and target.suffix == ".json"
+            usable = target.parent.is_dir() and not target.is_dir()
+        except (OSError, RuntimeError) as error:
+            raise SystemExit(f"{out}: {error}") from error
+        if named or same or record:
+            raise SystemExit(f"{out} is an input of the recording")
+        if not usable:
+            raise SystemExit(f"{out} is a folder or its folder does not exist")
 
 
 COMMANDS: tuple[Command, ...] = (

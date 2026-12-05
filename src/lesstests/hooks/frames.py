@@ -93,7 +93,7 @@ class FrameFile:
             ValueError: If a line is not a valid frame.
         """
         frames = []
-        for number, line in enumerate(self.path.read_text(encoding="utf-8").splitlines(), start=1):
+        for number, line in enumerate(self.path.read_text(encoding="utf-8").split("\n"), start=1):
             if not line.strip():
                 continue
             try:

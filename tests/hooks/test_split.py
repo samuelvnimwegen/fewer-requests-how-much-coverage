@@ -194,12 +194,13 @@ def test_a_time_that_is_no_whole_number_names_the_record(tmp_path: Path) -> None
         cli.main(["hooks", "--recording", str(recording.folder)])
 
 
-@pytest.mark.parametrize("margin", ["-1", "inf", "nan"])
+@pytest.mark.parametrize("margin", ["-1", "inf", "1e303"])
 def test_the_hooks_command_refuses_a_bad_margin(tmp_path: Path, margin: str) -> None:
-    """Review point 12."""
+    """Review point 12 and finding 7: each of these once got through or gave a traceback."""
     recording = _recording(tmp_path / "rec", [150])
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as stopped:
         cli.main(["hooks", "--recording", str(recording.folder), f"--margin-ms={margin}"])
+    assert stopped.value.code == 2
 
 
 def test_the_hooks_command_refuses_a_missing_recording_and_a_missing_folder(tmp_path: Path) -> None:
@@ -225,3 +226,52 @@ def test_the_share_keeps_its_precision() -> None:
     """Review point 13."""
     split = HookSplit.join([BEFORE, BODY], [_exchange(at) for at in (150, 250, 260)])
     assert split.to_dict()["hook_share"] == 1 / 3
+
+
+def test_the_hooks_command_refuses_a_link_to_an_input_and_the_metadata(tmp_path: Path) -> None:
+    """Review round 2, finding 1."""
+    recording = _recording(tmp_path / "rec", [150])
+    recording.write_meta({"subject": "petstore"})
+    frames = recording.folder / "frames.jsonl"
+    outside = tmp_path / "outside.json"
+    record = next(recording.tests_folder.glob("*.json"))
+    record.rename(outside)
+    record.symlink_to(outside)
+    hard = tmp_path / "hard.jsonl"
+    hard.hardlink_to(frames)
+    kept = [path.read_bytes() for path in (frames, outside, recording.folder / "meta.json")]
+    for target in (hard, outside, recording.folder / "meta.json", recording.tests_folder / "new.json"):
+        with pytest.raises(SystemExit, match="input"):
+            cli.main(["hooks", "--recording", str(recording.folder), "--out", str(target)])
+    assert [path.read_bytes() for path in (frames, outside, recording.folder / "meta.json")] == kept
+
+
+def test_the_hooks_command_writes_next_to_its_inputs_and_refuses_odd_targets(tmp_path: Path) -> None:
+    """Review round 2, finding 7."""
+    recording = _recording(tmp_path / "rec", [150])
+    cli.main(["hooks", "--recording", str(recording.folder), "--out", str(recording.tests_folder / "report.txt")])
+    assert json.loads((recording.tests_folder / "report.txt").read_text())["requests"] == 1
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    for target in (tmp_path, loop / "a.json"):
+        with pytest.raises(SystemExit):
+            cli.main(["hooks", "--recording", str(recording.folder), "--out", str(target)])
+
+
+def test_a_bad_exchange_time_names_its_index(tmp_path: Path) -> None:
+    """Review round 2, what point 11 left open."""
+    recording = _recording(tmp_path / "rec", [150, 250])
+    record = next(recording.tests_folder.glob("*.json"))
+    raw = json.loads(record.read_text())
+    raw["exchanges"][1]["sent_ns"] = 2.5
+    record.write_text(json.dumps(raw))
+    with pytest.raises(SystemExit, match=r"t1\.json: not a test record: exchange 1: "):
+        cli.main(["hooks", "--recording", str(recording.folder)])
+
+
+def test_the_frame_reader_splits_on_file_newlines_only(tmp_path: Path) -> None:
+    """Review round 2, finding 8."""
+    path = tmp_path / "frames.jsonl"
+    odd = Frame(FrameKind.BEFORE_TEST, "A#a\u2028b\u2029c", "pkg.A.t1", "pkg.A", 1, 2)
+    path.write_text(json.dumps(odd.to_dict(), ensure_ascii=False) + "\n", encoding="utf-8")
+    assert FrameFile(path).read() == [odd]
