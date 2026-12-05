@@ -134,7 +134,7 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 
 | Option | What it does |
 |---|---|
-| `--plan` | Read a saved fault plan |
+| `--plan` | Read a saved fault plan. A family in it may carry a rule for one case, see [the output page](output.md). |
 | `--out` | Write results outside the recording. Use the same folder to resume a matching run. |
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |

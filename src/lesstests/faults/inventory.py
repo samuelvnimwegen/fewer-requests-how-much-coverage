@@ -2,7 +2,7 @@
 
 import json
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Self
@@ -40,7 +40,7 @@ class FaultInventory:
 
     def save(self, path: Path) -> None:
         """Write the families in recording order with sorted test ids."""
-        rows = [{**asdict(family), "tests": sorted(tests)} for family, tests in self.receivers.items()]
+        rows = [{**family.to_dict(), "tests": sorted(tests)} for family, tests in self.receivers.items()]
         path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
     def report(self, kept: set[str] | None = None) -> dict[str, object]:
