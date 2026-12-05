@@ -68,7 +68,7 @@ class CaseRule(ABC):
         """
         try:
             return json.loads(exchange.request.body.data)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
 
     @staticmethod

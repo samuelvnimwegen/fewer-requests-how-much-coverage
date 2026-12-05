@@ -35,6 +35,8 @@ def _exchange(answer: Any, request: bytes = b"") -> Exchange:
     [
         b"",
         b"not json",
+        b"[" * 100_000,
+        b"\xff",
         b"[1000]",
         b'{"amount": 1000}',
         b'{"amount": 1000, "fixed": 1}',
