@@ -294,7 +294,7 @@ def test_the_pytest_import_refuses_a_run_that_was_cut_off(tmp_path: Path) -> Non
     first, second = "t/test_a.py::test_one", "t/test_a.py::test_two"
     events = [_event(1, "collection", "", order=[first, second]), *_finished(2, first)]
     run = _pytest_run(tmp_path, events, [])
-    with pytest.raises(SystemExit, match="1 of 2 collected tests never finished"):
+    with pytest.raises(SystemExit, match="1 of 2 collected tests never ran"):
         cli.main(["hooks-import", "--helper", "pytest-plugin", "--run", str(run), "--out", str(tmp_path / "rec")])
     _pytest_run(tmp_path, [*events, *_finished(10, second)], [])
     cli.main(["hooks-import", "--helper", "pytest-plugin", "--run", str(run), "--out", str(tmp_path / "rec")])
@@ -328,3 +328,98 @@ def test_the_pytest_import_checks_every_time_before_it_writes(tmp_path: Path, ba
     with pytest.raises(SystemExit, match="ns"):
         cli.main(["hooks-import", "--helper", "pytest-plugin", "--run", str(run), "--out", str(tmp_path / "rec")])
     assert not (tmp_path / "rec").exists()
+
+
+def _import(run: Path, out: Path, helper: str = "pytest-plugin", *more: str) -> None:
+    cli.main(["hooks-import", "--helper", helper, "--run", str(run), "--out", str(out), *more])
+
+
+def test_a_pytest_node_that_runs_twice_must_finish_twice(tmp_path: Path) -> None:
+    """Review round 3, point 1."""
+    node = "t/test_a.py::test_one"
+    cut = [*_finished(2, node), _event(10, "start", node, phase="body"), _event(11, "end", node, phase="body")]
+    run = _pytest_run(tmp_path, [_event(1, "collection", "", order=[node, node]), *cut], [])
+    with pytest.raises(SystemExit, match="never finished"):
+        _import(run, tmp_path / "rec")
+
+
+def test_a_junit_factory_cut_after_its_first_child_is_refused(tmp_path: Path) -> None:
+    """Review round 3, point 1: the factory and its children share one test id."""
+    events = ["1 class start - p.T main", "2 test start - p.T#make main", "3 test start - p.T#make main"]
+    events += ["4 test end - p.T#make main SUCCESSFUL"]
+    with pytest.raises(SystemExit, match="never finished"):
+        _import(_java_run(tmp_path, events, []), tmp_path / "rec", "java-agent")
+
+
+def test_a_pytest_run_that_stopped_early_needs_a_flag(tmp_path: Path) -> None:
+    """Review round 3, point 2: `pytest -x` stops after a failure and runs no more tests."""
+    first, second = "t/test_a.py::test_one", "t/test_a.py::test_two"
+    run = _pytest_run(tmp_path, [_event(1, "collection", "", order=[first, second]), *_finished(2, first)], [])
+    with pytest.raises(SystemExit, match="1 of 2 collected tests never ran.*--stopped-early"):
+        _import(run, tmp_path / "rec")
+    _import(run, tmp_path / "rec", "pytest-plugin", "--stopped-early")
+    assert [record.test.method for record in Recording(tmp_path / "rec").records()] == ["test_one"]
+
+
+def test_a_java_test_end_time_must_be_a_whole_number(tmp_path: Path) -> None:
+    """Review round 3, point 3."""
+    events = ["1 class start - p.T main", "2 test start - p.T#a main", "3.5 test end - p.T#a main SUCCESSFUL"]
+    with pytest.raises(SystemExit, match=r"hoist-events.tsv:3: ns is not a whole number"):
+        _import(_java_run(tmp_path, events, []), tmp_path / "rec", "java-agent")
+
+
+@pytest.mark.parametrize(
+    ("node", "group"),
+    [
+        ("split.py::dir/test_x.py::test_a", "split%2Epy%3A%3Adir.test_x"),
+        ("t/test_a.py::Test[brackets]::test_x[1]", "t.test_a::Test[brackets]"),
+    ],
+)
+def test_pytest_paths_and_classes_keep_their_group(node: str, group: str) -> None:
+    """Review round 3, point 4."""
+    test = PytestPluginRun.test_id(node)
+    assert PytestPluginRun.node_id(test) == node
+    assert JavaTest.from_id(test).class_name == group
+
+
+def test_a_long_id_gets_a_safe_file_name_and_a_failed_import_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review round 3, point 5."""
+    node = "t/test_a.py::test_one[" + ":" * 90 + "]"
+    run = _pytest_run(tmp_path, _finished(2, node), [])
+    _import(run, tmp_path / "rec")
+    [record] = Recording(tmp_path / "rec").records()
+    assert len(record.test.id.encode()) <= 200
+    assert record.test.class_name == "t.test_a"
+
+    def broken(self: FrameFile, frames: list[Frame]) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(FrameFile, "write", broken)
+    with pytest.raises(SystemExit, match="disk full"):
+        _import(run, tmp_path / "other")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["rec", "run"]
+
+
+@pytest.mark.parametrize(("helper", "name"), [("java-agent", "hoist-events.tsv"), ("pytest-plugin", "events.jsonl")])
+def test_a_run_without_events_says_so(tmp_path: Path, helper: str, name: str) -> None:
+    """Review round 3, point 6."""
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "proxy.jsonl").write_text("")
+    (run / "exchanges.jsonl").write_text("")
+    with pytest.raises(SystemExit, match=f"run has no {name}"):
+        _import(run, tmp_path / "rec", helper)
+    (run / name).write_text("")
+    with pytest.raises(SystemExit, match="holds no test"):
+        _import(run, tmp_path / "rec", helper)
+
+
+def test_a_parameterized_container_ends_without_a_test_id(tmp_path: Path) -> None:
+    """The agent ends the container of a parameterized method with `-`, as in the saved Fineract traces."""
+    events = ["1 class start - p.T main", "2 test start - p.T#each main", "3 test start - p.T#each main"]
+    events += ["4 test end - p.T#each main SUCCESSFUL", "5 test start - p.T#each main"]
+    events += ["6 test end - p.T#each main FAILED", "7 test end - - main SUCCESSFUL"]
+    records = JavaAgentRun(_java_run(tmp_path, events, [])).write(tmp_path / "rec").records()
+    assert [(record.test.id, record.outcome) for record in records] == [("p.T.each", Outcome.FAILED)]

@@ -685,6 +685,9 @@ class HooksImportCommand:
         parser.add_argument("--helper", choices=sorted(HELPERS), required=True, help="which helper wrote the run")
         parser.add_argument("--run", type=Path, required=True, help="the run folder of the helper")
         parser.add_argument("--out", type=Path, required=True, help="the new recording folder, which must not exist")
+        parser.add_argument(
+            "--stopped-early", action="store_true", help="import a pytest run that stopped early, such as with -x"
+        )
 
     def run(self, args: argparse.Namespace) -> None:
         """Write the recording.
@@ -695,7 +698,7 @@ class HooksImportCommand:
         if args.out.exists():
             raise SystemExit(f"{args.out} exists already")
         try:
-            recording = HELPERS[args.helper](args.run).write(args.out)
+            recording = HELPERS[args.helper](args.run, args.stopped_early).write(args.out)
         except (OSError, ValueError) as error:
             raise SystemExit(str(error)) from error
         except KeyError as error:

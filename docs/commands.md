@@ -169,4 +169,13 @@ uv run lesstests hooks-import --helper pytest-plugin --run runs/qdrant-observe -
 * A test keeps its worst outcome over all its runs. JUnit's `ABORTED` counts as skipped.
 * A JUnit constructor counts as `shared`, since the agent logs it before its test starts. A `skip` row says the agent left a hook out, so it makes no frame. A class leaves the class stack when it ends, even on another thread.
 * A pytest node id becomes a test id like `t.test_a::T.test_b[0%2E5]` for `t/test_a.py::T::test_b[0.5]`. A `%`, `.`, `/` or `:` in a name is written as `%25`, `%2E`, `%2F` or `%3A`, so two cases never share an id and every id turns back into its node id. A fixture setup that the plugin suppressed ran no code, so it makes no frame.
-* The import stops before it writes anything when a frame ends before it starts, ends without a start, starts again before it ends, never ends or ends for another test than it started for. It also stops when a test never finished, a pytest test has no teardown report or a time is not a whole number, so a run that was cut off never imports.
+* The import stops before it writes anything when a frame ends before it starts, ends without a start, starts again before it ends, never ends or ends for another test than it started for. It also stops when a run of a test never finished or a time is not a whole number, so a run that was cut off never imports. It builds the recording in a hidden folder next to `--out` and only renames it at the end.
+* A pytest run in which some collected tests never ran stopped early or was cut off, and the two look the same in the events. The import refuses it and says so. `--stopped-early` imports the tests that ran, which is right after `pytest -x` or `--maxfail`.
+* A test id longer than 200 bytes gets cut and ends in a hash, so it fits in a file name. Such an id does not turn back into its node id.
+
+What the import can't tell apart:
+
+* JUnit dynamic tests, test templates and parameterized tests share the id of their method, so they make one record with the worst outcome. Each run still needs its own end.
+* A disabled test never starts, so it gets no record.
+* A doctest in a `.py` file imports like any test. A doctest in a text file has no `.py` path, so the import refuses it.
+* Tests that run at the same time on several threads can change the test a callback reports while it runs. The import then refuses the run, since it can't tell the owner of that frame.
