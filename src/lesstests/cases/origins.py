@@ -1,9 +1,9 @@
 """Where the values of a request came from."""
 
-import re
+from decimal import Decimal
 from typing import Any, Protocol
 
-from lesstests.cases.case import Inputs, Origin, SentRequest
+from lesstests.cases.case import Inputs, Json, Origin, SentRequest
 
 
 class Origins(Protocol):
@@ -29,59 +29,61 @@ class RunIds:
     that sends it as a path segment or under such a key gets an origin. Every other value stays as sent.
     """
 
-    ORIGIN = Origin("id from the run")
-
     def __init__(self) -> None:
         """Start with no issued id."""
         self.issued: set[str] = set()
 
     @staticmethod
-    def names_id(key: str) -> bool:
+    def names_id(key: str | None) -> bool:
         """Check whether a field name says the field holds an id.
 
         Returns:
             True for `id` and names that end in `Id`, `ID` or `_id`.
         """
-        return key.lower() == "id" or key.endswith(("Id", "ID", "_id"))
-
-    @staticmethod
-    def key_of(path: str) -> str:
-        """Find the field name at the end of a field path.
-
-        Returns:
-            The name, like `ownerId` for `rows[0].ownerId`, `?ownerId` or `ids[2]` with `ids`.
-        """
-        return re.sub(r"(\[\d+\])+$", "", path.lstrip("?")).rsplit(".", 1)[-1]
+        return key is not None and (key.lower() == "id" or key.endswith(("Id", "ID", "_id")))
 
     @staticmethod
     def as_id(value: Any) -> str | None:
         """Read a value that can be an id.
 
         Returns:
-            The value as text, or None for anything but a whole number or a non empty string.
+            The value as canonical text, or None for anything but a whole number or a non empty string.
         """
-        if type(value) is int or (type(value) is str and value):
-            return str(value)
-        return None
+        if type(value) is str:
+            return value or None
+        if isinstance(value, bool):
+            return None
+        text = Json.number(value) if isinstance(value, int | Decimal) else None
+        return text if text is not None and "." not in text else None
 
     def inputs(self, sent: SentRequest) -> Inputs:
         """Put `{id}` in the route for each issued id and mark the id fields the run made.
+
+        The ids of one request are numbered, so a request that sends the same id twice stays apart from one that
+        sends two ids.
 
         Returns:
             The inputs.
         """
         route, fields, origins = [], [], {}
+        numbers: dict[str, int] = {}
+
+        def origin(value: str) -> Origin:
+            number = numbers.setdefault(value, len(numbers) + 1)
+            return Origin("id", (str(number), "from the run"))
+
         for index, part in enumerate(sent.parts):
-            if part in self.issued:
+            decoded = SentRequest.segment(part)
+            if decoded in self.issued:
                 slot = f"@{index}"
                 fields.append((slot, part))
-                origins[slot] = self.ORIGIN
+                origins[slot] = origin(decoded)
                 part = "{id}"
             route.append(part)
-        for path, value in sent.fields():
+        for path, key, value in sent.fields():
             fields.append((path, value))
-            if self.names_id(self.key_of(path)) and self.as_id(value) in self.issued:
-                origins[path] = self.ORIGIN
+            if self.names_id(key) and (text := self.as_id(value)) in self.issued:
+                origins[path] = origin(text)
         return Inputs(tuple(route), fields, origins)
 
     def learn(self, sent: SentRequest) -> None:

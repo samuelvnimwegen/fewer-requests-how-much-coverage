@@ -1,9 +1,9 @@
 """The cases of a recording, and the cases one recording loses against another."""
 
+import math
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 
 from lesstests.cases.case import Case, SentRequest
 from lesstests.cases.origins import Origins, RunIds
@@ -15,6 +15,9 @@ from lesstests.subject.java import Outcome
 class RecordingCases:
     """Every case of one recording, with the tests that sent it."""
 
+    # The HTTPS recorder hides every credential behind this value.
+    REDACTED = "<redacted>"
+
     by_test: dict[str, set[Case]]
     witness: dict[Case, SentRequest] = field(default_factory=dict)
     failed: list[str] = field(default_factory=list)
@@ -23,15 +26,17 @@ class RecordingCases:
     def read(cls, recording: Recording, origins: Callable[[], Origins] = RunIds) -> "RecordingCases":
         """Build the cases of every test with fresh origins, in the order the tests ran.
 
-        The order comes from the `Date` header of each test's first answer, then from the test id.
+        The recording keeps no run order, so it is a guess: the `Date` header of each test's first answer, then
+        the time its record was saved, then the test id.
 
         Returns:
             The cases.
         """
-        records = sorted(recording.records(), key=cls._started)
+        records = sorted(recording.records(), key=lambda record: cls._started(recording, record))
         rule = origins()
         cases = cls({record.test.id: set() for record in records})
-        main = next((ex.request.headers.get("Authorization") for r in records for ex in r.exchanges), None)
+        users = (SentRequest(r.test.id, 0, ex).user for r in records for ex in r.exchanges)
+        main = next((user for user in users if user and user != cls.REDACTED), None)
         for record in records:
             if record.outcome is not Outcome.PASSED:
                 cases.failed.append(record.test.id)
@@ -40,23 +45,38 @@ class RecordingCases:
                 inputs = rule.inputs(sent)
 
                 # Only the role of the caller counts, so a run with other credentials still matches.
-                if sent.user != main:
-                    inputs.fields.append(("$user", "another user" if sent.user else "no user"))
+                if mark := cls._user(sent.user, main):
+                    inputs.fields.append(("$user", mark))
                 case = Case.of(sent, inputs)
                 cases.by_test[record.test.id].add(case)
                 cases.witness.setdefault(case, sent)
                 rule.learn(sent)
         return cases
 
-    @staticmethod
-    def _started(record: RecordedTest) -> tuple[datetime, str]:
-        """Sort key for run order.
+    @classmethod
+    def _user(cls, user: str | None, main: str | None) -> str | None:
+        """Name the role of the caller. Only the role counts, so a run with other credentials still matches.
 
         Returns:
-            The time of the first answer, or the earliest time when there is none, then the test id.
+            None for the main user, else `no user`, `unknown user` for a hidden value, or `another user`.
+        """
+        if not user:
+            return "no user"
+        if user == cls.REDACTED:
+            return "unknown user"
+        return None if user == main else "another user"
+
+    @staticmethod
+    def _started(recording: Recording, record: RecordedTest) -> tuple[float, int, str]:
+        """Sort key for run order. A test without a `Date` header sorts by the time its record was saved.
+
+        Returns:
+            The time of the first answer, the save time of the record and the test id.
         """
         first = SentRequest(record.test.id, 1, record.exchanges[0]).when if record.exchanges else None
-        return (first or datetime.min.replace(tzinfo=UTC), record.test.id)
+        path = recording.tests_folder / f"{record.test.id}.json"
+        saved = path.stat().st_mtime_ns if path.exists() else 0
+        return (math.inf if first is None else first, saved, record.test.id)
 
     @property
     def all(self) -> set[Case]:
@@ -93,7 +113,7 @@ class LostCases:
             detail = case.line
             if near := closest[case.heading]:
                 changes = min((case.changes(other) for other in near), key=lambda found: (len(found), found))
-                shown = [f"{path}={old or '<absent>'} [new sends {new or '<absent>'}]" for path, old, new in changes]
+                shown = [f"{path}={old} [new sends {new}]" for path, old, new in changes]
                 detail = f"{case.heading} {', '.join(shown)}"
             witness = self.original.witness[case]
             test = ".".join(witness.test.rsplit(".", 2)[-2:])

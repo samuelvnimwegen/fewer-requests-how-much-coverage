@@ -612,10 +612,13 @@ class CasesCommand:
         """Print one line per lost case and a count.
 
         Raises:
-            SystemExit: With code 1 when a case is lost.
+            SystemExit: With code 1 when a case is lost, or with a message when a path is no recording.
         """
-        original = RecordingCases.read(Recording(args.original.resolve()))
-        new = RecordingCases.read(Recording(args.new.resolve()))
+        recordings = [Recording(path.resolve()) for path in (args.original, args.new)]
+        for recording in recordings:
+            if not recording.has_meta and not recording.tests_folder.is_dir():
+                raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
+        original, new = (RecordingCases.read(recording) for recording in recordings)
         for name, cases in (("original", original), ("new", new)):
             if cases.failed:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)

@@ -1,16 +1,18 @@
 """One request case and the request view it is built from."""
 
+import gzip
 import json
+import re
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from datetime import datetime
-from email.utils import parsedate_to_datetime
+from decimal import Decimal
+from email.utils import mktime_tz, parsedate_tz
 from hashlib import sha256
 from typing import Any
-from urllib.parse import parse_qsl, quote, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
-from lesstests.coverage.traffic import Request
-from lesstests.http.exchange import Exchange
+from lesstests.http.exchange import Body, Exchange, Headers
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,9 +24,59 @@ class Origin:
 
     @property
     def text(self) -> str:
-        """The origin in angle brackets. A JSON literal never starts with `<`, so the two never meet."""
+        """The origin in angle brackets, for printing only."""
         words = " ".join((self.kind, *self.detail))
         return "<" + words.replace("\n", "\\n").replace("\r", "\\r") + ">"
+
+
+class Json:
+    """Reads JSON with exact numbers and writes every value in one canonical form."""
+
+    NOT_JSON = object()
+
+    @classmethod
+    def read(cls, body: Body, headers: Headers) -> Any:
+        """Decode a recorded body. A gzip body stays compressed in the recording.
+
+        Returns:
+            The value, with numbers as `int` or `Decimal`, or `NOT_JSON`.
+        """
+        data = body.data
+        try:
+            if "gzip" in (headers.get("Content-Encoding") or "").lower():
+                data = gzip.decompress(data)
+            return json.loads(data, parse_float=Decimal)
+        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return cls.NOT_JSON
+
+    @staticmethod
+    def number(value: int | float | Decimal) -> str | None:
+        """Write a number so equal numbers give equal text.
+
+        Returns:
+            The text, or None for a value that is no finite number.
+        """
+        if type(value) is int:
+            return str(value)
+        if type(value) is float:
+            value = Decimal(repr(value))
+        if isinstance(value, Decimal) and value.is_finite():
+            if value == value.to_integral_value():
+                return str(int(value))
+            return format(value.normalize(), "f")
+        return None
+
+    @classmethod
+    def text(cls, value: Any) -> str:
+        """Write a leaf value.
+
+        Returns:
+            The canonical text. A string stays a quoted JSON string.
+        """
+        number = cls.number(value) if isinstance(value, int | float | Decimal) and not isinstance(value, bool) else None
+        if number is not None:
+            return number
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(slots=True)
@@ -35,6 +87,9 @@ class SentRequest:
     number: int
     exchange: Exchange
 
+    # Query names with other characters are quoted, so `tag[0]` and a repeated `tag` never meet.
+    PLAIN_NAME = re.compile(r"[A-Za-z0-9_.-]+")
+
     @property
     def method(self) -> str:
         """The HTTP method."""
@@ -42,9 +97,9 @@ class SentRequest:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The path segments, decoded."""
+        """The path segments as sent, still percent encoded, with empty segments kept."""
         path = urlsplit(self.exchange.request.target).path
-        return tuple(unquote(part) for part in path.split("/") if part)
+        return tuple(path.split("/")[1:])
 
     @property
     def query(self) -> list[tuple[str, str]]:
@@ -63,15 +118,13 @@ class SentRequest:
 
     @property
     def body(self) -> Any:
-        """The JSON body of the request, or None."""
-        request = self.exchange.request
-        return Request.body(request.body, request.headers)
+        """The JSON body of the request, or `Json.NOT_JSON`."""
+        return Json.read(self.exchange.request.body, self.exchange.request.headers)
 
     @property
     def answer(self) -> Any:
-        """The JSON body of the answer, or None."""
-        response = self.exchange.response
-        return Request.body(response.body, response.headers)
+        """The JSON body of the answer, or `Json.NOT_JSON`."""
+        return Json.read(self.exchange.response.body, self.exchange.response.headers)
 
     @property
     def user(self) -> str | None:
@@ -79,52 +132,67 @@ class SentRequest:
         return self.exchange.request.headers.get("Authorization")
 
     @property
-    def when(self) -> datetime | None:
-        """The `Date` header of the answer, or None."""
-        try:
-            return parsedate_to_datetime(self.exchange.response.headers.get("Date") or "")
-        except (TypeError, ValueError):
-            return None
+    def when(self) -> int | None:
+        """The `Date` header of the answer as seconds since 1970, or None."""
+        parsed = parsedate_tz(self.exchange.response.headers.get("Date") or "")
+        return mktime_tz(parsed) if parsed else None
 
-    def fields(self) -> Iterator[tuple[str, Any]]:
+    @staticmethod
+    def segment(part: str) -> str:
+        """Decode one path segment.
+
+        Returns:
+            The text, with bytes that are no UTF-8 kept apart.
+        """
+        return unquote(part, errors="surrogateescape")
+
+    def fields(self) -> Iterator[tuple[str, str | None, Any]]:
         """Read the body leaves and the query arguments in a fixed order.
 
         Yields:
-            A field path and its value. Array positions stay in the path.
+            A field path, the name of the key that holds the value, and the value. Array positions stay in the path.
         """
         data = self.exchange.request.body.data
         body = self.body
-        if body is not None:
-            yield from self._leaves(body, "")
+        if body is not Json.NOT_JSON:
+            yield from self._leaves(body, "", None)
         elif data:
-            yield "$body", "sha256:" + sha256(data).hexdigest()
-        commands = [value for key, value in self.query if key == "command"]
-        for index, value in enumerate(commands[1:], 1):
-            yield f"?command[{index}]", value
-        for key in sorted({key for key, _ in self.query if key != "command"}):
-            values = [value for name, value in self.query if name == key]
-            if len(values) == 1:
-                yield "?" + key, values[0]
-            else:
-                yield from ((f"?{key}[{index}]", value) for index, value in enumerate(values))
+            yield "$body", None, "sha256:" + sha256(data).hexdigest()
+        names: dict[str, int] = {}
+        for key, _ in self.query:
+            names[key] = names.get(key, 0) + 1
+        seen: dict[str, int] = {}
+        rows = []
+        for key, value in self.query:
+            index = seen.get(key, 0)
+            seen[key] = index + 1
+            if key == "command" and index == 0:
+                continue
+            name = key if self.PLAIN_NAME.fullmatch(key) else json.dumps(key)
+            path = f"?{name}#{index}" if names[key] > 1 else f"?{name}"
+            rows.append((path, key, value))
+        yield from sorted(rows, key=lambda row: (row[1], row[0]))
 
     @classmethod
-    def _leaves(cls, node: Any, path: str) -> Iterator[tuple[str, Any]]:
+    def _leaves(cls, node: Any, path: str, name: str | None) -> Iterator[tuple[str, str | None, Any]]:
         """Walk nested JSON. Empty containers are leaves too.
 
         Yields:
-            A field path and its value.
+            A field path, the name of the key that holds the value, and the value.
         """
         if isinstance(node, dict) and node:
-            for name in sorted(node):
-                key = name if name.isidentifier() else f"[{json.dumps(name, ensure_ascii=False)}]"
-                joined = path + ("." if path and name.isidentifier() else "") + key
-                yield from cls._leaves(node[name], joined)
+            for key in sorted(node):
+                shown = key if key.isidentifier() else f"[{json.dumps(key)}]"
+                joined = path + ("." if path and key.isidentifier() else "") + shown
+                yield from cls._leaves(node[key], joined, key)
         elif isinstance(node, list) and node:
             for index, value in enumerate(node):
-                yield from cls._leaves(value, f"{path}[{index}]")
+                yield from cls._leaves(value, f"{path}[{index}]", name)
         else:
-            yield path or "$", node
+            yield path or "$", name, node
+
+
+type Input = str | Origin
 
 
 @dataclass(slots=True)
@@ -138,51 +206,57 @@ class Inputs:
 
 @dataclass(frozen=True, slots=True)
 class Case:
-    """A request by operation, command, status and inputs. Each input is a JSON literal or an origin."""
+    """A request by operation, command, status and inputs. Each input is a canonical JSON literal or an origin."""
 
     method: str
     route: tuple[str, ...]
     command: str | None
     status: int
-    fields: tuple[tuple[str, str], ...]
+    fields: tuple[tuple[str, Input], ...]
 
     @classmethod
     def of(cls, sent: SentRequest, inputs: Inputs) -> "Case":
-        """Turn the inputs into texts. Equal JSON numbers such as `100` and `100.0` give the same text.
+        """Turn the inputs into canonical texts. Equal numbers such as `100` and `100.0` give the same text.
 
         Returns:
             The case.
         """
-        texts = []
-        for path, value in inputs.fields:
-            origin = inputs.origins.get(path)
-            if type(value) is float and value.is_integer():
-                value = int(value)
-            literal = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-            texts.append((path, origin.text if origin else literal))
-        return cls(sent.method, inputs.route, sent.command, sent.status, tuple(texts))
+        values = tuple((path, inputs.origins.get(path) or Json.text(value)) for path, value in inputs.fields)
+        return cls(sent.method, inputs.route, sent.command, sent.status, values)
+
+    @staticmethod
+    def shown(value: Input | None) -> str:
+        """Print one input.
+
+        Returns:
+            The literal, the origin in angle brackets, or `<absent>`.
+        """
+        if value is None:
+            return "<absent>"
+        return value.text if isinstance(value, Origin) else value
 
     @property
     def heading(self) -> str:
         """The operation, command and status on one line."""
-        route = "/" + "/".join(quote(part, safe="{}:._~-") for part in self.route)
+        route = "/" + "/".join(self.route)
         command = f" command={json.dumps(self.command)}" if self.command is not None else ""
-        return f"{self.method} {route}{command} -> {self.status}"
+        return f"{self.method} {json.dumps(route)[1:-1]}{command} -> {self.status}"
 
     @property
     def line(self) -> str:
         """The heading and every input on one line."""
-        return f"{self.heading} {' '.join(f'{path}={text}' for path, text in self.fields)}".rstrip()
+        inputs = " ".join(f"{path}={self.shown(value)}" for path, value in self.fields)
+        return f"{self.heading} {inputs}".rstrip()
 
-    def changes(self, other: "Case") -> list[tuple[str, str | None, str | None]]:
+    def changes(self, other: "Case") -> list[tuple[str, str, str]]:
         """Compare the inputs of two cases.
 
         Returns:
-            Each field that differs, with its text here and in the other case, or None when absent.
+            Each field that differs, with its printed value here and in the other case.
         """
         mine, theirs = dict(self.fields), dict(other.fields)
         return [
-            (path, mine.get(path), theirs.get(path))
+            (path, self.shown(mine.get(path)), self.shown(theirs.get(path)))
             for path in sorted(mine.keys() | theirs.keys())
             if mine.get(path) != theirs.get(path)
         ]
