@@ -88,7 +88,9 @@ Some values change from run to run without the test choosing them, such as an id
 
 Origins come from a class that follows the `Origins` protocol. Each recording gets a fresh one. The command line always uses the default below. Another class can only be passed in from Python for now.
 
-A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer. A test without a readable `Date` uses the time its record was saved in its place. Equal times go by the save time, then by the test id. A copied recording loses the save times.
+A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer. A test without a readable `Date` uses the time its record was saved in its place. Equal times go by the save time, then by the test id. A copied recording loses the save times, and a recorder clock that differs from the server clock can turn the order around when both kinds of time are mixed.
+
+The default knows only what holds for any API. A successful answer that holds a whole number or a string under a key named `id`, or ending in `Id`, `ID` or `_id`, issues that value as an id. A later request that sends it as a path segment, or under such a key, uses an id made by the run. The ids of one request are numbered, like `<id 1 from the run>` and `<id 2 from the run>`, so a request that sends one id twice stays apart from one that sends two ids. Every other value stays as sent.
 
 This default can't know a few things.
 
