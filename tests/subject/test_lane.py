@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 
 from lesstests.coverage.jacoco import AgentCoverage, JaCoCo
+from lesstests.record.proxy import RecordingProxy
+from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.subject.lane import Lane
 from lesstests.subject.service import DatabaseService, DockerService
-from lesstests.subject.subjects import FINERACT, GOOGLE_DRIVE, PETSTORE
+from lesstests.subject.subjects import FINERACT, GOOGLE_DRIVE, PETSTORE, Runners
 
 
 @pytest.mark.parametrize("number", [0, 1, 2])
@@ -37,6 +39,39 @@ def test_petstore_moves_fixed_port_client_to_lane_proxy(monkeypatch: pytest.Monk
     assert connection.proxy._listen.port == 8281
     assert connection.settings.properties["lesstests.proxy.port"] == "8281"
     assert connection.settings.listeners
+    assert isinstance(connection.proxy, RecordingProxy)
+    assert connection.proxy._forward_proxy
+
+
+def test_petstore_default_lane_needs_no_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LESSTESTS_LANE", raising=False)
+    connection = PETSTORE.connect({})
+    assert isinstance(connection.service, DockerService)
+    assert connection.service._name == "lesstests-petstore"
+    assert connection.service.address.port == 8082
+    assert connection.proxy._listen.port == 8081
+    assert isinstance(connection.proxy, RecordingProxy)
+    assert not connection.proxy._forward_proxy
+    assert not connection.settings.properties
+    assert not connection.settings.listeners
+
+
+@pytest.mark.parametrize(("number", "compiled"), [("0", 0), ("2", 1)])
+def test_listener_is_compiled_only_in_a_lane(
+    number: str, compiled: int, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LESSTESTS_LANE", number)
+    calls: list[Path] = []
+
+    def compile_listener(_project: MavenProject, output: Path) -> Path:
+        calls.append(output)
+        return output / "listener-classes"
+
+    monkeypatch.setattr(MavenProject, "compile_listener", compile_listener)
+    project = MavenProject(tmp_path / "source", tmp_path / "work", ())
+    runner = Runners.of(PETSTORE, project, tmp_path / "reports", JvmSettings())
+    assert len(calls) == compiled
+    assert len(runner._settings.classpath) == compiled
 
 
 def test_live_subject_moves_only_local_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

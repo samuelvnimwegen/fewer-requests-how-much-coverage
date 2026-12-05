@@ -196,10 +196,9 @@ class FaultSession:
             project.prepare()
             runner = Runners.of(subject, project, root / "reports", connection.settings)
             with connection.proxy:
-                name = f"lesstests-{subject.name}"
+                name = Lane.current().name(f"lesstests-{subject.name}")
                 existing = subprocess.check_output(["docker", "ps", "-a", "--format", "{{.Names}}"], text=True)
-                lane = Lane.current()
-                if {lane.name(name), lane.name(name + "-db")}.intersection(existing.splitlines()):
+                if {name, Lane.current().name(f"lesstests-{subject.name}-db")}.intersection(existing.splitlines()):
                     raise RuntimeError(f"Existing {name} containers must be checked before starting")
                 try:
                     connection.service.start()
