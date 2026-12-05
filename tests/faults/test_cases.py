@@ -108,14 +108,11 @@ def test_draw_keeps_narrow_rules_with_their_receivers(tmp_path: Path, capsys: py
         ("TrueValue", 4): ["loans.d"],
     }
     requests = {key[1]: tests for key, tests in rows.items() if key[0] == "RequestValues"}
-    assert (
-        requests.items()
-        <= {
-            (("amount", 1000),): ["loans.a"],
-            (("amount", 2000),): ["loans.b", "loans.c"],
-            (("amount", 3000),): ["loans.d"],
-        }.items()
-    )
+    hits = {1000: {"loans.a"}, 2000: {"loans.b", "loans.c"}, 3000: {"loans.d"}}
+
+    # A field that only some answers have narrows the receivers further, such as the id of the resource.
+    for values, tests in requests.items():
+        assert len(values) == 1 and values[0][0] == "amount" and set(tests) <= hits[values[0][1]]
     assert len(requests) >= 2
     assert all(key[2] not in {"fee", "resourceId"} or key[0] == "RequestValues" for key in rows)
     assert all(trial.family.change != "status" for trial in plan.trials if trial.family.rule)
@@ -134,6 +131,9 @@ def test_no_rule_on_a_field_that_only_its_own_case_has(tmp_path: Path) -> None:
         assert not any(key[2] == "fee" for key in rows)
         assert ("RequestValues", (("amount", 3000),), "fee") not in rows
 
+        # The case is not lost when its first field is the fee. Another field of the same answer gets its try.
+        assert any(key[:2] == ("RequestValues", (("amount", 3000),)) for key in rows)
+
 
 def test_unstable_value_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Requirement: A rule must fit the same answers of every test in the other healthy recording."""
@@ -141,7 +141,7 @@ def test_unstable_value_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixtur
     rows = _receivers(_draw(tmp_path, _record(tmp_path / "one"), other))
     assert ("TrueValue", 2000, "total") not in rows
     assert rows["TrueValue", 1000, "total"] == ["loans.a"]
-    assert json.loads(capsys.readouterr().out)["case_families"]["rejected"]["not stable"] == 1
+    assert json.loads(capsys.readouterr().out)["case_families"]["rejected"]["not stable"] >= 1
 
 
 def test_split_seed_and_subject_names(tmp_path: Path) -> None:
@@ -276,3 +276,28 @@ def test_report_tells_a_shortfall(tmp_path: Path) -> None:
     prefix = plan.report(3)["case_families"]
     assert (prefix["asked"], prefix["missing"], prefix["sampled"]) == (100, 100 - found, 2)
     assert prefix["drawn"] == {"request": 1, "true_value": 1}
+
+
+def test_equal_numbers_are_one_case_and_every_field_gets_a_try(tmp_path: Path) -> None:
+    """Requirement: Two spellings of a number give one rule, and a case survives a first field that fails a check."""
+
+    def record(folder: Path) -> Recording:
+        recording = _record(folder)
+        for name, total in (("e", "1e23"), ("f", "100000000000000000000000"), ("g", "5")):
+            body = Body(b'{"total": %s, "state": "loan.open", "only": 1}' % total.encode())
+            request = HttpRequest("POST", "/loans", Headers(), Body(b'{"rate": %s}' % total.encode()))
+            exchange = Exchange(request, HttpResponse(200, "", Headers(), body))
+            recording.save(RecordedTest(JavaTest("loans", name), Outcome.PASSED, 1, [exchange]))
+        return recording
+
+    first, second = record(tmp_path / "one"), record(tmp_path / "two")
+    for seed in range(6):
+        trials = _draw(tmp_path, first, second, seed=seed).trials
+        big = [t for t in trials if isinstance(t.family.rule, TrueValue) and t.family.rule.value in (1e23, 10**23)]
+
+        # A float this large has no wrong number change, so that change only reaches the test with the integer.
+        assert len(big) == 1 and big[0].tests in (["loans.e", "loans.f"], ["loans.f"])
+        rates = [t for t in trials if isinstance(t.family.rule, RequestValues) and t.family.rule.values[0][0] == "rate"]
+        assert len(rates) == 2 and {"loans.g"} in [set(trial.tests) for trial in rates]
+        assert all(set(trial.tests) <= {"loans.e", "loans.f"} or trial.tests == ["loans.g"] for trial in rates)
+        assert _draw(tmp_path, first, second, cases=2, seed=seed).report()["case_families"]["missing"] == 0

@@ -126,43 +126,54 @@ class CaseDraw:
         self._seed = seed
         self.rejected: Counter[str] = Counter()
 
-    def _by_request(self, rng: random.Random) -> dict[str, list[FaultFamily]]:
-        """List one family per set of chosen request values, with a random field of its first answer.
+    @staticmethod
+    def _key(value: Any) -> tuple[bool, Any]:
+        """Give equal values one key, as `CaseRule.same` compares them. True is not 1, and 1e23 is 10 ** 23.
 
         Returns:
-            The families per operation.
+            The key of a JSON scalar.
         """
-        buckets: dict[str, list[FaultFamily]] = defaultdict(list)
+        return isinstance(value, bool), Decimal(repr(value)) if isinstance(value, float) else value
+
+    def _by_request(self, rng: random.Random) -> dict[str, list[list[FaultFamily]]]:
+        """List the cases by chosen request values. Each can change any field of its first answer.
+
+        Returns:
+            Per operation, the cases with their families in a random order.
+        """
+        buckets: dict[str, list[list[FaultFamily]]] = defaultdict(list)
         seen: set[tuple[Any, ...]] = set()
         for group, answers in self._index.groups.items():
             for answer in answers:
                 values = self._chosen.of_request(answer.request)
-
-                # True equals 1 in Python, so the key also says which values are booleans.
-                key = (group, values, tuple(isinstance(value, bool) for _, value in values))
+                key = (group, tuple((name, self._key(value)) for name, value in values))
                 if values and answer.fields and key not in seen:
                     seen.add(key)
-                    path, change = rng.choice(list(answer.fields))
-                    buckets[group[0]].append(FaultFamily(*group, path, change, RequestValues(values)))
+                    rule = RequestValues(values)
+                    families = [FaultFamily(*group, path, change, rule) for path, change in answer.fields]
+                    rng.shuffle(families)
+                    buckets[group[0]].append(families)
         return buckets
 
-    def _by_value(self, rng: random.Random) -> dict[str, list[FaultFamily]]:
-        """List one family per true value of a field, with a random change that fits the value.
+    def _by_value(self, rng: random.Random) -> dict[str, list[list[FaultFamily]]]:
+        """List the cases by true value of a field. Each can take any change that fits the value.
 
         Returns:
-            The families per operation.
+            Per operation, the cases with their families in a random order.
         """
-        changes: dict[tuple[Group, FieldPath, Any], set[str]] = defaultdict(set)
+        changes: dict[tuple[Group, FieldPath, tuple[bool, Any]], tuple[Any, set[str]]] = {}
         for group, answers in self._index.groups.items():
             for answer in answers:
                 for (path, change), values in answer.fields.items():
                     if change in self.VALUE_CHANGES:
                         for value in values:
                             if self._chosen.true_value(path, value):
-                                changes[group, path, value].add(change)
-        buckets: dict[str, list[FaultFamily]] = defaultdict(list)
-        for (group, path, value), kinds in changes.items():
-            buckets[group[0]].append(FaultFamily(*group, path, rng.choice(sorted(kinds)), TrueValue(value)))
+                                changes.setdefault((group, path, self._key(value)), (value, set()))[1].add(change)
+        buckets: dict[str, list[list[FaultFamily]]] = defaultdict(list)
+        for (group, path, _), (value, kinds) in changes.items():
+            families = [FaultFamily(*group, path, change, TrueValue(value)) for change in sorted(kinds)]
+            rng.shuffle(families)
+            buckets[group[0]].append(families)
         return buckets
 
     def _receivers(self, family: FaultFamily) -> set[str]:
@@ -199,11 +210,13 @@ class CaseDraw:
         for queue in queues:
             rng.shuffle(queue)
         rng.shuffle(queues)
-        turns: Iterator[FaultFamily] = (f for row in zip_longest(*queues) for f in row if f is not None)
+        turns: Iterator[list[FaultFamily]] = (c for row in zip_longest(*queues) for c in row if c is not None)
         kept: list[tuple[FaultFamily, set[str]]] = []
-        while len(kept) < size and (family := next(turns, None)) is not None:
-            if receivers := self._receivers(family):
-                kept.append((family, receivers))
+        while len(kept) < size and (families := next(turns, None)) is not None:
+            # A case is only lost when none of its fields and changes passes the checks.
+            checked = ((family, self._receivers(family)) for family in families)
+            if found := next((pair for pair in checked if pair[1]), None):
+                kept.append(found)
         return kept
 
     def draw(self, size: int) -> list[tuple[FaultFamily, set[str]]]:
