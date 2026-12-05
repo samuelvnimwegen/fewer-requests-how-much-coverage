@@ -22,6 +22,7 @@ from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
+from lesstests.select.removal import CaseRemoval
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
 from lesstests.subject.java import Outcome
@@ -607,6 +608,11 @@ class CasesCommand:
         """Declare the two recordings."""
         parser.add_argument("--original", type=Path, required=True, help="the recording whose cases must stay")
         parser.add_argument("--new", type=Path, required=True, help="the recording that should still send them")
+        parser.add_argument(
+            "--removal", action="store_true", help="compare with removal of whole tests at the new request count"
+        )
+        parser.add_argument("--draws", type=BenchCommand.at_least_one, default=30, help="random fills (default 30)")
+        parser.add_argument("--seed", type=int, default=1, help="seed of the random fills (default 1)")
 
     def run(self, args: argparse.Namespace) -> None:
         """Print one line per lost case and a count.
@@ -626,8 +632,24 @@ class CasesCommand:
         for line in report.lines():
             print(line)
         print(report.summary())
+        if args.removal:
+            self.removal(original, new, args.draws, args.seed)
         if report.lost:
             raise SystemExit(1)
+
+    @staticmethod
+    def removal(original: RecordingCases, new: RecordingCases, draws: int, seed: int) -> None:
+        """Print what removal of whole original tests keeps at the new request count."""
+        budget = sum(new.requests.values())
+        removal = CaseRemoval(original.by_test, original.requests)
+        best = removal.best(budget)
+        fills = removal.random_fills(budget, draws, seed)
+        kept = len(original.all & new.all)
+        print(f"At {budget} requests the new recording keeps {kept} of {len(original.all)} original cases.")
+        print(
+            f"Best removal of whole tests: {best.cases} cases with {len(best.tests)} tests and {best.requests} requests"
+        )
+        print(f"{draws} random fills: median {fills.median:g} cases, best {fills.best}")
 
 
 COMMANDS: tuple[Command, ...] = (

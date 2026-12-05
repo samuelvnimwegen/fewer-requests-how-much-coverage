@@ -19,6 +19,7 @@ class RecordingCases:
 
     by_test: dict[str, set[Case]]
     witness: dict[Case, SentRequest] = field(default_factory=dict)
+    requests: dict[str, int] = field(default_factory=dict)
     failed: list[str] = field(default_factory=list)
 
     @classmethod
@@ -37,6 +38,7 @@ class RecordingCases:
         users = (SentRequest(r.test.id, 0, ex).user for r in records for ex in r.exchanges)
         main = next((user for user in users if user and user != cls.REDACTED), None)
         for record in records:
+            cases.requests[record.test.id] = record.requests
             if record.outcome is not Outcome.PASSED:
                 cases.failed.append(record.test.id)
             for number, exchange in enumerate(record.exchanges, 1):
