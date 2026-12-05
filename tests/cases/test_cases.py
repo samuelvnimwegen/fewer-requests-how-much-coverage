@@ -342,3 +342,13 @@ def test_deeply_nested_bodies_are_read(tmp_path: Path) -> None:
         deep = [deep]
     sent = _sent(_exchange("POST", "/a", {"x": deep}))
     assert list(sent.fields()) == [("x" + "[0]" * 1500, "x", 1)]
+
+
+def test_a_huge_issued_id_does_not_break_learning() -> None:
+    ids = RunIds()
+    answer = Exchange(
+        HttpRequest("POST", "/pets", Headers(), Body(b"")),
+        HttpResponse(200, "", Headers(), Body(b'{"id": 1e5000, "ownerId": 12.0}')),
+    )
+    ids.learn(_sent(answer))
+    assert ids.issued == {"1e5000", "12"}

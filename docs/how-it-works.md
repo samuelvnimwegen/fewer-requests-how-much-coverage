@@ -78,7 +78,7 @@ Catching a changed reply shows what the client checked. On two small datasets, F
 
 ## Request cases
 
-A request case is one request seen by its operation, its `command` query argument, the status it got and the inputs the test chose. The inputs are the path, the JSON body leaves and the query arguments. Path segments stay as sent, empty ones included. Arrays keep their order, and a repeated query argument keeps its position apart from its name. Numbers are read exactly, so `100` and `100.0` are the same input while two large numbers that differ in the last digit stay apart. A JSON string stays a string. A body that is not JSON counts by its hash. Credentials only count as a mark: the first user of the recording, another user or no user. The HTTPS recorder hides every credential as `<redacted>`, and such a request counts as an unknown user.
+A request case is one request seen by its operation, its `command` query argument, the status it got and the inputs the test chose. The inputs are the path, the JSON body leaves and the query arguments. Path segments stay as sent, empty ones included. Arrays keep their order, and a repeated query argument keeps its position apart from its name. Numbers are read exactly, so `100` and `100.0` are the same input while two large numbers that differ in the last digit stay apart. A JSON string stays a string. A body that is not JSON counts by its hash. Credentials only count as a mark. The main user is the first visible, non empty `Authorization` value of the recording. Any other value is another user, and a request without one has no user. The HTTPS recorder hides every credential as `<redacted>`, and such a request counts as an unknown user.
 
 `cases` builds the cases of two recordings and lists the cases of the original that the new one never sends. Coverage items count parameter names, so a rewritten suite and a cut one can look the same there. Cases also see the values.
 
@@ -88,7 +88,7 @@ Some values change from run to run without the test choosing them, such as an id
 
 Origins come from a class that follows the `Origins` protocol. Each recording gets a fresh one. The command line always uses the default below. Another class can only be passed in from Python for now.
 
-A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer, then from the time each test's record was saved, then from the test id. A copied recording loses the save times. The default knows only what holds for any API. A successful answer that holds a whole number or a string under a key named `id`, or ending in `Id`, `ID` or `_id`, issues that value as an id. A later request that sends it as a path segment, or under such a key, uses an id made by the run. The ids of one request are numbered, like `<id 1 from the run>` and `<id 2 from the run>`, so a request that sends one id twice stays apart from one that sends two ids. Every other value stays as sent.
+A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer. A test without a readable `Date` uses the time its record was saved in its place. Equal times go by the save time, then by the test id. A copied recording loses the save times.
 
 This default can't know a few things.
 
