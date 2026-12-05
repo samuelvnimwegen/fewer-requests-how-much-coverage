@@ -17,6 +17,7 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.hooks.frames import FrameFile
+from lesstests.hooks.imports import HELPERS
 from lesstests.hooks.split import HookSplit
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
@@ -673,6 +674,33 @@ class HooksCommand:
             raise SystemExit(f"{out} is a folder or its folder does not exist")
 
 
+class HooksImportCommand:
+    """Turn the files of a research helper run into a recording with frames."""
+
+    name = "hooks-import"
+    help = "turn a helper run with lifecycle events into a recording with a frame file"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the helper, its run folder and the new recording."""
+        parser.add_argument("--helper", choices=sorted(HELPERS), required=True, help="which helper wrote the run")
+        parser.add_argument("--run", type=Path, required=True, help="the run folder of the helper")
+        parser.add_argument("--out", type=Path, required=True, help="the new recording folder, which must not exist")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the recording.
+
+        Raises:
+            SystemExit: If the folder exists, or the run is missing or can't be used.
+        """
+        if args.out.exists():
+            raise SystemExit(f"{args.out} exists already")
+        try:
+            recording = HELPERS[args.helper](args.run).write(args.out)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        print(f"Wrote {len(recording.records())} tests and their frames to {args.out}")
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -685,6 +713,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultPlanCommand(),
     FaultRunCommand(),
     HooksCommand(),
+    HooksImportCommand(),
 )
 
 

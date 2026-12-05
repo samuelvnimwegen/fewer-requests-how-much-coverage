@@ -156,3 +156,17 @@ uv run lesstests hooks --recording runs/fineract --out runs/fineract-hooks.json
 | `--out` | Also write the counts, every hook and the candidates to this JSON file. It refuses the frame file, `meta.json`, any record or a link to one of them, and a new `.json` file in `tests/`. |
 
 It prints the requests per place, the share that hooks around a test sent and one line per hook of each class or module with its calls and requests. A candidate is a hook around a test that sent at least one request.
+
+## hooks-import
+
+Turn a run of one of the two research helpers into a recording with a frame file. `--helper java-agent` reads `hoist-events.tsv` and `proxy.jsonl`, and `--helper pytest-plugin` reads `events.jsonl` and `exchanges.jsonl`.
+
+```bash
+uv run lesstests hooks-import --helper pytest-plugin --run runs/qdrant-observe --out runs/qdrant
+```
+
+* Each exchange lands in the record of the test that started last before it, counting every run of a test. `hooks` ignores which record holds it. Requests that got no answer are left out.
+* A test keeps its worst outcome over all its runs. JUnit's `ABORTED` counts as skipped.
+* A JUnit constructor counts as `shared`, since the agent logs it before its test starts.
+* A pytest node id becomes a test id like `t.test_a::T.test_b[0%2E5]` for `t/test_a.py::T::test_b[0.5]`. A `%`, `.` or `/` in a name is written as `%25`, `%2E` or `%2F`, so two cases never share an id. A fixture setup that the plugin suppressed ran no code, so it makes no frame.
+* The import stops before it writes anything when a frame ends before it starts, ends without a start or never ends.

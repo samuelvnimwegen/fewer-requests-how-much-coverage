@@ -1,0 +1,237 @@
+import base64
+import json
+from pathlib import Path
+
+import pytest
+
+from lesstests import cli
+from lesstests.hooks.frames import Frame, FrameFile, FrameKind
+from lesstests.hooks.imports import JavaAgentRun, PytestPluginRun
+from lesstests.record.recording import Recording
+from lesstests.subject.java import Outcome
+
+JAVA_EVENTS = """\
+100\tagent\tstart\t-\t-\tmain\tpolicy=-
+110\tclass\tstart\t-\tpkg.ATest\tmain\t
+120\tbeforeAll\tstart\tpkg.Base#setupAll\t-\tmain\t
+130\tbeforeAll\tend\tpkg.Base#setupAll\t-\tmain\t
+140\ttest\tstart\t-\tpkg.ATest#one\tmain\t
+150\tconstruct\tstart\tpkg.ATest#<init>\t-\tmain\t
+160\tconstruct\tend\tpkg.ATest#<init>\t-\tmain\t
+170\tbeforeEach\tstart\tpkg.Ext#beforeEach\tpkg.ATest#one\tmain\t
+180\tbeforeEach\tend\tpkg.Ext#beforeEach\tpkg.ATest#one\tmain\t
+190\tbody\tstart\tpkg.ATest#one\tpkg.ATest#one\tmain\t
+200\tbody\tend\tpkg.ATest#one\tpkg.ATest#one\tmain\t
+210\ttest\tend\t-\tpkg.ATest#one\tmain\tFAILED
+220\ttest\tstart\t-\tpkg.ATest#two\tmain\t
+230\tbody\tstart\tpkg.ATest#two\tpkg.ATest#two\tmain\t
+240\tbody\tend\tpkg.ATest#two\tpkg.ATest#two\tmain\t
+250\ttest\tend\t-\tpkg.ATest#two\tmain\tSUCCESSFUL
+"""
+
+
+def _exchange_dict(path: str) -> dict[str, object]:
+    return {
+        "request": {"method": "GET", "target": path, "headers": [], "body": {"text": ""}},
+        "response": {"status": 200, "reason": "", "headers": [], "body": {"text": ""}},
+    }
+
+
+def test_the_java_agent_run_becomes_frames_and_a_recording(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "hoist-events.tsv").write_text(JAVA_EVENTS)
+    rows = [{"ns": 125, "exchange": _exchange_dict("/a")}, {"ns": 126, "error": "reset"}]
+    rows += [{"ns": 175, "exchange": _exchange_dict("/b")}, {"ns": 235, "exchange": _exchange_dict("/c")}]
+    (run / "proxy.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    recording = JavaAgentRun(run).write(tmp_path / "rec")
+    frames = FrameFile(tmp_path / "rec" / "frames.jsonl").read()
+    assert frames == [
+        Frame(FrameKind.SHARED, "pkg.Base#setupAll", "", "pkg.ATest", 120, 130, "main"),
+        Frame(FrameKind.SHARED, "pkg.ATest#<init>", "", "pkg.ATest", 150, 160, "main"),
+        Frame(FrameKind.BEFORE_TEST, "pkg.Ext#beforeEach", "pkg.ATest.one", "pkg.ATest", 170, 180, "main"),
+        Frame(FrameKind.BODY, "", "pkg.ATest.one", "pkg.ATest", 190, 200, "main"),
+        Frame(FrameKind.BODY, "", "pkg.ATest.two", "pkg.ATest", 230, 240, "main"),
+    ]
+
+    # The request before the first test lands in the first test's record, and the error row is left out.
+    records = {record.test.id: record for record in recording.records()}
+    assert [exchange.request.target for exchange in records["pkg.ATest.one"].exchanges] == ["/a", "/b"]
+    assert [exchange.sent_ns for exchange in records["pkg.ATest.two"].exchanges] == [235]
+    assert records["pkg.ATest.one"].outcome is Outcome.FAILED
+    assert records["pkg.ATest.two"].outcome is Outcome.PASSED
+
+
+def _event(ns: int, event: str, test: str, **fields: object) -> str:
+    return json.dumps({"ns": ns, "event": event, "test": test, **fields}) + "\n"
+
+
+def test_the_pytest_plugin_run_becomes_frames_and_a_recording(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    node = "src/tests/test_a.py::test_one[0.5]"
+    module = {"phase": "setup", "key": "conftest.py:3:collection", "scope": "module"}
+    function = {"key": "test_a.py:7:setup", "scope": "function"}
+    events = [
+        _event(1, "collection", "", order=[node]),
+        _event(10, "start", node, **module),
+        _event(20, "end", node, **module),
+        _event(30, "start", node, phase="setup", **function),
+        _event(40, "end", node, phase="setup", **function),
+        _event(50, "start", node, phase="body"),
+        _event(60, "end", node, phase="body"),
+        _event(61, "result", node, when="call", outcome="failed"),
+        _event(70, "start", node, phase="teardown", **function),
+        _event(80, "end", node, phase="teardown", **function),
+    ]
+    (run / "events.jsonl").write_text("".join(events))
+    exchange = {"arrival_ns": 35, "method": "PUT", "target": "/collections/a", "request_headers": [["A", "b"]]}
+    exchange |= {"request_body_b64": base64.b64encode(b"{}").decode(), "status": 200, "response_headers": []}
+    (run / "exchanges.jsonl").write_text(json.dumps(exchange) + "\n")
+
+    recording = PytestPluginRun(run).write(tmp_path / "rec")
+    test = "src.tests.test_a.test_one[0%2E5]"
+    assert [(frame.kind, frame.test, frame.group) for frame in FrameFile(tmp_path / "rec" / "frames.jsonl").read()] == [
+        (FrameKind.SHARED, "", "src.tests.test_a"),
+        (FrameKind.BEFORE_TEST, test, "src.tests.test_a"),
+        (FrameKind.BODY, test, "src.tests.test_a"),
+        (FrameKind.AFTER_TEST, test, "src.tests.test_a"),
+    ]
+    [record] = recording.records()
+    assert record.test.id == test
+    assert record.outcome is Outcome.FAILED
+    assert record.exchanges[0].request.body.data == b"{}"
+    assert record.exchanges[0].sent_ns == 35
+
+
+def test_a_class_inside_a_pytest_node_joins_the_test_id() -> None:
+    assert PytestPluginRun.test_id("tests/test_b.py::TestApi::test_get[a/b]") == "tests.test_b::TestApi.test_get[a%2Fb]"
+
+
+def test_hooks_import_refuses_an_existing_folder_and_a_run_without_tests(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "events.jsonl").write_text(_event(1, "collection", "", order=[]))
+    (run / "exchanges.jsonl").write_text("")
+    with pytest.raises(SystemExit, match="exists already"):
+        cli.main(["hooks-import", "--helper", "pytest-plugin", "--run", str(run), "--out", str(run)])
+    with pytest.raises(SystemExit, match="holds no test"):
+        cli.main(["hooks-import", "--helper", "pytest-plugin", "--run", str(run), "--out", str(tmp_path / "rec")])
+    assert not Recording(tmp_path / "rec").tests_folder.exists()
+
+
+def _java_run(tmp_path: Path, events: list[str], proxy: list[tuple[int, str]]) -> Path:
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "hoist-events.tsv").write_text("".join("\t".join(event.split()) + "\t\n" for event in events))
+    rows = [{"ns": ns, "exchange": _exchange_dict(path)} for ns, path in proxy]
+    (run / "proxy.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return run
+
+
+def _targets(recording: Recording) -> dict[str, list[str]]:
+    return {record.test.id: [item.request.target for item in record.exchanges] for record in recording.records()}
+
+
+def test_distinct_pytest_cases_keep_distinct_ids_that_turn_back() -> None:
+    """Review point 2."""
+    nodes = ["t/test_a.py::test_path[a/b]", "t/test_a.py::test_path[a_b]", "t/test_a.py::T::test_x[0.5%]"]
+    ids = [PytestPluginRun.test_id(node) for node in nodes]
+    assert len(set(ids)) == 3
+    assert [PytestPluginRun.node_id(test) for test in ids] == nodes
+
+
+def test_the_java_import_gives_requests_to_the_test_that_started_last(tmp_path: Path) -> None:
+    """Review point 3: B starts at 20 but its first frame at 25, and A runs again after B."""
+    events = ["5 class start - p.T main", "10 test start - p.T#a main", "12 body start p.T#a p.T#a main"]
+    events += ["14 body end p.T#a p.T#a main", "15 test end - p.T#a main SUCCESSFUL", "20 test start - p.T#b main"]
+    events += ["25 body start p.T#b p.T#b main", "30 body end p.T#b p.T#b main", "31 test end - p.T#b main SUCCESSFUL"]
+    events += ["40 test start - p.T#a main", "41 body start p.T#a p.T#a main", "45 body end p.T#a p.T#a main"]
+    events += ["46 test end - p.T#a main SUCCESSFUL"]
+    run = _java_run(tmp_path, events, [(13, "/a"), (22, "/b"), (42, "/again")])
+    assert _targets(JavaAgentRun(run).write(tmp_path / "rec")) == {"p.T.a": ["/a", "/again"], "p.T.b": ["/b"]}
+
+
+def test_the_java_import_keeps_owner_and_group_from_when_the_frame_opens(tmp_path: Path) -> None:
+    """Review point 4: a nested class and two threads."""
+    events = ["1 class start - p.Outer main", "2 class start - p.Outer$Inner main"]
+    events += ["3 test start - p.Outer#a t1", "4 test start - p.Outer$Inner#b t2"]
+    events += ["5 beforeEach start p.Ext#beforeEach p.Outer#a t1", "6 beforeEach end p.Ext#beforeEach p.Outer#a t1"]
+    events += ["7 body start p.Outer$Inner#b p.Outer$Inner#b t2", "8 body end p.Outer$Inner#b p.Outer$Inner#b t2"]
+    events += ["9 test end - p.Outer#a t1 SUCCESSFUL", "10 test end - p.Outer$Inner#b t2 SUCCESSFUL"]
+    events += ["11 class end - p.Outer$Inner main", "12 afterAll start p.Outer#done - main"]
+    events += ["13 afterAll end p.Outer#done - main", "14 class end - p.Outer main"]
+    JavaAgentRun(_java_run(tmp_path, events, [])).write(tmp_path / "rec")
+    frames = FrameFile(tmp_path / "rec" / "frames.jsonl").read()
+    assert [(frame.hook, frame.test, frame.group) for frame in frames] == [
+        ("p.Ext#beforeEach", "p.Outer.a", "p.Outer"),
+        ("", "p.Outer$Inner.b", "p.Outer$Inner"),
+        ("p.Outer#done", "", "p.Outer"),
+    ]
+
+
+def test_the_java_import_keeps_the_worst_outcome_and_reads_aborted_as_skipped(tmp_path: Path) -> None:
+    """Review point 5."""
+    events = ["1 class start - p.T main", "2 test start - p.T#a main", "3 test end - p.T#a main FAILED"]
+    events += ["4 test start - p.T#a main", "5 test end - p.T#a main SUCCESSFUL"]
+    events += ["6 test start - p.T#b main", "7 test end - p.T#b main ABORTED"]
+    records = JavaAgentRun(_java_run(tmp_path, events, [])).write(tmp_path / "rec").records()
+    assert {record.test.id: record.outcome for record in records} == {"p.T.a": Outcome.FAILED, "p.T.b": Outcome.SKIPPED}
+
+
+def test_the_pytest_import_keeps_skipped_setups_and_the_worst_outcome(tmp_path: Path) -> None:
+    """Review point 5."""
+    run = tmp_path / "run"
+    run.mkdir()
+    skipped, failed = "t/test_a.py::test_skip", "t/test_a.py::test_fail"
+    events = [_event(1, "result", skipped, when="setup", outcome="skipped")]
+    events += [_event(2, "start", failed, phase="body"), _event(3, "end", failed, phase="body")]
+    events += [_event(4, "result", failed, when="call", outcome="failed")]
+    events += [_event(5, "result", failed, when="teardown", outcome="skipped")]
+    (run / "events.jsonl").write_text("".join(events))
+    (run / "exchanges.jsonl").write_text("")
+    records = PytestPluginRun(run).write(tmp_path / "rec").records()
+    assert {record.test.method: record.outcome for record in records} == {
+        "test_skip": Outcome.SKIPPED,
+        "test_fail": Outcome.FAILED,
+    }
+
+
+def test_the_pytest_import_leaves_out_suppressed_setups_and_rows_without_an_answer(tmp_path: Path) -> None:
+    """Review points 6 and 7."""
+    run = tmp_path / "run"
+    run.mkdir()
+    node = "t/test_a.py::test_one"
+    fixture = {"phase": "setup", "key": "test_a.py:7:setup", "scope": "function", "suppressed": True}
+    events = [_event(1, "start", node, **fixture), _event(2, "end", node, **fixture)]
+    events += [_event(3, "start", node, phase="body"), _event(9, "end", node, phase="body")]
+    (run / "events.jsonl").write_text("".join(events))
+    answered = {"arrival_ns": 4, "method": "GET", "target": "/a", "request_headers": [], "request_body_b64": ""}
+    answered |= {"status": 200, "response_headers": []}
+    lost = {"arrival_ns": 5, "method": "GET", "target": "/b", "request_headers": [], "request_body_b64": ""}
+    (run / "exchanges.jsonl").write_text(json.dumps(answered) + "\n" + json.dumps(lost | {"error": "reset"}) + "\n")
+    recording = PytestPluginRun(run).write(tmp_path / "rec")
+    assert [frame.kind for frame in FrameFile(tmp_path / "rec" / "frames.jsonl").read()] == [FrameKind.BODY]
+    assert _targets(recording) == {"t.test_a.test_one": ["/a"]}
+
+
+@pytest.mark.parametrize(
+    ("events", "message"),
+    [
+        (["1 test start - p.T#a main", "15 body start p.T#a p.T#a main", "14 body end p.T#a p.T#a main"], "ends"),
+        (["1 test start - p.T#a main", "2 body start p.T#a p.T#a main"], "never ended"),
+    ],
+)
+def test_the_java_import_refuses_a_trace_it_cannot_use(tmp_path: Path, events: list[str], message: str) -> None:
+    """Review point 10."""
+    run = _java_run(tmp_path, ["0 class start - p.T main", *events], [(3, "/a")])
+    with pytest.raises(SystemExit, match=message):
+        cli.main(["hooks-import", "--helper", "java-agent", "--run", str(run), "--out", str(tmp_path / "rec")])
+    assert not (tmp_path / "rec").exists()
+
+
+def test_hooks_import_names_a_missing_run(tmp_path: Path) -> None:
+    """Review point 12."""
+    with pytest.raises(SystemExit, match="hoist-events.tsv"):
+        cli.main(["hooks-import", "--helper", "java-agent", "--run", str(tmp_path), "--out", str(tmp_path / "rec")])
