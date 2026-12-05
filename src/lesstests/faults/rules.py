@@ -1,9 +1,12 @@
 """Limit a fault family to one case of its operation."""
 
+import gzip
 import json
+import zlib
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, ClassVar, Self
 
 from lesstests.http.exchange import Exchange
@@ -11,6 +14,8 @@ from lesstests.http.exchange import Exchange
 
 class CaseRule(ABC):
     """Choose the answers of a family that get its change."""
+
+    __slots__ = ()
 
     KEY: ClassVar[str]
 
@@ -41,47 +46,83 @@ class CaseRule(ABC):
 
         Returns:
             The rule.
+
+        Raises:
+            ValueError: If the values do not fit this kind.
         """
 
     @staticmethod
-    def from_dict(raw: dict[str, Any]) -> "CaseRule":
+    def from_dict(raw: Any) -> "CaseRule":
         """Read a rule saved by `to_dict`.
 
         Returns:
             The rule of the kind that the key names.
 
         Raises:
-            ValueError: If no kind of rule has this key.
+            ValueError: If the data is not one known kind of rule with its values.
         """
-        kinds: tuple[type[CaseRule], ...] = (RequestValues, TrueValue)
-        for kind in kinds:
-            if kind.KEY in raw:
-                return kind.read(raw[kind.KEY])
-        raise ValueError(f"Unknown case rule: {', '.join(sorted(raw))}")
+        kinds: dict[str, type[CaseRule]] = {kind.KEY: kind for kind in (RequestValues, TrueValue)}
+        if not isinstance(raw, dict) or len(raw) != 1 or not raw.keys() <= kinds.keys():
+            raise ValueError(f"A case rule has exactly one of {', '.join(kinds)}, not {json.dumps(raw)}")
+        key, values = next(iter(raw.items()))
+        return kinds[key].read(values)
 
     @staticmethod
-    def request_of(exchange: Exchange) -> Any:
-        """Decode the JSON body of a request.
+    def number(token: str) -> float:
+        """Read a decimal number of a saved rule. A float holds it, so saving writes a JSON number again.
+
+        Returns:
+            The number.
+
+        Raises:
+            ValueError: If a float cannot hold the number exactly, or the token is not a number.
+        """
+        value = float(token)
+        if not Decimal(repr(value)).is_finite() or Decimal(repr(value)) != Decimal(token):
+            raise ValueError(f"Cannot keep the number {token} exactly")
+        return value
+
+    @staticmethod
+    def _refuse(token: str) -> Any:
+        """Refuse NaN and the infinities, which are no JSON.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError(f"{token} is not JSON")
+
+    @classmethod
+    def request_of(cls, exchange: Exchange) -> Any:
+        """Decode the JSON body of a request, after gzip when the request says so. Decimals stay exact.
 
         Returns:
             The decoded value, or None when the body is not JSON.
         """
+        data = exchange.request.body.data
+        encoding = (exchange.request.headers.get("content-encoding") or "identity").lower().strip()
         try:
-            return json.loads(exchange.request.body.data)
-        except (ValueError, RecursionError):
+            text = gzip.decompress(data) if encoding == "gzip" else data
+            return json.loads(text, parse_float=Decimal, parse_constant=cls._refuse)
+        except (OSError, EOFError, zlib.error, ArithmeticError, ValueError, RecursionError):
             return None
 
-    @staticmethod
-    def same(left: Any, right: Any) -> bool:
-        """Compare two JSON values. A boolean never equals a number, and 1 equals 1.0.
+    @classmethod
+    def same(cls, left: Any, right: Any) -> bool:
+        """Compare two JSON values, also inside objects and lists. A boolean never equals a number, and 1 equals 1.0.
 
         Returns:
             Whether both stand for the same value.
         """
         if isinstance(left, bool) or isinstance(right, bool):
             return left is right
-        if isinstance(left, (int, float)) and isinstance(right, (int, float)):
-            return left == right
+        if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
+            # The shortest text of a float is the number that the JSON spelled, so 0.1 is not 0.1000000000000000055.
+            exact = [Decimal(repr(side)) if isinstance(side, float) else side for side in (left, right)]
+            return exact[0] == exact[1]
+        if isinstance(left, dict) and isinstance(right, dict):
+            return left.keys() == right.keys() and all(cls.same(value, right[name]) for name, value in left.items())
+        if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+            return len(left) == len(right) and all(map(cls.same, left, right))
         return type(left) is type(right) and left == right
 
 
@@ -117,7 +158,12 @@ class RequestValues(CaseRule):
 
         Returns:
             The rule, with its fields in name order.
+
+        Raises:
+            ValueError: If the values are not an object with at least one field.
         """
+        if not isinstance(raw, dict) or not raw:
+            raise ValueError(f"A request rule needs an object with at least one field, not {json.dumps(raw)}")
         return cls(tuple(sorted(raw.items())))
 
 

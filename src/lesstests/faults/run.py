@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from lesstests.faults.faults import FaultFamily, ProxyFault
 from lesstests.faults.inventory import FaultInventory
+from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
@@ -155,7 +156,7 @@ class FaultPlan:
 
         Returns: The ordered schedule.
         """
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"), parse_float=CaseRule.number)
         raw.pop("report")
         raw.pop("first_20")
         raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in raw["trials"]]
@@ -369,8 +370,8 @@ class FaultRun:
                 fallback = "not caught by the sampled tests" if verdicts == {"passed"} else "unresolved"
                 verdict = next((k for k in CATCHES if k in verdicts), fallback)
 
-                # A fault changes one answer per run, so this counts the fault runs that got their change.
-                changed = sum(bool(p.get("applied")) for p in pairs.values())
+                # A fault changes one answer per run. The repeat runs of a catch are not counted.
+                changed = sum(bool(p.get("sent") and p.get("edits")) for p in pairs.values())
                 row = dict(family=trial.family.to_dict(), caught=caught, verdict=verdict, changed_answers=changed)
                 rows.append({**row, "pairs": checkpoint.name})
                 self._write(path, summary)

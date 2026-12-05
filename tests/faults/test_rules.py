@@ -1,8 +1,10 @@
+import gzip
 import json
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 
@@ -11,6 +13,7 @@ from lesstests.faults.rules import CaseRule, RequestValues, TrueValue
 from lesstests.faults.run import FaultPlan, FaultRun, FaultSession, FaultTrial
 from lesstests.http.api import ApiDescription, Operation
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.subject.java import JavaTest, JvmSettings, Outcome, RunResult
 
 API = ApiDescription([Operation("POST", "/loans", frozenset())], [])
 REQUEST = RequestValues((("amount", 1000), ("fixed", True)))
@@ -128,30 +131,111 @@ def test_plan_keeps_rules(tmp_path: Path) -> None:
         trial["family"].pop("rule", None)
     path.write_text(json.dumps(saved))
     assert [trial.family for trial in FaultPlan.load(path).trials] == [family.whole for family in families]
-    with pytest.raises(ValueError, match="Unknown case rule: skip_first"):
-        CaseRule.from_dict({"skip_first": 2})
 
 
-def test_run_counts_changed_answers(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """Requirement: A family row tells a run that changed nothing from a change that no test noticed."""
+@pytest.mark.parametrize(
+    "raw",
+    [{}, None, [], {"skip_first": 2}, {"request": {"a": 1}, "true_value": 1}, {"request": {}}, {"request": [1]}],
+)
+def test_only_one_known_rule_kind_loads(raw: Any) -> None:
+    """Requirement: Only a missing rule key means no rule, and anything but one valid kind is refused."""
+    row = _family((), "status", None).to_dict()
+    assert FaultFamily.from_dict(row).rule is None
+    with pytest.raises(ValueError, match="rule"):
+        FaultFamily.from_dict({**row, "rule": raw})
+    assert not hasattr(TrueValue(1), "__dict__") and not hasattr(REQUEST, "__dict__")
+
+
+def test_booleans_differ_from_numbers_at_every_depth() -> None:
+    """Requirement: A boolean inside an object or a list never equals a number."""
+    rule = CaseRule.from_dict({"request": {"x": [{"y": True}]}})
+    assert rule.allows({"x": [{"y": True}], "more": 1}, ())
+    assert not rule.allows({"x": [{"y": 1}]}, ())
+    assert not rule.allows({"x": [{"y": True, "z": 1}]}, ())
+    assert TrueValue([{"y": 1}]).allows(None, [[{"y": 1.0}]])
+    assert not TrueValue([{"y": True}]).allows(None, [[{"y": 1}]])
+    assert not TrueValue([1]).allows(None, [[1, 2]])
+
+
+def test_numbers_compare_by_exact_value(tmp_path: Path) -> None:
+    """Requirement: A number is read exactly from a request and a rule, and is saved as a JSON number."""
+    fault = ProxyFault(API, _family(("total",), "wrong value.number", RequestValues((("x", 0.1),))))
+    fault.apply(_exchange({"total": 1}, b'{"x": 0.10000000000000001}'))
+    assert not fault.applied
+    fault.apply(_exchange({"total": 1}, b'{"x": 1e-1}'))
+    assert fault.applied
+    big = ProxyFault(API, _family(("total",), "wrong value.number", RequestValues((("x", 9007199254740993),))))
+    big.apply(_exchange({"total": 1}, b'{"x": 9007199254740992.0}'))
+    assert not big.applied
+    big.apply(_exchange({"total": 1}, b'{"x": 9007199254740993.0}'))
+    assert big.applied
+    trial = FaultTrial(_family(("total",), "wrong value.number", TrueValue(0.1)), ["loans.a"])
+    path = tmp_path / "plan.json"
+    FaultPlan(str(tmp_path), 25, 3, {}, [trial], {}, 2.5, {"loans.a": 1.25}).save(path)
+    assert '"true_value": 0.1\n' in path.read_text()
+    assert FaultPlan.load(path).trials == [trial]
+    path.write_text(path.read_text().replace('"true_value": 0.1\n', '"true_value": 0.10000000000000001\n'))
+    with pytest.raises(ValueError, match="Cannot keep the number 0.10000000000000001 exactly"):
+        FaultPlan.load(path)
+
+
+def test_request_body_is_strict_json_after_gzip() -> None:
+    """Requirement: A body with NaN is no JSON, and a gzip body is decoded before the rule reads it."""
+    family = _family(("total",), "wrong value.number", RequestValues((("x", 1),)))
+    fault = ProxyFault(API, family)
+    for body in (b'{"x": 1, "extra": NaN}', b'{"x": 1, "extra": -Infinity}', gzip.compress(b'{"x": 1}')):
+        fault.apply(_exchange({"total": 1}, body))
+        assert not fault.applied
+    packed = _exchange({"total": 1}, gzip.compress(b'{"x": 1}'))
+    packed = replace(packed, request=replace(packed.request, headers=Headers((("Content-Encoding", "GZIP"),))))
+    assert json.loads(fault.apply(packed).body.data) == {"total": 2}
+    broken = replace(packed, request=replace(packed.request, body=Body(b"not gzip")))
+    unread = ProxyFault(API, family)
+    assert unread.apply(broken) is broken.response
+    assert not unread.applied
+
+
+def test_only_matching_places_change() -> None:
+    """Requirement: A place whose value has another type is no part of a wrong value family and stays."""
+    fault = ProxyFault(API, _family((None, "v"), "wrong value.number", TrueValue(1)))
+    response = fault.apply(_exchange([{"v": "active"}, {"v": 1}, {"v": 7}]))
+    assert json.loads(response.body.data) == [{"v": "active"}, {"v": 2}, {"v": 8}]
+
+
+def test_run_counts_what_the_proxy_sent(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A family row counts the first fault runs in which the proxy changed a reply and sent it."""
     family = _family(("total",), "wrong value.number", REQUEST)
-    trials = [FaultTrial(family, ["loans.a", "loans.b"]) for _ in range(3)]
+    unfit = _family(("total",), "wrong value.number", RequestValues((("amount", 5),)))
+    trials = [FaultTrial(family, ["loans.a"]), FaultTrial(unfit, ["loans.a"]), FaultTrial(family, ["loans.b"])]
     plan = FaultPlan(str(tmp_path / "rec"), 25, 3, {}, trials, {}, 1, {"loans.a": 1, "loans.b": 1})
-    session = Mock(spec=FaultSession)
-    session.pair.side_effect = [
-        {"verdict": "passed", "applied": True},
-        {"verdict": "passed", "applied": True},
-        {"verdict": "passed", "applied": True},
-        {"verdict": "not applied", "applied": False},
-        {"verdict": "not applied", "applied": False, "excluded": "no receipt"},
-        {"verdict": "not applied", "applied": False},
-    ]
+    connection = MagicMock()
+    connection.settings = JvmSettings()
+    connection.proxy.log.take.return_value = ([], [])
+    runner = Mock()
+
+    def run(test: JavaTest) -> RunResult:
+        fault = connection.proxy.arm.call_args.args[0]
+        exchange = _exchange({"total": 5}, b'{"amount": 1000, "fixed": true}')
+        request = replace(exchange.request, headers=Headers((("X-Lesstests-Execution", fault.execution),)))
+        fault.apply(replace(exchange, request=request))
+        fault.sent = fault.applied
+
+        # The client of loans.b gets the changed reply and writes no receipt for it.
+        receipt = [fault.receipt] if fault.observe or test.id == "loans.a" else []
+        evidence = Path(connection.settings.properties["lesstests.evidence"])
+        evidence.write_text("\n".join([*receipt, "finished"]) + "\n")
+        return RunResult(Outcome.PASSED, 1, 0)
+
+    runner.run.side_effect = run
+    session = FaultSession(connection, runner, API, tmp_path, True)
     FaultRun(plan, tmp_path / "out").run(lambda: nullcontext(session), False, "identity")
     rows = json.loads((tmp_path / "out" / "kills.json").read_text())["families"]
     assert [(row["verdict"], row["changed_answers"]) for row in rows] == [
-        ("not caught by the sampled tests", 2),
-        ("unresolved", 1),
+        ("not caught by the sampled tests", 1),
         ("unresolved", 0),
+        ("unresolved", 1),
     ]
+    pairs = json.loads((tmp_path / "out" / "family-3.json").read_text())["loans.b"]
+    assert pairs["sent"] and pairs["edits"] and not pairs["applied"] and pairs["verdict"] == "not applied"
     assert rows[0]["family"]["rule"] == {"request": {"amount": 1000, "fixed": True}}
-    assert "Family 3: unresolved, 0 changed answers" in capsys.readouterr().out
+    assert "Family 2: unresolved, 0 changed answers" in capsys.readouterr().out

@@ -43,12 +43,12 @@ class FaultFamily:
 
     @classmethod
     def from_dict(cls, row: dict[str, Any]) -> Self:
-        """Read one family from the saved inventory.
+        """Read one family from the saved inventory. Only a missing `rule` key means no rule.
 
         Returns:
             The fault to arm at the proxy.
         """
-        rule = CaseRule.from_dict(row["rule"]) if row.get("rule") else None
+        rule = CaseRule.from_dict(row["rule"]) if "rule" in row else None
         return cls(row["operation"], row["command"], row["status"], tuple(row["path"]), row["change"], rule)
 
     def to_dict(self) -> dict[str, Any]:
@@ -494,7 +494,7 @@ class ProxyFault:
             document = JsonDocument.read(exchange)
             matches = [c for c in faults.candidates(document) if c.family == self._whole] if document else []
 
-            # A true value rule looks at every place of the folded path, and one hit changes them all.
+            # A true value rule looks at every place the family matches, and one hit changes them all.
             if document and matches and self._family.allows(exchange, (c.location.value for c in matches)):
                 changed, edits = document.rewrite(response, matches)
                 self._hit = FaultHit(exchange, edits)

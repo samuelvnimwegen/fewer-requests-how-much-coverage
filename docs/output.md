@@ -45,7 +45,7 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 
 `faults --out` writes a JSON array with the family and receiver IDs in each row. `fault-plan --out` writes the ordered schedule plus counts and time estimates for the full plan and its first 20 families.
 
-A family in the plan may have a `rule` key that limits it to one case. A family without that key covers every reply at its location, and a plan written before rules existed loads unchanged. `fault-plan` draws no rules yet, so a rule is added to the plan file by hand.
+A family in the plan may have a `rule` key that limits it to one case. A family without that key covers every reply at its location, and a plan written before rules existed loads unchanged. Only a missing key means no rule. A rule that is empty, has two kinds or has an unknown kind stops the load. `fault-plan` draws no rules yet, so a rule is added to the plan file by hand.
 
 | Rule in the plan | What it allows |
 |---|---|
@@ -60,6 +60,6 @@ A family in the plan may have a `rule` key that limits it to one case. A family 
 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
-`changed_answers` counts the sampled tests whose fault run received its changed reply. The proxy changes one reply per run, so the count is at most the number of sampled tests. A count of 0 means the family ran but changed nothing, for example because its rule fitted no reply on this run. Such a family is unresolved and says nothing about what the tests check.
+`changed_answers` counts the sampled tests in whose first fault run the proxy changed a reply and wrote it to the client in full. It does not ask for a receipt from the test, so a pair can count here and still be **not applied**. The repeat runs that confirm a catch are not counted. The proxy changes one reply per run, so the count is at most the number of sampled tests. A test whose healthy control was excluded has no fault run and adds nothing. A count of 0 means the proxy sent no changed reply for this family, for example because its rule fitted no reply on this run or no sampled test called the operation. Such a family is unresolved and says nothing about what the tests check.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
