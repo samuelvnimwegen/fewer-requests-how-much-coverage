@@ -191,3 +191,7 @@ uv run lesstests hooks --recording runs/fineract --out runs/fineract-hooks.json
 | `--out` | Also write the counts, every hook and the candidates to this JSON file. It refuses the frame file, `meta.json`, any record or a link to one of them, and a new `.json` file in `tests/`. |
 
 It prints the requests per place, the share that hooks around a test sent and one line per hook of each class or module with its calls and requests. A candidate is a hook around a test that sent at least one request.
+
+## answers
+
+[Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
