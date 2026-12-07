@@ -20,13 +20,13 @@ can replace literal values. The first visible credential identifies the main cal
 Random inputs can prevent literal matches. Repeats pair by occurrence from zero. Reordering can mispair shape matches.
 
 Only keys common to every reference are expected. A missing key in a test that ran counts once. JSON gives the case,
-route, occurrence, first reference exchange and both values. Numbers start at one. Agreed constant path parts print
-unless they echo an input. Body keys and values that echo a request value, a header value or a route segment are hidden.
-So are embedded echoes of four or more characters. Shorter ones can appear. Either side can be hidden.
+route, occurrence, first reference exchange and both values. Exchange and reference numbers start at one. Agreed
+constant path parts print unless they echo an input. Body keys and values that echo an input, a header or a route part
+of their exchange are hidden, inside longer text from four characters on. Either side can be hidden.
 
 Status and decoded body leaves are compared. Lists are unordered at every depth and print as `[*]`. Each value's minimum
 count across references is required. Volatile fields are masked across the same request shape. A `#item` entry keeps the
 fields of one item together, for columns that agree or only gain values. A field that gains and loses values across
 references is left out of items, so two items can trade its values unseen. A `?` marks a masked child. One deep change
-counts once per item that holds it. Paths absent from the references are ignored. JSON null prints as `"null"`, a
-missing value as `null`. Base64 and gzip are decoded. Other bodies are compared as one text or binary leaf.
+can count for its leaf and for each item that holds it. Paths no reference has are ignored. JSON null prints as
+`"null"`, a missing value as `null`. Base64 and gzip are decoded. Other bodies are one text or binary leaf.
