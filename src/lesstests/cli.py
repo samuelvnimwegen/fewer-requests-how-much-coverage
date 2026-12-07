@@ -5,9 +5,11 @@ import json
 import os
 import re
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.answers import MATCHING, AnswerInputError, AnswerReport
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
 from lesstests.cases.run import LostCases, RecordingCases
@@ -630,6 +632,41 @@ class CasesCommand:
             raise SystemExit(1)
 
 
+class AnswersCommand:
+    """Compare stable answers in saved recordings."""
+
+    name = "answers"
+    help = "compare a run with stable answers from reference recordings"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recordings, match mode, report format and exit policy."""
+        parser.add_argument("--reference", type=Path, action="extend", nargs="+", required=True)
+        parser.add_argument("--run", type=Path, required=True)
+        parser.add_argument("--fail-on-unjudged", action="store_true", help="exit 3 for unjudged exchanges alone")
+        parser.add_argument("--match", choices=MATCHING, default="literal")
+        parser.add_argument("--format", choices=("text", "json"), default="text")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the report.
+
+        Raises:
+            SystemExit: With code one for changes, two for bad input, three for gaps on request or four for a crash.
+        """
+        try:
+            report = AnswerReport.compare(args.reference, args.run, args.match)
+            print(json.dumps(report.json()) if args.format == "json" else "\n".join(report.lines()))
+        except AnswerInputError as error:
+            print(f"Cannot compare recordings: {error}", file=sys.stderr)
+            raise SystemExit(2) from error
+        except Exception as error:
+            traceback.print_exc()
+            raise SystemExit(4) from error
+        if report.changes:
+            raise SystemExit(1)
+        if args.fail_on_unjudged and (report.unjudged_references or report.extra_run_exchanges):
+            raise SystemExit(3)
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -642,6 +679,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultPlanCommand(),
     FaultRunCommand(),
     CasesCommand(),
+    AnswersCommand(),
 )
 
 
