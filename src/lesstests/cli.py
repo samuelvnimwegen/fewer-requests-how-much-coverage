@@ -362,8 +362,8 @@ class SelectCommand(CoverCommand):
                 1 if args.seed is None else args.seed,
                 args.passing_only,
                 code,
-                BaselineCatalog.build(args.baselines or BaselineCatalog.NAMES, recording),
-                rule,
+                baselines=BaselineCatalog.build(args.baselines or BaselineCatalog.NAMES, recording),
+                filling_rule=rule,
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))

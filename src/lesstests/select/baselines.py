@@ -10,6 +10,7 @@ from typing import Protocol, Self
 
 import numpy as np
 from numpy.typing import NDArray
+from scipy.sparse import csr_array
 
 from lesstests.coverage.restcov import Criterion
 from lesstests.http.exchange import Exchange
@@ -199,16 +200,17 @@ class FastPlusPlus:
         """
         counts = [Counter(cls._WORD.findall(text.lower())) for text in texts]
         columns = {word: number for number, word in enumerate(sorted(set().union(*counts)))}
-        vectors = np.zeros((len(texts), len(columns)))
-        for row, words in enumerate(counts):
-            for word, count in words.items():
-                vectors[row, columns[word]] = count
-        lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
-        vectors /= np.where(lengths > 0, lengths, 1)
-        squares = np.einsum("ij,ij->i", vectors, vectors)
+        offsets = np.cumsum([0, *map(len, counts)])
+        indices = [columns[word] for words in counts for word in words]
+        values = [float(count) for words in counts for count in words.values()]
+        vectors = csr_array((values, indices, offsets), shape=(len(texts), len(columns)))
+        lengths = np.sqrt(vectors.multiply(vectors).sum(axis=1))
+        vectors = vectors.multiply(1 / np.where(lengths > 0, lengths, 1)[:, None]).tocsr()
+        products = (vectors @ vectors.T).toarray()
+        squares = products.diagonal()
 
         # Rounding turns float noise between equal vectors into a true zero, so a twin of a taken test is never drawn.
-        return np.round(np.maximum(squares[:, None] + squares[None, :] - 2 * vectors @ vectors.T, 0), 9)
+        return np.round(np.maximum(squares[:, None] + squares[None, :] - 2 * products, 0), 9)
 
     def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick as many tests as Selected.
