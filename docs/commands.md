@@ -14,6 +14,12 @@ uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
 
 VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
 
+A suite that EvoMaster generated for one of these three APIs runs as the suite `evomaster`, from a small Maven project of its own:
+
+```bash
+uv run lesstests record --subject vampi --project /path/to/vampi-evomaster --suite evomaster --out runs/vampi-evomaster
+```
+
 Fineract, with Plan in place of Merge:
 
 ```bash
@@ -27,7 +33,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | Option | What it does |
 |---|---|
 | `--subject` | `petstore` (the default), `vampi`, `restful-booker`, `google-drive` or `fineract` |
-| `--suite` | `single-agent` or `multi-agent`, or `integration-tests` for Fineract |
+| `--suite` | `single-agent` or `multi-agent`, `evomaster` for PetStore, VAmPI and Restful Booker, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
 | `--env-file` | A file of `NAME=value` lines the tests read, such as OAuth credentials |
@@ -36,6 +42,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * The project is copied without its `target/` and `.git` folders, or `build/`, `.gradle/` and `.git` for Gradle, so `--out` must be outside it.
 * TestNG tests need `@Test` on each method. A class level `@Test` stops the run.
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
+* The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Merge and `fault-run` do not work on this suite.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
 
 ## select

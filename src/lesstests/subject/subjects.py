@@ -1,6 +1,6 @@
 """The APIs of the study: where their suites live and how a run reaches each one."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -35,32 +35,8 @@ from lesstests.subject.service import (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SuiteSource:
-    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
-
-    Example: the single agent Google Drive suite sits in `single-agent/fixed-tests` but declares `package generations`.
-    The `fixes` run on the files of `folder`, for generated files that do not compile as they were shipped.
-    """
-
-    package: str
-    folder: str | None = None
-    fixes: tuple[SourceFix, ...] = ()
-
-    def overlays(self, project: Path) -> tuple[Overlay, ...]:
-        """Put the suite's files where Maven compiles them.
-
-        Returns:
-            One overlay when the suite lives outside its package folder, otherwise none.
-        """
-        if self.folder is None:
-            return ()
-        target = str(Path("src", "test", "java", *self.package.split(".")))
-        return (Overlay(project / self.folder, target, self.fixes),)
-
-
 class Toolchain(Protocol):
-    """How a subject's suite gets built, found and run: Maven with TestNG, or Gradle with JUnit 5."""
+    """How a subject's suite gets built, found and run: Maven with TestNG, or JUnit 5 under Gradle or Maven."""
 
     @property
     def mergeable(self) -> bool:
@@ -126,26 +102,15 @@ class MavenTestNg:
         return TestNgLauncher()
 
 
-@dataclass(frozen=True, slots=True)
-class GradleJUnit:
-    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+class JUnitToolchain:
+    """The JUnit 5 side that every JUnit toolchain shares: `LesstestsJUnit` finds and runs the tests."""
 
-    module: str
-    env: dict[str, str] = field(default_factory=dict)
+    __slots__ = ()
 
     @property
     def mergeable(self) -> bool:
         """Merge can't rewrite these tests, since it reads the `Map.of` calls of TestNG sources."""
         return False
-
-    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
-        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
-
-        Returns:
-            The project.
-        """
-        helpers = (JUnitLauncher.SOURCE, JUnitLauncher.SOURCE.with_name("FaultEvidence.java"))
-        return GradleProject(source, workdir, self.module, overlays, self.env, helpers)
 
     def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
         """Ask JUnit for the tests.
@@ -162,6 +127,62 @@ class GradleJUnit:
             The launcher.
         """
         return JUnitLauncher()
+
+
+@dataclass(frozen=True, slots=True)
+class GradleJUnit(JUnitToolchain):
+    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+
+    module: str
+    env: dict[str, str] = field(default_factory=dict)
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return GradleProject(source, workdir, self.module, overlays, self.env, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class MavenJUnit(JUnitToolchain):
+    """Maven builds the copy, and JUnit 5 finds and runs its tests.
+
+    The project needs `junit-platform-launcher` on its test classpath, since `LesstestsJUnit` compiles against it.
+    """
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Maven copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return MavenProject(source, workdir, overlays, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class SuiteSource:
+    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
+
+    `fixes` mend files of `folder` that do not compile as shipped. A `toolchain` replaces the subject's own.
+    """
+
+    package: str
+    folder: str | None = None
+    fixes: tuple[SourceFix, ...] = ()
+    toolchain: Toolchain | None = None
+
+    def overlays(self, project: Path) -> tuple[Overlay, ...]:
+        """Put the suite's files where Maven compiles them.
+
+        Returns:
+            One overlay when the suite lives outside its package folder, otherwise none.
+        """
+        if self.folder is None:
+            return ()
+        target = str(Path("src", "test", "java", *self.package.split(".")))
+        return (Overlay(project / self.folder, target, self.fixes),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +304,33 @@ class Runners:
 
 class SuiteCatalog:
     """Looks up a suite of a subject."""
+
+    @classmethod
+    def subject(cls, name: str, suite: str | None) -> Subject:
+        """Find a subject by name, with the toolchain of one of its suites in place of its own.
+
+        Returns:
+            The subject as that suite runs. Without a suite it is the subject as it is.
+
+        Raises:
+            TypeError: If a suite needs its own toolchain on a subject that is no dataclass.
+        """
+        subject = SUBJECTS[name]
+        toolchain = None if suite is None else cls.source(subject, suite).toolchain
+        if toolchain is None:
+            return subject
+        if not is_dataclass(subject) or isinstance(subject, type):
+            raise TypeError(f"{name} can't take the toolchain of its suite {suite!r}")
+        return replace(subject, toolchain=toolchain)
+
+    @classmethod
+    def recorded(cls, meta: dict[str, Any]) -> Subject:
+        """Find the subject a recording ran on, as its suite runs. Code that reads a recording uses this.
+
+        Returns:
+            The subject.
+        """
+        return cls.subject(meta["subject"], meta.get("suite"))
 
     @staticmethod
     def source(subject: Subject, suite: str) -> SuiteSource:
@@ -542,6 +590,7 @@ PETSTORE = LocalSubject(
     suites={
         "single-agent": SuiteSource("generations.single_agent"),
         "multi-agent": SuiteSource("generations.multi_agent_chain"),
+        "evomaster": SuiteSource("evomaster.petstore", toolchain=MavenJUnit()),
     },
     # The swagger libraries in WEB-INF/lib share `io.swagger`, so only the sample's own package counts.
     server_code=ServerCode("io.swagger.sample", ("/petstore/webapp/WEB-INF/classes",), port=8083),
@@ -566,6 +615,7 @@ VAMPI = LocalSubject(
             "generations", "single_agent", (MissingImports(("java.util.HashMap", "java.util.Map")),)
         ),
         "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.vampi", toolchain=MavenJUnit()),
     },
     # `/createdb` gives its seeded books random titles below 100, and two can be equal. Then it answers 500, the
     # `@BeforeClass` fails and TestNG skips the test. That hit 8 of 193 tests, so 3 redos leave next to none.
@@ -589,6 +639,7 @@ RESTFUL_BOOKER = LocalSubject(
         # `Auth`, `Ping`, `Booking` and `Bookingid`, the names of their files.
         "single-agent": SuiteSource("generations", "single-agent", (ClassNameFromFile(),)),
         "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.restfulbooker", toolchain=MavenJUnit()),
     },
 )
 

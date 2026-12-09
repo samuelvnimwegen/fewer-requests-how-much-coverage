@@ -2,7 +2,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fake_restcov import FakeRestCov
@@ -12,7 +12,8 @@ from lesstests.coverage import jacoco
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject import subjects
-from lesstests.subject.java import JavaTest, MavenProject, Outcome
+from lesstests.subject.java import JavaTest, JUnitLauncher, JUnitSuite, MavenProject, Outcome
+from lesstests.subject.subjects import PETSTORE
 
 
 def _recording(folder: Path) -> Recording:
@@ -338,6 +339,27 @@ def test_bench_runs_the_merge_projects_copy_with_the_recordings_base_path(
     assert (folder / "bench" / "report.md").read_text() == "report\n"
 
 
+def test_bench_runs_an_evomaster_plan_with_junit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: bench takes the toolchain of the suite the plan was made from."""
+    folder = tmp_path / "plan"
+    folder.mkdir()
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "vampi", "suite": "evomaster", "spec": str(tmp_path / "spec.json")}
+    (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path / "vampi-evomaster")}))
+    (folder / "plan.json").write_text(json.dumps({"versions": []}))
+    monkeypatch.setattr(cli, "RestCov", lambda *args, **kwargs: FakeRestCov())
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    FakeBenchmark.made.clear()
+    cli.main(["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "restcov.py"])
+
+    runner = FakeBenchmark.made[0].runner
+    assert isinstance(runner.launcher, JUnitLauncher)
+    assert isinstance(runner.project, MavenProject)
+    assert runner.project.helpers == JUnitLauncher.HELPERS
+
+
 def test_merge_stops_when_its_matching_differs_from_restcov(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
 ) -> None:
@@ -365,6 +387,31 @@ def test_bench_needs_at_least_one_round(tmp_path: Path, capsys: pytest.CaptureFi
     with pytest.raises(SystemExit):
         cli.main(["bench", "--merge", str(tmp_path), "--rounds", "0"])
     assert "needs at least 1" in capsys.readouterr().err
+
+
+class FakeMavenWithHelpers(FakeMaven):
+    def __init__(
+        self, source: Path, workdir: Path, overlays: tuple[Any, ...] = (), helpers: tuple[Path, ...] = ()
+    ) -> None:
+        super().__init__(source, workdir, overlays)
+        self.helpers = helpers
+
+
+def test_record_takes_the_toolchain_of_the_evomaster_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMavenWithHelpers)
+    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    project = tmp_path / "petstore-evomaster"
+    args = ["record", "--subject", "petstore", "--project", str(project), "--suite", "evomaster"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+
+    recorder = FakeRecorder.made[0]
+    assert isinstance(recorder.suite, JUnitSuite)
+    assert recorder.suite.package == "evomaster.petstore"
+    assert cast(Any, recorder.suite.project).helpers == JUnitLauncher.HELPERS
+    assert recorder.service.address.port == PETSTORE.service_port
+    assert recorder.meta["suite"] == "evomaster"
+    assert recorder.meta["spec"] == str(project.resolve() / "specification-petstore.json")
 
 
 class FakeGradle(FakeMaven):

@@ -5,18 +5,31 @@ import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from lesstests.merge.study import MergeStudy
+from lesstests.record.recording import Recording
+from lesstests.subject import subjects
+from lesstests.subject.java import JUnitLauncher, JUnitSuite, MavenProject
 from lesstests.subject.service import DockerService
-from lesstests.subject.subjects import RESTFUL_BOOKER, SUBJECTS, VAMPI, LocalSubject, SuiteCatalog
+from lesstests.subject.subjects import (
+    PETSTORE,
+    RESTFUL_BOOKER,
+    SUBJECTS,
+    VAMPI,
+    LocalSubject,
+    MavenJUnit,
+    MavenTestNg,
+    SuiteCatalog,
+)
 
 
 def test_vampi_and_restful_booker_are_subjects_with_both_besjes_suites() -> None:
     assert {"vampi", "restful-booker"} <= set(SUBJECTS)
     for subject in (VAMPI, RESTFUL_BOOKER):
-        assert set(subject.suites) == {"single-agent", "multi-agent"}
+        assert set(subject.suites) == {"single-agent", "multi-agent", "evomaster"}
         assert SuiteCatalog.source(subject, "multi-agent").package == "generations"
         assert subject.server_code is None
 
@@ -74,6 +87,53 @@ def test_only_vampi_asks_record_to_redo_a_skipped_test() -> None:
     # VAmPI's `/createdb` fails by chance, and the test it set up comes back skipped.
     assert VAMPI.redo_skipped > 0
     assert [name for name, subject in SUBJECTS.items() if subject.redo_skipped] == ["vampi"]
+
+
+@pytest.mark.parametrize(
+    ("subject", "package"),
+    [(PETSTORE, "evomaster.petstore"), (VAMPI, "evomaster.vampi"), (RESTFUL_BOOKER, "evomaster.restfulbooker")],
+)
+def test_the_evomaster_suite_runs_on_maven_with_junit_and_the_others_keep_testng(
+    subject: LocalSubject, package: str
+) -> None:
+    source = SuiteCatalog.source(subject, "evomaster")
+    assert source.package == package
+    assert source.folder is None
+    assert SuiteCatalog.subject(subject.name, "evomaster").toolchain == MavenJUnit()
+
+    # The subject itself, its other suites and its container stay as they were.
+    assert SuiteCatalog.subject(subject.name, "single-agent") is subject
+    assert SuiteCatalog.subject(subject.name, None) is subject
+    assert subject.toolchain == MavenTestNg()
+    evomaster = SuiteCatalog.subject(subject.name, "evomaster")
+    assert isinstance(evomaster, LocalSubject)
+    assert evomaster.listen == subject.listen
+
+
+def test_maven_junit_compiles_the_junit_helpers_and_cannot_be_merged(tmp_path: Path) -> None:
+    toolchain = MavenJUnit()
+    project = toolchain.project(tmp_path / "source", tmp_path / "copy", ())
+    assert isinstance(project, MavenProject)
+    assert project.helpers == JUnitLauncher.HELPERS
+    assert isinstance(toolchain.suite(project, "evomaster.vampi", subjects.JvmSettings()), JUnitSuite)
+    assert isinstance(toolchain.launcher(), JUnitLauncher)
+    assert not toolchain.mergeable
+
+
+def test_only_the_catalog_looks_subjects_up_by_name() -> None:
+    """Requirement: code that reads a recording takes the suite's toolchain through `SuiteCatalog`."""
+    source = Path(subjects.__file__).parents[1]
+    users = sorted(path.name for path in source.rglob("*.py") if "SUBJECTS[" in path.read_text(encoding="utf-8"))
+    assert users == ["subjects.py"]
+
+
+def test_merge_refuses_a_junit_suite_under_maven(tmp_path: Path) -> None:
+    recording = Recording(tmp_path / "rec")
+    recording.folder.mkdir()
+    meta = {"subject": "vampi", "suite": "evomaster", "spec": "unused.json"}
+    (recording.folder / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="not the evomaster suite of vampi"):
+        MergeStudy(recording, cast(Any, None), cast(Any, None), {}, 1).run(tmp_path / "merge")
 
 
 def _free_port() -> int:

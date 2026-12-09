@@ -138,7 +138,7 @@ class JaCoCoOption:
         """
         if not recording.has_code_coverage:
             return None
-        subject = SUBJECTS[recording.meta()["subject"]]
+        subject = SuiteCatalog.recorded(recording.meta())
         code = RecordingCode.of(recording, cls.jacoco(args), subject.server_code)
         if check and code is not None:
             code.check()
@@ -188,7 +188,7 @@ class RecordCommand:
         Raises:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
-        subject = SUBJECTS[args.subject]
+        subject = SuiteCatalog.subject(args.subject, args.suite)
         jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
         if jacoco is not None and subject.server_code is None:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
@@ -491,7 +491,7 @@ class BenchCommand:
         meta = folder.meta()
         restcov = RestCovOption.restcov(args, meta)
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.recorded(meta)
         code = None
         if meta.get("code_coverage") and not args.no_code_coverage:
             code = JaCoCoOption.recording_code(args, Recording(Path(meta["recording"])))
