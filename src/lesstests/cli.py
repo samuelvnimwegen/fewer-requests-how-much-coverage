@@ -18,6 +18,7 @@ from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
+from lesstests.record.proxy import Address
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
@@ -27,6 +28,7 @@ from lesstests.subject.java import Outcome
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.pick import ReductionReport, SuitePicker
+from lesstests.suite.watch import MARKS, SuiteJoin, Watch
 
 
 class Command(Protocol):
@@ -223,6 +225,68 @@ class RecordCommand:
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)
+
+
+class WatchCommand:
+    """Record the traffic of a whole suite run of any framework."""
+
+    name = "watch"
+    help = "run a proxy in front of the API and write every request and answer of a suite run"
+
+    @staticmethod
+    def address(text: str) -> Address:
+        """Read `host:port`, or a port alone for this machine.
+
+        Returns:
+            The address.
+
+        Raises:
+            argparse.ArgumentTypeError: If the port is no number.
+        """
+        host, _, port = text.rpartition(":")
+        if not port.isdigit():
+            raise argparse.ArgumentTypeError(f"{text} is no port or host:port")
+        return Address(host or "127.0.0.1", int(port))
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the two addresses and the run folder."""
+        parser.add_argument("--listen", type=self.address, required=True, help="the port the tests call")
+        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument("--out", type=Path, required=True, help="the run folder")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Say how to start the tests, then record until interrupted."""
+        watch = Watch(args.listen, args.upstream, args.out)
+        print(f"Recording {args.listen.host}:{args.listen.port} into {args.out}. Stop with Ctrl-C after the suite.")
+        print(f"pytest: PYTHONPATH={watch.plugin_folder()} pytest {watch.pytest_arguments}", flush=True)
+        watch.serve()
+
+
+class JoinCommand:
+    """Join the traffic of a suite run with the times of its tests."""
+
+    name = "join"
+    help = "give every recorded request its test and write the suite recording that `reduce` reads"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the run folder."""
+        parser.add_argument("--run", type=Path, required=True, help="a run folder written by `watch` and the suite")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write `suite.jsonl` and print what it holds.
+
+        Raises:
+            SystemExit: If the suite left no marks file.
+        """
+        if not (args.run / MARKS).exists():
+            raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
+        join = SuiteJoin.read(args.run / MARKS)
+        recording = join.run_folder(args.run)
+        passed = sum(recording.passed(test) for test in recording.tests)
+        print(
+            f"{len(recording.tests)} tests ({passed} passed), {len(recording.calls)} requests with a test, "
+            f"{recording.unowned} outside every test, {join.unanswered} with no answer."
+        )
 
 
 class RecordingCommand:
@@ -621,6 +685,8 @@ class FaultRunCommand:
 
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
+    WatchCommand(),
+    JoinCommand(),
     CoverageCommand(),
     SelectCommand(),
     ReduceCommand(),
