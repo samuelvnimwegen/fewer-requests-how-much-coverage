@@ -139,3 +139,45 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## repair
+
+A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
+
+```bash
+uv run lesstests repair --order runs/vault/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
+    --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+```
+
+| Option | What it does |
+|---|---|
+| `--order` | Every test id of the suite in the order the suite runs them, one per line |
+| `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. |
+| `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
+| `--cwd` | The folder both commands run in |
+| `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
+| `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
+| `--repeats` | How often each full list runs (default 2) |
+| `--max-runs` | Stops starting runs after this many |
+| `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
+
+What it does:
+
+1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that is red once is reported and left alone.
+2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test is green, it cuts the added set by halves to a smallest set that still works, and keeps that set.
+3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
+4. It runs the repaired list twice and says whether it is green.
+
+| File in `--out` | What it holds |
+|---|---|
+| `repaired.txt` | The picked list with every added test, in run order |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `runs/run-001/` ... | Per run the list, the runner's output and its report |
+
+* With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
+* A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
+* The repaired list is checked in run order only. It can still fail in another order.
+* A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
+* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.

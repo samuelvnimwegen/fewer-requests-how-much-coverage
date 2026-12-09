@@ -19,6 +19,8 @@ from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.repair.runner import ID_STYLES, CommandRunner
+from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
@@ -596,6 +598,46 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class RepairCommand:
+    """Run a picked list alone and add back the dropped tests it needs."""
+
+    name = "repair"
+    help = "run a picked list alone with the suite's own runner and add back the tests it needs"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the lists, the run command and the limits."""
+        parser.add_argument("--order", type=Path, required=True, help="every test id of the suite, one per line")
+        parser.add_argument("--kept", type=Path, required=True, help="the picked test ids, one per line")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the repaired list and the runs")
+        parser.add_argument(
+            "--run", required=True, help="shell command that runs {tests} or the ids in {file} and writes {report}"
+        )
+        parser.add_argument("--before", help="shell command that gives every run a fresh server")
+        parser.add_argument("--cwd", type=Path, help="the folder both commands run in")
+        parser.add_argument("--scope", type=re.compile, help="regular expression that names the server a test uses")
+        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest", help="how the report names a test")
+        parser.add_argument("--repeats", type=BenchCommand.at_least_one, default=2, help="runs of each full list")
+        parser.add_argument("--max-runs", type=BenchCommand.at_least_one, help="stop starting runs after this many")
+        parser.add_argument("--timeout", type=float, help="seconds one run may take")
+
+    @staticmethod
+    def ids(path: Path) -> list[str]:
+        """Read a list file.
+
+        Returns:
+            The ids, without empty lines.
+        """
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the repaired list and print what was added back."""
+        runner = CommandRunner(
+            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+        )
+        study = AloneStudy(self.ids(args.order), self.ids(args.kept), Scope(args.scope), runner, args.repeats)
+        print(RepairReport(study.repair(args.out)).markdown())
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +649,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    RepairCommand(),
 )
 
 
