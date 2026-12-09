@@ -278,7 +278,7 @@ class Overlay:
 
 
 class CompileError(RuntimeError):
-    """Maven could not build the copy of a project."""
+    """Maven, Gradle or javac could not build the copy of a project."""
 
 
 class BuiltProject(Protocol):
@@ -319,6 +319,39 @@ class BuiltProject(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class JavaHelpers:
+    """Java files of lesstests compiled on their own against a project's test classpath.
+
+    The project's own compile checks never see them.
+    """
+
+    sources: tuple[Path, ...]
+    output: Path
+
+    def compile(self, javac: str, classpath: str) -> None:
+        """Compile the helpers into `output`. No helpers means no javac.
+
+        Raises:
+            CompileError: If javac fails.
+        """
+        if not self.sources:
+            return
+        command = [javac, "-d", str(self.output), "-cp", classpath, *map(str, self.sources)]
+        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        if result.returncode != 0:
+            output = f"{result.stdout[-4000:]}{result.stderr[-4000:]}"
+            raise CompileError(f"javac failed on the lesstests helpers:\n{output}")
+
+    def first_on(self, classpath: str) -> str:
+        """Put the compiled helpers in front of a classpath.
+
+        Returns:
+            The classpath.
+        """
+        return os.pathsep.join([str(self.output), classpath]) if self.sources else classpath
+
+
 class ProjectCopy:
     """Copies a project folder without its build output and puts the overlays in, so the source never changes."""
 
@@ -350,11 +383,14 @@ class MavenProject:
 
     LISTENER = "lesstests.LesstestsProxyListener"
 
-    def __init__(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...] = ()) -> None:
+    def __init__(
+        self, source: Path, workdir: Path, overlays: tuple[Overlay, ...] = (), helpers: tuple[Path, ...] = ()
+    ) -> None:
         """Set up the copy without making it yet. The overlays go in after the copy, in order."""
         self.source = source
         self.workdir = workdir
         self.overlays = overlays
+        self.helpers = helpers
 
     @property
     def run_folder(self) -> Path:
@@ -387,6 +423,10 @@ class MavenProject:
         source = Path(__file__).parents[1] / "support" / f"{name}.java"
         return Overlay(source, str(Path("src", "test", "java", *package.split("."), f"{name}.java")))
 
+    @property
+    def _helpers(self) -> JavaHelpers:
+        return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
+
     def prepare(self) -> None:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
@@ -398,13 +438,19 @@ class MavenProject:
         result = subprocess.run(command, cwd=self.workdir, capture_output=True, text=True, errors="replace")
         if result.returncode != 0:
             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
+        if self.helpers:
+            self._helpers.compile("javac", self._project_classpath)
 
     @property
-    def classpath(self) -> str:
-        """Compiled tests, compiled main code and every dependency, in that order."""
+    def _project_classpath(self) -> str:
         dependencies = (self.workdir / "classpath.txt").read_text(encoding="utf-8").strip()
         target = self.workdir / "target"
         return ":".join([str(target / "test-classes"), str(target / "classes"), dependencies])
+
+    @property
+    def classpath(self) -> str:
+        """The helpers, compiled tests, compiled main code and every dependency, in that order."""
+        return self._helpers.first_on(self._project_classpath)
 
 
 class GradleProject:
@@ -436,8 +482,8 @@ class GradleProject:
         self._helpers = helpers
 
     @property
-    def _helper_classes(self) -> Path:
-        return self.workdir / "lesstests-classes"
+    def _helper_classes(self) -> JavaHelpers:
+        return JavaHelpers(self._helpers, self.workdir / "lesstests-classes")
 
     @staticmethod
     def folder_of(module: str) -> str:
@@ -481,27 +527,13 @@ class GradleProject:
         if result.returncode != 0:
             raise CompileError(f"Gradle failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
         if self._helpers:
-            self._compile_helpers()
-
-    def _compile_helpers(self) -> None:
-        """Compile the helpers with the toolchain's javac.
-
-        Raises:
-            CompileError: If javac fails.
-        """
-        javac = str(Path(self.java).with_name("javac"))
-        output = self._helper_classes
-        command = [javac, "-d", str(output), "-cp", self._written("lesstests-classpath.txt"), *map(str, self._helpers)]
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
-        if result.returncode != 0:
-            output = f"{result.stdout[-4000:]}{result.stderr[-4000:]}"
-            raise CompileError(f"javac failed on the lesstests helpers:\n{output}")
+            javac = str(Path(self.java).with_name("javac"))
+            self._helper_classes.compile(javac, self._written("lesstests-classpath.txt"))
 
     @property
     def classpath(self) -> str:
         """The helpers first, then the module's test runtime classpath as Gradle gave it."""
-        gradle = self._written("lesstests-classpath.txt")
-        return os.pathsep.join([str(self._helper_classes), gradle]) if self._helpers else gradle
+        return self._helper_classes.first_on(self._written("lesstests-classpath.txt"))
 
     @property
     def test_roots(self) -> list[Path]:
@@ -741,6 +773,7 @@ class JUnitLauncher:
 
     MAIN = "lesstests.LesstestsJUnit"
     SOURCE = Path(__file__).parents[1] / "support" / "LesstestsJUnit.java"
+    HELPERS = (SOURCE, SOURCE.with_name("FaultEvidence.java"))
 
     # `LesstestsJUnit` writes TestNG's status words on purpose.
     _STATUS = TestNgLauncher._STATUS

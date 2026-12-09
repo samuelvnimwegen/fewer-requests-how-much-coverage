@@ -23,7 +23,15 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
-from lesstests.subject.subjects import SUBJECTS, Connection, LiveSubject, MavenTestNg, Runners
+from lesstests.subject.subjects import (
+    SUBJECTS,
+    Connection,
+    LiveSubject,
+    MavenJUnit,
+    MavenTestNg,
+    Runners,
+    SuiteCatalog,
+)
 
 CATCHES = ("assertion failure", "client error")
 SUPPORT = Path(__file__).parents[1] / "support"
@@ -170,8 +178,10 @@ class FaultSession:
         """
         recording = Recording(Path(plan.recording))
         meta = recording.meta()
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.subject(meta["subject"], meta.get("suite"))
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        if isinstance(subject.toolchain, MavenJUnit):
+            raise ValueError("fault-run has no hook for JUnit 5 suites under Maven yet")
         connection = subject.connect(env)
         with TemporaryDirectory(dir=output) as scratch:
             root = Path(scratch)

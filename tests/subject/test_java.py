@@ -1,6 +1,8 @@
+import os
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -151,6 +153,49 @@ def test_prepare_copies_the_whole_project_without_its_build_output(
     assert (copy.workdir / "src" / "test" / "java" / "A.java").exists()
     assert not (copy.workdir / "target").exists()
     assert not (copy.workdir / ".git").exists()
+
+
+def test_a_maven_copy_compiles_its_helpers_with_javac_and_puts_them_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if command[0] == "mvn":
+            (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pom.xml").write_text("x")
+    helper = tmp_path / "LesstestsJUnit.java"
+    project = MavenProject(source, tmp_path / "copy", helpers=(helper,))
+    project.prepare()
+
+    helpers = project.workdir / "lesstests-classes"
+    target = project.workdir / "target"
+    tests_first = f"{target / 'test-classes'}:{target / 'classes'}:dep.jar"
+    assert commands[1] == ["javac", "-d", str(helpers), "-cp", tests_first, str(helper)]
+    assert project.classpath == f"{helpers}{os.pathsep}{tests_first}"
+
+
+def test_a_maven_copy_without_helpers_runs_no_javac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    (tmp_path / "source").mkdir()
+    project = MavenProject(tmp_path / "source", tmp_path / "copy")
+    project.prepare()
+    assert [command[0] for command in commands] == ["mvn"]
+    assert project.classpath.endswith("classes:dep.jar")
+    assert "lesstests-classes" not in project.classpath
 
 
 def test_prepare_refuses_a_copy_inside_the_project(tmp_path: Path) -> None:

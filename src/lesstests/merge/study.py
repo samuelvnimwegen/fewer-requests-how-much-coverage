@@ -15,7 +15,7 @@ from lesstests.merge.merger import MergedTest, MergeOutcome, MergePlanner, Merge
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.selection import CoverOptions
 from lesstests.subject.java import BuiltProject, JavaTest, Overlay
-from lesstests.subject.subjects import SUBJECTS, Runners, Subject
+from lesstests.subject.subjects import Runners, Subject, SuiteCatalog
 
 Progress = Callable[[int, int, RecordedTest], None]
 
@@ -180,7 +180,7 @@ class MergeStudy:
         folder = MergeFolder(out)
         folder.check_outside(self._recording)
         meta = self._recording.meta()
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.subject(meta["subject"], meta.get("suite"))
         if not subject.toolchain.mergeable:
             raise ValueError(f"Merge only rewrites TestNG suites, not {subject.name}. Use `lesstests plan`")
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
