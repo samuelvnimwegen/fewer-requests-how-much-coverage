@@ -53,6 +53,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
+| `coverage/values.py` | Parameter value coverage, the eighth criterion, counted by the tool |
 | `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |

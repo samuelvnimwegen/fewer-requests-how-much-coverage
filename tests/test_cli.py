@@ -744,3 +744,66 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert result["plan_select"]["random_mean"] == 1
     assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
     assert path.read_text() == original
+
+
+def _valued_recording(folder: Path) -> Recording:
+    recording = Recording(folder)
+    for name, target in (("a", "/v2/a?on=true"), ("b", "/v2/a")):
+        request = HttpRequest("GET", target, Headers(), Body())
+        exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, [exchange]))
+    spec = {
+        "swagger": "2.0",
+        "basePath": "/v2",
+        "paths": {"/a": {"get": {"parameters": [{"name": "on", "in": "query", "type": "boolean"}]}}},
+    }
+    (folder / "spec.json").write_text(json.dumps(spec))
+    recording.write_meta({"spec": str(folder / "spec.json")})
+    return recording
+
+
+def test_select_counts_parameter_values_and_keeps_them_on_request(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Saved coverage holds the values, and the option puts them in the program."""
+    recording = _valued_recording(tmp_path / "rec")
+    args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
+    args += ["--draws", "1"]
+    cli.main(args)
+    saved = json.loads((recording.folder / "coverage" / "coverage.json").read_text())
+    assert saved["totals"]["parameter_value"] == 2
+    assert ["parameter_value", "GET /a query:on=true"] in saved["tests"]["suite.Api.a"]
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    assert result["parameter_values"] is False and result["full"]["parameter_value"] == 1
+
+    cli.main([*args, "--parameter-values"])
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    selected = next(version for version in result["versions"] if version["version"] == "selected")
+    assert result["parameter_values"] is True and selected["tests"] == ["suite.Api.a"]
+
+
+def test_select_adds_parameter_values_to_coverage_saved_before(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _valued_recording(tmp_path / "rec")
+    cli.main(["coverage", "--recording", str(recording.folder), "--restcov", "restcov.py"])
+    saved = recording.folder / "coverage" / "coverage.json"
+    raw = json.loads(saved.read_text())
+    raw["totals"].pop("parameter_value")
+    raw["tests"]["suite.Api.a"] = [pair for pair in raw["tests"]["suite.Api.a"] if pair[0] != "parameter_value"]
+    raw["full"] = [pair for pair in raw["full"] if pair[0] != "parameter_value"]
+    saved.write_text(json.dumps(raw))
+    fake, _ = restcov
+    fake.measured.clear()
+    cli.main(["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"])
+    assert all(recording.folder / "selection" in logs.parents for logs in fake.measured)
+    assert json.loads(saved.read_text())["totals"]["parameter_value"] == 2
+
+
+@pytest.mark.parametrize("extra", [["--objective", "tests"], []])
+def test_select_refuses_parameter_values_it_cannot_keep(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], extra: list[str]
+) -> None:
+    recording = _recording(tmp_path / "rec")
+    with pytest.raises(SystemExit, match="Parameter values"):
+        cli.main(["select", "--recording", str(recording.folder), "--restcov", "r.py", "--parameter-values", *extra])

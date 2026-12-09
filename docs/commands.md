@@ -50,6 +50,21 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--passing-only` | Limits every pick to tests that passed alone |
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
+| `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+### Parameter values, the eighth criterion
+
+RESTCov counts seven criteria. The eighth one, parameter value coverage after Martin-Lopez, Segura and Ruiz-Cortes (A-TEST 2019), is counted by the tool. Only a parameter with a closed set of values counts: an `enum`, or a `boolean` with the values `true` and `false`. One item is one documented value of one parameter of one operation that a request sends, like `GET /pet/findByStatus query:status=sold`.
+
+* Query, header, path and form parameters count, and so do the fields of a JSON request body. A body field is named by its path, like `status`, `category.name` or `tags[].name`.
+* Every local `$ref` is followed, and so are `allOf`, `oneOf` and `anyOf`.
+* A list counts each of its values. A query list sent as one text is split the way the description says (`collectionFormat`, or `style` and `explode`).
+* In the query, header, path and form a value is text and must spell the documented value. A boolean ignores case there. In a JSON body the type must match too, so the string `"true"` is not the boolean `true`.
+* A value outside the documented set gives no item. A multipart body and cookies are not read.
+
+`coverage` counts these items next to RESTCov's and saves them in `coverage.json`. Saved coverage from before gets them added the first time `select` reads it. They need the API description the recording names. When it is missing, nothing is counted and `--parameter-values` stops with a message.
+
+`select` always reports the parameter values each version loses when they were counted. Only `--parameter-values` puts them in the integer program, each worth one, like a RESTCov item.
 
 ### Filling a leftover budget
 

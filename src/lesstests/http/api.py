@@ -106,13 +106,13 @@ class ApiDescription:
         Returns:
             The description.
         """
-        document = cls._document(path)
+        document = cls.document(path)
         reader = _DocumentReader(document)
         prefixes = [*reader.server_paths(), *([base_path] if base_path else [])]
         return cls(reader.operations(), prefixes)
 
     @staticmethod
-    def _document(path: Path) -> dict[str, Any]:
+    def document(path: Path) -> dict[str, Any]:
         """Read JSON or YAML.
 
         Returns:
@@ -128,7 +128,7 @@ class ApiDescription:
         Returns:
             The Swagger base path or first server path, empty for a root server.
         """
-        document = cls._document(path)
+        document = cls.document(path)
         server = next(iter(document.get("servers") or []), {})
         return document.get("basePath") or urlsplit(server.get("url", "")).path
 

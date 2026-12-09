@@ -96,13 +96,16 @@ class SelectionStudy:
         code: RecordingCode | None = None,
         baselines: Sequence[Baseline] = DEFAULT_BASELINES,
         filling_rule: type[FillingRule] = FewestRequests,
+        parameter_values: bool = False,
     ) -> None:
         """Set up the study. With `passing_only`, every suite uses tests that passed alone.
 
         With `code`, every smaller suite also gets the server code it keeps, and Selected the methods it lost.
+        With `parameter_values`, Selected also keeps parameter value items. They are always counted when present.
 
         Raises:
-            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected.
+            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected,
+                or parameter values should be kept but were not counted.
         """
         labels = [budget.label for budget in budgets]
         if len(set(labels)) != len(labels):
@@ -110,6 +113,8 @@ class SelectionStudy:
         names = [baseline.name for baseline in baselines]
         if "selected" in names or len(set(names)) != len(names):
             raise ValueError("Baseline names must be unique and cannot be selected")
+        if parameter_values and not coverage.has_values:
+            raise ValueError("Selected cannot keep parameter values, because they were not counted")
         self._recording = recording
         self._coverage = coverage
         self._restcov = restcov
@@ -120,6 +125,10 @@ class SelectionStudy:
         self._code = code
         self._filling_rule = filling_rule
         self._baselines = tuple(baselines)
+        self._parameter_values = parameter_values
+
+        # Without the option the picks see the seven RESTCov criteria only, so they stay as they always were.
+        self._picking = coverage if parameter_values else coverage.only(Criterion.restcov())
 
     def run(self, out: Path) -> list[SmallerSuite]:
         """Build every smaller suite, measure it and write the results to `out`.
@@ -130,16 +139,16 @@ class SelectionStudy:
         records = self._recording.records()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
-        matrix = CoverageMatrix(self._coverage, requests, pool)
+        matrix = CoverageMatrix(self._picking, requests, pool)
         rule = self._filling_rule(
-            FillPool(matrix, self._coverage, requests, {r.test: r for r in records}, self._recording, self._seed)
+            FillPool(matrix, self._picking, requests, {r.test: r for r in records}, self._recording, self._seed)
         )
         suites: list[SmallerSuite] = []
         for budget in self._budgets:
             if isinstance(budget, Budget):
                 selected = budget.pick(matrix, self._coverage, requests, rule.select)
             else:
-                selected = budget.pick(matrix, self._coverage, requests)
+                selected = budget.pick(matrix, self._picking, requests)
             suite = self._build("selected", selected, budget, 0, requests, out)
             if isinstance(budget, Budget) and isinstance(rule, FloorFill) and len(selected) < len(rule.floor):
                 suite = replace(suite, floor_size=len(rule.floor))
@@ -178,7 +187,7 @@ class SelectionStudy:
         suite = SmallerSuite(name, budget, draw, tests, joined, sum(requests[test] for test in tests))
         logs = self._recording.gather_logs(tests, out / "logs" / suite.name)
         measured = self._restcov.measure(logs, out / "restcov" / suite.name).items()
-        if measured != joined:
+        if measured != joined.only(Criterion.restcov()):
             raise ValueError(f"RESTCov and the joined items differ for {suite.name}")
         return suite
 
@@ -191,6 +200,7 @@ class SelectionStudy:
             "passing_only": self._passing_only,
             "seed": self._seed,
             "filling_rule": self._filling_rule.name,
+            "parameter_values": self._parameter_values,
             "draws": self._draws,
             "totals": self._coverage.totals,
             "full": {**full.counts(), "all": len(full)},
@@ -251,6 +261,7 @@ class StudyReport:
         Criterion.RESPONSE_TYPE: "Response types",
         Criterion.STATUS: "Status codes",
         Criterion.STATUS_CLASS: "Status classes",
+        Criterion.PARAMETER_VALUE: "Parameter values",
     }
 
     def __init__(self, result: dict[str, Any]) -> None:
@@ -263,8 +274,9 @@ class StudyReport:
         Returns:
             The report as Markdown.
         """
-        columns = [*self._LABELS.values(), "All", "Requests"]
-        keys = [*(criterion.value for criterion in self._LABELS), "all"]
+        shown = [criterion for criterion in self._LABELS if criterion.value in self._counted]
+        columns = [*(self._LABELS[criterion] for criterion in shown), "All", "Requests"]
+        keys = [*(criterion.value for criterion in shown), "all"]
         full = [str(self._result["full"][key]) for key in keys] + [str(self._result["requests"])]
         lines = [
             "# Coverage lost per budget",
@@ -275,7 +287,7 @@ class StudyReport:
             f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
             "Length matched random keeps the same number of tests at each exact request count as Selected.",
             "",
-            f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}.",
+            f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}. {self._program}",
             "",
             "| Budget | Kept | Version | " + " | ".join(columns) + " |",
             "|---|---:|---|" + "---:|" * len(columns),
@@ -295,6 +307,22 @@ class StudyReport:
         if self.has_code:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
+
+    @property
+    def _counted(self) -> set[str]:
+        """The criteria the study counted. Parameter values show only when they were counted."""
+        totals = self._result.get("totals") or {}
+        values = Criterion.PARAMETER_VALUE.value
+        return {criterion.value for criterion in Criterion.restcov()} | ({values} if values in totals else set())
+
+    @property
+    def _program(self) -> str:
+        """Say which items the program of Selected keeps."""
+        if self._result.get("parameter_values"):
+            return "Selected keeps the items of all eight criteria, parameter values included."
+        if Criterion.PARAMETER_VALUE.value in self._counted:
+            return "Selected keeps the seven RESTCov criteria. Parameter values are counted, not kept."
+        return "Selected keeps the seven RESTCov criteria."
 
     @property
     def has_code(self) -> bool:

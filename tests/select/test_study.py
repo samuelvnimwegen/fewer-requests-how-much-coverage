@@ -279,3 +279,52 @@ def test_the_ceiling_report_shows_both_ends_of_an_unproven_gap(
     assert {line.count("|") for line in table.splitlines() if line.startswith("|")} == {12}
     assert f"| 44 | {label} | time limit (upper bound 46, gap 4.5%) |" in table
     assert "| 95% | 1 | 95 | optimal | 1 |" in report
+
+
+def _value_study(tmp_path: Path, parameter_values: bool) -> tuple[SuiteCoverage, list[SmallerSuite]]:
+    """Two tests reach path a, but only the dearer one also sends a parameter value."""
+    recording = Recording(tmp_path / "rec")
+    sends = {"cheap": ["/v2/a"], "dear": ["/v2/a", "/v2/a"], "other": ["/v2/b"]}
+    for name, targets in sends.items():
+        exchanges = [
+            Exchange(HttpRequest("GET", target, Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for target in targets
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    restcov = FakeRestCov()
+    measured = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    value = CoverageItem(Criterion.PARAMETER_VALUE, "GET /a query:on=true")
+    per_test = {
+        test: items | CoverageSet([value]) if test.method == "dear" else items
+        for test, items in measured.per_test.items()
+    }
+    coverage = SuiteCoverage(per_test, measured.full | CoverageSet([value]), {"parameter_value": 2})
+    study = SelectionStudy(recording, coverage, restcov, [Budget(2 / 3)], 1, 1, parameter_values=parameter_values)
+    return coverage, study.run(tmp_path / "selection")
+
+
+@pytest.mark.parametrize(("option", "kept", "lost"), [(False, "cheap", 1), (True, "dear", 0)])
+def test_parameter_values_enter_the_program_only_with_the_option(
+    tmp_path: Path, option: bool, kept: str, lost: int
+) -> None:
+    """Requirement: Without the option the pick is the old one. The values are counted either way."""
+    coverage, suites = _value_study(tmp_path, option)
+    assert sorted(test.method for test in suites[0].tests) == sorted([kept, "other"])
+    assert suites[0].lost(coverage.full)["parameter_value"] == lost
+    report = (tmp_path / "selection" / "report.md").read_text()
+    assert "| Status classes | Parameter values | All | Requests |" in report
+    assert ("all eight criteria" in report) is option
+
+
+def test_keeping_parameter_values_needs_them_counted(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not counted"):
+        SelectionStudy(
+            Recording(tmp_path), SuiteCoverage({}, CoverageSet(), {}), FakeRestCov(), [], 1, 1, parameter_values=True
+        )
+
+
+def test_report_hides_parameter_values_that_were_not_counted() -> None:
+    result = {"tests": 1, "requests": 1, "pool": 1, "draws": 0, "full": _counts(), "totals": {"path": 1}}
+    report = StudyReport({**result, "versions": []}).markdown()
+    assert "Parameter values" not in report
+    assert "Selected keeps the seven RESTCov criteria." in report
