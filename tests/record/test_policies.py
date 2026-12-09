@@ -5,9 +5,9 @@ from typing import Self
 import pytest
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.policies import AfterUnsafe, AfterWrites, Once, ResetPolicies
+from lesstests.record.policies import AfterDifference, AfterUnsafe, AfterWrites, Once, ResetPolicies
 from lesstests.record.proxy import Address, Proxy
-from lesstests.record.recording import EveryClass, EveryTest, Recorder, Recording
+from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recorder, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, MavenProject, Outcome, RunResult
 
 A, B, C, D = (JavaTest("s.Api", name) for name in "abcd")
@@ -58,15 +58,32 @@ def test_the_new_policies_name_themselves_and_redo_everything_after_a_stop() -> 
     assert Once().redo({A, B}, [A, B]) == set()
 
 
-def test_the_registry_makes_a_fresh_policy_each_time() -> None:
-    first = ResetPolicies.make("after-writes")
+def test_the_registry_makes_a_fresh_policy_each_time(tmp_path: Path) -> None:
+    recording = Recording(tmp_path)
+    first = ResetPolicies.make("after-writes", recording)
     first.observe([_exchange("POST", 200)], [])
     assert first.due(A, B) is True
-    assert ResetPolicies.make("after-writes").due(A, B) is False
-    assert isinstance(ResetPolicies.make("every-test"), EveryTest)
-    assert isinstance(ResetPolicies.make("every-class"), EveryClass)
+    assert ResetPolicies.make("after-writes", recording).due(A, B) is False
+    assert isinstance(ResetPolicies.make("every-test", recording), EveryTest)
+    assert isinstance(ResetPolicies.make("every-class", recording), EveryClass)
     with pytest.raises(KeyError, match="nightly"):
-        ResetPolicies.make("nightly")
+        ResetPolicies.make("nightly", recording)
+
+
+def test_after_a_difference_reads_the_recorded_outcomes_and_asks_again_only_on_a_change(tmp_path: Path) -> None:
+    recording = Recording(tmp_path)
+    recording.save(RecordedTest(A, Outcome.PASSED, 1.0))
+    recording.save(RecordedTest(B, Outcome.FAILED, 1.0))
+    policy = ResetPolicies.make("after-difference", recording)
+    assert isinstance(policy, AfterDifference)
+    assert policy.again(RecordedTest(A, Outcome.FAILED, 1.0)) is True
+    assert policy.again(RecordedTest(B, Outcome.FAILED, 1.0)) is False
+    assert policy.again(RecordedTest(C, Outcome.ERROR, 1.0)) is False
+    policy.observe([_exchange("DELETE", 200)], ["lost"])
+    assert policy.due(None, A) is True
+    assert policy.due(A, B) is False
+    assert policy.facts() == {"reset": "after a difference"}
+    assert not AfterWrites().again(RecordedTest(A, Outcome.FAILED, 1.0))
 
 
 class LogProxy(Proxy):
@@ -155,3 +172,26 @@ def test_a_late_answer_seen_before_a_test_still_counts(tmp_path: Path) -> None:
     # The late DELETE is left out of A's record, but the policy still resets before B.
     assert service.calls == ["start", "reset", "run a", "reset", "run b", "run c", "stop"]
     assert Recording(tmp_path / "run").records()[0].exchanges == []
+
+
+class FlakyRunner(TrafficRunner):
+    """Fails the first run of `b` only, like a test that saw what an earlier test left behind."""
+
+    def run(self, test: JavaTest) -> RunResult:
+        result = super().run(test)
+        if test == B and self._calls.count("run b") == 1:
+            return RunResult(Outcome.FAILED, 0.5)
+        return result
+
+
+def test_a_test_with_another_outcome_gets_a_reset_and_a_second_run_that_replaces_its_record(tmp_path: Path) -> None:
+    proxy, service = LogProxy(), FakeService()
+    runner = FlakyRunner(tmp_path, proxy, service.calls, {"b": [_exchange("POST", 200)]})
+    policy = AfterDifference({A: Outcome.PASSED, B: Outcome.PASSED, C: Outcome.PASSED})
+    recorder = Recorder(NoSuite(), runner, service, proxy, Recording(tmp_path / "run"), policy)
+    recorder.run({}, tests=[A, B, C])
+
+    assert service.calls == ["start", "reset", "run a", "run b", "reset", "run b", "run c", "stop"]
+    assert [reset.before for reset in recorder.resets] == [A, B]
+    assert [(first.test, first.outcome) for first in recorder.repeats] == [(B, Outcome.FAILED)]
+    assert {record.test: record.outcome for record in Recording(tmp_path / "run").records()}[B] is Outcome.PASSED

@@ -265,6 +265,14 @@ class ResetPolicy(Protocol):
         """Take in the traffic the proxy saw, for a policy that resets only after some kinds of requests."""
         ...
 
+    def again(self, record: RecordedTest) -> bool:
+        """Decide whether a test that just ran gets a reset and a second run, which replaces its record.
+
+        Returns:
+            True for a reset and a second run.
+        """
+        ...
+
 
 class EveryTest:
     """Reset before every test, so each one starts from the same data."""
@@ -295,6 +303,14 @@ class EveryTest:
 
     def observe(self, exchanges: list[Exchange], errors: list[str]) -> None:
         """Ignore the traffic, since the next test gets a reset anyway."""
+
+    def again(self, record: RecordedTest) -> bool:
+        """Never run a test twice.
+
+        Returns:
+            False.
+        """
+        return False
 
 
 class EveryClass:
@@ -335,6 +351,14 @@ class EveryClass:
     def observe(self, exchanges: list[Exchange], errors: list[str]) -> None:
         """Ignore the traffic, since only the class decides."""
 
+    def again(self, record: RecordedTest) -> bool:
+        """Never run a test twice.
+
+        Returns:
+            False.
+        """
+        return False
+
 
 @dataclass(frozen=True, slots=True)
 class ResetTime:
@@ -369,6 +393,7 @@ class Recorder:
         self._reset = reset or EveryTest()
         self._code = code or NoServerCoverage()
         self.resets: list[ResetTime] = []
+        self.repeats: list[RecordedTest] = []
 
     def run(
         self,
@@ -418,11 +443,21 @@ class Recorder:
 
     def _record_one(self, test: JavaTest, reset: bool) -> RecordedTest:
         if reset:
-            started = time.monotonic()
-            self._service.reset()
-            self.resets.append(ResetTime(test, time.monotonic() - started))
-            self._code.clear()
+            self._reset_service(test)
+        record = self._run_one(test)
+        if self._reset.again(record):
+            self.repeats.append(record)
+            self._reset_service(test)
+            record = self._run_one(test)
+        return record
 
+    def _reset_service(self, test: JavaTest) -> None:
+        started = time.monotonic()
+        self._service.reset()
+        self.resets.append(ResetTime(test, time.monotonic() - started))
+        self._code.clear()
+
+    def _run_one(self, test: JavaTest) -> RecordedTest:
         # A late answer from the previous test must not end up in this one, but the policy still sees it.
         self._reset.observe(*self._proxy.log.take())
         result = self._runner.run(test)

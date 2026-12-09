@@ -44,7 +44,7 @@ With code coverage, `rounds/` also holds a dump per merged copy, and `merged/` t
 | Path | What it holds |
 |---|---|
 | `order.txt` | The tests in the order they ran, one id per line |
-| `run.json` | The policy, the number of tests and resets, the wall time of the whole run, the time of each reset with the test it came before, and the time of each test in run order, all in seconds |
+| `run.json` | The policy, the number of tests and resets, the wall time of the whole run, the time of each reset with the test it came before, the time of each test in run order, and under `after-difference` the first outcome and time of each test that ran twice, all in seconds |
 
 `compare --out` writes `counts`, one entry per test that differs with its outcomes, calls and fields, the tests only one run has, and the noise it left out.
 

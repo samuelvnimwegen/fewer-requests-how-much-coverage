@@ -29,6 +29,7 @@ class FakeRecorder:
         self.recording = recording
         self.reset = reset
         self.resets: list[ResetTime] = []
+        self.repeats: list[RecordedTest] = []
         FakeRecorder.made.append(self)
 
     def run(self, meta: dict[str, Any], progress: Any = None, tests: list[JavaTest] | None = None) -> None:
@@ -37,6 +38,8 @@ class FakeRecorder:
         for number, test in enumerate(tests or []):
             self.recording.save(RecordedTest(test, Outcome.PASSED, 1.5 + number))
         self.resets.append(ResetTime(tests[0] if tests else JavaTest("s.Api", "a"), 2.25))
+        if tests:
+            self.repeats.append(RecordedTest(tests[-1], Outcome.FAILED, 0.75))
 
 
 def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,6 +58,7 @@ def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, m
     assert saved["resets"] == 1
     assert saved["reset_seconds"] == [{"before": "s.Api.c", "seconds": 2.25}]
     assert saved["test_seconds"] == [{"test": "s.Api.c", "seconds": 1.5}, {"test": "s.Api.a", "seconds": 2.5}]
+    assert saved["repeated"] == [{"test": "s.Api.a", "first_outcome": "failed", "seconds": 0.75}]
     assert (tmp_path / "w" / "order.txt").read_text() == "s.Api.c\ns.Api.a\n"
     assert log.seconds >= 0
 

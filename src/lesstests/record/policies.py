@@ -2,11 +2,11 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable
-from typing import ClassVar
+from typing import ClassVar, Self
 
 from lesstests.http.exchange import Exchange
-from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
-from lesstests.subject.java import JavaTest
+from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recording, ResetPolicy
+from lesstests.subject.java import JavaTest, Outcome
 
 
 class AfterTraffic(ABC):
@@ -65,6 +65,14 @@ class AfterTraffic(ABC):
         """
         return set(recorded) if set(tests) - recorded else set()
 
+    def again(self, record: RecordedTest) -> bool:
+        """Never run a test twice.
+
+        Returns:
+            False.
+        """
+        return False
+
     @classmethod
     def unsafe(cls, exchange: Exchange) -> bool:
         """Check whether the method may change data by the HTTP rules.
@@ -118,20 +126,53 @@ class Once(AfterTraffic):
         return False
 
 
+class AfterDifference(Once):
+    """Reset before the first test, then only to run a test again whose outcome differs from its recorded one.
+
+    This follows Haftmann, Kossmann and Kreutz (CIDR 2005), who reset and rerun a test when it fails.
+    """
+
+    NAME: ClassVar[str] = "after a difference"
+
+    def __init__(self, outcomes: dict[JavaTest, Outcome]) -> None:
+        """Keep the outcome of each test in the reference recording."""
+        super().__init__()
+        self._outcomes = outcomes
+
+    @classmethod
+    def of(cls, recording: Recording) -> Self:
+        """Take the outcomes of a recording.
+
+        Returns:
+            The policy.
+        """
+        return cls({record.test: record.outcome for record in recording.records()})
+
+    def again(self, record: RecordedTest) -> bool:
+        """Run a test again when the recording has another outcome for it.
+
+        Returns:
+            True for a reset and a second run.
+        """
+        expected = self._outcomes.get(record.test)
+        return expected is not None and expected != record.outcome
+
+
 class ResetPolicies:
     """The reset policies by the name the command line takes. Each call makes a fresh policy without history."""
 
-    CHOICES: ClassVar[dict[str, Callable[[], ResetPolicy]]] = {
-        "every-test": EveryTest,
-        "every-class": EveryClass,
-        "after-writes": AfterWrites,
-        "after-unsafe": AfterUnsafe,
-        "once": Once,
+    CHOICES: ClassVar[dict[str, Callable[[Recording], ResetPolicy]]] = {
+        "every-test": lambda recording: EveryTest(),
+        "every-class": lambda recording: EveryClass(),
+        "after-writes": lambda recording: AfterWrites(),
+        "after-unsafe": lambda recording: AfterUnsafe(),
+        "once": lambda recording: Once(),
+        "after-difference": AfterDifference.of,
     }
 
     @classmethod
-    def make(cls, name: str) -> ResetPolicy:
-        """Build a fresh policy.
+    def make(cls, name: str, recording: Recording) -> ResetPolicy:
+        """Build a fresh policy. Only `after-difference` reads the reference recording.
 
         Returns:
             The policy.
@@ -141,4 +182,4 @@ class ResetPolicies:
         """
         if name not in cls.CHOICES:
             raise KeyError(f"No reset policy {name!r}. Known policies: {', '.join(cls.CHOICES)}")
-        return cls.CHOICES[name]()
+        return cls.CHOICES[name](recording)

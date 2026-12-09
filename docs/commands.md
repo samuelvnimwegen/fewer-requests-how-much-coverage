@@ -59,6 +59,7 @@ uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes
 | `after-writes` | Since the last reset, a request with a method other than GET, HEAD or OPTIONS got a status under 400 |
 | `after-unsafe` | Since the last reset, any request with a method other than GET, HEAD or OPTIONS was sent, whatever its status |
 | `once` | The test is the first of the run |
+| `after-difference` | The test is the first of the run. After that, a test whose outcome differs from its outcome in the recording gets a reset and runs again, and its second run is kept. This follows Haftmann, Kossmann and Kreutz (CIDR 2005). |
 
 Every policy resets before the first test. For `after-writes` and `after-unsafe`, a request that got no full answer from the service also counts, since it may have reached the service. Only PetStore has been run this way so far.
 

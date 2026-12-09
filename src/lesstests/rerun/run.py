@@ -3,7 +3,7 @@
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -15,13 +15,17 @@ from lesstests.subject.subjects import SUBJECTS, Runners
 
 @dataclass(slots=True)
 class RunLog:
-    """What one run under a reset policy cost: each reset, each test and the whole run, in seconds."""
+    """What one run under a reset policy cost: each reset, each test and the whole run, in seconds.
+
+    `repeats` holds the first run of each test that ran twice. Its second run is the one in the records.
+    """
 
     policy: str
     order: RunOrder
     resets: list[ResetTime]
     test_seconds: dict[str, float]
     seconds: float
+    repeats: list[RecordedTest] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the log into JSON friendly data, with the tests in the order they ran.
@@ -36,6 +40,10 @@ class RunLog:
             "seconds": round(self.seconds, 3),
             "reset_seconds": [{"before": reset.before.id, "seconds": round(reset.seconds, 3)} for reset in self.resets],
             "test_seconds": [{"test": test.id, "seconds": self.test_seconds[test.id]} for test in self.order.tests],
+            "repeated": [
+                {"test": first.test.id, "first_outcome": first.outcome.value, "seconds": round(first.seconds, 3)}
+                for first in self.repeats
+            ],
         }
 
     def save(self, path: Path) -> None:
@@ -90,7 +98,7 @@ class PolicyRun:
         connection = subject.connect(env)
         suite = subject.toolchain.suite(project, meta["package"], connection.settings)
         runner = Runners.of(subject, project, self._out.folder / "testng", connection.settings)
-        policy = ResetPolicies.make(self._policy)
+        policy = ResetPolicies.make(self._policy, self._recording)
         recorder = Recorder(suite, runner, connection.service, connection.proxy, self._out, policy)
         facts = {key: meta[key] for key in self.KEPT_FACTS if key in meta}
         facts |= {"recording": str(self._recording.folder), "copy": str(copy), "policy": self._policy}
@@ -99,6 +107,6 @@ class PolicyRun:
         recorder.run(facts, progress, list(order.tests))
         seconds = time.monotonic() - started
         test_seconds = {record.test.id: record.seconds for record in self._out.records()}
-        log = RunLog(self._policy, order, recorder.resets, test_seconds, seconds)
+        log = RunLog(self._policy, order, recorder.resets, test_seconds, seconds, recorder.repeats)
         log.save(self._out.folder / self.LOG)
         return log
