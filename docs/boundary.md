@@ -143,10 +143,11 @@ A value stays when the test has the outcome it had in Record. Every refused valu
 | Reason | When |
 |---|---|
 | service answered another status class | The answer to the changed request has another status class than in Record |
-| echo not exact | With `--two-way` only: the status class is the same, the recorded answer holds the test's own value, and the new value did not come back in the same places |
+| echo not exact | With `--two-way` only: the status class is the same, the recorded answer shows the test's own value coming back, and the new value did not come back |
 | test went red | Everything else |
 
 * A value that equals the test's own value changes nothing. It is counted and not run.
+* The echo check reads JSON answers. The answer field at the path of the candidate decides, else the fields with its name. Without such a field any place of the recorded answer that holds the own value may carry the new one. An answer that still holds the own value in every such place gets no note, since the value was there for another reason.
 * A candidate with several kept values carries the first one into the reduced suite. The order is: listed values, lowest, highest, shortest, longest. The fallback order is `0`, `1` for a number and `false`, `true` for a boolean.
 * A random value comes from the seed and the name of the candidate, so it is the same in every run and every order.
 

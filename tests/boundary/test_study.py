@@ -2,10 +2,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_boundary import ADD_PET, FAILING, GET_ORDER, FakeSession, make_recording
+from fake_boundary import ADD_PET, FAILING, GET_ORDER, FakeSession, answer, make_recording, request
 
 from lesstests.boundary.runs import PlanRuns, RunStore
 from lesstests.boundary.study import KEPT, REFUSED, SAME_VALUE, BoundaryOptions, BoundaryStudy, KeepRule, Trial
+from lesstests.http.exchange import Exchange
 from lesstests.record.recording import Recording
 from lesstests.subject.java import Outcome
 from lesstests.wire.plan import WirePlan
@@ -93,6 +94,27 @@ def test_the_echo_note_tells_a_value_the_service_cut(tmp_path: Path) -> None:
         trial = Trial(name, "listed", "Rexy")
         KeepRule(record, two_way).judge(trial, red)
         assert (trial.verdict, trial.reason) == (REFUSED, reason)
+
+
+def test_the_echo_note_skips_a_field_that_holds_the_value_by_chance(tmp_path: Path) -> None:
+    study = BoundaryStudy(make_recording(tmp_path / "rec"), [ADD_PET], BoundaryOptions())
+    pet_id = next(candidate for candidate in study.candidates.found if candidate.place.name == "id")
+    sent = request("POST", "/v2/pet", {"id": 7})
+
+    def echo(recorded: Any, new: Any) -> str:
+        return KeepRule._echo(Exchange(sent, answer(200, recorded)), pet_id, answer(200, new), 0)
+
+    # The field of the candidate decides. Other fields with the same value say nothing.
+    mirror = {"id": 7, "category": {"id": 7}, "code": 7}
+    assert echo(mirror, {"id": 0, "category": {"id": 7}, "code": 7}) == "exact"
+    assert echo(mirror, {"id": 9, "category": {"id": 0}, "code": 0}) == "not exact"
+    assert echo({"pet": {"id": 7}, "code": 7}, {"pet": {"id": 0}, "code": 7}) == "exact"
+
+    # Without such a field any place may carry the value, and an answer that did not move proves nothing.
+    assert echo({"code": 7, "message": "7"}, {"code": 7, "message": "7"}) == ""
+    assert echo({"code": 7, "message": "7"}, {"code": 7, "message": "0"}) == "exact"
+    assert echo({"code": 7, "message": "7"}, {"code": 7, "message": "3"}) == "not exact"
+    assert echo({"code": 1}, {"code": 0}) == ""
 
 
 def test_the_final_runs_check_every_kept_test_with_all_kept_values(tmp_path: Path) -> None:

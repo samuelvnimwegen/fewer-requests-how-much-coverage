@@ -48,8 +48,8 @@ class BoundaryOptions:
 class Trial:
     """One value tried for one candidate, and what the test and the service did with it.
 
-    `echo` is empty when the recorded answer does not hold the test's own value. Otherwise it says whether the
-    new value came back `exact` or `not exact` in the same places.
+    `echo` is empty when the recorded answer does not show the test's own value coming back. Otherwise it says
+    whether the new value came back `exact` or `not exact`.
     """
 
     candidate: Candidate
@@ -122,7 +122,7 @@ class KeepRule:
         trial.wall = run.wall
         trial.recorded_status = recorded.response.status
         trial.status = upstream.status if upstream is not None else None
-        trial.echo = self._echo(recorded, trial.candidate.own, upstream, trial.value)
+        trial.echo = self._echo(recorded, trial.candidate, upstream, trial.value)
         if not run.applied:
             trial.verdict = NOT_APPLIED
         elif run.outcome is self._record.outcome:
@@ -145,17 +145,25 @@ class KeepRule:
         }
 
     @classmethod
-    def _echo(cls, recorded: Exchange, own: Any, upstream: HttpResponse | None, value: Any) -> str:
+    def _echo(cls, recorded: Exchange, candidate: Candidate, upstream: HttpResponse | None, value: Any) -> str:
         """Compare the places where the recorded JSON answer holds the own value with the new answer.
+
+        The answer field at the path of the candidate decides, else the fields with its name. Without such a
+        field any place may hold the new value, and an answer that kept the own value everywhere proves nothing.
 
         Returns:
             `exact`, `not exact`, or nothing when the recording does not show the value coming back.
         """
-        places = [path for path, text in cls._leaves(recorded).items() if text == WireText.of(own)]
-        if not places:
-            return ""
+        own, sent = WireText.of(candidate.own), WireText.of(value)
+        places = [path for path, text in cls._leaves(recorded).items() if text == own]
         answer = cls._leaves(Exchange(recorded.request, upstream)) if upstream is not None else {}
-        return "exact" if all(answer.get(path) == WireText.of(value) for path in places) else "not exact"
+        same = [path for path in places if path == candidate.place.path]
+        mirror = same or [path for path in places if candidate.place.name in path[-1:]]
+        if mirror:
+            return "exact" if all(answer.get(path) == sent for path in mirror) else "not exact"
+        if not places or all(answer.get(path) == own for path in places):
+            return ""
+        return "exact" if any(answer.get(path) == sent for path in places) else "not exact"
 
 
 @dataclass(slots=True)
