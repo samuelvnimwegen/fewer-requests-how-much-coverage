@@ -142,7 +142,7 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 
 ## boundary
 
-Try edges of the API description in the requests of kept tests. Spell out `--live` in full. Without it the command prints the number of runs with a time estimate and exits before starting the service. [Boundary values](boundary.md) explains the candidates, the keep rule and the report.
+Try edges of the API description in the requests of kept tests. Spell out `--live` in full. Without it the command prints the number of runs with a time estimate and never starts the service. It then writes the report only when the store holds every run. [Boundary values](boundary.md) explains the candidates, the keep rule and the report.
 
 ```bash
 uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/petstore-single-boundary --live
@@ -157,5 +157,5 @@ uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out
 | `--two-way` | Give the test its own value back in answers |
 | `--final-runs` | Runs of the reduced suite with every kept value in place (default 3) |
 | `--list-items N` | Give new values to the first `N` items of each JSON list only |
-| `--live` | Start the service and run the tests |
+| `--live` | Start the service for the runs the store does not hold |
 | `--env-file` | Read `NAME=value` lines for the tests |

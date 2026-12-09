@@ -123,7 +123,7 @@ uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out
 uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/petstore-single-boundary --live
 ```
 
-Without `--live` the command prints the number of runs and a time estimate and stops. Each run is [one test under a plan](#one-test-under-a-plan), so the estimate is the number of runs times the time Record took per test.
+Without `--live` the command prints the number of runs and a time estimate, and it starts no service. It stops at the first run the store does not hold. When the store holds every run, it writes the report. Each run is [one test under a plan](#one-test-under-a-plan), so the estimate is the number of runs times the time Record took per test.
 
 | Option | What it does |
 |---|---|
@@ -134,7 +134,7 @@ Without `--live` the command prints the number of runs and a time estimate and s
 | `--two-way` | Lets the proxy give the test its own value back in answers and carry the new value into later requests |
 | `--final-runs` | How often the reduced suite runs at the end with every kept value in place (default 3) |
 | `--list-items N` | Only the first `N` items of each JSON list get new values. A body with a list of 1,000 users has 8,000 values otherwise. |
-| `--live` | Starts the service and runs the tests |
+| `--live` | Starts the service for the runs the store does not hold |
 
 ### The keep rule
 

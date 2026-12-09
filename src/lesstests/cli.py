@@ -6,7 +6,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NoReturn, Protocol
 
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
@@ -620,14 +620,13 @@ class BoundaryCommand(RecordingCommand):
             "--list-items", type=BenchCommand.at_least_one, help="only this many items of a JSON list get new values"
         )
         parser.allow_abbrev = False
-        parser.add_argument("--live", action="store_true", help="start the service and run the tests")
+        parser.add_argument("--live", action="store_true", help="start the service for runs the store lacks")
         EnvFile.add_argument(parser)
 
     def run(self, args: argparse.Namespace) -> None:
-        """Print the budget, and with `--live` run the step and write its report.
+        """Print the budget, run the step and write its report.
 
-        Raises:
-            SystemExit: If the run lacks `--live`.
+        Without `--live` the step only reads the store and stops at the first run the store lacks.
         """
         recording = Recording(args.recording.resolve())
         ids = [line.strip() for line in args.kept.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -636,19 +635,26 @@ class BoundaryCommand(RecordingCommand):
         out = args.out.resolve()
         store = RunStore((args.store or out / "runs").resolve())
         print(f"{options.arm}\n{json.dumps(study.budget(store), indent=2)}", flush=True)
-        if not args.live:
-            raise SystemExit("Pass --live to start this boundary run")
         restcov = RestCovOption.restcov(args, recording.meta())
-        coverage = self.coverage(recording, restcov)
         env = EnvFile.read(args.env_file)
-        out.mkdir(parents=True, exist_ok=True)
-        with PlanRuns(store, lambda: BoundarySession.open(recording, out, env)) as runs:
+        connect = (lambda: BoundarySession.open(recording, out, env)) if args.live else self._needs_live
+        with PlanRuns(store, connect) as runs:
             result = study.run(runs)
+        out.mkdir(parents=True, exist_ok=True)
         report = BoundaryReport(study, result)
-        data = report.data(report.coverage(coverage, restcov, out))
+        data = report.data(report.coverage(self.coverage(recording, restcov), restcov, out))
         (out / "boundary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
         (out / "report.md").write_text(report.markdown(data), encoding="utf-8")
         print(report.markdown(data))
+
+    @staticmethod
+    def _needs_live() -> NoReturn:
+        """Stop at the first test run the store does not hold.
+
+        Raises:
+            SystemExit: Always.
+        """
+        raise SystemExit("Pass --live to start this boundary run")
 
 
 COMMANDS: tuple[Command, ...] = (

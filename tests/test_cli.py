@@ -737,6 +737,11 @@ def test_boundary_prints_its_budget_and_needs_live_before_it_runs(
     assert (out / "runs" / GET_ORDER).is_dir()
     assert "# Boundary values: Boundary, two way" in (out / "report.md").read_text()
 
+    # Without consent the command still reports when the store holds every run it needs.
+    again = [*args[:6], str(tmp_path / "again"), *args[7:], "--store", str(out / "runs")]
+    cli.main(again)
+    assert session.opened == 1 and json.loads((tmp_path / "again" / "boundary.json").read_text())["trials"]
+
     # Random values with a seed share the store and the final runs of the unchanged plans.
     cli.main([*args, "--live", "--random", "4", "--store", str(out / "runs"), "--list-items", "1"])
     assert json.loads((out / "boundary.json").read_text())["arm"] == "Random values, seed 4, two way"
