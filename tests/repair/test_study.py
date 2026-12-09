@@ -1,0 +1,110 @@
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+from fake_runner import FAKE_RUNNER
+
+from lesstests import cli
+from lesstests.repair.loop import OutOfRuns
+from lesstests.repair.study import AloneStudy, RepairReport, Scope
+
+ORDER = ["t.py::setup", "t.py::other", "t.py::needs_setup", "t.py::last"]
+
+
+def _run(tests: list[str]) -> set[str]:
+    return {"t.py::needs_setup"} if "t.py::needs_setup" in tests and "t.py::setup" not in tests else set()
+
+
+def test_a_scope_is_the_first_group_the_whole_match_or_the_whole_suite() -> None:
+    """Requirement: The pattern names the server of a test, and without one every test shares a server."""
+    test = "tests/a.py::TestX::test_y"
+    assert Scope(re.compile(r"^(.*)::")).of(test) == "tests/a.py::TestX"
+    assert Scope(re.compile(r"^[^:]+")).of(test) == "tests/a.py"
+    assert Scope(re.compile("nothing")).of(test) == ""
+    assert Scope().of(test) == ""
+
+
+def test_a_green_list_is_left_as_it_is(tmp_path: Path) -> None:
+    """Requirement: A list that passes alone costs its repeat runs and nothing more."""
+    runs: list[list[str]] = []
+    study = AloneStudy(ORDER, ["t.py::last", "t.py::other"], Scope(), lambda tests: runs.append(tests) or set())
+    summary = study.repair(tmp_path)
+    assert runs == [["t.py::other", "t.py::last"]] * 2
+    assert (summary["red_alone"], summary["repairs"], summary["green"]) == ([], [], True)
+    assert (tmp_path / "repaired.txt").read_text() == "t.py::other\nt.py::last\n"
+
+
+def test_a_red_test_is_repaired_and_the_repaired_list_is_checked(tmp_path: Path) -> None:
+    """Requirement: The needed test comes back, and the repaired list runs again in full."""
+    summary = AloneStudy(ORDER, ["t.py::needs_setup", "t.py::last"], Scope(), _run).repair(tmp_path)
+    assert summary["red_alone"] == ["t.py::needs_setup"]
+    assert summary["repairs"][0]["added"] == ["t.py::setup"]
+    assert (summary["kept"], summary["repaired"], summary["final_runs"], summary["green"]) == (2, 3, [[], []], True)
+    assert (tmp_path / "repaired.txt").read_text() == "t.py::setup\nt.py::needs_setup\nt.py::last\n"
+    assert json.loads((tmp_path / "repair.json").read_text()) == summary
+
+
+def test_a_test_that_is_red_in_one_run_only_is_reported_and_left_alone(tmp_path: Path) -> None:
+    """Requirement: Only a test that is red in every run alone counts, since a flaky one has another cause."""
+    results = iter([{"t.py::last"}, set()])
+    summary = AloneStudy(ORDER, ["t.py::last"], Scope(), lambda tests: next(results)).repair(tmp_path)
+    assert (summary["red_alone"], summary["red_in_some_runs"], summary["repairs"]) == ([], ["t.py::last"], [])
+    assert summary["green"] is False
+
+
+def test_a_test_no_candidate_fixes_leaves_the_list_not_green(tmp_path: Path) -> None:
+    """Requirement: The summary never calls a list green while a kept test is still red."""
+    summary = AloneStudy(ORDER, ["t.py::last"], Scope(), lambda tests: {"t.py::last"}).repair(tmp_path)
+    assert (summary["repairs"][0]["repaired"], summary["repaired"], summary["green"]) == (False, 1, False)
+    assert "NOT green" in RepairReport(summary).markdown()
+
+
+def test_a_kept_test_outside_the_order_is_refused() -> None:
+    """Requirement: Both lists must name the same tests, or the plan order is unknown."""
+    with pytest.raises(ValueError, match="t.py::gone"):
+        AloneStudy(ORDER, ["t.py::gone"], Scope(), _run)
+
+
+def test_a_list_that_gives_no_report_stops_the_study(tmp_path: Path) -> None:
+    """Requirement: Without two usable runs of the picked list nothing can be said about it."""
+    with pytest.raises(RuntimeError, match="usable report"):
+        AloneStudy(ORDER, ["t.py::last"], Scope(), lambda tests: None).repair(tmp_path)
+
+
+def test_out_of_runs_before_the_final_check_is_not_green(tmp_path: Path) -> None:
+    """Requirement: A repaired list that was not run twice is not called green."""
+    calls: list[list[str]] = []
+
+    def limited(tests: list[str]) -> set[str]:
+        if len(calls) == 5:
+            raise OutOfRuns
+        calls.append(tests)
+        return _run(tests)
+
+    summary = AloneStudy(ORDER, ["t.py::needs_setup"], Scope(), limited).repair(tmp_path)
+    assert summary["repairs"][0]["added"] == ["t.py::setup"]
+    assert (len(summary["final_runs"]), summary["green"]) == (1, False)
+
+
+def test_the_report_names_what_came_back(tmp_path: Path) -> None:
+    """Requirement: One row per red test with its candidates, the added tests and the runs it took."""
+    summary = AloneStudy(ORDER, ["t.py::needs_setup"], Scope(), _run).repair(tmp_path)
+    report = RepairReport(summary).markdown()
+    assert "1 kept tests, 1 red alone, 0 red in some runs only." in report
+    assert "| `t.py::needs_setup` | 2 | `t.py::setup` | 2 | repaired |" in report
+    assert "The repaired list has 2 tests and is green in every run." in report
+
+
+def test_the_repair_command_runs_the_suites_own_runner(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: `repair` reads both lists, drives the command and writes the repaired list."""
+    (tmp_path / "fake_runner.py").write_text(FAKE_RUNNER)
+    (tmp_path / "order.txt").write_text("\n".join(ORDER) + "\n")
+    (tmp_path / "kept.txt").write_text("t.py::last\n\nt.py::needs_setup\n")
+    command = f"{sys.executable} {tmp_path / 'fake_runner.py'} {{file}} {{report}}"
+    args = ["repair", "--order", str(tmp_path / "order.txt"), "--kept", str(tmp_path / "kept.txt")]
+    cli.main([*args, "--out", str(tmp_path / "out"), "--run", command, "--scope", r"^(.*)::"])
+    assert (tmp_path / "out" / "repaired.txt").read_text() == "t.py::setup\nt.py::needs_setup\nt.py::last\n"
+    assert "green in every run" in capsys.readouterr().out
+    assert len(list((tmp_path / "out" / "runs").iterdir())) == 6
