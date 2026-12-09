@@ -146,7 +146,7 @@ class SelectionStudy:
         suites: list[SmallerSuite] = []
         for budget in self._budgets:
             if isinstance(budget, Budget):
-                selected = budget.pick(matrix, self._coverage, requests, rule.select)
+                selected = budget.pick(matrix, self._picking, requests, rule.select)
             else:
                 selected = budget.pick(matrix, self._picking, requests)
             suite = self._build("selected", selected, budget, 0, requests, out)

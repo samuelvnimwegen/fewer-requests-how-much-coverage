@@ -242,7 +242,7 @@ class RecordingCommand:
     def coverage(recording: Recording, restcov: RestCov, values: bool = False) -> SuiteCoverage:
         """Reuse the saved coverage while it still belongs to the recording, or measure it again.
 
-        Saved coverage from before the eighth criterion gets its parameter values added once.
+        A read never writes the parameter values. Only `coverage` saves them, in their own file.
 
         Returns:
             The coverage, with parameter values only when `values` is set and they could be counted.
@@ -250,23 +250,21 @@ class RecordingCommand:
         saved = recording.folder / "coverage" / "coverage.json"
         coverage = SuiteCoverage.load_if_current(saved, recording)
         if coverage is None:
-            coverage = RecordingCommand.measure(recording, restcov)
+            coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
             coverage.save(saved)
-        elif not coverage.has_values and (counter := ParameterValues.for_recording(recording)):
-            coverage = counter.extend(coverage, recording.records())
-            coverage.save(saved)
-        return coverage if values else coverage.only(Criterion.restcov())
 
-    @staticmethod
-    def measure(recording: Recording, restcov: RestCov) -> SuiteCoverage:
-        """Measure the seven criteria with RESTCov and count the parameter values when the description exists.
-
-        Returns:
-            The coverage.
-        """
-        coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
-        counter = ParameterValues.for_recording(recording)
-        return counter.extend(coverage, recording.records()) if counter else coverage
+        # A file written by the first version of this criterion holds the values too. They are counted afresh.
+        coverage = coverage.only(Criterion.restcov())
+        counter = ParameterValues.for_recording(recording) if values else None
+        if counter is None:
+            return coverage
+        count = counter.saved(recording)
+        if count is None:
+            print(f"Counting the parameter values of {len(coverage.per_test)} tests in memory. `coverage` saves them.")
+            count = counter.count(recording.records())
+        if note := count.note():
+            print(note)
+        return counter.extend(coverage, count)
 
 
 class CoverageCommand(RecordingCommand):
@@ -279,10 +277,17 @@ class CoverageCommand(RecordingCommand):
         """Measure and save the coverage."""
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
-        coverage = self.measure(recording, restcov)
+        coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
         coverage.save(recording.folder / "coverage" / "coverage.json")
-        if not coverage.has_values:
+        counter = ParameterValues.for_recording(recording)
+        if counter is None:
             print("No API description at the path the recording names, so parameter values are not counted")
+        else:
+            count = counter.count(recording.records())
+            counter.save(recording, count)
+            coverage = counter.extend(coverage, count)
+            if note := count.note():
+                print(note)
         print(f"Full suite: {len(coverage.full)} items, {coverage.full.counts()}")
         code = JaCoCoOption.recording_code(args, recording)
         if code is not None:

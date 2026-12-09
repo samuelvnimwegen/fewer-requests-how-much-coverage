@@ -5,6 +5,7 @@ which means an enum or a boolean. One item is one value of one parameter of one 
 """
 
 import gzip
+import hashlib
 import json
 import re
 import zlib
@@ -16,11 +17,10 @@ from typing import Any, Self
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
-from lesstests.http.api import ApiDescription
+from lesstests.http.api import METHODS, ApiDescription
 from lesstests.http.exchange import Exchange, HttpRequest
 from lesstests.record.recording import RecordedTest, Recording
-
-_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+from lesstests.subject.java import JavaTest
 
 # Swagger 2 `collectionFormat` and OpenAPI 3 `style` name the separator of a list sent as one text.
 _SEPARATORS = {"csv": ",", "ssv": " ", "tsv": "\t", "pipes": "|", "spaceDelimited": " ", "pipeDelimited": "|"}
@@ -63,11 +63,11 @@ class ValueDomain:
             Each documented value the request holds.
         """
         if self.location == "body":
-            for found in request.leaves.get(self.name, []):
+            for found in request.fields(self.name):
                 yield from (value for value in self.values if self._same_json(value, found))
             return
         for text in request.texts(self.location, self.name):
-            for part in text.split(self.separator) if self.separator else [text]:
+            for part in (piece.strip() for piece in text.split(self.separator)) if self.separator else [text]:
                 yield from (value for value in self.values if self._same_text(value, part))
 
     @staticmethod
@@ -104,9 +104,9 @@ class SentRequest:
 
         # RESTCov reads the query with `parse_qs`, which drops blank values, so they count for nothing here too.
         self._query = parse_qsl(urlsplit(request.target).query)
+        found = self.path_pattern(template).fullmatch(path)
+        self.split = found is not None
         names = re.findall(r"\{([^/}]+)\}", template)
-        pattern = "^" + re.sub(r"\{[^/]+\}", "([^/]+)", template) + "$"
-        found = re.match(pattern, path)
         self._path = list(zip(names, map(unquote, found.groups()), strict=True)) if found else []
         data = self._unpacked(request.body.data)
         content_type = (request.headers.get("content-type") or "").lower()
@@ -116,6 +116,24 @@ class SentRequest:
         if data and not form:
             with suppress(ValueError, RecursionError):
                 self._walk(json.loads(data), "")
+
+    @staticmethod
+    def path_pattern(template: str) -> re.Pattern[str]:
+        """Turn a path template into a pattern with one group per name, like `/files/{name}.{ext}`.
+
+        Returns:
+            The pattern. The text between the names is matched as it is.
+        """
+        pieces = re.split(r"\{[^/}]+\}", template)
+        return re.compile("([^/]+)".join(re.escape(piece) for piece in pieces))
+
+    def fields(self, name: str) -> list[Any]:
+        """List the JSON values sent for one body field.
+
+        Returns:
+            The values in the order sent.
+        """
+        return self.leaves.get(name, [])
 
     def texts(self, location: str, name: str) -> list[str]:
         """List the texts sent for one parameter. Header names ignore case.
@@ -174,14 +192,31 @@ class DomainReader:
             if not isinstance(item, dict):
                 continue
             for method, operation in item.items():
-                if method.lower() not in _METHODS or not isinstance(operation, dict):
+                if method.lower() not in METHODS or not isinstance(operation, dict):
                     continue
                 parameters = self._parameters(item.get("parameters")) | self._parameters(operation.get("parameters"))
                 domains = [domain for parameter in parameters.values() for domain in self._parameter(parameter)]
                 domains += self._request_body(operation.get("requestBody"))
                 if domains:
-                    found[f"{method.upper()} {path}"] = domains
+                    found[f"{method.upper()} {path}"] = self._joined(domains)
         return found
+
+    @staticmethod
+    def _joined(domains: list[ValueDomain]) -> list[ValueDomain]:
+        """Join the sets of one place and name, such as one body under two JSON media types.
+
+        Returns:
+            One set per place and name, so no value counts twice in the total.
+        """
+        joined: dict[tuple[str, str], ValueDomain] = {}
+        for domain in domains:
+            known = joined.get((domain.location, domain.name))
+            values = {json.dumps(value): value for value in (*(known.values if known else ()), *domain.values)}
+            separator = known.separator if known else domain.separator
+            joined[domain.location, domain.name] = ValueDomain(
+                domain.location, domain.name, (*values.values(),), separator
+            )
+        return list(joined.values())
 
     def _parameters(self, raw: Any) -> dict[tuple[str, str], dict[str, Any]]:
         """Resolve a parameter list. An operation's parameter replaces a path level one of the same place and name.
@@ -204,16 +239,12 @@ class DomainReader:
         location = "form" if place == "formData" else place
         if location not in ("query", "header", "path", "form"):
             return []
-        schema = parameter if self._swagger else self._resolve(parameter.get("schema"), frozenset())[0]
-        if not isinstance(schema, dict):
-            return []
-        name = parameter["name"].lower() if location == "header" else parameter["name"]
-        if schema.get("type") == "array":
-            items, _ = self._resolve(schema.get("items"), frozenset())
-            values = self._closed(items)
-            return [ValueDomain(location, name, values, self._separator(location, parameter))] if values else []
-        values = self._closed(schema)
-        return [ValueDomain(location, name, values)] if values else []
+        # A Swagger 2 parameter holds its own type, an OpenAPI 3 one has a schema. Both may use allOf and the like.
+        found = self._collect(parameter if self._swagger else parameter.get("schema"))
+        values = {json.dumps(value): value for value in (*found.get("", ()), *found.get("[]", ()))}
+        name = str(parameter["name"]).lower() if location == "header" else str(parameter["name"])
+        separator = self._separator(location, parameter) if "[]" in found else None
+        return [ValueDomain(location, name, (*values.values(),), separator)] if values else []
 
     def _separator(self, location: str, parameter: dict[str, Any]) -> str | None:
         """Find how a list parameter is sent as text. None means each value has its own key.
@@ -252,11 +283,18 @@ class DomainReader:
         Returns:
             One set per field path.
         """
+        return [ValueDomain(location, path, values) for path, values in self._collect(schema).items()]
+
+    def _collect(self, schema: Any) -> dict[str, tuple[Any, ...]]:
+        """Walk a schema and join what several branches say about one path.
+
+        Returns:
+            The closed set of every path, like `""` for the schema itself and `[]` for its list items.
+        """
         merged: dict[str, dict[str, Any]] = {}
         for path, values in self._walk(schema, "", frozenset()):
-            entries = merged.setdefault(path, {})
-            entries.update({json.dumps(value): value for value in values})
-        return [ValueDomain(location, path, tuple(values.values())) for path, values in merged.items()]
+            merged.setdefault(path, {}).update({json.dumps(value): value for value in values})
+        return {path: tuple(values.values()) for path, values in merged.items()}
 
     def _walk(self, schema: Any, path: str, seen: frozenset[str]) -> Iterator[tuple[str, tuple[Any, ...]]]:
         """Visit a schema and every schema under it.
@@ -288,7 +326,10 @@ class DomainReader:
             return ()
         if isinstance(schema.get("enum"), list) and schema["enum"]:
             return tuple({json.dumps(value): value for value in schema["enum"]}.values())
-        return (True, False) if schema.get("type") == "boolean" else ()
+        if "const" in schema:
+            return (schema["const"],)
+        kind = schema.get("type")
+        return (True, False) if kind == "boolean" or isinstance(kind, list) and "boolean" in kind else ()
 
     def _resolve(self, entry: Any, seen: frozenset[str]) -> tuple[Any, frozenset[str]]:
         """Follow local `$ref`s. A cycle stops at its second visit.
@@ -317,13 +358,40 @@ class DomainReader:
         return found
 
 
-class ParameterValues:
-    """Counts the parameter value items each test reaches."""
+@dataclass(slots=True)
+class ValueCount:
+    """The parameter value items of every test of a recording."""
 
-    def __init__(self, api: ApiDescription, domains: dict[str, list[ValueDomain]]) -> None:
-        """Keep the operations and their closed sets."""
+    per_test: dict[JavaTest, CoverageSet]
+    documented: int
+    unsplit: list[str]
+
+    def note(self) -> str | None:
+        """Say which path templates the counter could not split.
+
+        Returns:
+            A plain note, or None when every path was split.
+        """
+        if not self.unsplit:
+            return None
+        return (
+            f"The path values of {len(self.unsplit)} operations could not be read, such as {self.unsplit[0]}. "
+            "They give no parameter value item."
+        )
+
+
+class ParameterValues:
+    """Counts the parameter value items each test reaches, and keeps them in their own file next to RESTCov's."""
+
+    # A saved count from another reader is counted again, so a fix to the reader reaches old recordings.
+    READER = 2
+    FILE = "parameter-values.json"
+
+    def __init__(self, api: ApiDescription, domains: dict[str, list[ValueDomain]], spec_sha256: str = "") -> None:
+        """Keep the operations, their closed sets and the hash of the description they come from."""
         self._api = api
         self._domains = domains
+        self._spec_sha256 = spec_sha256
 
     @classmethod
     def load(cls, spec: Path, base_path: str | None = None) -> Self:
@@ -332,7 +400,9 @@ class ParameterValues:
         Returns:
             The counter.
         """
-        return cls(ApiDescription.load(spec, base_path), DomainReader(ApiDescription.document(spec)).operations())
+        digest = hashlib.sha256(spec.read_bytes()).hexdigest()
+        domains = DomainReader(ApiDescription.document(spec)).operations()
+        return cls(ApiDescription.load(spec, base_path), domains, digest)
 
     @classmethod
     def for_recording(cls, recording: Recording) -> Self | None:
@@ -350,8 +420,8 @@ class ParameterValues:
         """The number of documented values, the total of the criterion."""
         return sum(len(domain.values) for domains in self._domains.values() for domain in domains)
 
-    def items(self, exchanges: Iterable[Exchange]) -> CoverageSet:
-        """Collect the items some exchanges reach.
+    def items(self, exchanges: Iterable[Exchange], unsplit: set[str] | None = None) -> CoverageSet:
+        """Collect the items some exchanges reach. Operations whose path could not be split go into `unsplit`.
 
         Returns:
             The parameter value items.
@@ -364,17 +434,65 @@ class ParameterValues:
             if not operation or not domains:
                 continue
             sent = SentRequest(request, self._api.path_of(request.target), operation.path)
+            if not sent.split and unsplit is not None:
+                unsplit.add(operation.name)
             found |= {domain.item(operation.name, value) for domain in domains for value in domain.sent(sent)}
         return CoverageSet(found)
 
-    def extend(self, coverage: SuiteCoverage, records: Iterable[RecordedTest]) -> SuiteCoverage:
+    def count(self, records: Iterable[RecordedTest]) -> ValueCount:
+        """Count the items of every test.
+
+        Returns:
+            The count.
+        """
+        unsplit: set[str] = set()
+        per_test = {record.test: self.items(record.exchanges, unsplit) for record in records}
+        return ValueCount(per_test, self.documented, sorted(unsplit))
+
+    def save(self, recording: Recording, count: ValueCount) -> None:
+        """Write the count next to RESTCov's `coverage.json`, which stays in the format every version reads."""
+        raw = {
+            "reader": self.READER,
+            "spec_sha256": self._spec_sha256,
+            "documented": count.documented,
+            "unsplit": count.unsplit,
+            "tests": {test.id: sorted(item.key for item in items.items) for test, items in count.per_test.items()},
+        }
+        path = recording.folder / "coverage" / self.FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        # A new file and a rename, so a job that reads at the same time never sees half a file.
+        partial = path.with_suffix(".partial")
+        partial.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        partial.replace(path)
+
+    def saved(self, recording: Recording) -> ValueCount | None:
+        """Read the saved count while it still fits the recording, the description and this reader.
+
+        Returns:
+            The count, or None when it is missing or out of date.
+        """
+        path = recording.folder / "coverage" / self.FILE
+        if not path.exists() or path.stat().st_mtime < recording.last_change:
+            return None
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        tests = {record.test.id for record in recording.records()}
+        fits = (raw.get("reader"), raw.get("spec_sha256"), set(raw.get("tests", {})))
+        if fits != (self.READER, self._spec_sha256, tests):
+            return None
+        per_test = {
+            JavaTest.from_id(test): CoverageSet(CoverageItem(Criterion.PARAMETER_VALUE, key) for key in keys)
+            for test, keys in raw["tests"].items()
+        }
+        return ValueCount(per_test, raw["documented"], raw["unsplit"])
+
+    @staticmethod
+    def extend(coverage: SuiteCoverage, count: ValueCount) -> SuiteCoverage:
         """Add the parameter value items of every test to RESTCov's coverage.
 
         Returns:
             The coverage under all eight criteria.
         """
-        per_test = dict(coverage.per_test)
-        for record in records:
-            per_test[record.test] = per_test.get(record.test, CoverageSet()) | self.items(record.exchanges)
-        totals = {**coverage.totals, Criterion.PARAMETER_VALUE.value: self.documented}
+        per_test = {test: items | count.per_test.get(test, CoverageSet()) for test, items in coverage.per_test.items()}
+        totals = {**coverage.totals, Criterion.PARAMETER_VALUE.value: count.documented}
         return SuiteCoverage(per_test, CoverageSet.union([coverage.full, *per_test.values()]), totals)

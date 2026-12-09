@@ -209,7 +209,7 @@ def test_extend_adds_the_values_to_restcov_coverage(tmp_path: Path) -> None:
         RecordedTest(a, Outcome.PASSED, 1.0, [_exchange("GET", "/v2/pet/findByStatus?status=sold")]),
         RecordedTest(b, Outcome.FAILED, 1.0, []),
     ]
-    extended = counter.extend(coverage, records)
+    extended = counter.extend(coverage, counter.count(records))
     sold = CoverageItem(Criterion.PARAMETER_VALUE, "GET /pet/findByStatus query:status=sold")
     assert extended.per_test[a] == CoverageSet([path, sold])
     assert extended.full == CoverageSet([path, sold])
@@ -229,3 +229,121 @@ def test_a_recording_without_its_description_counts_nothing(tmp_path: Path) -> N
 
 def test_restcov_criteria_leave_out_parameter_values() -> None:
     assert len(Criterion.restcov()) == 7 and Criterion.PARAMETER_VALUE not in Criterion.restcov()
+
+
+def _document(paths: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    return {"openapi": "3.0.0", "paths": paths, **extra}
+
+
+FULL = {"name": "full", "in": "query", "schema": {"type": "boolean"}}
+
+
+def test_paths_with_several_names_in_one_segment_are_split(tmp_path: Path) -> None:
+    """Requirement: Templates like `/files/{name}.{ext}` and `/Products({id})` never crash the counter."""
+    fmt = {"name": "format", "in": "path", "schema": {"enum": ["png", "jpg"]}}
+    paths = {
+        "/files/{name}.{ext}": {"get": {"parameters": [FULL]}},
+        "/tiles/{z}/{x}/{y}.{format}": {"get": {"parameters": [fmt]}},
+        "/Products({id})": {"get": {"parameters": [FULL]}},
+    }
+    counter = _counter(tmp_path, _document(paths))
+    count = counter.count(
+        [
+            RecordedTest(JavaTest("s.A", "a"), Outcome.PASSED, 1.0, [_exchange("GET", "/files/a.txt?full=true")]),
+            RecordedTest(JavaTest("s.A", "b"), Outcome.PASSED, 1.0, [_exchange("GET", "/tiles/1/2/3.png")]),
+            RecordedTest(JavaTest("s.A", "c"), Outcome.PASSED, 1.0, [_exchange("GET", "/Products(5)?full=false")]),
+        ]
+    )
+    assert _keys(CoverageSet.union(count.per_test.values())) == {
+        "GET /files/{name}.{ext} query:full=true",
+        "GET /tiles/{z}/{x}/{y}.{format} path:format=png",
+        "GET /Products({id}) query:full=false",
+    }
+    assert count.unsplit == [] and count.note() is None
+
+
+def test_a_path_the_counter_cannot_split_gives_no_item_and_a_note(tmp_path: Path) -> None:
+    """Requirement: RESTCov's pattern reads a dot as any sign, the counter does not, and says so."""
+    fmt = {"name": "ext", "in": "path", "schema": {"enum": ["txt"]}}
+    counter = _counter(tmp_path, _document({"/files/{name}.{ext}": {"get": {"parameters": [fmt]}}}))
+    test = RecordedTest(JavaTest("s.A", "a"), Outcome.PASSED, 1.0, [_exchange("GET", "/files/a-txt")])
+    count = counter.count([test])
+    assert count.per_test[test.test] == CoverageSet()
+    assert count.unsplit == ["GET /files/{name}.{ext}"]
+    assert "could not be read, such as GET /files/{name}.{ext}" in (count.note() or "")
+
+
+def test_one_body_under_two_json_media_types_counts_its_values_once(tmp_path: Path) -> None:
+    """Requirement: The documented total does not grow with the media types of a body."""
+    schema = {"schema": {"properties": {"on": {"type": "boolean"}}}}
+    body = {"content": {"application/json": schema, "application/merge-patch+json": schema, "text/json": schema}}
+    counter = _counter(tmp_path, _document({"/a": {"patch": {"requestBody": body}}}))
+    assert counter.documented == 2
+
+
+def test_parameter_schemas_follow_all_of_and_any_of(tmp_path: Path) -> None:
+    """Requirement: The two shapes FastAPI writes for an enum with a default and for `bool | None` count."""
+    enum = {"allOf": [{"$ref": "#/components/schemas/S"}], "default": "sold"}
+    status = {"name": "status", "in": "query", "schema": enum}
+    flag = {"name": "flag", "in": "query", "schema": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}}
+    listed = {"type": "array", "items": {"oneOf": [{"enum": ["x"]}, {"enum": ["y"]}]}}
+    tags = {"name": "tags", "in": "query", "schema": listed}
+    one = {"name": "one", "in": "header", "schema": {"const": "only"}}
+    maybe = {"name": "maybe", "in": "query", "schema": {"type": ["boolean", "null"]}}
+    components = {"schemas": {"S": {"type": "string", "enum": ["available", "sold"]}}}
+    document = _document({"/pets": {"get": {"parameters": [status, flag, tags, one, maybe]}}}, components=components)
+    assert DomainReader(document).operations()["GET /pets"] == [
+        ValueDomain("query", "status", ("available", "sold")),
+        ValueDomain("query", "flag", (True, False)),
+        ValueDomain("query", "tags", ("x", "y")),
+        ValueDomain("header", "one", ("only",)),
+        ValueDomain("query", "maybe", (True, False)),
+    ]
+    sent = _exchange("GET", "/pets?status=sold&flag=true&tags=y", b"", ("One", "only"))
+    found = _counter(tmp_path, document).items([sent])
+    assert _keys(found) == {
+        "GET /pets query:status=sold",
+        "GET /pets query:flag=true",
+        "GET /pets query:tags=y",
+        "GET /pets header:one=only",
+    }
+
+
+def test_a_header_list_ignores_the_space_after_a_comma(tmp_path: Path) -> None:
+    header = {"name": "X-S", "in": "header", "schema": {"type": "array", "items": {"enum": ["sold", "pending"]}}}
+    counter = _counter(tmp_path, _document({"/a": {"get": {"parameters": [header]}}}))
+    found = counter.items([_exchange("GET", "/a", b"", ("X-S", "sold, pending"))])
+    assert _keys(found) == {"GET /a header:x-s=sold", "GET /a header:x-s=pending"}
+
+
+def _saved_recording(tmp_path: Path) -> tuple[Recording, RecordedTest]:
+    recording = Recording(tmp_path / "rec")
+    sent = _exchange("GET", "/v2/pet/findByStatus?status=sold")
+    test = RecordedTest(JavaTest("s.A", "a"), Outcome.PASSED, 1.0, [sent])
+    recording.save(test)
+    (tmp_path / "spec.json").write_text(json.dumps(PETSTORE))
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    return recording, test
+
+
+def test_a_saved_count_is_used_while_it_fits(tmp_path: Path) -> None:
+    """Requirement: The count is read back only for the same tests, description and reader."""
+    recording, test = _saved_recording(tmp_path)
+    counter = ParameterValues.for_recording(recording)
+    assert counter is not None and counter.saved(recording) is None
+    count = counter.count(recording.records())
+    counter.save(recording, count)
+    assert sorted((recording.folder / "coverage").iterdir()) == [recording.folder / "coverage" / ParameterValues.FILE]
+    assert counter.saved(recording) == count
+
+    # Another reader version or another description makes the saved count useless.
+    raw = json.loads((recording.folder / "coverage" / ParameterValues.FILE).read_text())
+    (recording.folder / "coverage" / ParameterValues.FILE).write_text(json.dumps({**raw, "reader": 1}))
+    assert counter.saved(recording) is None
+    counter.save(recording, count)
+    (tmp_path / "spec.json").write_text(json.dumps({**PETSTORE, "info": {"title": "changed"}}))
+    changed = ParameterValues.for_recording(recording)
+    assert changed is not None and changed.saved(recording) is None
+    assert count.per_test[test.test] == CoverageSet(
+        [CoverageItem(Criterion.PARAMETER_VALUE, "GET /pet/findByStatus query:status=sold")]
+    )

@@ -9,6 +9,8 @@ from fake_restcov import FakeRestCov
 
 from lesstests import cli
 from lesstests.coverage import jacoco
+from lesstests.coverage.restcov import Criterion, SuiteCoverage
+from lesstests.coverage.values import ParameterValues
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject import subjects
@@ -758,21 +760,23 @@ def _valued_recording(folder: Path) -> Recording:
         "paths": {"/a": {"get": {"parameters": [{"name": "on", "in": "query", "type": "boolean"}]}}},
     }
     (folder / "spec.json").write_text(json.dumps(spec))
-    recording.write_meta({"spec": str(folder / "spec.json")})
+    meta = {"subject": "petstore", "suite": "single-agent", "package": "generations.single_agent"}
+    recording.write_meta({**meta, "project": str(folder / "petstore"), "spec": str(folder / "spec.json")})
     return recording
 
 
 def test_select_counts_parameter_values_and_keeps_them_on_request(
     tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
 ) -> None:
-    """Requirement: Saved coverage holds the values, and the option puts them in the program."""
+    """Requirement: Select counts the values in memory, writes none, and the option puts them in the program."""
     recording = _valued_recording(tmp_path / "rec")
     args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
     args += ["--draws", "1"]
     cli.main(args)
     saved = json.loads((recording.folder / "coverage" / "coverage.json").read_text())
-    assert saved["totals"]["parameter_value"] == 2
-    assert ["parameter_value", "GET /a query:on=true"] in saved["tests"]["suite.Api.a"]
+    assert "parameter_value" not in saved["totals"]
+    assert all(pair[0] != "parameter_value" for pair in saved["tests"]["suite.Api.a"])
+    assert not (recording.folder / "coverage" / ParameterValues.FILE).exists()
     result = json.loads((recording.folder / "selection" / "selection.json").read_text())
     assert result["parameter_values"] is False and result["full"]["parameter_value"] == 1
 
@@ -782,22 +786,107 @@ def test_select_counts_parameter_values_and_keeps_them_on_request(
     assert result["parameter_values"] is True and selected["tests"] == ["suite.Api.a"]
 
 
-def test_select_adds_parameter_values_to_coverage_saved_before(
-    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+def test_coverage_saves_parameter_values_apart_and_reads_never_write(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Requirement: Only `coverage` writes, and `coverage.json` stays in the format older versions read."""
     recording = _valued_recording(tmp_path / "rec")
     cli.main(["coverage", "--recording", str(recording.folder), "--restcov", "restcov.py"])
-    saved = recording.folder / "coverage" / "coverage.json"
-    raw = json.loads(saved.read_text())
-    raw["totals"].pop("parameter_value")
-    raw["tests"]["suite.Api.a"] = [pair for pair in raw["tests"]["suite.Api.a"] if pair[0] != "parameter_value"]
-    raw["full"] = [pair for pair in raw["full"] if pair[0] != "parameter_value"]
-    saved.write_text(json.dumps(raw))
-    fake, _ = restcov
-    fake.measured.clear()
+    folder = recording.folder / "coverage"
+    saved = json.loads((folder / "coverage.json").read_text())
+    assert set(saved["totals"]) == {criterion.value for criterion in Criterion.restcov()}
+    values = json.loads((folder / ParameterValues.FILE).read_text())
+    assert values["documented"] == 2 and values["tests"]["suite.Api.a"] == ["GET /a query:on=true"]
+
+    # A file of the first version of this branch held the values in coverage.json. It is read as seven criteria.
+    saved["tests"]["suite.Api.b"].append(["parameter_value", "GET /a query:on=false"])
+    (folder / "coverage.json").write_text(json.dumps(saved))
+    before = {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()}
+    capsys.readouterr()
+    for command in (["select", "--budgets", "50", "--draws", "1"], ["select", "--objective", "tests"]):
+        cli.main([*command, "--recording", str(recording.folder), "--restcov", "restcov.py"])
+    cli.main(["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(tmp_path / "plan")])
+    assert {path.name: path.read_bytes() for path in folder.iterdir() if path.is_file()} == before
+    assert "in memory" not in capsys.readouterr().out
     cli.main(["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"])
-    assert all(recording.folder / "selection" in logs.parents for logs in fake.measured)
-    assert json.loads(saved.read_text())["totals"]["parameter_value"] == 2
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    assert result["full"]["parameter_value"] == 1
+
+
+def _leak_recording(folder: Path) -> Recording:
+    """Two tests reach the same RESTCov items. Only the dearer one sends a parameter value, in a header."""
+    recording = Recording(folder)
+    sends = {"cheap": [()], "dear": [(("X-On", "true"),), ()], "other": [()]}
+    for name, headers in sends.items():
+        target = "/v2/b" if name == "other" else "/v2/a"
+        exchanges = [
+            Exchange(HttpRequest("GET", target, Headers(pairs), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for pairs in headers
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    header = {"name": "X-On", "in": "header", "type": "boolean"}
+    spec = {"swagger": "2.0", "basePath": "/v2", "paths": {"/a": {"get": {"parameters": [header]}}, "/b": {"get": {}}}}
+    (folder / "spec.json").write_text(json.dumps(spec))
+    meta = {"subject": "petstore", "suite": "single-agent", "package": "generations.single_agent"}
+    recording.write_meta({**meta, "project": str(folder / "petstore"), "spec": str(folder / "spec.json")})
+    return recording
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--budgets", "cover", "--draws", "0"],
+        ["--objective", "tests"],
+        ["--budgets", "67", "--draws", "0", "--filling-rule", "random-fill"],
+        ["--budgets", "67", "--draws", "0", "--filling-rule", "cover-twice"],
+        ["--budgets", "67", "--draws", "0", "--filling-rule", "most-new-values"],
+        ["--budgets", "67", "--draws", "0", "--filling-rule", "most-different"],
+    ],
+)
+def test_parameter_values_stay_out_of_every_default_pick(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], extra: list[str]
+) -> None:
+    """Requirement: The cover budget, the minimum cover and every filling rule keep the cheap test."""
+    recording = _leak_recording(tmp_path / "rec")
+    cli.main(["select", "--recording", str(recording.folder), "--restcov", "restcov.py", *extra])
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    if "groups" in result:
+        picked = result["groups"]["Select"]["tests"]
+    else:
+        assert result["totals"]["parameter_value"] == 2
+        picked = next(version["tests"] for version in result["versions"] if version["version"] == "selected")
+    assert sorted(picked) == ["suite.Api.cheap", "suite.Api.other"]
+
+
+def test_plan_keeps_parameter_values_out_of_select(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _leak_recording(tmp_path / "rec")
+    out = tmp_path / "plan"
+    cli.main(["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)])
+    versions = json.loads((out / "plan.json").read_text())["versions"]
+    assert sorted(versions[1]["tests"]) == ["suite.Api.cheap", "suite.Api.other"]
+
+
+def test_merge_gets_coverage_without_parameter_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    seen: list[SuiteCoverage] = []
+
+    class SpyStudy:
+        def __init__(self, recording: Recording, restcov: object, coverage: SuiteCoverage, *rest: object) -> None:
+            seen.append(coverage)
+
+        def run(self, out: Path) -> Any:
+            raise SystemExit("stop after the coverage was handed over")
+
+    monkeypatch.setattr(cli, "MergeStudy", SpyStudy)
+    recording = _leak_recording(tmp_path / "rec")
+    with pytest.raises(SystemExit, match="stop after"):
+        args = ["merge", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(tmp_path / "m")]
+        cli.main(args)
+    assert not seen[0].has_values
+    assert all(item.criterion is not Criterion.PARAMETER_VALUE for item in seen[0].full.items)
 
 
 @pytest.mark.parametrize("extra", [["--objective", "tests"], []])
