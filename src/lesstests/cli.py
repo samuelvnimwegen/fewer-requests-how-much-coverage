@@ -12,7 +12,8 @@ from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
-from lesstests.coverage.restcov import RestCov, SuiteCoverage
+from lesstests.coverage.restcov import Criterion, RestCov, SuiteCoverage
+from lesstests.coverage.values import ParameterValues
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
@@ -238,18 +239,32 @@ class RecordingCommand:
         JaCoCoOption.add_argument(parser)
 
     @staticmethod
-    def coverage(recording: Recording, restcov: RestCov) -> SuiteCoverage:
+    def coverage(recording: Recording, restcov: RestCov, values: bool = False) -> SuiteCoverage:
         """Reuse the saved coverage while it still belongs to the recording, or measure it again.
 
+        A read never writes the parameter values. Only `coverage` saves them, in their own file.
+
         Returns:
-            The coverage.
+            The coverage, with parameter values only when `values` is set and they could be counted.
         """
         saved = recording.folder / "coverage" / "coverage.json"
         coverage = SuiteCoverage.load_if_current(saved, recording)
         if coverage is None:
             coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
             coverage.save(saved)
-        return coverage
+
+        # A file written by the first version of this criterion holds the values too. They are counted afresh.
+        coverage = coverage.only(Criterion.restcov())
+        counter = ParameterValues.for_recording(recording) if values else None
+        if counter is None:
+            return coverage
+        count = counter.saved(recording)
+        if count is None:
+            print(f"Counting the parameter values of {len(coverage.per_test)} tests in memory. `coverage` saves them.")
+            count = counter.count(recording.records())
+        if note := count.note():
+            print(note)
+        return counter.extend(coverage, count)
 
 
 class CoverageCommand(RecordingCommand):
@@ -264,6 +279,15 @@ class CoverageCommand(RecordingCommand):
         restcov = RestCovOption.restcov(args, recording.meta())
         coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
         coverage.save(recording.folder / "coverage" / "coverage.json")
+        counter = ParameterValues.for_recording(recording)
+        if counter is None:
+            print("No API description at the path the recording names, so parameter values are not counted")
+        else:
+            count = counter.count(recording.records())
+            counter.save(recording, count)
+            coverage = counter.extend(coverage, count)
+            if note := count.note():
+                print(note)
         print(f"Full suite: {len(coverage.full)} items, {coverage.full.counts()}")
         code = JaCoCoOption.recording_code(args, recording)
         if code is not None:
@@ -327,19 +351,28 @@ class SelectCommand(CoverCommand):
         parser.add_argument("--draws", type=int, help="random draws per budget")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--passing-only", action="store_true", help="only pick tests that passed alone")
+        parser.add_argument(
+            "--parameter-values",
+            action="store_true",
+            help="also keep every enum and boolean value the suite sends, the eighth criterion",
+        )
 
     def run(self, args: argparse.Namespace) -> None:
         """Run the study and print the report.
 
         Raises:
-            SystemExit: If a budget study option is used with the minimum cover.
+            SystemExit: If a budget study option is used with the minimum cover, or parameter values cannot be read.
         """
         options = self.options(args)
         if options and any(value is not None for value in (args.budgets, args.draws, args.seed)):
             raise SystemExit("Budgets, draws and seed apply only to the fixed budget study")
+        if options and args.parameter_values:
+            raise SystemExit("Parameter values apply only to the fixed budget study")
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
-        coverage = self.coverage(recording, restcov)
+        coverage = self.coverage(recording, restcov, values=options is None)
+        if args.parameter_values and not coverage.has_values:
+            raise SystemExit("Parameter values need the API description the recording names, and it is missing")
         out = recording.folder / "selection"
         code = JaCoCoOption.recording_code(args, recording)
         if options is not None:
@@ -356,6 +389,7 @@ class SelectCommand(CoverCommand):
                 args.passing_only,
                 code,
                 filling_rule=rule,
+                parameter_values=args.parameter_values,
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))

@@ -50,6 +50,23 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--passing-only` | Limits every pick to tests that passed alone |
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
+| `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+### Parameter values, the eighth criterion
+
+RESTCov counts seven criteria. The eighth one, parameter value coverage after Martin-Lopez, Segura and Ruiz-Cortes (A-TEST 2019), is counted by the tool. Only a parameter with a closed set of values counts: an `enum`, or a `boolean` with the values `true` and `false`. One item is one documented value of one parameter of one operation that a request sends, like `GET /pet/findByStatus query:status=sold`.
+
+* Query, header, path and form parameters count, and so do the fields of a JSON request body. A body field is named by its path, like `status`, `category.name` or `tags[].name`.
+* Every local `$ref` is followed, and so are `allOf`, `oneOf` and `anyOf`, in a parameter schema and in a body. A `const` counts as a set of one value, and a type list that holds `boolean` as a boolean.
+* A parameter that shows up twice, such as one body under two JSON media types, counts its values once.
+* A list counts each of its values. A query or header list sent as one text is split the way the description says (`collectionFormat`, or `style` and `explode`).
+* In the query, header, path and form a value is text and must spell the documented value. A boolean ignores case there, an enum text does not. In a JSON body the type must match too, so the string `"true"` is not the boolean `true`.
+* A path value is read from the template, also when one segment holds several names, like `/files/{name}.{ext}`. A path the counter cannot split gives no item and a note.
+* A value outside the documented set gives no item. A multipart body, cookies and a parameter with `content` in place of `schema` are not read. A list or a nested field in a form body is named like a JSON field (`tags[]`), so plain form keys do not reach it.
+
+`coverage` saves these items in their own file, `coverage/parameter-values.json`, with the sha256 of the API description. `coverage.json` keeps RESTCov's seven criteria, so every version of the tool can still read it. Only `coverage` writes the new file. `select` reads it while it still fits the recording, the description and the reader, and otherwise counts the items in memory and writes nothing. `plan`, `merge` and `select --objective` never read them. The items need the API description the recording names. When it is missing, nothing is counted and `--parameter-values` stops with a message.
+
+`select` always reports the parameter values each version loses when they were counted, and its column "All" then counts them too. Only `--parameter-values` puts them in the integer program, each worth one, like a RESTCov item.
 
 ### Filling a leftover budget
 
