@@ -71,6 +71,7 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `fields` | One operation sent a JSON leaf field. Array positions count as the same path. |
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
 | `disagreements` | A red test failed a check: the operation of its last request, the expected value and the found value. See below. |
+| `breaks` | An exchange of a red test broke a rule of the API description on one operation. See below. |
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
 
@@ -93,6 +94,32 @@ How an item is made:
 * Ids and made up values are masked, so two tests that differ only in those share one item. A UUID, a date or time and a run of four or more digits get a fixed word. So does every value of four or more characters that the test sent in a path, a query or a JSON body. Three digits stay, so a status code keeps its meaning.
 
 With `--passing-only` no red test can be picked, so no disagreement is kept.
+
+### Keeping red tests whose traffic breaks the API description
+
+A red test whose service answers against its own API description may show a fault of the service and not of the test. With `--traffic breaks`, Select checks every exchange of every red test against the description named in `meta.json` and keeps at least one red test for each operation and broken rule.
+
+```bash
+uv run lesstests select --recording runs/petstore-single --traffic breaks --budgets 75 50 25
+```
+
+| Rule | An exchange breaks it when |
+|---|---|
+| `unlisted-status` | the answer has a status the operation does not list. A `default` answer lists every status, and `2XX` lists its class. |
+| `missing-required` | the answer is 2xx while the request lacks a required query, header or path parameter, or a required body. |
+| `unlisted-value` | the answer is 2xx while a parameter value or a JSON body value lies outside its `enum`. |
+| `missing-key` | the answer is 2xx while the request carries none of the allowed sets of security keys. Only the presence of a key counts. An `apiKey` scheme names its header, query or cookie. Every other scheme counts as the `Authorization` header. |
+| `answer-schema` | the answer body breaks the schema its status has. A JSON body is checked as JSON and a `text/` body as one string. An empty body, an XML body and a JSON body that does not parse are not checked. |
+
+Limits:
+
+* The description is OpenAPI 3 or Swagger 2. Every local `$ref` is followed.
+* The schema check knows `type`, `nullable` (and `x-nullable`), `enum`, `properties`, `required`, `additionalProperties`, `items`, `allOf`, `anyOf`, `oneOf` and the size limits. It skips `format`, `pattern` and `uniqueItems`.
+* Form fields are not read, so a required form field always counts as sent.
+* A request that matches no operation breaks nothing.
+* Only red tests give items. Green tests are still checked, and the report counts per rule the red and the green tests that break it. A green test there passes while an answer breaks the description, so its checks may hold a fault of the service in place.
+
+A description that is loose or wrong makes many answers look like breaks. A break says the service and its description disagree. It does not say which of the two is wrong.
 
 ## merge
 

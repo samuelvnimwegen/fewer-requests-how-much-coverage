@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlanner
+from lesstests.coverage.breaks import SpecBreaks
 from lesstests.coverage.code import RecordingCode
 from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
@@ -194,9 +195,13 @@ class SelectionStudy:
             )
             for suite in suites
         ]
-        full = {"red": red.kept(sorted(requests), self._coverage.full)}
+        full: dict[str, Any] = {"red": red.kept(sorted(requests), self._coverage.full)}
         if self._traffic is not None:
             full["traffic"] = self._traffic.counts(sorted(requests))
+        if self._traffic is not None and "breaks" in self._traffic.witnesses:
+            meta = self._recording.meta()
+            api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+            full["breaks"] = SpecBreaks.of(records, api).flagged()
         self._write(out, len(records), sum(requests.values()), len(pool), suites, full)
         return suites
 
@@ -235,7 +240,7 @@ class SelectionStudy:
         requests: int,
         pool: int,
         suites: list[SmallerSuite],
-        whole: dict[str, dict[str, int]],
+        whole: dict[str, Any],
     ) -> None:
         """Save the study. `whole` holds what the full suite has of the red tests and of each traffic family."""
         full = self._coverage.full
@@ -351,9 +356,29 @@ class StudyReport:
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
         if self._result.get("red", {}).get("items") or "traffic" in self._result:
             lines += ["", *self._red_table()]
+        if "breaks" in self._result:
+            lines += ["", *self._breaks_table()]
         if self.has_code:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
+
+    def _breaks_table(self) -> list[str]:
+        """Write how many tests break each rule of the API description, red and green apart.
+
+        Returns:
+            The table lines.
+        """
+        lines = [
+            "## Tests whose traffic breaks the API description",
+            "",
+            "A test counts under a rule when one of its exchanges breaks it. Only red tests give items to Select. "
+            "A green test here passes while an answer breaks the description, so it may assert a fault.",
+            "",
+            "| Rule | Red tests | Green tests |",
+            "|---|---:|---:|",
+        ]
+        lines += [f"| {rule} | {count['red']} | {count['green']} |" for rule, count in self._result["breaks"].items()]
+        return lines
 
     def _red_table(self) -> list[str]:
         """Write what each version keeps of the red tests and of each traffic family.

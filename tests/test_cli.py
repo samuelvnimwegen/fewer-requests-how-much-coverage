@@ -764,3 +764,29 @@ def test_a_minimum_cover_still_refuses_the_options_of_the_budget_study(options: 
     budgets = [] if options[0] == "--draws" else ["--budgets", "50"]
     with pytest.raises(SystemExit, match="apply only to the fixed budget study"):
         cli.main(["select", "--recording", "missing", "--traffic", "disagreements", *budgets, *options])
+
+
+def test_breaks_join_the_budget_study_and_the_report_counts_flagged_tests(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Select keeps the red test whose answer the description does not list, and says so per rule."""
+    spec = {"paths": {"/orders": {"get": {"responses": {"200": {}}}}}}
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    recording = Recording(tmp_path / "rec")
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    for name, status, outcome in (("cheap", 200, Outcome.FAILED), ("odd", 500, Outcome.FAILED)):
+        request = HttpRequest("GET", "/orders", Headers(), Body())
+        exchange = Exchange(request, HttpResponse(status, "", Headers(), Body()))
+        recording.save(RecordedTest(JavaTest("suite.Api", name), outcome, 1.0, [exchange]))
+    green = Exchange(HttpRequest("GET", "/orders", Headers(), Body()), HttpResponse(404, "", Headers(), Body()))
+    recording.save(RecordedTest(JavaTest("suite.Api", "green"), Outcome.PASSED, 1.0, [green]))
+
+    common = ["select", "--recording", str(recording.folder), "--restcov", "fake", "--traffic", "breaks"]
+    cli.main([*common, "--budgets", "25", "--draws", "2"])
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    assert result["traffic"] == {"breaks": 1}
+    assert result["breaks"]["unlisted-status"] == {"red": 1, "green": 1}
+    selected = {v["budget"]: v for v in result["versions"] if v["version"] == "selected"}
+    assert "suite.Api.odd" in selected[0.25]["tests"]
+    report = (recording.folder / "selection" / "report.md").read_text()
+    assert "| unlisted-status | 1 | 1 |" in report and "| answer-schema | 0 | 0 |" in report

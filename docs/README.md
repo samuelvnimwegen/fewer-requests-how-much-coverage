@@ -46,6 +46,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `cli.py` | The command line, with one class per command |
 | `http/exchange.py` | One request with its answer |
 | `http/api.py` | The API description, and which operation a request belongs to |
+| `http/contract.py` | What the description promises per operation: statuses, parameters, security keys and answer schemas |
 | `record/proxy.py` | The proxies between the tests and the API |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
@@ -53,7 +54,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
-| `coverage/traffic.py` | The traffic items: commands, modes, fields, readbacks and disagreements |
+| `coverage/traffic.py` | The traffic items: commands, modes, fields, readbacks, disagreements and breaks |
+| `coverage/breaks.py` | The five rules that flag a recorded exchange which breaks the API description |
 | `coverage/failures.py` | Why a red test failed, read from the TestNG or JUnit XML report of its run |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |

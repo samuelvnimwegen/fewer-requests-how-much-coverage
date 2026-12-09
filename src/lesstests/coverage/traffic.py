@@ -1,9 +1,7 @@
 """Read the behaviours a test shows in its recorded HTTP traffic."""
 
-import gzip
 import json
 import re
-import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -12,12 +10,13 @@ from pathlib import Path
 from typing import Any, Protocol, Self
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
+from lesstests.coverage.breaks import Break, SpecChecker
 from lesstests.coverage.failures import Failure, Mask
 from lesstests.coverage.restcov import CoverageSet, Criterion
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Body, Exchange, Headers
 from lesstests.record.recording import RecordedTest, Recording
-from lesstests.subject.java import JavaTest
+from lesstests.subject.java import JavaTest, Outcome
 
 type Item = tuple[str, ...]
 
@@ -35,6 +34,9 @@ class Request:
         # The check that failed after this answer. Only the last request of a red test has one.
         self.failure: Failure | None = None
 
+        # The rules of the API description this exchange breaks. Only the requests of a red test are checked.
+        self.breaks: list[Break] = []
+
     @staticmethod
     def body(body: Body, headers: Headers) -> Any:
         """Read a recorded JSON body. The recording keeps a gzip body compressed.
@@ -42,13 +44,7 @@ class Request:
         Returns:
             The decoded value or None for an absent, invalid or too deeply nested body.
         """
-        data = body.data
-        try:
-            if "gzip" in (headers.get("Content-Encoding") or "").lower():
-                data = gzip.decompress(data)
-            return json.loads(data)
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
-            return None
+        return body.json(headers)
 
     @cached_property
     def fields(self) -> list[tuple[str, Any]]:
@@ -241,12 +237,26 @@ class Disagreements:
                 yield request.operation, mask.apply(expected), mask.apply(found)
 
 
+class Breaks:
+    """Exchanges of red tests that break the API description. Each operation and broken rule is one item."""
+
+    def items(self, requests: list[Request]) -> Iterator[Item]:
+        """Read the breaks found in the requests.
+
+        Yields:
+            An operation and the name of the rule its exchange breaks.
+        """
+        for request in requests:
+            yield from request.breaks
+
+
 FAMILIES: dict[str, Family] = {
     "commands": Commands(),
     "modes": Modes(),
     "fields": Fields(),
     "readbacks": Readbacks(),
     "disagreements": Disagreements(),
+    "breaks": Breaks(),
 }
 
 
@@ -280,6 +290,7 @@ class TrafficCoverage:
 
         A path that some operation of the request's own method covers wins over a path of another method.
         `failures` holds the failed check of each red test, which the `disagreements` family reads.
+        The `breaks` family checks the exchanges of each red test against `api`.
 
         Returns:
             The witnesses of each enabled family.
@@ -293,6 +304,7 @@ class TrafficCoverage:
             for method, _, path in (i.key.partition(" ") for i in full.items if i.criterion == Criterion.OPERATION)
         }
         matched: dict[tuple[str, str], str] = {}
+        checker = SpecChecker(api) if "breaks" in names else None
         witnesses: dict[str, dict[Item, set[JavaTest]]] = {name: defaultdict(set) for name in names}
         for record in records:
             requests = []
@@ -308,6 +320,9 @@ class TrafficCoverage:
             # A failed check stops the test, so it is about the last answer the test got.
             if requests and failures:
                 requests[-1].failure = failures.get(record.test)
+            if checker is not None and record.outcome is not Outcome.PASSED:
+                for request in requests:
+                    request.breaks = checker.breaks(request.exchange)
             for name in names:
                 for item in FAMILIES[name].items(requests):
                     witnesses[name][item].add(record.test)

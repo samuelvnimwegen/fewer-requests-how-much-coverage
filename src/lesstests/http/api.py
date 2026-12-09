@@ -3,13 +3,14 @@
 import json
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import parse_qsl, urlsplit
 
 import yaml
 
+from lesstests.http.contract import Contract, ContractReader
 from lesstests.http.exchange import Exchange
 
 _METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
@@ -25,11 +26,12 @@ class Parameter:
 
 @dataclass(frozen=True, slots=True)
 class Operation:
-    """One documented operation, like `GET /files`."""
+    """One documented operation, like `GET /files`, with what the description promises for it."""
 
     method: str
     path: str
     parameters: frozenset[Parameter]
+    contract: Contract = field(default_factory=Contract, compare=False)
 
     @property
     def name(self) -> str:
@@ -193,6 +195,7 @@ class _DocumentReader:
         """Keep the document."""
         self._document = document
         self._swagger = "swagger" in document
+        self._contracts = ContractReader(document)
 
     def server_paths(self) -> list[str]:
         """The path part of every server, or of `basePath` for Swagger 2.
@@ -218,7 +221,8 @@ class _DocumentReader:
             for method, operation in item.items():
                 if method.lower() in _METHODS and isinstance(operation, dict):
                     own = self._parameters(operation.get("parameters"))
-                    found.append(Operation(method.upper(), path, frozenset(shared | own)))
+                    contract = self._contracts.read(item, operation)
+                    found.append(Operation(method.upper(), path, frozenset(shared | own), contract))
         return found
 
     def _parameters(self, raw: Any) -> set[Parameter]:

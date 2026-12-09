@@ -11,7 +11,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite |
-| `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline. When red tests reach items that no passing test reaches, or with `--traffic`, a second table counts the red tests each version keeps, the items only red tests reach, and the items of each family kept and lost. |
+| `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline. When red tests reach items that no passing test reaches, or with `--traffic`, a second table counts the red tests each version keeps, the items only red tests reach, and the items of each family kept and lost. With `--traffic breaks`, a third table counts per rule the red and the green tests whose traffic breaks the API description. |
 | `selection/selection.json` | Every smaller suite with its tests, items and requests |
 
 With code coverage it also holds:

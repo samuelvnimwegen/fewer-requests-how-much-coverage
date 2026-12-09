@@ -1,6 +1,9 @@
 """One HTTP request with its answer, in a form that survives a round trip through JSON."""
 
 import base64
+import gzip
+import json
+import zlib
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -74,6 +77,20 @@ class Body:
         if "base64" in raw:
             return cls(base64.b64decode(raw["base64"]))
         return cls(raw.get("text", "").encode("utf-8"))
+
+    def json(self, headers: Headers) -> Any:
+        """Read the body as JSON. A recording keeps a gzip body compressed.
+
+        Returns:
+            The decoded value, or None for an absent, invalid or too deeply nested body.
+        """
+        data = self.data
+        try:
+            if "gzip" in (headers.get("Content-Encoding") or "").lower():
+                data = gzip.decompress(data)
+            return json.loads(data)
+        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return None
 
 
 @dataclass(frozen=True, slots=True)

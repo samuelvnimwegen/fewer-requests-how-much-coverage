@@ -276,7 +276,9 @@ class CoverCommand(RecordingCommand):
         """Declare the minimum cover and its traffic constraints."""
         super().add_arguments(parser)
         parser.add_argument("--objective", choices=["tests"], help="keep the fewest tests, then the fewest requests")
-        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks,disagreements")
+        parser.add_argument(
+            "--traffic", help="comma separated families: commands,modes,fields,readbacks,disagreements,breaks"
+        )
         parser.add_argument("--traffic-share", type=float, help="minimum share of enabled traffic items, default 1")
 
     @staticmethod
