@@ -1,6 +1,6 @@
 # Boundary values
 
-The Boundary values step swaps values in the requests of a reduced suite for edges of the API description. This page explains where the edges come from. The parts that change a request in flight and that try each edge build on it.
+The Boundary values step swaps values in the requests of a reduced suite for edges of the API description. This page explains where the edges come from, how the proxy changes a request in flight, which values of a test count as candidates, and how one test runs under a plan. The part that tries each edge builds on it.
 
 ## Limits
 
@@ -96,3 +96,18 @@ An extra request names the place and operation of a request of the test, the cha
 | `changed` | exchange whose request or answer the proxy changed | `position`, `operation`, `original` (the request of the test), `sent`, `edits`, `carried` (values translated into a later request), `upstream` (the answer of the service), `translated_back` (how many values the answer got back) |
 | `extras` | extra request that was sent | `position`, `tag`, `operation`, `request`, and `response` or `error` |
 | `missed` | edit or extra request that found nothing to act on | the planned entry and `found`: the operation that was there, that the request has no such value, or that no request came |
+
+## Candidates
+
+A candidate is a value in a request of a kept test that passed in Record: a query value, a path value that fills a name of the route, or a leaf of a JSON body.
+
+* A value that an earlier answer of the same test held is no candidate, since the test did not make it up. The check is on the whole value: a leaf of a JSON answer or a word of another answer. A short value such as `1` is left out by this rule whenever an earlier answer holds a `1` anywhere.
+* A null in a body has no type and is left out unless the description gives one.
+* A value in a form body or an XML body is no candidate.
+* A cap on list items leaves out every body value past the first `N` items of a JSON list. A body with a list of 1,000 users has 8,000 values otherwise.
+
+## One test under a plan
+
+A try is one test alone after a reset, as in Record, with one plan at the proxy. The run keeps the outcome of the test, its time, the traffic and the log of the plan. The tail of the console output is kept for a test that did not pass.
+
+Every run lands in a store, a folder with one file per run: `<test id>/<key of the plan>-<index>.json`. The index tells repeats of the same plan apart. A run that the store holds is never made again, and a job that finds every run in the store starts no service.
