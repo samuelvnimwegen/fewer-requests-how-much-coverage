@@ -1,0 +1,67 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from lesstests.record.policies import AfterWrites
+from lesstests.record.recording import RecordedTest, Recording, ResetTime
+from lesstests.rerun import run
+from lesstests.rerun.order import RunOrder
+from lesstests.rerun.run import PolicyRun
+from lesstests.subject.java import JavaTest, Outcome
+
+
+def _source(folder: Path) -> Recording:
+    recording = Recording(folder)
+    for name in "abc":
+        recording.save(RecordedTest(JavaTest("s.Api", name), Outcome.PASSED, 1.0))
+    meta = {"subject": "petstore", "suite": "single-agent", "package": "s", "spec": "x.json", "code_coverage": True}
+    recording.write_meta({**meta, "image": "petstore-local:1", "tests": 3, "started": "then"})
+    return recording
+
+
+class FakeRecorder:
+    made: list["FakeRecorder"] = []
+
+    def __init__(self, suite: Any, runner: Any, service: Any, proxy: Any, recording: Recording, reset: Any) -> None:
+        self.runner = runner
+        self.recording = recording
+        self.reset = reset
+        self.resets: list[ResetTime] = []
+        FakeRecorder.made.append(self)
+
+    def run(self, meta: dict[str, Any], progress: Any = None, tests: list[JavaTest] | None = None) -> None:
+        self.meta = meta
+        self.recording.write_meta(meta)
+        for number, test in enumerate(tests or []):
+            self.recording.save(RecordedTest(test, Outcome.PASSED, 1.5 + number))
+        self.resets.append(ResetTime(tests[0] if tests else JavaTest("s.Api", "a"), 2.25))
+
+
+def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    source = _source(tmp_path / "rec")
+    order = RunOrder((JavaTest("s.Api", "c"), JavaTest("s.Api", "a")))
+    log = PolicyRun(source, Recording(tmp_path / "w"), "after-writes").run(order, {})
+
+    recorder = FakeRecorder.made[0]
+    assert isinstance(recorder.reset, AfterWrites)
+    assert recorder.meta["policy"] == "after-writes"
+    assert recorder.meta["copy"] == str(source.project_folder)
+    assert "code_coverage" not in recorder.meta
+    saved = json.loads((tmp_path / "w" / "run.json").read_text())
+    assert saved["resets"] == 1
+    assert saved["reset_seconds"] == [{"before": "s.Api.c", "seconds": 2.25}]
+    assert saved["test_seconds"] == [{"test": "s.Api.c", "seconds": 1.5}, {"test": "s.Api.a", "seconds": 2.5}]
+    assert (tmp_path / "w" / "order.txt").read_text() == "s.Api.c\ns.Api.a\n"
+    assert log.seconds >= 0
+
+
+def test_a_folder_that_holds_a_run_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run, "Recorder", FakeRecorder)
+    out = Recording(tmp_path / "w")
+    out.write_meta({"policy": "once"})
+    with pytest.raises(ValueError, match="already holds a run"):
+        PolicyRun(_source(tmp_path / "rec"), out, "once").run(RunOrder(()), {})

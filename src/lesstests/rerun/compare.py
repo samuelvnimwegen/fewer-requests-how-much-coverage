@@ -1,0 +1,235 @@
+"""Compares two runs of the same tests: outcome, the requests and statuses, and the answer bodies."""
+
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any, Self
+from urllib.parse import parse_qsl, urlsplit
+
+from lesstests.http.exchange import Exchange
+from lesstests.record.recording import RecordedTest, Recording
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    """The method, path and status of one exchange. The query pairs are sorted, since their order may vary."""
+
+    method: str
+    target: str
+    status: int
+
+    @classmethod
+    def of(cls, exchange: Exchange) -> Self:
+        """Read one exchange.
+
+        Returns:
+            The call.
+        """
+        parts = urlsplit(exchange.request.target)
+        query = sorted(parse_qsl(parts.query, keep_blank_values=True))
+        target = parts.path + ("?" + "&".join(f"{key}={value}" for key, value in query) if query else "")
+        return cls(exchange.request.method.upper(), target, exchange.response.status)
+
+    def __str__(self) -> str:
+        """Write the call as `GET /v2/pet/1 200`.
+
+        Returns:
+            The text.
+        """
+        return f"{self.method} {self.target} {self.status}"
+
+
+class AnswerFields:
+    """The leaves of an answer body as JSON text by their path, like `$.tags[0].name`. Other bodies are one leaf."""
+
+    _INDEX = re.compile(r"\[\d+\]")
+
+    @classmethod
+    def of(cls, exchange: Exchange) -> dict[str, Any]:
+        """Read the body of the answer.
+
+        Returns:
+            Each leaf value by its path.
+        """
+        data = exchange.response.body.data
+        try:
+            return dict(cls._leaves(json.loads(data), "$"))
+        except ValueError:
+            return {"$": data}
+
+    @classmethod
+    def changed(cls, first: Exchange, second: Exchange) -> set[str]:
+        """Find the paths whose value differs, or that only one answer has.
+
+        Returns:
+            The paths.
+        """
+        one, two = cls.of(first), cls.of(second)
+        missing = object()
+        return {path for path in one.keys() | two.keys() if one.get(path, missing) != two.get(path, missing)}
+
+    @classmethod
+    def general(cls, path: str) -> str:
+        """Drop the list positions, so a field counts the same in every item of a list.
+
+        Returns:
+            The path with `[]` for each position.
+        """
+        return cls._INDEX.sub("[]", path)
+
+    @classmethod
+    def _leaves(cls, value: Any, path: str) -> Iterator[tuple[str, Any]]:
+        if isinstance(value, dict) and value:
+            for key, item in value.items():
+                yield from cls._leaves(item, f"{path}.{key}")
+        elif isinstance(value, list) and value:
+            for number, item in enumerate(value):
+                yield from cls._leaves(item, f"{path}[{number}]")
+        else:
+            # The JSON text keeps `true` apart from `1`, which Python counts as equal.
+            yield path, json.dumps(value)
+
+
+@dataclass(slots=True)
+class RunDifference:
+    """How one test differs between two runs. Empty fields mean the runs agree on that part."""
+
+    test: str
+    outcomes: tuple[str, str] | None = None
+    calls: tuple[list[str], list[str]] | None = None
+    fields: list[str] = field(default_factory=list)
+
+    @property
+    def differs(self) -> bool:
+        """Whether any part differs."""
+        return self.outcomes is not None or self.calls is not None or bool(self.fields)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the difference into JSON friendly data.
+
+        Returns:
+            The difference as a dict.
+        """
+        return {"test": self.test, "outcomes": self.outcomes, "calls": self.calls, "fields": self.fields}
+
+    @classmethod
+    def between(cls, first: RecordedTest, second: RecordedTest, ignored: frozenset[str] = frozenset()) -> Self:
+        """Compare one test of two runs. Body paths in `ignored`, without list positions, don't count.
+
+        Returns:
+            The difference, which may be empty.
+        """
+        difference = cls(first.test.id)
+        if first.outcome != second.outcome:
+            difference.outcomes = (first.outcome.value, second.outcome.value)
+        calls = [[str(Call.of(exchange)) for exchange in record.exchanges] for record in (first, second)]
+        if calls[0] != calls[1]:
+            difference.calls = (calls[0], calls[1])
+            return difference
+        for number, pair in enumerate(zip(first.exchanges, second.exchanges, strict=True), start=1):
+            paths = AnswerFields.changed(*pair)
+            kept = [path for path in paths if AnswerFields.general(path) not in ignored]
+            difference.fields += sorted(f"{number} {path}" for path in kept)
+        return difference
+
+
+@dataclass(slots=True)
+class NoiseFields:
+    """The body fields that differ between two runs of the reference arm, by test. A comparison leaves them out."""
+
+    by_test: dict[str, frozenset[str]] = field(default_factory=dict)
+    unstable: list[RunDifference] = field(default_factory=list)
+
+    @classmethod
+    def between(cls, first: Recording, second: Recording) -> Self:
+        """Compare two runs of the reference arm.
+
+        A test whose outcome or calls differ goes to `unstable`, since its bodies can't be paired.
+
+        Returns:
+            The noise.
+        """
+        noise = cls()
+        others = {record.test: record for record in second.records()}
+        for record in first.records():
+            if record.test not in others:
+                continue
+            difference = RunDifference.between(record, others[record.test])
+            if difference.outcomes is not None or difference.calls is not None:
+                noise.unstable.append(difference)
+            paths = {AnswerFields.general(path.split(" ", 1)[1]) for path in difference.fields}
+            if paths:
+                noise.by_test[record.test.id] = frozenset(paths)
+        return noise
+
+    def of(self, test: str) -> frozenset[str]:
+        """Find the noisy fields of one test.
+
+        Returns:
+            The general paths, empty when the test had none.
+        """
+        return self.by_test.get(test, frozenset())
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the noise into JSON friendly data.
+
+        Returns:
+            The noise as a dict.
+        """
+        return {
+            "fields": {test: sorted(paths) for test, paths in sorted(self.by_test.items())},
+            "unstable": [difference.to_dict() for difference in self.unstable],
+        }
+
+
+@dataclass(slots=True)
+class RunComparison:
+    """Every test of a base run against the same test in another run, with the noise of the base arm left out."""
+
+    differences: list[RunDifference]
+    missing: list[str]
+    tests: int
+    noise: NoiseFields
+
+    @classmethod
+    def of(cls, base: Recording, other: Recording, noise: NoiseFields) -> Self:
+        """Compare the runs test by test.
+
+        Returns:
+            The comparison, with the tests only one run has in `missing`.
+        """
+        first = {record.test.id: record for record in base.records()}
+        second = {record.test.id: record for record in other.records()}
+        shared = sorted(first.keys() & second.keys())
+        differences = [RunDifference.between(first[test], second[test], noise.of(test)) for test in shared]
+        missing = sorted(first.keys() ^ second.keys())
+        return cls([difference for difference in differences if difference.differs], missing, len(first), noise)
+
+    def counts(self) -> dict[str, int]:
+        """Count the tests that differ in each part. One test can count in several.
+
+        Returns:
+            The counts.
+        """
+        return {
+            "tests": self.tests,
+            "differ": len(self.differences),
+            "outcome": sum(difference.outcomes is not None for difference in self.differences),
+            "calls": sum(difference.calls is not None for difference in self.differences),
+            "fields": sum(bool(difference.fields) for difference in self.differences),
+            "missing": len(self.missing),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the comparison into JSON friendly data.
+
+        Returns:
+            The comparison as a dict.
+        """
+        return {
+            "counts": self.counts(),
+            "differences": [difference.to_dict() for difference in self.differences],
+            "missing": self.missing,
+            "noise": self.noise.to_dict(),
+        }

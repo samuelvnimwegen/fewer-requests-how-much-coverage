@@ -706,3 +706,61 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert result["plan_select"]["random_mean"] == 1
     assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
     assert path.read_text() == original
+
+
+class FakePolicyRun:
+    made: list["FakePolicyRun"] = []
+
+    def __init__(self, recording: Recording, out: Recording, policy: str) -> None:
+        self.recording = recording
+        self.out = out
+        self.policy = policy
+        FakePolicyRun.made.append(self)
+
+    def run(self, order: Any, env: dict[str, str], progress: Any = None) -> Any:
+        self.order = order
+        return FakeLog(self.policy)
+
+
+@dataclass
+class FakeLog:
+    policy: str
+    resets: tuple[()] = ()
+    seconds: float = 1.0
+
+
+def test_rerun_shuffles_the_recorded_order_with_the_seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "PolicyRun", FakePolicyRun)
+    FakePolicyRun.made.clear()
+    recording = _recording(tmp_path / "rec")
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "w"), "--seed", "2"])
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "o"), "--policy", "once"])
+
+    shuffled, plain = FakePolicyRun.made
+    assert shuffled.policy == "every-test"
+    assert shuffled.order == cli.RunOrder.of(recording).shuffled(2)
+    assert plain.policy == "once"
+    assert [test.method for test in plain.order.tests] == ["a", "b", "c", "d"]
+
+
+def test_rerun_refuses_an_out_folder_inside_the_recording(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    with pytest.raises(SystemExit, match="outside the recording"):
+        cli.main(["rerun", "--recording", str(recording.folder), "--out", str(recording.folder / "w")])
+
+
+def test_compare_prints_the_counts_and_writes_every_difference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, other = _recording(tmp_path / "e"), _recording(tmp_path / "w")
+    request = HttpRequest("POST", "/v2/a", Headers(), Body())
+    exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+    other.save(RecordedTest(JavaTest("suite.Api", "a"), Outcome.PASSED, 1.0, [exchange]))
+    out = tmp_path / "tables" / "compare.json"
+    noise = ["--noise", str(base.folder), str(base.folder)]
+    cli.main(["compare", "--base", str(base.folder), "--other", str(other.folder), *noise, "--out", str(out)])
+
+    printed = capsys.readouterr().out
+    assert json.loads(printed.splitlines()[0])["calls"] == 1
+    assert "suite.Api.a" in printed
+    assert json.loads(out.read_text())["differences"][0]["calls"] == [["GET /v2/a 200"], ["POST /v2/a 200"]]

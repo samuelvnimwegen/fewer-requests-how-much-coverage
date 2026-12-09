@@ -1,0 +1,157 @@
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+import pytest
+
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.policies import AfterUnsafe, AfterWrites, Once, ResetPolicies
+from lesstests.record.proxy import Address, Proxy
+from lesstests.record.recording import EveryClass, EveryTest, Recorder, Recording
+from lesstests.subject.java import JavaTest, JvmRunner, MavenProject, Outcome, RunResult
+
+A, B, C, D = (JavaTest("s.Api", name) for name in "abcd")
+
+
+def _exchange(method: str, status: int) -> Exchange:
+    return Exchange(HttpRequest(method, "/v2/pet", Headers(), Body()), HttpResponse(status, "", Headers(), Body()))
+
+
+def _resets(policy: AfterWrites | AfterUnsafe | Once, traffic: list[list[Exchange]]) -> list[bool]:
+    """Feed each test's traffic after asking whether it gets a reset, as the recorder does."""
+    due, previous = [], None
+    for test, exchanges in zip((A, B, C, D), traffic, strict=False):
+        due.append(policy.due(previous, test))
+        policy.observe(exchanges, [])
+        previous = test
+    return due
+
+
+def test_after_writes_resets_only_after_an_accepted_unsafe_request() -> None:
+    traffic = [[_exchange("GET", 200), _exchange("POST", 400)], [_exchange("put", 201)], [_exchange("HEAD", 200)], []]
+    assert _resets(AfterWrites(), traffic) == [True, False, True, False]
+
+
+def test_after_unsafe_also_resets_after_a_rejected_unsafe_request() -> None:
+    traffic = [[_exchange("GET", 200), _exchange("DELETE", 404)], [_exchange("OPTIONS", 200)], [], []]
+    assert _resets(AfterUnsafe(), traffic) == [True, True, False, False]
+
+
+def test_once_resets_before_the_first_test_only() -> None:
+    once = Once()
+    assert _resets(once, [[_exchange("POST", 200)], [_exchange("DELETE", 200)], [], []]) == [True, False, False, False]
+    once.observe([], ["POST /v2/pet: connection reset"])
+    assert once.due(D, A) is False
+
+
+def test_a_request_without_an_answer_counts_as_a_change() -> None:
+    policy = AfterWrites()
+    assert policy.due(None, A) is True
+    policy.observe([], ["GET /v2/pet: timed out"])
+    assert policy.due(A, B) is True
+    assert policy.due(B, C) is False
+
+
+def test_the_new_policies_name_themselves_and_redo_everything_after_a_stop() -> None:
+    assert AfterWrites().facts() == {"reset": "after writes"}
+    assert AfterUnsafe().redo({A}, [A, B]) == {A}
+    assert Once().redo({A, B}, [A, B]) == set()
+
+
+def test_the_registry_makes_a_fresh_policy_each_time() -> None:
+    first = ResetPolicies.make("after-writes")
+    first.observe([_exchange("POST", 200)], [])
+    assert first.due(A, B) is True
+    assert ResetPolicies.make("after-writes").due(A, B) is False
+    assert isinstance(ResetPolicies.make("every-test"), EveryTest)
+    assert isinstance(ResetPolicies.make("every-class"), EveryClass)
+    with pytest.raises(KeyError, match="nightly"):
+        ResetPolicies.make("nightly")
+
+
+class LogProxy(Proxy):
+    """A proxy that never opens its port. The fake runner writes straight into its log."""
+
+    def __init__(self) -> None:
+        super().__init__(Address("127.0.0.1", 0))
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None:
+        pass
+
+
+class FakeService:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    @property
+    def address(self) -> Address:
+        return Address("127.0.0.1", 1)
+
+    def start(self) -> None:
+        self.calls.append("start")
+
+    def reset(self) -> None:
+        self.calls.append("reset")
+
+    def stop(self) -> None:
+        self.calls.append("stop")
+
+
+class TrafficRunner(JvmRunner):
+    """Puts the planned exchanges of each test in the proxy log in place of starting a JVM."""
+
+    def __init__(self, tmp_path: Path, proxy: LogProxy, calls: list[str], plan: dict[str, list[Exchange]]) -> None:
+        super().__init__(MavenProject(tmp_path, tmp_path), tmp_path)
+        self._proxy = proxy
+        self._calls = calls
+        self._plan = plan
+
+    def run(self, test: JavaTest) -> RunResult:
+        self._calls.append(f"run {test.method}")
+        for exchange in self._plan.get(test.method, []):
+            self._proxy.log.add(exchange)
+        return RunResult(Outcome.PASSED, 0.5)
+
+
+class NoSuite:
+    def tests(self) -> list[JavaTest]:
+        raise AssertionError("the run names its tests")
+
+
+def test_the_recorder_feeds_the_policy_and_times_each_reset(tmp_path: Path) -> None:
+    proxy, service = LogProxy(), FakeService()
+    plan = {"b": [_exchange("GET", 200)], "c": [_exchange("POST", 200)]}
+    runner = TrafficRunner(tmp_path, proxy, service.calls, plan)
+    recorder = Recorder(NoSuite(), runner, service, proxy, Recording(tmp_path / "run"), AfterWrites())
+    recorder.run({}, tests=[A, C, B, D])
+
+    assert service.calls == ["start", "reset", "run a", "run c", "reset", "run b", "run d", "stop"]
+    assert [reset.before for reset in recorder.resets] == [A, B]
+    assert all(reset.seconds >= 0 for reset in recorder.resets)
+    assert Recording(tmp_path / "run").meta()["reset"] == "after writes"
+
+
+def test_a_late_answer_seen_before_a_test_still_counts(tmp_path: Path) -> None:
+    proxy = LogProxy()
+
+    class LateService(FakeService):
+        def reset(self) -> None:
+            super().reset()
+
+            # A DELETE of an earlier test answers only after the first reset.
+            if self.calls.count("reset") == 1:
+                proxy.log.add(_exchange("DELETE", 204))
+
+    service = LateService()
+    runner = TrafficRunner(tmp_path, proxy, service.calls, {})
+    recorder = Recorder(NoSuite(), runner, service, proxy, Recording(tmp_path / "run"), AfterUnsafe())
+    recorder.run({}, tests=[A, B, C])
+
+    # The late DELETE is left out of A's record, but the policy still resets before B.
+    assert service.calls == ["start", "reset", "run a", "reset", "run b", "run c", "stop"]
+    assert Recording(tmp_path / "run").records()[0].exchanges == []

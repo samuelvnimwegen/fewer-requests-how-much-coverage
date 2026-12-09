@@ -35,6 +35,43 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * TestNG tests need `@Test` on each method. A class level `@Test` stops the run.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
 
+## rerun
+
+Runs the tests of a recording again, each alone in its own JVM through the proxy, as `record` does, but in a chosen order and with a chosen reset policy. It runs from the recording's compiled copy of the project, so nothing compiles again.
+
+```bash
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes --policy after-writes --seed 1
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording to run from |
+| `--out` | A new folder for the run. A folder that already holds a run is refused, since a run can't pick up where it stopped. |
+| `--policy` | When the service is reset, see the table below. The default is `every-test`. |
+| `--order` | A file with one test id per line. Without it, every recorded test runs, sorted by id, which is the order `record` runs a TestNG suite in. |
+| `--seed` | Shuffles the order with this seed |
+| `--env-file` | A file of `NAME=value` lines the tests read |
+
+| Policy | The service is reset before a test when |
+|---|---|
+| `every-test` | Always. This is what `record` does on PetStore. |
+| `every-class` | The test is the first of its class |
+| `after-writes` | Since the last reset, a request with a method other than GET, HEAD or OPTIONS got a status under 400 |
+| `after-unsafe` | Since the last reset, any request with a method other than GET, HEAD or OPTIONS was sent, whatever its status |
+| `once` | The test is the first of the run |
+
+Every policy resets before the first test. For `after-writes` and `after-unsafe`, a request that got no full answer from the service also counts, since it may have reached the service. Only PetStore has been run this way so far.
+
+## compare
+
+Compares two runs of the same tests, such as two `rerun` folders, test by test.
+
+```bash
+uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare.json
+```
+
+A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in every item of a list. A test whose outcome or calls differ between the two noise runs is listed as unstable.
+
 ## select
 
 `select` reuses the saved coverage until the recording changes.
