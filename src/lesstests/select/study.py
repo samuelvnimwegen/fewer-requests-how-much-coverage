@@ -24,6 +24,7 @@ from lesstests.select.selection import (
     CoverOptions,
     RandomSelector,
 )
+from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaTest, Outcome
 
 
@@ -315,7 +316,7 @@ class StudyReport:
                 name += f" ({selected['applied_rule']}, eligible pool cover needs {selected['floor_size']} tests)"
             lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(lost) + " |")
             for baseline, drawn in baselines.items():
-                name = self._baseline_label(baseline)
+                name = self._row_name(baseline, drawn)
                 counts = [[version["lost"][key] for version in drawn] for key in keys]
                 counts.append([version["requests"] for version in drawn])
                 plain = baseline in BaselineCatalog.ONE_PICK
@@ -328,7 +329,7 @@ class StudyReport:
         return "\n".join(lines) + "\n"
 
     def _baseline_notes(self) -> str:
-        """Explain the Greedy and FAST++ rows, when the study ran them.
+        """Explain the Greedy, FAST++ and tied pick rows, when the study ran them.
 
         Returns:
             One sentence per baseline, or nothing.
@@ -337,7 +338,13 @@ class StudyReport:
         kind = self._result.get("fast_text")
         greedy = " Greedy is one pick per budget, so it shows plain numbers." if Greedy.name in names else ""
         fast = f" FAST++ spreads its picks over the {kind} of the tests and reads no coverage." if kind else ""
-        return greedy + fast
+        tied = (
+            " Tied picks are other suites that are exactly as good as Selected: as many tests, as many items and as "
+            "many requests. Their draws are not spread evenly over all such suites."
+            if TiedPicks.name in names
+            else ""
+        )
+        return greedy + fast + tied
 
     @property
     def has_code(self) -> bool:
@@ -377,7 +384,7 @@ class StudyReport:
                 kept += self._ceiling_cells(selected)
             lines.append(f"| {label} | {selected['kept']} | Selected | " + " | ".join(kept) + " |")
             for baseline, drawn in baselines.items():
-                name = self._baseline_label(baseline)
+                name = self._row_name(baseline, drawn)
                 codes = [CodeKept.from_dict(version["code"]) for version in drawn]
                 spread = [
                     f"{codes[0].share(kind):.1%}"
@@ -501,8 +508,22 @@ class StudyReport:
             "length-matched-random": "Length matched random",
             "greedy": "Greedy",
             "fast++": "FAST++",
+            "tied": "Tied picks",
         }
         return labels.get(name, name)
+
+    @classmethod
+    def _row_name(cls, baseline: str, drawn: list[dict[str, Any]]) -> str:
+        """Name the row of a baseline. The tied picks also say how many of their draws are different suites.
+
+        Returns:
+            The name in the Version column.
+        """
+        label = cls._baseline_label(baseline)
+        if baseline != TiedPicks.name:
+            return label
+        different = len({tuple(version["tests"]) for version in drawn})
+        return f"{label} ({different} different in {len(drawn)} draws)"
 
     @staticmethod
     def _share_spread(values: list[float], selected: float) -> str:

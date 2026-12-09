@@ -1,4 +1,4 @@
-"""The suites Selected is compared with: Random, Greedy and FAST++."""
+"""The suites Selected is compared with: Random, Greedy, FAST++ and the tied picks."""
 
 import random
 import re
@@ -16,6 +16,7 @@ from lesstests.coverage.restcov import CoverageItem, Criterion
 from lesstests.http.exchange import Exchange
 from lesstests.record.recording import Recording
 from lesstests.select.selection import CoverageMatrix, RandomSelector
+from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaSuite, JavaTest
 
 
@@ -255,7 +256,7 @@ DEFAULT_BASELINES: tuple[Baseline, ...] = (UniformRandom(), LengthMatchedRandom(
 class BaselineCatalog:
     """Builds baselines by name. FAST++ reads the texts of a recording, so it cannot be made ahead."""
 
-    NAMES = (UniformRandom.name, LengthMatchedRandom.name, Greedy.name, FastPlusPlus.name)
+    NAMES = (UniformRandom.name, LengthMatchedRandom.name, Greedy.name, FastPlusPlus.name, TiedPicks.name)
 
     # The baselines with one pick per budget, which a report shows as plain numbers.
     ONE_PICK = frozenset({Greedy.name})
@@ -270,7 +271,8 @@ class BaselineCatalog:
         Raises:
             ValueError: If a name is unknown.
         """
-        simple: dict[str, Baseline] = {b.name: b for b in (UniformRandom(), LengthMatchedRandom(), Greedy())}
+        ready = (UniformRandom(), LengthMatchedRandom(), Greedy(), TiedPicks())
+        simple: dict[str, Baseline] = {baseline.name: baseline for baseline in ready}
         unknown = sorted(set(names).difference(BaselineCatalog.NAMES))
         if unknown:
             raise ValueError(f"Unknown baselines: {', '.join(unknown)}")
