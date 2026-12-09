@@ -1,10 +1,12 @@
 """The versions of a suite the benchmark compares: the original, Select only, and Select plus Merge."""
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
+from lesstests.coverage.failures import Failure
 from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
@@ -175,10 +177,12 @@ class VersionPlanner:
         self,
         api: ApiDescription,
         original: tuple[SuiteCoverage, list[RecordedTest]],
+        failures: Mapping[JavaTest, Failure] | None = None,
     ) -> None:
-        """Keep the coverage and records of the original suite."""
+        """Keep the coverage and records of the original suite, and the failed checks of its red tests."""
         self._api = api
         self._original_coverage, self._original_records = original
+        self._failures = failures
 
     def plan(self, options: CoverOptions | None = None, passing_only: bool = False) -> VersionPlan:
         """Pick the tests of Original and Select, for a suite without a Merge step.
@@ -196,7 +200,7 @@ class VersionPlanner:
         traffic = None
         if options is not None:
             traffic = TrafficCoverage.collect(
-                self._original_records, self._api, self._original_coverage.full, options.families
+                self._original_records, self._api, self._original_coverage.full, options.families, self._failures
             )
         select = SmallestCover().select(
             candidates, self._requests(records), self._original_coverage.full, traffic, options.share if options else 1

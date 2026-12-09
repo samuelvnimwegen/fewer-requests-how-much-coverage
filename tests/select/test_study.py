@@ -5,6 +5,7 @@ from fake_restcov import FakeRestCov
 
 from lesstests.coverage.jacoco import CodeCounts, CodeKept
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
+from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import UniformRandom
@@ -279,3 +280,50 @@ def test_the_ceiling_report_shows_both_ends_of_an_unproven_gap(
     assert {line.count("|") for line in table.splitlines() if line.startswith("|")} == {12}
     assert f"| 44 | {label} | time limit (upper bound 46, gap 4.5%) |" in table
     assert "| 95% | 1 | 95 | optimal | 1 |" in report
+
+
+def test_the_study_reports_what_each_version_keeps_of_the_red_tests(tmp_path: Path) -> None:
+    """Requirement: With disagreements on, Selected keeps the red test and the report counts kept and lost."""
+    recording = Recording(tmp_path / "rec")
+    paths = {"green": "/v2/a", "same": "/v2/a", "red": "/v2/a", "alone": "/v2/b"}
+    for name, path in paths.items():
+        exchange = Exchange(HttpRequest("GET", path, Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+        outcome = Outcome.FAILED if name in {"red", "alone"} else Outcome.PASSED
+
+        # The second request of `red` makes it the costlier pick wherever the items tie.
+        exchanges = [exchange] * (2 if name == "red" else 1)
+        recording.save(RecordedTest(JavaTest("suite.Api", name), outcome, 1.0, exchanges))
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    red, alone = JavaTest("suite.Api", "red"), JavaTest("suite.Api", "alone")
+    traffic = TrafficCoverage({"disagreements": {("GET /a", "400", "200"): {red}, ("GET /b", "1", "2"): {alone}}})
+
+    plain = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=2, seed=1).run(tmp_path / "plain")
+    assert alone in plain[0].tests and red not in plain[0].tests
+    assert plain[0].red == {"tests": 1, "items": 1} and plain[0].traffic is None
+    assert "Disagreements" not in (tmp_path / "plain" / "report.md").read_text()
+
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5), Budget(0.25)], draws=2, seed=1, traffic=traffic)
+    suites = study.run(tmp_path / "selection")
+    assert [test.method for test in suites[0].tests] == ["alone", "red"]
+    assert suites[0].to_dict(coverage.full)["traffic"] == {"disagreements": 2}
+    lines = (tmp_path / "selection" / "report.md").read_text().splitlines()
+    columns = "Red tests | Items only red tests reach | Disagreements kept | Disagreements lost"
+    assert f"| Budget | Kept | Version | {columns} |" in lines
+    assert "| 100% | 4 | Full suite | 2 | 1 | 2 | 0 |" in lines
+    assert "| 50% | 2 | Selected | 2 | 1 | 2 | 0 |" in lines
+    assert "| 25% | 1 | Selected | 1 | 1 | 1 | 1 |" in lines
+    assert any(line.startswith("| 50% | 2 | Random | ") and line.count("(") == 4 for line in lines)
+
+
+def test_a_report_of_a_suite_without_red_only_items_has_no_red_table() -> None:
+    result = {
+        "tests": 1,
+        "requests": 1,
+        "pool": 1,
+        "draws": 0,
+        "full": _counts(),
+        "red": {"tests": 0, "items": 0},
+        "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
+    }
+    assert "red tests" not in StudyReport(result).markdown()

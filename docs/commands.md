@@ -42,6 +42,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
+| `--traffic` | With `--budgets`, the traffic families that count as items next to RESTCov, such as `disagreements`, see below |
 | `--draws` | How many random suites per budget (default 30) |
 | `--seed` | The seed of the random draws |
 | `--passing-only` | Limits every pick to tests that passed alone |
@@ -69,8 +70,29 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `modes` | One operation sent one value of a boolean or choice field. Only fields with two through twelve observed values count. Choice names end in type, method, strategy, strategyCode, rule, frequency, calculation or enabled. |
 | `fields` | One operation sent a JSON leaf field. Array positions count as the same path. |
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
+| `disagreements` | A red test failed a check: the operation of its last request, the expected value and the found value. See below. |
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+
+### Keeping one red test per disagreement
+
+A red test says that the service and the test disagree. RESTCov sees only the traffic, so a red test that reaches the same items as a green one can go. With `--traffic disagreements`, Select reads the failed check of every red test from the report in the `testng/` folder of the recording, and keeps at least one test for each distinct check.
+
+```bash
+uv run lesstests select --recording runs/petstore-single --traffic disagreements --budgets 75 50 25 cover
+uv run lesstests select --recording runs/petstore-single --objective tests --traffic disagreements
+```
+
+The first command is the budget study with one more kind of item. At a percentage, Selected keeps the most RESTCov items and disagreements together. At `cover` it keeps all of them that the pool shows. Any family can be given this way. `--objective` and `--traffic-share` still belong to the minimum cover alone. The second command is that minimum cover.
+
+How an item is made:
+
+* The report is `testng-results.xml` from TestNG, or a `TEST-*.xml` file in the JUnit XML format.
+* The expected and the found value come from the message, such as `expected [400] but found [404]`. Words in front of them are left out. A message with no such pair gives the exception and its message as the found value.
+* The operation is that of the last request the test sent, since a failed check stops the test. A red test that sent no request has no item. A teardown that sends requests after the failure moves the item to the wrong operation.
+* Ids and made up values are masked, so two tests that differ only in those share one item. A UUID, a date or time and a run of four or more digits get a fixed word. So does every value of four or more characters that the test sent in a path, a query or a JSON body. Three digits stay, so a status code keeps its meaning.
+
+With `--passing-only` no red test can be picked, so no disagreement is kept.
 
 ## merge
 

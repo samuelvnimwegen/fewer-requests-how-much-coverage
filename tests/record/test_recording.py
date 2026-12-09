@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from lesstests.coverage.failures import Failure
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.proxy import Address, RecordingProxy
 from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recorder, Recording
@@ -362,3 +363,22 @@ def test_a_recording_from_before_code_coverage_still_resumes_without_it(tmp_path
     recording.write_meta({"suite": "x"})
     recording.check_resume({"suite": "x"}, [])
     assert not recording.has_code_coverage
+
+
+def test_a_recording_reads_the_failure_of_each_red_test_from_its_report(tmp_path: Path) -> None:
+    """Requirement: A passing test and a red test without a report have no failure."""
+    recording = Recording(tmp_path)
+    for method, outcome in (("red", Outcome.FAILED), ("lost", Outcome.ERROR), ("green", Outcome.PASSED)):
+        recording.save(_record(method, outcome, [404]))
+    for method in ("red", "green"):
+        folder = tmp_path / "testng" / f"suite.Pet.{method}"
+        folder.mkdir(parents=True)
+        (folder / "testng-results.xml").write_text(
+            f'<testng-results><class name="suite.Pet"><test-method name="{method}" status="FAIL">'
+            '<exception class="java.lang.AssertionError"><message>expected [400] but found [404]</message>'
+            "</exception></test-method></class></testng-results>",
+            encoding="utf-8",
+        )
+    assert recording.failures() == {
+        JavaTest("suite.Pet", "red"): Failure("java.lang.AssertionError", "expected [400] but found [404]")
+    }

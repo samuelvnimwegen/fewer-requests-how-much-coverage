@@ -53,7 +53,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
-| `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
+| `coverage/traffic.py` | The traffic items: commands, modes, fields, readbacks and disagreements |
+| `coverage/failures.py` | Why a red test failed, read from the TestNG or JUnit XML report of its run |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |

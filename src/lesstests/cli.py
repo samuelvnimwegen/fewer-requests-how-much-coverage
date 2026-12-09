@@ -13,6 +13,7 @@ from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
+from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
@@ -275,7 +276,7 @@ class CoverCommand(RecordingCommand):
         """Declare the minimum cover and its traffic constraints."""
         super().add_arguments(parser)
         parser.add_argument("--objective", choices=["tests"], help="keep the fewest tests, then the fewest requests")
-        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks")
+        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks,disagreements")
         parser.add_argument("--traffic-share", type=float, help="minimum share of enabled traffic items, default 1")
 
     @staticmethod
@@ -330,17 +331,24 @@ class SelectCommand(CoverCommand):
             SystemExit: If a budget study option is used with the minimum cover.
         """
         options = self.options(args)
-        if options and any(value is not None for value in (args.budgets, args.draws, args.seed)):
-            raise SystemExit("Budgets, draws and seed apply only to the fixed budget study")
+
+        # Families next to budgets join the budget study. An objective or a share asks for the minimum cover.
+        budgeted = args.budgets is not None and args.objective is None and args.traffic_share is None
+        if options and not budgeted and any(value is not None for value in (args.budgets, args.draws, args.seed)):
+            raise SystemExit(
+                "Budgets, draws and seed apply only to the fixed budget study. "
+                "It takes --traffic, but not --objective or --traffic-share"
+            )
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
         coverage = self.coverage(recording, restcov)
         out = recording.folder / "selection"
         code = JaCoCoOption.recording_code(args, recording)
-        if options is not None:
+        if options is not None and not budgeted:
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
             rule = FILLING_RULES[args.filling_rule]
+            traffic = TrafficCoverage.of(recording, coverage.full, options.families) if options else None
             study = SelectionStudy(
                 recording,
                 coverage,
@@ -351,6 +359,7 @@ class SelectCommand(CoverCommand):
                 args.passing_only,
                 code,
                 filling_rule=rule,
+                traffic=traffic,
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
