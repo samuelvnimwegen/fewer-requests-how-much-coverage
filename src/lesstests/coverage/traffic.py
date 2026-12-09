@@ -55,6 +55,16 @@ class Request:
         request = self.exchange.request
         return list(self._leaves(self.body(request.body, request.headers), ""))
 
+    @cached_property
+    def answer_fields(self) -> list[tuple[str, Any]]:
+        """Read the leaf values of the answer the same way.
+
+        Returns:
+            The field paths and their values.
+        """
+        response = self.exchange.response
+        return list(self._leaves(self.body(response.body, response.headers), ""))
+
     @classmethod
     def _leaves(cls, value: Any, path: str) -> Iterator[tuple[str, Any]]:
         """Walk nonempty containers and keep empty containers as leaves.
