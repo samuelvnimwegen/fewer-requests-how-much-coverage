@@ -3,8 +3,9 @@ import json
 
 import pytest
 
+from lesstests.coverage.failures import Failure
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion
-from lesstests.coverage.traffic import TrafficCoverage
+from lesstests.coverage.traffic import Request, TrafficCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest
@@ -161,3 +162,76 @@ def test_a_rejected_update_keeps_the_readback_and_another_host_gives_none() -> N
     a = _record("a", on("a.example", create), on("a.example", rejected), on("a.example", read))
     b = _record("b", on("a.example", create), on("b.example", read))
     assert _traffic([a, b], "readbacks").witnesses == {"readbacks": {("/orders", "colour"): {a.test}}}
+
+
+def _failed(name: str, message: str, *exchanges: Exchange) -> tuple[RecordedTest, Failure]:
+    record = RecordedTest(JavaTest("suite.Api", name), Outcome.FAILED, 1, list(exchanges))
+    return record, Failure("java.lang.AssertionError", message)
+
+
+def test_red_tests_that_fail_the_same_check_on_the_same_operation_share_one_disagreement() -> None:
+    """Requirement: The item is the operation of the last answer with the expected and the found value."""
+    a, why_a = _failed("a", "expected [400] but found [404]", _exchange("GET", "/api/orders/5", status=404))
+    b, why_b = _failed("b", "order 8 expected [400] but found [404]", _exchange("GET", "/api/orders/8", status=404))
+    c, why_c = _failed(
+        "c",
+        "expected [200] but found [404]",
+        _exchange("PUT", "/api/orders/new", {"x": 1}),
+        _exchange("GET", "/api/orders/9", status=404),
+    )
+    green = _record("green", _exchange("GET", "/api/orders/5", status=404))
+    silent, _ = _failed("silent", "", _exchange("GET", "/api/orders/5"))
+    empty, why_empty = _failed("empty", "expected [1] but found [2]")
+    full = CoverageSet(CoverageItem(Criterion.PATH, path) for path in ["/orders/new", "/orders/{id}"])
+    failures = {a.test: why_a, b.test: why_b, c.test: why_c, empty.test: why_empty}
+    records = [a, b, c, green, silent, empty]
+    traffic = TrafficCoverage.collect(records, ApiDescription([], ["/api"]), full, ("disagreements",), failures)
+    assert traffic.witnesses["disagreements"] == {
+        ("GET /orders/{id}", "400", "404"): {a.test, b.test},
+        ("GET /orders/{id}", "200", "404"): {c.test},
+    }
+    assert _traffic(records, "disagreements").witnesses == {"disagreements": {}}
+
+
+def test_a_disagreement_masks_the_values_the_test_sent_in_any_request() -> None:
+    """Requirement: Two tests that check their own made up value disagree in the same way."""
+
+    def named(name: str, pet: str) -> tuple[RecordedTest, Failure]:
+        create = _exchange("PUT", "/api/orders/new?owner=someone", {"pet": {"name": pet, "age": 12345}})
+        read = _exchange("GET", f"/api/orders/{pet}-tag")
+        return _failed(name, f"expected [{pet} of someone, 12345] but found [{pet}-tag]", create, read)
+
+    (a, why_a), (b, why_b) = named("a", "rex-one"), named("b", "bella-two")
+    full = CoverageSet(CoverageItem(Criterion.PATH, path) for path in ["/orders/new", "/orders/{id}"])
+    traffic = TrafficCoverage.collect(
+        [a, b], ApiDescription([], ["/api"]), full, ("disagreements",), {a.test: why_a, b.test: why_b}
+    )
+    assert traffic.witnesses["disagreements"] == {
+        ("GET /orders/{id}", "<sent> of <sent>, <number>", "<sent>"): {a.test, b.test}
+    }
+
+
+def test_a_request_lists_the_path_query_and_body_values_it_sent() -> None:
+    exchange = _exchange("PUT", "/api/shops/7/orders/rex%20one?size=big&empty=", {"pet": ["dog", 3.5, True, None]})
+    assert Request(exchange, "PUT /shops/{shop}/orders/{id}").sent == {"7", "rex one", "big", "dog", "3.5"}
+    assert Request(exchange, "PUT <unmatched>").sent == {"big", "dog", "3.5"}
+
+
+def test_witnesses_inside_a_pool_drop_the_other_tests_and_the_items_they_alone_show() -> None:
+    a, b = JavaTest("suite.Api", "a"), JavaTest("suite.Api", "b")
+    traffic = TrafficCoverage({"fields": {("x",): {a, b}, ("y",): {b}}, "commands": {("z",): {b}}})
+    assert traffic.within([a]).witnesses == {"fields": {("x",): {a}}, "commands": {}}
+
+
+def test_tests_that_time_out_on_one_operation_share_one_disagreement() -> None:
+    """Requirement: The test's own name in a timeout message does not make the item its own."""
+    kind = "org.testng.internal.thread.ThreadTimeoutException"
+    records, failures = [], {}
+    for name in ("a", "b"):
+        record, _ = _failed(name, "", _exchange("GET", "/api/orders/5"))
+        records.append(record)
+        failures[record.test] = Failure(kind, f"Method suite.Api.{name}() didn't finish within the time-out 5000")
+    full = CoverageSet([CoverageItem(Criterion.PATH, "/orders/{id}")])
+    traffic = TrafficCoverage.collect(records, ApiDescription([], ["/api"]), full, ("disagreements",), failures)
+    found = f"{kind}: Method <test>() didn't finish within the time-out <number>"
+    assert traffic.witnesses["disagreements"] == {("GET /orders/{id}", "", found): {r.test for r in records}}

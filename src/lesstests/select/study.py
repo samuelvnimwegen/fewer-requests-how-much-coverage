@@ -5,14 +5,15 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlanner
 from lesstests.coverage.code import RecordingCode
 from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
+from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.api import ApiDescription
-from lesstests.record.recording import Recording
+from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import DEFAULT_BASELINES, Baseline
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
 from lesstests.select.selection import (
@@ -27,6 +28,32 @@ from lesstests.subject.java import JavaTest, Outcome
 
 
 @dataclass(frozen=True, slots=True)
+class RedTests:
+    """The tests that did not pass alone, and the RESTCov items that no passing test reaches."""
+
+    tests: frozenset[JavaTest]
+    alone: CoverageSet
+
+    @classmethod
+    def of(cls, records: list[RecordedTest], coverage: SuiteCoverage) -> Self:
+        """Split a recording by outcome.
+
+        Returns:
+            The red tests with the items only they reach.
+        """
+        green = [record.test for record in records if record.outcome is Outcome.PASSED]
+        return cls(frozenset(coverage.per_test).difference(green), coverage.full - coverage.of(green))
+
+    def kept(self, tests: list[JavaTest], coverage: CoverageSet) -> dict[str, int]:
+        """Count what a smaller suite keeps of both.
+
+        Returns:
+            The red tests and the items only red tests reach.
+        """
+        return {"tests": len(self.tests.intersection(tests)), "items": len(self.alone.items & coverage.items)}
+
+
+@dataclass(frozen=True, slots=True)
 class SmallerSuite:
     """One smaller version of a suite and what it lost against the full suite."""
 
@@ -38,6 +65,8 @@ class SmallerSuite:
     requests: int
     code: CodeKept | None = None
     floor_size: int | None = None
+    red: dict[str, int] | None = None
+    traffic: dict[str, int] | None = None
 
     @property
     def name(self) -> str:
@@ -73,6 +102,8 @@ class SmallerSuite:
                 if self.floor_size is not None
                 else {}
             ),
+            **({"red": self.red} if self.red is not None else {}),
+            **({"traffic": self.traffic} if self.traffic is not None else {}),
             "tests": [test.id for test in self.tests],
         }
 
@@ -96,10 +127,12 @@ class SelectionStudy:
         code: RecordingCode | None = None,
         baselines: Sequence[Baseline] = DEFAULT_BASELINES,
         filling_rule: type[FillingRule] = FewestRequests,
+        traffic: TrafficCoverage | None = None,
     ) -> None:
         """Set up the study. With `passing_only`, every suite uses tests that passed alone.
 
         With `code`, every smaller suite also gets the server code it keeps, and Selected the methods it lost.
+        With `traffic`, Selected counts every traffic item as one more item to keep.
 
         Raises:
             ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected.
@@ -120,6 +153,7 @@ class SelectionStudy:
         self._code = code
         self._filling_rule = filling_rule
         self._baselines = tuple(baselines)
+        self._traffic = traffic
 
     def run(self, out: Path) -> list[SmallerSuite]:
         """Build every smaller suite, measure it and write the results to `out`.
@@ -130,7 +164,7 @@ class SelectionStudy:
         records = self._recording.records()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
-        matrix = CoverageMatrix(self._coverage, requests, pool)
+        matrix = CoverageMatrix(self._coverage, requests, pool, self._traffic)
         rule = self._filling_rule(
             FillPool(matrix, self._coverage, requests, {r.test: r for r in records}, self._recording, self._seed)
         )
@@ -151,7 +185,19 @@ class SelectionStudy:
                     suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
         if self._code is not None:
             suites = self._with_code(self._code, [record.test for record in records], suites)
-        self._write(out, len(records), sum(requests.values()), len(pool), suites)
+        red = RedTests.of(records, self._coverage)
+        suites = [
+            replace(
+                suite,
+                red=red.kept(suite.tests, suite.coverage),
+                traffic=self._traffic.counts(suite.tests) if self._traffic is not None else None,
+            )
+            for suite in suites
+        ]
+        full = {"red": red.kept(sorted(requests), self._coverage.full)}
+        if self._traffic is not None:
+            full["traffic"] = self._traffic.counts(sorted(requests))
+        self._write(out, len(records), sum(requests.values()), len(pool), suites, full)
         return suites
 
     @staticmethod
@@ -182,7 +228,16 @@ class SelectionStudy:
             raise ValueError(f"RESTCov and the joined items differ for {suite.name}")
         return suite
 
-    def _write(self, out: Path, records_count: int, requests: int, pool: int, suites: list[SmallerSuite]) -> None:
+    def _write(
+        self,
+        out: Path,
+        records_count: int,
+        requests: int,
+        pool: int,
+        suites: list[SmallerSuite],
+        whole: dict[str, dict[str, int]],
+    ) -> None:
+        """Save the study. `whole` holds what the full suite has of the red tests and of each traffic family."""
         full = self._coverage.full
         result = {
             "tests": records_count,
@@ -194,6 +249,7 @@ class SelectionStudy:
             "draws": self._draws,
             "totals": self._coverage.totals,
             "full": {**full.counts(), "all": len(full)},
+            **whole,
             "versions": [suite.to_dict(full) for suite in suites],
         }
         out.mkdir(parents=True, exist_ok=True)
@@ -226,7 +282,8 @@ class CoverStudy:
         """
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        plan = VersionPlanner(api, (self._coverage, self._recording.records())).plan(options, passing_only)
+        original = (self._coverage, self._recording.records())
+        plan = VersionPlanner(api, original, self._recording.failures()).plan(options, passing_only)
         selected = plan.versions[1]
         logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
         if selected.tests and self._restcov.measure(logs, out / "restcov" / "cover").items() != selected.coverage:
@@ -292,9 +349,42 @@ class StudyReport:
                 spread = [self._spread([version["lost"][key] for version in drawn]) for key in keys]
                 spread.append(self._spread([version["requests"] for version in drawn]))
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
+        if self._result.get("red", {}).get("items") or "traffic" in self._result:
+            lines += ["", *self._red_table()]
         if self.has_code:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
+
+    def _red_table(self) -> list[str]:
+        """Write what each version keeps of the red tests and of each traffic family.
+
+        Returns:
+            The table lines.
+        """
+        whole, families = self._result["red"], self._result.get("traffic", {})
+        columns = ["Red tests", "Items only red tests reach"]
+        columns += [f"{name.capitalize()} {word}" for name in families for word in ("kept", "lost")]
+        full = [str(whole["tests"]), str(whole["items"]), *(cell for count in families.values() for cell in (count, 0))]
+        lines = [
+            "## What the red tests show",
+            "",
+            "A red test did not pass alone. The second column counts the RESTCov items of the full suite that no "
+            "passing test reaches. Every row counts what that version keeps.",
+            "",
+            "| Budget | Kept | Version | " + " | ".join(columns) + " |",
+            "|---|---:|---|" + "---:|" * len(columns),
+            f"| 100% | {self._result['tests']} | Full suite | " + " | ".join(map(str, full)) + " |",
+        ]
+        for label, selected, baselines in self._by_budget():
+            rows = {"Selected": [selected], **{self._baseline_label(name): drawn for name, drawn in baselines.items()}}
+            for name, versions in rows.items():
+                counts = [[v["red"]["tests"] for v in versions], [v["red"]["items"] for v in versions]]
+                for family, count in families.items():
+                    kept = [v["traffic"][family] for v in versions]
+                    counts += [kept, [count - value for value in kept]]
+                cells = [str(values[0]) if name == "Selected" else self._spread(values) for values in counts]
+                lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(cells) + " |")
+        return lines
 
     @property
     def has_code(self) -> bool:
