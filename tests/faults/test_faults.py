@@ -123,6 +123,7 @@ def test_forwarded_bytes_and_headers() -> None:
     handler._send_upstream.return_value = exchange.response
     server = Mock(spec=_LoggingServer)
     server.log = proxy.log
+    server.wire = None
     with patch.object(proxy, "_make_server", return_value=server), patch("lesstests.record.proxy.threading.Thread"):
         proxy.start()
         proxy.stop()
@@ -249,6 +250,7 @@ def test_scoped_delivery() -> None:
     handler = Mock(spec=_ForwardingHandler)
     handler._proxy.log = ExchangeLog()
     handler._proxy.fault = first
+    handler._proxy.wire = None
     handler.headers = {"X-Lesstests-Execution": "A"}
     handler._request.return_value = exchange.request
     handler._read_body.return_value = b""

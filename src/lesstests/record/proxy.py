@@ -17,6 +17,7 @@ from lesstests.subject.java import JvmSettings, MavenProject
 
 if TYPE_CHECKING:
     from lesstests.faults.faults import ProxyFault
+    from lesstests.wire.session import WireSession
 
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 
@@ -61,6 +62,7 @@ class _LoggingServer(ThreadingHTTPServer):
         super().__init__((listen.host, listen.port), handler)
         self.log = log
         self.fault: ProxyFault | None = None
+        self.wire: WireSession | None = None
 
     def response(self, exchange: Exchange) -> HttpResponse:
         """Apply the configured fault.
@@ -99,8 +101,17 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self.send_error(400, "Unreadable request body")
             return
         request = self._request(Body(body))
+
+        # A plan may change the request here. The log then holds the request as it went on to the service.
+        wire = self._proxy.wire
+        passage = wire.outgoing(request) if wire is not None else None
+        request = passage.sent if passage is not None else request
         try:
             response = self._send_upstream(request)
+            if wire is not None and passage is not None:
+                # The extra requests go out before the test gets its answer, so their order on the service is fixed.
+                wire.send_extras(passage, self._send_upstream)
+                response = wire.incoming(passage, response)
         except (OSError, http.client.HTTPException) as error:
             log.fail(f"{self._label()}: {error}")
             self.send_error(502, "Upstream service unreachable")
@@ -424,6 +435,11 @@ class Proxy:
             if fault is not None:
                 self.log = self._server.log = ExchangeLog()
             self._server.fault = fault
+
+    def wire(self, session: "WireSession | None") -> None:
+        """Select the plan that changes the requests of the next test run, or None to pass them on unchanged."""
+        if self._server is not None:
+            self._server.wire = session
 
     def start(self) -> None:
         """Open the port and serve in a background thread."""

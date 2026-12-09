@@ -36,3 +36,62 @@ It also reads the type (`integer`, `number`, `string` or `boolean`) and whether 
 * A text of a given length is the sent text, cut or filled with the letter `a`.
 * The value outside a list is the longest listed text plus an `x`, or one above the highest listed number.
 * A random value comes from a `random.Random` the caller seeds, so the same seed gives the same value.
+
+## Changing a request in flight
+
+The proxy can apply a plan to the traffic of one test run. The test code stays as it is. `wire/plan.py` holds the plan, `wire/rewrite.py` reads and replaces single values, and `wire/session.py` keeps the state and the log of one run.
+
+```python
+session = WireSession(plan, api)
+proxy.wire(session)      # before the test starts
+...                      # the test runs alone
+proxy.wire(None)
+log = session.log()
+```
+
+### What a plan holds
+
+| Part | What it says |
+|---|---|
+| `edits` | Each edit names a request by its place in the test (0 for the first request) and by its operation, one value of that request, and the new value. |
+| `translate_back` | A switch. See "Two way" below. |
+| `extras` | Requests the proxy sends by itself. Each one is a copy of a request of the test with some values changed. |
+
+A value sits in one of three places:
+
+| Place | Written as | Example |
+|---|---|---|
+| A query value | the name and which of its repeats | `{"location": "query", "path": ["status", 0]}` |
+| A path value | the name in the route of the operation | `{"location": "path", "path": ["petId"]}` |
+| A leaf of a JSON body | its path in the JSON | `{"location": "body", "path": [0, "username"]}` |
+
+* The proxy counts the requests of the run in the order they arrive. So a plan fits a test that runs alone and sends one request at a time.
+* An edit is applied only when the request at its place belongs to the operation the edit names. A request that fits no operation goes by its method and path, like `DELETE /store/inventory/999`. Such a request has no path values.
+* A replaced value changes only its own bytes. The rest of the query, the path and the body stay as the test wrote them.
+* A body counts as JSON when its content type says so and it parses. Form bodies and XML bodies are not edited.
+* The recording of the run holds each request as it reached the service, and each answer as the test got it.
+
+### Two way
+
+With `translate_back` the proxy keeps each swap it made: the value of the test and the value it sent in its place.
+
+* Wherever a later answer holds exactly the sent value, the test gets its own value again. This covers every leaf of a JSON answer and every element of an XML answer that holds only text. The comparison is on the text of the value, so the number `0` in an answer fits a `0` sent in a path.
+* A later request of the test that carries the test's own value goes on with the sent value. The request that was edited itself is not translated again.
+* When several swaps fit one value, the swap with the same field name wins, then the first one made.
+* A translated answer loses its `ETag` and digest headers, and a gzip answer goes on unpacked.
+
+The translation is by value alone. An answer that holds the sent value for another reason gets translated too. The log says how many values each answer got back.
+
+### Extra requests
+
+An extra request names the place and operation of a request of the test, the changes to make, and a tag for the log. The proxy copies the request as the test sent it, applies the changes, and sends the copy after the service answered the test's request and before the test gets that answer. So the order on the service is fixed. The test never sees the copy or its answer, and the recording of the run does not hold it.
+
+### The log
+
+`WireSession.log()` gives the plan, the number of requests seen, and three lists.
+
+| List | One row per | Fields |
+|---|---|---|
+| `changed` | exchange whose request or answer the proxy changed | `position`, `operation`, `original` (the request of the test), `sent`, `edits`, `carried` (values translated into a later request), `upstream` (the answer of the service), `translated_back` (how many values the answer got back) |
+| `extras` | extra request that was sent | `position`, `tag`, `operation`, `request`, and `response` or `error` |
+| `missed` | edit or extra request that found nothing to act on | the planned entry and `found`: the operation that was there, that the request has no such value, or that no request came |

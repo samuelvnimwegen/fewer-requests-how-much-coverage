@@ -36,7 +36,7 @@ flowchart LR
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
 | [Output](output.md) | The files a run writes |
-| [Boundary values](boundary.md) | Where the edges of a request value come from |
+| [Boundary values](boundary.md) | Where the edges of a request value come from, and how the proxy changes a request in flight |
 
 ## Where the code is
 
@@ -65,6 +65,9 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
 | `boundary/values.py` | The edges, off points and random valid values of one request value |
+| `wire/plan.py` | The plan of one test run: values to replace and requests to add |
+| `wire/rewrite.py` | Reads and replaces single values of a request, and translates answers back |
+| `wire/session.py` | Applies a plan inside the proxy and logs what it changed |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks

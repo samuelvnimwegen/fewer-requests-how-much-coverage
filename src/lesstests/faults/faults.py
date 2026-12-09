@@ -275,6 +275,18 @@ class JsonDocument:
             return None
         try:
             data = gzip.decompress(response.body.data) if encoding == "gzip" else response.body.data
+        except (OSError, EOFError, zlib.error):
+            return None
+        return cls.parse(data)
+
+    @classmethod
+    def parse(cls, data: bytes) -> Self | None:
+        """Index the values of some JSON bytes, such as a request body.
+
+        Returns:
+            The indexed document, or None when the bytes are no JSON that can be written back.
+        """
+        try:
             charset = json.detect_encoding(data)
 
             # Keep the byte order mark in the text so writing it preserves the original byte order.
@@ -295,7 +307,7 @@ class JsonDocument:
             )
             document._walk(value, (), tokens)
             return document
-        except (OSError, EOFError, zlib.error, ValueError, RecursionError):
+        except (ValueError, RecursionError):
             return None
 
     def _walk(self, value: Any, path: tuple[str | int, ...], tokens: Iterator[re.Match[str]]) -> Location:
