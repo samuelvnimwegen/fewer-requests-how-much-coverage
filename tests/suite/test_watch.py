@@ -1,0 +1,193 @@
+import argparse
+import base64
+import json
+import os
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from lesstests import cli
+from lesstests.record.proxy import Address
+from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.watch import Mark, SuiteJoin, Watch
+
+SUITE = """
+import pytest
+
+@pytest.fixture
+def broken():
+    raise RuntimeError("no setup")
+
+def test_passes(): pass
+def test_fails(): assert False
+def test_errors_in_setup(broken): pass
+@pytest.mark.skip
+def test_skipped(): pass
+@pytest.mark.parametrize("value", [1, 2])
+def test_many(value): pass
+"""
+
+
+class _Api(BaseHTTPRequestHandler):
+    def do_POST(self) -> None:  # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = b'{"id": 7}'
+        self.send_response(201)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Set-Cookie", "session=secret")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def api() -> Iterator[Address]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Api)
+    Thread(target=server.serve_forever, daemon=True).start()
+    yield Address("127.0.0.1", server.server_address[1])
+    server.shutdown()
+    server.server_close()
+
+
+def _exchange(ns: int, target: str = "/pets") -> str:
+    row = {"ns": ns, "method": "GET", "target": target, "status": 200, "request_body": "", "answer_body": ""}
+    return json.dumps(row) + "\n"
+
+
+def _marks(path: Path, *marks: Mark) -> None:
+    rows = [{"test": m.test, "start_ns": m.start_ns, "end_ns": m.end_ns, "outcome": m.outcome} for m in marks]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+
+def test_a_watch_writes_every_exchange_with_its_time_and_no_header(api: Address, tmp_path: Path) -> None:
+    """Requirement: The file holds the request, the answer and a time, and never a header value."""
+    with Watch(Address("127.0.0.1", 0), api, tmp_path / "run") as watch:
+        request = urllib.request.Request(f"http://127.0.0.1:{watch.port}/pets?dry=1", data=b'{"name": "rex"}')
+        request.add_header("Authorization", "Bearer secret")
+        with urllib.request.urlopen(request) as answer:
+            assert answer.status == 201
+    text = (tmp_path / "run" / "exchanges.jsonl").read_text()
+    (row,) = [json.loads(line) for line in text.splitlines()]
+    assert (row["method"], row["target"], row["status"]) == ("POST", "/pets?dry=1", 201)
+    assert base64.b64decode(row["request_body"]) == b'{"name": "rex"}'
+    assert base64.b64decode(row["answer_body"]) == b'{"id": 7}'
+    assert row["ns"] > 0
+    assert "secret" not in text
+
+
+def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path) -> None:
+    """Requirement: A request with no answer leaves a line, and the join counts it and keeps it out of the layout."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead = Address("127.0.0.1", probe.getsockname()[1])
+    with Watch(Address("127.0.0.1", 0), dead, tmp_path) as watch, pytest.raises(urllib.error.HTTPError):
+        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets")
+    (row,) = [json.loads(line) for line in (tmp_path / "exchanges.jsonl").read_text().splitlines()]
+    assert "error" in row
+    join = SuiteJoin([Mark("t::a", 0, row["ns"] + 1, "passed")])
+    recording = join.recording(tmp_path / "exchanges.jsonl")
+    assert (recording.calls, recording.unowned, join.unanswered) == ([], 0, 1)
+
+
+def test_an_exchange_that_comes_back_after_the_stop_is_dropped_quietly(api: Address, tmp_path: Path) -> None:
+    """Requirement: A request in flight at the stop can not crash its thread on the closed file."""
+    watch = Watch(Address("127.0.0.1", 0), api, tmp_path)
+    with watch:
+        pass
+    watch._log.fail("late")  # noqa: SLF001
+    assert (tmp_path / "exchanges.jsonl").read_text() == ""
+
+
+def test_a_watch_names_the_plugin_and_the_marks_file(api: Address, tmp_path: Path) -> None:
+    """Requirement: The printed pytest arguments point into the run folder, and the plugin folder holds the plugin."""
+    watch = Watch(Address("127.0.0.1", 0), api, tmp_path)
+    assert watch.pytest_arguments == f"-p lesstests_marks --lesstests-marks {tmp_path / 'marks.jsonl'}"
+    assert (Watch.plugin_folder() / "lesstests_marks.py").is_file()
+
+
+def test_a_request_belongs_to_the_test_running_at_its_time() -> None:
+    """Requirement: The edges of a test count, and a time between two tests or outside the run has no owner."""
+    join = SuiteJoin([Mark("b", 30, 40, "passed"), Mark("a", 10, 20, "passed")])
+    assert [join.owner(ns) for ns in (9, 10, 15, 20, 25, 30, 40, 41)] == [None, "a", "a", "a", None, "b", "b", None]
+
+
+def test_the_join_writes_the_layout_in_run_order(tmp_path: Path) -> None:
+    """Requirement: Tests come in start order with their outcomes, and unowned requests are only counted."""
+    _marks(tmp_path / "marks.jsonl", Mark("t::b", 30, 40, "failed"), Mark("t::a", 10, 20, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(_exchange(35, "/b") + _exchange(15, "/a") + _exchange(25) + "\n")
+    recording = SuiteJoin.read(tmp_path / "marks.jsonl").run_folder(tmp_path)
+    assert recording.tests == ["t::a", "t::b"]
+    assert recording.outcomes == {"t::a": "passed", "t::b": "failed"}
+    assert [(call.test, call.target) for call in recording.calls] == [("t::b", "/b"), ("t::a", "/a")]
+    assert recording.unowned == 1
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == recording.calls
+
+
+def test_a_test_that_ran_twice_is_listed_once_with_its_last_outcome(tmp_path: Path) -> None:
+    """Requirement: A rerun keeps both windows for ownership and the outcome of the last run."""
+    _marks(tmp_path / "marks.jsonl", Mark("t::a", 10, 20, "failed"), Mark("t::a", 30, 40, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(_exchange(15) + _exchange(35))
+    recording = SuiteJoin.read(tmp_path / "marks.jsonl").run_folder(tmp_path)
+    assert (recording.tests, recording.outcomes, len(recording.calls)) == (["t::a"], {"t::a": "passed"}, 2)
+
+
+def test_the_plugin_writes_one_mark_per_test_with_its_worst_outcome(tmp_path: Path) -> None:
+    """Requirement: A real pytest run leaves the ids, ordered times and outcomes, also for a setup error."""
+    (tmp_path / "test_made_up.py").write_text(SUITE)
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "lesstests_marks"]
+    environment = {**os.environ, "PYTHONPATH": str(Watch.plugin_folder())}
+    subprocess.run([*command, "--lesstests-marks", "marks.jsonl"], cwd=tmp_path, env=environment, check=False)
+    marks = SuiteJoin.read(tmp_path / "marks.jsonl").marks
+    assert {mark.test.split("::")[1]: mark.outcome for mark in marks} == {
+        "test_passes": "passed",
+        "test_fails": "failed",
+        "test_errors_in_setup": "failed",
+        "test_skipped": "skipped",
+        "test_many[1]": "passed",
+        "test_many[2]": "passed",
+    }
+    assert all(mark.start_ns <= mark.end_ns for mark in marks)
+    assert all(before.end_ns <= after.start_ns for before, after in zip(marks, marks[1:], strict=False))
+
+
+def test_the_plugin_stays_quiet_without_its_option(tmp_path: Path) -> None:
+    """Requirement: Loading the plugin alone writes nothing and breaks no run."""
+    (tmp_path / "test_made_up.py").write_text("def test_passes(): pass\n")
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "lesstests_marks"]
+    environment = {**os.environ, "PYTHONPATH": str(Watch.plugin_folder())}
+    assert subprocess.run(command, cwd=tmp_path, env=environment, check=False).returncode == 0
+    assert sorted(path.name for path in tmp_path.iterdir() if path.suffix == ".jsonl") == []
+
+
+def test_the_join_command_counts_what_it_wrote(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: `join` writes the layout next to the two files and prints the counts."""
+    _marks(tmp_path / "marks.jsonl", Mark("t::a", 10, 20, "passed"), Mark("t::b", 30, 40, "failed"))
+    (tmp_path / "exchanges.jsonl").write_text(_exchange(15) + _exchange(50))
+    cli.main(["join", "--run", str(tmp_path)])
+    expected = "2 tests (1 passed), 1 requests with a test, 1 outside every test, 0 with no answer.\n"
+    assert capsys.readouterr().out == expected
+    assert (tmp_path / "suite.jsonl").is_file()
+
+
+def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
+    """Requirement: A run folder the suite never wrote into gives a message, not a trace."""
+    with pytest.raises(SystemExit, match="marks plugin"):
+        cli.main(["join", "--run", str(tmp_path)])
+
+
+def test_an_address_is_a_port_or_a_host_and_port() -> None:
+    """Requirement: A bare port means this machine, and anything else without a port is refused."""
+    assert cli.WatchCommand.address("8081") == Address("127.0.0.1", 8081)
+    assert cli.WatchCommand.address("api.local:80") == Address("api.local", 80)
+    with pytest.raises(argparse.ArgumentTypeError):
+        cli.WatchCommand.address("api.local")
