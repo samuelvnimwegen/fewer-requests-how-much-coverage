@@ -163,12 +163,90 @@ class JavaSuite:
         ]
 
 
+class SourceFix(Protocol):
+    """A mechanical edit that lets a generated test file compile, the kind an IDE makes for you."""
+
+    def fix(self, path: Path, source: str) -> str:
+        """Edit one Java file.
+
+        Returns:
+            The new source, or the same one when nothing needed a change.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class MissingImports:
+    """Adds an import for each class a file names but never imports, like `java.util.Map`.
+
+    Only for files that do not compile, since a wildcard import of another package can already cover the name.
+    """
+
+    classes: tuple[str, ...]
+
+    _PACKAGE = re.compile(r"^\s*package\s+[\w.]+\s*;[^\n]*\n", re.MULTILINE)
+
+    def fix(self, path: Path, source: str) -> str:
+        """Put the missing imports right under the package line.
+
+        Returns:
+            The new source.
+        """
+        masked = MaskedJava(source).masked
+        missing = [name for name in self.classes if self._missing(masked, name)]
+        if not missing:
+            return source
+        package = self._PACKAGE.search(masked)
+        at = package.end() if package else 0
+        return source[:at] + "".join(f"import {name};\n" for name in missing) + source[at:]
+
+    @staticmethod
+    def _missing(masked: str, name: str) -> bool:
+        package, simple = name.rsplit(".", 1)
+        imported = rf"^\s*import\s+(?:[\w.]+\.{simple}|{re.escape(package)}\.\*)\s*;"
+        return re.search(rf"\b{simple}\b", masked) is not None and not re.search(imported, masked, re.MULTILINE)
+
+
+@dataclass(frozen=True, slots=True)
+class ClassNameFromFile:
+    """Names a file's public class after the file, as javac demands. `Auth.java` with `class AuthTest` becomes `Auth`.
+
+    Every use of the old name in the code changes with it, so constructors keep working. Literals, annotations and
+    qualified names like `org.testng.annotations.Test` stay as they are.
+    """
+
+    _CLASS = re.compile(r"\bpublic\s+(?:(?:final|abstract)\s+)*class\s+(\w+)")
+
+    def fix(self, path: Path, source: str) -> str:
+        """Rename the top level public class when its name and the file name differ.
+
+        Returns:
+            The new source.
+        """
+        masked = MaskedJava(source).masked
+        found = next((match for match in self._CLASS.finditer(masked) if self._top_level(masked, match.start())), None)
+        if found is None or found.group(1) == path.stem:
+            return source
+        spans = [match.span() for match in re.finditer(rf"(?<![.@])\b{found.group(1)}\b", masked)]
+        for start, end in reversed(spans):
+            source = source[:start] + path.stem + source[end:]
+        return source
+
+    @staticmethod
+    def _top_level(masked: str, offset: int) -> bool:
+        return masked.count("{", 0, offset) == masked.count("}", 0, offset)
+
+
 @dataclass(frozen=True, slots=True)
 class Overlay:
-    """A file or folder put into the project copy before it compiles. A folder replaces the target folder."""
+    """A file or folder put into the project copy before it compiles. A folder replaces the target folder.
+
+    The `fixes` run on every Java file the overlay puts in.
+    """
 
     source: Path
     target: str
+    fixes: tuple[SourceFix, ...] = ()
 
     def apply(self, workdir: Path) -> None:
         """Copy the source into the project copy.
@@ -186,6 +264,17 @@ class Overlay:
             shutil.copyfile(self.source, target)
         else:
             raise FileNotFoundError(f"Nothing to put into the project at {self.source}")
+        if self.fixes:
+            self._fix(target)
+
+    def _fix(self, target: Path) -> None:
+        for path in [target] if target.is_file() else sorted(target.rglob("*.java")):
+            source = path.read_text(encoding="utf-8")
+            fixed = source
+            for fix in self.fixes:
+                fixed = fix.fix(path, fixed)
+            if fixed != source:
+                path.write_text(fixed, encoding="utf-8")
 
 
 class CompileError(RuntimeError):

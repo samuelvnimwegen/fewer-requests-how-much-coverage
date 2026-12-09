@@ -191,7 +191,7 @@ class RecordCommand:
         subject = SUBJECTS[args.subject]
         jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
         if jacoco is not None and subject.server_code is None:
-            raise SystemExit(f"{subject.name} has no server the tool runs, so it has no code coverage")
+            raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
         built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
@@ -202,7 +202,9 @@ class RecordCommand:
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
-        recorder = Recorder(suite, runner, connection.service, connection.proxy, recording, reset, connection.code)
+        recorder = Recorder(
+            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
+        )
         meta = {
             "subject": subject.name,
             "suite": args.suite,
@@ -218,6 +220,9 @@ class RecordCommand:
             tests = [test for test in suite.tests() if pattern.search(test.id)]
             meta["only"] = args.only
         recorder.run(meta, Progress.recorded, tests)
+        skipped = recording.skipped()
+        if skipped:
+            print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)

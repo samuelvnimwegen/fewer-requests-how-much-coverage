@@ -23,7 +23,7 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
-from lesstests.subject.subjects import SUBJECTS, Connection, Runners
+from lesstests.subject.subjects import SUBJECTS, Connection, LiveSubject, MavenTestNg, Runners
 
 CATCHES = ("assertion failure", "client error")
 SUPPORT = Path(__file__).parents[1] / "support"
@@ -175,7 +175,7 @@ class FaultSession:
         connection = subject.connect(env)
         with TemporaryDirectory(dir=output) as scratch:
             root = Path(scratch)
-            testng = subject.name == "petstore"
+            testng = isinstance(subject.toolchain, MavenTestNg)
             module = "src/test/java" if testng else "fineract-client-feign/src/main/java"
             helpers = ["FaultEvidence.java", "FaultListener.java" if testng else "FaultInterceptor.java"]
             overlays = [Overlay(SUPPORT / h, f"{module}/lesstests/{h}") for h in helpers]
@@ -301,9 +301,10 @@ class FaultRun:
         """
         recording = Recording(Path(self.plan.recording))
         meta = recording.meta()
-        if meta["subject"] not in {"petstore", "fineract"}:
+        subject = SUBJECTS[meta["subject"]]
+        if isinstance(subject, LiveSubject):
             raise ValueError("This measurement needs a resettable subject and an instrumented client")
-        tags = SUBJECTS[meta["subject"]].meta().values()
+        tags = subject.meta().values()
         images = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", *tags])
         java = subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT)
         names = "JAVA_HOME JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS DOCKER_HOST DOCKER_CONTEXT"

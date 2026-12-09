@@ -1,4 +1,5 @@
 import json
+import subprocess
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +13,9 @@ from lesstests.faults.run import FaultPlan, FaultRun, FaultSession, FaultTrial
 from lesstests.http.api import ApiDescription, Operation
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject import java
 from lesstests.subject.java import JavaTest, JvmSettings, Outcome, RunResult
+from lesstests.subject.subjects import Connection, LocalSubject
 
 FAMILY = FaultFamily("GET /pets", None, 200, (), "status")
 EXCHANGE = Exchange(HttpRequest("GET", "/pets", Headers(), Body()), HttpResponse(200, "", Headers(), Body(b"[1]")))
@@ -222,3 +225,63 @@ def test_seeded_receivers(tmp_path: Path) -> None:
     plan = FaultPlan.load(path)
     expected = {f"pets.{index}" for index in range(1, 12)}
     assert plan.trials and all(set(trial.tests) == expected for trial in plan.trials)
+
+
+@pytest.mark.parametrize("subject", ["vampi", "restful-booker"])
+def test_identity_takes_the_new_local_subjects_by_their_pinned_image(tmp_path: Path, subject: str) -> None:
+    run = FaultRun(_plan(tmp_path, 1), tmp_path)
+    rec = Recording(Path(run.plan.recording))
+    spec = tmp_path / "spec"
+    spec.write_text("{}")
+    rec.write_meta({"subject": subject, "spec": str(spec)})
+    rec.project_folder.mkdir()
+    with patch("lesstests.faults.run.subprocess.check_output", return_value=b"runtime") as command:
+        run.identity({})
+    image = command.call_args_list[0].args[0][-1]
+    assert "@sha256:" in image
+
+
+def test_identity_refuses_a_live_api(tmp_path: Path) -> None:
+    run = FaultRun(_plan(tmp_path, 1), tmp_path)
+    rec = Recording(Path(run.plan.recording))
+    rec.write_meta({"subject": "google-drive", "spec": str(tmp_path / "spec")})
+    with pytest.raises(ValueError, match="resettable subject"):
+        run.identity({})
+
+
+class QuietProxy:
+    def __enter__(self) -> "QuietProxy":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        pass
+
+
+def test_a_fault_session_on_vampi_puts_the_testng_listener_into_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: fault-run picks the TestNG helpers by the toolchain, not by the name petstore."""
+    rec = Recording(tmp_path / "rec")
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    rec.write_meta({"subject": "vampi", "spec": str(spec)})
+    rec.project_folder.mkdir()
+    (rec.project_folder / "pom.xml").write_text("<project/>")
+    service = Mock()
+
+    def connect(subject: LocalSubject, env: dict[str, str], jacoco: object = None) -> Connection:
+        return Connection(service, QuietProxy(), JvmSettings())  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LocalSubject, "connect", connect)
+    done = subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(java.subprocess, "run", lambda *args, **kwargs: done)
+    plan = replace(_plan(tmp_path, 1), recording=str(rec.folder))
+    with (
+        patch("lesstests.faults.run.subprocess.check_output", return_value=""),
+        FaultSession.open(plan, tmp_path, {}) as session,
+    ):
+        assert session.testng
+        assert session.connection.settings.listeners == ("lesstests.FaultListener",)
+        helpers = session.scratch / "project" / "src" / "test" / "java" / "lesstests"
+        assert sorted(path.name for path in helpers.iterdir()) == ["FaultEvidence.java", "FaultListener.java"]
+    service.start.assert_called_once()

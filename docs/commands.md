@@ -12,6 +12,8 @@ uv run lesstests merge --recording runs/petstore-single --out runs/petstore-sing
 uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
 ```
 
+VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
+
 Fineract, with Plan in place of Merge:
 
 ```bash
@@ -24,7 +26,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 
 | Option | What it does |
 |---|---|
-| `--subject` | `petstore` (the default), `google-drive` or `fineract` |
+| `--subject` | `petstore` (the default), `vampi`, `restful-booker`, `google-drive` or `fineract` |
 | `--suite` | `single-agent` or `multi-agent`, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
@@ -33,6 +35,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * `record` picks up where it stopped when it runs again on the same folder. It stops if the subject, suite, project, spec or image differ from the first run, or if a recorded test left the suite.
 * The project is copied without its `target/` and `.git` folders, or `build/`, `.gradle/` and `.git` for Gradle, so `--out` must be outside it.
 * TestNG tests need `@Test` on each method. A class level `@Test` stops the run.
+* The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
 
 ## select
@@ -126,7 +129,7 @@ uv run lesstests fault-plan --recording runs/petstore-single --size 20 --seed 25
 
 ## fault-run
 
-Run the saved schedule against PetStore or Fineract. Spell out `--live` in full. Without it the command prints the estimate and exits before starting the service.
+Run the saved schedule against PetStore, VAmPI, Restful Booker or Fineract. Spell out `--live` in full. Without it the command prints the estimate and exits before starting the service.
 
 ```bash
 uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results --gate --live
