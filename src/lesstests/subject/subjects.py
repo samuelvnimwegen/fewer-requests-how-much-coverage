@@ -1,4 +1,4 @@
-"""PetStore, Google Drive and Fineract: where their suites live and how a run reaches each API."""
+"""The APIs of the study: where their suites live and how a run reaches each one."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +10,7 @@ from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import (
     BuiltProject,
+    ClassNameFromFile,
     GradleProject,
     JavaSuite,
     JUnitLauncher,
@@ -18,7 +19,9 @@ from lesstests.subject.java import (
     JvmSettings,
     Launcher,
     MavenProject,
+    MissingImports,
     Overlay,
+    SourceFix,
     SuiteFinder,
     TestNgLauncher,
 )
@@ -37,10 +40,12 @@ class SuiteSource:
     """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
 
     Example: the single agent Google Drive suite sits in `single-agent/fixed-tests` but declares `package generations`.
+    The `fixes` run on the files of `folder`, for generated files that do not compile as they were shipped.
     """
 
     package: str
     folder: str | None = None
+    fixes: tuple[SourceFix, ...] = ()
 
     def overlays(self, project: Path) -> tuple[Overlay, ...]:
         """Put the suite's files where Maven compiles them.
@@ -50,7 +55,8 @@ class SuiteSource:
         """
         if self.folder is None:
             return ()
-        return (Overlay(project / self.folder, str(Path("src", "test", "java", *self.package.split(".")))),)
+        target = str(Path("src", "test", "java", *self.package.split(".")))
+        return (Overlay(project / self.folder, target, self.fixes),)
 
 
 class Toolchain(Protocol):
@@ -533,6 +539,48 @@ PETSTORE = LocalSubject(
     server_code=ServerCode("io.swagger.sample", ("/petstore/webapp/WEB-INF/classes",), port=8083),
 )
 
+VAMPI = LocalSubject(
+    name="vampi",
+    container=ContainerSpec(
+        image="erev0s/vampi@sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12",
+        port=5000,
+        health_path="/",
+        # VAmPI keeps its SQLite file on the container's disk, which a restart keeps. In tmpfs a restart wipes it,
+        # and every test class of Besjes et al. fills the database again through `/createdb`.
+        docker_args=("--tmpfs", "/vampi/database"),
+    ),
+    listen=Address("127.0.0.1", 5001),
+    service_port=5002,
+    spec_file="specification.json",
+    suites={
+        # Six files of the shipped folder use `Map` and `HashMap` without importing them.
+        "single-agent": SuiteSource(
+            "generations", "single_agent", (MissingImports(("java.util.HashMap", "java.util.Map")),)
+        ),
+        "multi-agent": SuiteSource("generations"),
+    },
+)
+
+RESTFUL_BOOKER = LocalSubject(
+    name="restful-booker",
+    # Docker Hub has no `mwinteringham/restful-booker`, the name in the compose file of Besjes et al.
+    container=ContainerSpec(
+        image="mwinteringham/restfulbooker@sha256:a87ae093264caf64cad2557256921cbdb1fec466d6356b5e140e3f060b904f04",
+        port=3001,
+        # `/ping` answers 201, and the health check waits for a 200.
+        health_path="/booking",
+    ),
+    listen=Address("127.0.0.1", 3001),
+    service_port=3002,
+    spec_file="specification.json",
+    suites={
+        # The shipped classes are `AuthTest`, `PingTest` and twice `BookingTest`. Besjes et al. report them as
+        # `Auth`, `Ping`, `Booking` and `Bookingid`, the names of their files.
+        "single-agent": SuiteSource("generations", "single-agent", (ClassNameFromFile(),)),
+        "multi-agent": SuiteSource("generations"),
+    },
+)
+
 GOOGLE_DRIVE = LiveSubject(
     name="google-drive",
     spec_file="openapi.json",
@@ -625,4 +673,6 @@ FINERACT = ServerSubject(
     ),
 )
 
-SUBJECTS: dict[str, Subject] = {subject.name: subject for subject in (PETSTORE, GOOGLE_DRIVE, FINERACT)}
+SUBJECTS: dict[str, Subject] = {
+    subject.name: subject for subject in (PETSTORE, VAMPI, RESTFUL_BOOKER, GOOGLE_DRIVE, FINERACT)
+}

@@ -2,7 +2,7 @@
 
 `lesstests` records a REST API test suite through a proxy and cuts it down by black box coverage. On a server it runs itself, it can also measure how much of the server's code the smaller suites still reach.
 
-It covers the Record and Select steps of the scope, plus a Merge step and a benchmark. It runs on the PetStore and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract.
+It covers the Record and Select steps of the scope, plus a Merge step and a benchmark. It runs on the PetStore, VAmPI, Restful Booker and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract.
 
 ## The steps
 
@@ -51,7 +51,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/recording.py` | The Record step and the recording folder |
 | `subject/java.py` | The Java tests, the compiled copy of their project and the JVM that runs them |
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
-| `subject/subjects.py` | PetStore, Google Drive and Fineract |
+| `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
 | `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |

@@ -222,3 +222,25 @@ def test_seeded_receivers(tmp_path: Path) -> None:
     plan = FaultPlan.load(path)
     expected = {f"pets.{index}" for index in range(1, 12)}
     assert plan.trials and all(set(trial.tests) == expected for trial in plan.trials)
+
+
+@pytest.mark.parametrize("subject", ["vampi", "restful-booker"])
+def test_identity_takes_the_new_local_subjects_by_their_pinned_image(tmp_path: Path, subject: str) -> None:
+    run = FaultRun(_plan(tmp_path, 1), tmp_path)
+    rec = Recording(Path(run.plan.recording))
+    spec = tmp_path / "spec"
+    spec.write_text("{}")
+    rec.write_meta({"subject": subject, "spec": str(spec)})
+    rec.project_folder.mkdir()
+    with patch("lesstests.faults.run.subprocess.check_output", return_value=b"runtime") as command:
+        run.identity({})
+    image = command.call_args_list[0].args[0][-1]
+    assert "@sha256:" in image
+
+
+def test_identity_refuses_a_live_api(tmp_path: Path) -> None:
+    run = FaultRun(_plan(tmp_path, 1), tmp_path)
+    rec = Recording(Path(run.plan.recording))
+    rec.write_meta({"subject": "google-drive", "spec": str(tmp_path / "spec")})
+    with pytest.raises(ValueError, match="resettable subject"):
+        run.identity({})

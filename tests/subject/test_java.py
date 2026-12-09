@@ -5,11 +5,13 @@ from pathlib import Path
 import pytest
 
 from lesstests.subject.java import (
+    ClassNameFromFile,
     JavaSuite,
     JavaTest,
     JvmRunner,
     JvmSettings,
     MavenProject,
+    MissingImports,
     Outcome,
     Overlay,
     TestNgLauncher,
@@ -296,3 +298,43 @@ def test_overlays_replace_folders_and_add_files(tmp_path: Path, monkeypatch: pyt
 def test_an_overlay_without_a_source_stops_the_copy(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         Overlay(tmp_path / "missing", "x").apply(tmp_path)
+
+
+def test_missing_imports_go_under_the_package_line_only_when_needed() -> None:
+    fix = MissingImports(("java.util.HashMap", "java.util.Map"))
+    source = "package g;\n\nimport org.testng.annotations.Test;\n\nclass A { Map<A, A> m = new HashMap<>(); }\n"
+    fixed = fix.fix(Path("A.java"), source)
+    assert fixed.startswith("package g;\nimport java.util.HashMap;\nimport java.util.Map;\n\nimport org.testng")
+
+    # A second pass, a wildcard import and a name only in a string all leave the file alone.
+    assert fix.fix(Path("A.java"), fixed) == fixed
+    wildcard = "package g;\nimport java.util.*;\nclass A { Map<A, A> m = new HashMap<>(); }\n"
+    assert fix.fix(Path("A.java"), wildcard) == wildcard
+    quoted = 'package g;\nclass A { String s = "Map"; }\n'
+    assert fix.fix(Path("A.java"), quoted) == quoted
+
+
+def test_a_hashmap_alone_does_not_pull_in_map() -> None:
+    source = "package g;\nclass A { Object m = new HashMap<String, String>(); }\n"
+    fixed = MissingImports(("java.util.Map",)).fix(Path("A.java"), source)
+    assert fixed == source
+
+
+def test_the_public_class_takes_the_name_of_its_file_but_literals_keep_theirs() -> None:
+    source = 'package g;\npublic class BookingTest {\n  BookingTest() {}\n  String s = "BookingTest";\n}\n'
+    fixed = ClassNameFromFile().fix(Path("Bookingid.java"), source)
+    assert fixed == 'package g;\npublic class Bookingid {\n  Bookingid() {}\n  String s = "BookingTest";\n}\n'
+    assert ClassNameFromFile().fix(Path("Bookingid.java"), fixed) == fixed
+
+
+def test_an_overlay_fixes_every_java_file_it_puts_in(tmp_path: Path) -> None:
+    single = tmp_path / "single-agent"
+    single.mkdir()
+    (single / "Auth.java").write_text("package g;\npublic class AuthTest {}\n")
+    (single / "notes.txt").write_text("public class AuthTest {}\n")
+    Overlay(single, "src/test/java/g", (ClassNameFromFile(),)).apply(tmp_path / "copy")
+    assert (tmp_path / "copy/src/test/java/g/Auth.java").read_text() == "package g;\npublic class Auth {}\n"
+    assert (tmp_path / "copy/src/test/java/g/notes.txt").read_text() == "public class AuthTest {}\n"
+
+    # The source stays as it was shipped.
+    assert (single / "Auth.java").read_text() == "package g;\npublic class AuthTest {}\n"
