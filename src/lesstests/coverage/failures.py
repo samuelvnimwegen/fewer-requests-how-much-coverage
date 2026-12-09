@@ -39,6 +39,16 @@ class Failure:
                 return match[1], match[2]
         return "", f"{self.kind}: {self.message}".strip(": ")
 
+    def without_name_of(self, test: JavaTest) -> "Failure":
+        """Hide the name of the test itself, which TestNG puts into the message of a timeout.
+
+        Returns:
+            The failure with a fixed word in place of the test id.
+        """
+        # The id must stand alone, so `suite.Pet.get` leaves the longer name `suite.Pet.getPet` as it is.
+        own = rf"(?<![\w.$]){re.escape(test.id)}(?![\w$])"
+        return Failure(self.kind, re.sub(own, "<test>", self.message))
+
 
 class Mask:
     """Hides the parts of a value that change from test to test: ids, times and values the test made up."""

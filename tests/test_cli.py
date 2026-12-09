@@ -757,6 +757,12 @@ def test_disagreements_join_the_budget_study_and_the_minimum_cover(
     passing = json.loads(saved.read_text())["versions"][0]
     assert passing["tests"] == ["suite.Api.green"] and passing["traffic"] == {"disagreements": 0}
 
+    # No passing test shows a disagreement, so the minimum cover of the passing pool must not ask for one.
+    cli.main([*common, "--objective", "tests", "--passing-only"])
+    groups = json.loads(saved.read_text())["groups"]
+    assert groups["Select"]["tests"] == ["suite.Api.green"] and groups["Select"]["traffic"] == {"disagreements": 0}
+    assert groups["Original"]["traffic"] == {"disagreements": 2}
+
 
 @pytest.mark.parametrize("options", [["--objective", "tests"], ["--traffic-share", "0.5"], ["--draws", "2"]])
 def test_a_minimum_cover_still_refuses_the_options_of_the_budget_study(options: list[str]) -> None:

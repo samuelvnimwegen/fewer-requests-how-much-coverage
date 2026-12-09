@@ -301,7 +301,12 @@ def test_the_study_reports_what_each_version_keeps_of_the_red_tests(tmp_path: Pa
     plain = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=2, seed=1).run(tmp_path / "plain")
     assert alone in plain[0].tests and red not in plain[0].tests
     assert plain[0].red == {"tests": 1, "items": 1} and plain[0].traffic is None
-    assert "Disagreements" not in (tmp_path / "plain" / "report.md").read_text()
+
+    # The red table needs no family. It shows as soon as red tests reach an item that no passing test reaches.
+    plain_lines = (tmp_path / "plain" / "report.md").read_text().splitlines()
+    assert "| Budget | Kept | Version | Red tests | Items only red tests reach |" in plain_lines
+    assert "| 100% | 4 | Full suite | 2 | 1 |" in plain_lines
+    assert not any("Disagreements" in line for line in plain_lines)
 
     study = SelectionStudy(recording, coverage, restcov, [Budget(0.5), Budget(0.25)], draws=2, seed=1, traffic=traffic)
     suites = study.run(tmp_path / "selection")

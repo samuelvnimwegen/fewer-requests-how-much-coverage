@@ -221,3 +221,17 @@ def test_witnesses_inside_a_pool_drop_the_other_tests_and_the_items_they_alone_s
     a, b = JavaTest("suite.Api", "a"), JavaTest("suite.Api", "b")
     traffic = TrafficCoverage({"fields": {("x",): {a, b}, ("y",): {b}}, "commands": {("z",): {b}}})
     assert traffic.within([a]).witnesses == {"fields": {("x",): {a}}, "commands": {}}
+
+
+def test_tests_that_time_out_on_one_operation_share_one_disagreement() -> None:
+    """Requirement: The test's own name in a timeout message does not make the item its own."""
+    kind = "org.testng.internal.thread.ThreadTimeoutException"
+    records, failures = [], {}
+    for name in ("a", "b"):
+        record, _ = _failed(name, "", _exchange("GET", "/api/orders/5"))
+        records.append(record)
+        failures[record.test] = Failure(kind, f"Method suite.Api.{name}() didn't finish within the time-out 5000")
+    full = CoverageSet([CoverageItem(Criterion.PATH, "/orders/{id}")])
+    traffic = TrafficCoverage.collect(records, ApiDescription([], ["/api"]), full, ("disagreements",), failures)
+    found = f"{kind}: Method <test>() didn't finish within the time-out <number>"
+    assert traffic.witnesses["disagreements"] == {("GET /orders/{id}", "", found): {r.test for r in records}}

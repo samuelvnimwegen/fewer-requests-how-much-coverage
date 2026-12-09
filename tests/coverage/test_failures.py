@@ -50,6 +50,14 @@ def test_a_failure_without_a_pair_keeps_its_exception_as_the_found_value() -> No
     assert Failure("java.lang.NullPointerException", "").check == ("", "java.lang.NullPointerException")
 
 
+def test_a_failure_hides_the_name_of_its_own_test() -> None:
+    """Requirement: A timeout message carries the test id, and only that id is replaced."""
+    timeout = Failure("org.testng.internal.thread.ThreadTimeoutException", "Method suite.Pet.getPet() timed out")
+    assert timeout.without_name_of(TEST).message == "Method <test>() timed out"
+    assert timeout.without_name_of(JavaTest("suite.Pet", "get")) == timeout
+    assert timeout.without_name_of(JavaTest("Pet", "getPet")) == timeout
+
+
 def test_the_mask_hides_ids_times_and_sent_values_but_keeps_a_status_code() -> None:
     """Requirement: Two tests that differ only in an id or a made up value give the same text."""
     mask = Mask(["rex-the-dog", "rex", "true", "404"])

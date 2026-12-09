@@ -72,11 +72,11 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
 | `disagreements` | A red test failed a check: the operation of its last request, the expected value and the found value. See below. |
 
-`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required RESTCov items, so a cover can be infeasible. A traffic item that no passing test shows is no target then, as in the budget study.
 
 ### Keeping one red test per disagreement
 
-A red test says that the service and the test disagree. RESTCov sees only the traffic, so a red test that reaches the same items as a green one can go. With `--traffic disagreements`, Select reads the failed check of every red test from the report in the `testng/` folder of the recording, and keeps at least one test for each distinct check.
+A red test says that the service and the test disagree. RESTCov sees only the traffic, so a red test that reaches the same items as a green one can go. With `--traffic disagreements`, Select reads the failed check of every red test from the report in the `testng/` folder of the recording, and keeps at least one test for each distinct item made from it. An item is coarser than a check, as the list below says.
 
 ```bash
 uv run lesstests select --recording runs/petstore-single --traffic disagreements --budgets 75 50 25 cover
@@ -89,10 +89,12 @@ How an item is made:
 
 * The report is `testng-results.xml` from TestNG, or a `TEST-*.xml` file in the JUnit XML format.
 * The expected and the found value come from the message, such as `expected [400] but found [404]`. Words in front of them are left out. A message with no such pair gives the exception and its message as the found value.
+* A failed check that prints no values of its own, such as `assertTrue`, reads `expected [true] but found [false]`. So different checks on one operation can become one item. On the VAmPI multi agent suite six red tests on `POST /users/v1/login` share the item `true`, `false`, and three of them look for three different error texts in the answer.
+* A timeout message names the test itself. That name is masked, so tests that time out on one operation share an item.
 * The operation is that of the last request the test sent, since a failed check stops the test. A red test that sent no request has no item. A teardown that sends requests after the failure moves the item to the wrong operation.
 * Ids and made up values are masked, so two tests that differ only in those share one item. A UUID, a date or time and a run of four or more digits get a fixed word. So does every value of four or more characters that the test sent in a path, a query or a JSON body. Three digits stay, so a status code keeps its meaning.
 
-With `--passing-only` no red test can be picked, so no disagreement is kept.
+With `--passing-only` no red test can be picked, so no disagreement is kept, in the budget study and in the minimum cover.
 
 ## merge
 

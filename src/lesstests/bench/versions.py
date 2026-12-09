@@ -202,8 +202,11 @@ class VersionPlanner:
             traffic = TrafficCoverage.collect(
                 self._original_records, self._api, self._original_coverage.full, options.families, self._failures
             )
+
+        # No passing test shows a disagreement, so an item outside the pool is no target, as in the budget study.
+        shown = traffic.within(candidates) if traffic is not None and passing_only else traffic
         select = SmallestCover().select(
-            candidates, self._requests(records), self._original_coverage.full, traffic, options.share if options else 1
+            candidates, self._requests(records), self._original_coverage.full, shown, options.share if options else 1
         )
         original = self._version(VersionPlan.ORIGINAL, sorted(records), coverage, records)
         selected = self._version(VersionPlan.SELECT, select, coverage, records)

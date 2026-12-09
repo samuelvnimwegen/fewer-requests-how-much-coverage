@@ -306,8 +306,9 @@ class TrafficCoverage:
                 requests.append(Request(exchange, f"{method} {matched[method, path]}"))
 
             # A failed check stops the test, so it is about the last answer the test got.
-            if requests and failures:
-                requests[-1].failure = failures.get(record.test)
+            failure = failures.get(record.test) if failures else None
+            if requests and failure is not None:
+                requests[-1].failure = failure.without_name_of(record.test)
             for name in names:
                 for item in FAMILIES[name].items(requests):
                     witnesses[name][item].add(record.test)
