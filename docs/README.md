@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|---|
 | Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
 | Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
-| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones. | `select/` |
+| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones, and with Greedy and FAST++ ones on request. | `select/` |
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
@@ -57,7 +57,9 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |
-| `select/study.py` | Selected against Random on a recording, and the report |
+| `select/baselines.py` | The baselines: Random, Greedy and FAST++ |
+| `select/named.py` | The regression suite and the smoke suite |
+| `select/study.py` | Selected against the baselines on a recording, and the report |
 | `merge/merger.py` | The Merge step |
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |

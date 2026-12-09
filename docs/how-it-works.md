@@ -33,9 +33,11 @@ RESTCov measures every test alone and the whole suite. The tool reads the covere
 
 ## 3. Select
 
-At each budget, an integer program keeps the tests that reach the most coverage items, and among those the ones with the fewest requests. Random draws 30 suites of the same size. A second baseline also matches how many tests send each number of requests.
+At each budget, an integer program keeps the tests that reach the most coverage items, and among those the ones with the fewest requests. Random draws 30 suites of the same size. A second random baseline also matches how many tests send each number of requests. Two more baselines run when `--baselines` names them. Greedy keeps adding the test that reaches the most items not reached yet. FAST++ reads the test code and no coverage, and draws 30 suites that are spread over tests with different text.
 
-All three pick from the recording. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items.
+The same step builds a regression suite and a smoke suite for Selected, and for Greedy when Greedy is a baseline. They have no budget. The regression suite is the fewest tests that keep every item, the smoke suite the fewest that keep every operation.
+
+All of them pick from the recording. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items.
 
 ## 4. Merge
 
