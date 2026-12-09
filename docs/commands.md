@@ -45,11 +45,29 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
-| `--draws` | How many random suites per budget (default 30) |
-| `--seed` | The seed of the random draws |
+| `--baselines` | The suites Selected is compared with: `random`, `length-matched-random`, `greedy` and `fast++` (default all four), see below |
+| `--draws` | How many suites per budget each baseline with a seed draws (default 30) |
+| `--seed` | The seed of the draws |
 | `--passing-only` | Limits every pick to tests that passed alone |
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
+
+### Baselines
+
+Every baseline keeps as many tests as Selected at the same budget and picks from the same pool.
+
+| Baseline | How it picks | Picks per budget |
+|---|---|---|
+| `random` | Every suite of that size has the same chance. | One per draw |
+| `length-matched-random` | Random, with as many tests at each exact request count as Selected. | One per draw |
+| `greedy` | It keeps adding the test that reaches the most RESTCov items not reached yet. A tie goes to the test with the fewest requests, then to the lower test ID. When no test adds an item and places are left, it forgets the reached items and goes on over the tests not yet taken. | One |
+| `fast++` | FAST++ of Cruciani et al. (ICSE 2019). It reads the text of the tests and no coverage. The first test is random. Each next test is drawn with a chance in proportion to its squared distance to the nearest test already taken. | One per draw |
+
+FAST++ counts the words of two or more letters in each test, in lower case, and scales every count vector to length 1. The text of a test is its `@Test` method in the project copy of the recording. If one method of the suite cannot be found, such as in a JUnit suite, every test gets the text of its recorded requests in its place: method, path with query, and body. The report says which text was read. The paper also projects the vectors to fewer dimensions to make distances cheap on huge suites. The tool skips that step and uses the exact distances.
+
+### Regression and smoke suites
+
+The budget study also builds the two suites without a budget that the scope names, once with the exact program of Selected and once with Greedy. The regression suite is the fewest tests that keep every RESTCov item the pool reaches. The smoke suite is the fewest tests that keep every operation the pool reaches. The report gives their tests and requests, and the items each loses against the full suite. Greedy stops adding tests when the set is reached, so its suites can be larger than the exact ones. The exact regression suite is the same suite as `--budgets cover`.
 
 ### Filling a leftover budget
 
@@ -73,7 +91,7 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `fields` | One operation sent a JSON leaf field. Array positions count as the same path. |
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
 
-`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, baselines, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
 
 ## merge
 

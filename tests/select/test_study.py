@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -7,7 +8,7 @@ from lesstests.coverage.jacoco import CodeCounts, CodeKept
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
-from lesstests.select.baselines import UniformRandom
+from lesstests.select.baselines import FastPlusPlus, Greedy, SuiteTexts, UniformRandom
 from lesstests.select.filling import MostDifferent
 from lesstests.select.selection import Budget
 from lesstests.select.study import SelectionStudy, SmallerSuite, StudyReport
@@ -279,3 +280,57 @@ def test_the_ceiling_report_shows_both_ends_of_an_unproven_gap(
     assert {line.count("|") for line in table.splitlines() if line.startswith("|")} == {12}
     assert f"| 44 | {label} | time limit (upper bound 46, gap 4.5%) |" in table
     assert "| 95% | 1 | 95 | optimal | 1 |" in report
+
+
+def test_the_study_draws_greedy_once_and_saves_the_named_suites(tmp_path: Path) -> None:
+    """Requirement: A baseline without a seed gets one pick per budget, and the report shows it as plain numbers."""
+    recording = Recording(tmp_path / "rec")
+    for name, paths in (("a", 3), ("b", 2), ("c", 1), ("d", 1)):
+        exchanges = [
+            Exchange(HttpRequest("GET", f"/{name}/{i}", Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for i in range(paths)
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    texts = SuiteTexts(SuiteTexts.REQUESTS, {record.test: record.test.method * 2 for record in recording.records()})
+    baselines = (UniformRandom(), Greedy(), FastPlusPlus(texts))
+    out = tmp_path / "selection"
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=3, seed=1, baselines=baselines)
+    suites = study.run(out)
+
+    assert [suite.name for suite in suites if suite.version == "greedy"] == ["greedy-50-1"]
+    assert [suite.version for suite in suites].count("fast++") == 3
+    greedy = next(suite for suite in suites if suite.version == "greedy")
+    assert [test.method for test in greedy.tests] == ["a", "b"]
+    report = (out / "report.md").read_text()
+    assert "| 50% | 2 | Greedy | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 5 |" in report
+    assert "FAST++ spreads its picks over the recorded requests of the tests" in report
+    assert "| 50% | 2 | FAST++ | " in report
+
+    saved = json.loads((out / "selection.json").read_text())
+    assert saved["fast_text"] == "recorded requests"
+    assert [(suite["suite"], suite["version"], suite["kept"]) for suite in saved["named"]] == [
+        ("regression", "selected", 4),
+        ("regression", "greedy", 4),
+        ("smoke", "selected", 0),
+        ("smoke", "greedy", 0),
+    ]
+    assert "| Regression | Selected | 4 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |" in report
+    assert "| Smoke | Greedy | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |" in report
+
+    # Every named suite with tests was measured on its own logs, like every budget version.
+    assert {logs.name for logs in restcov.measured} >= {"regression-selected", "regression-greedy"}
+
+
+def test_a_report_of_an_older_study_has_no_named_suites_and_no_fast_note() -> None:
+    result = {
+        "tests": 1,
+        "requests": 1,
+        "pool": 1,
+        "draws": 0,
+        "full": _counts(),
+        "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
+    }
+    report = StudyReport(result).markdown()
+    assert "Regression and smoke suites" not in report and "FAST++" not in report

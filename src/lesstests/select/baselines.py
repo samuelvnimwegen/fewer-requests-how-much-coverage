@@ -1,15 +1,30 @@
-import random
-from collections import Counter, defaultdict
-from typing import Protocol
+"""The suites Selected is compared with: Random, Greedy and FAST++."""
 
+import random
+import re
+from collections import Counter, defaultdict
+from collections.abc import Container, Iterator, Sequence
+from dataclasses import dataclass
+from itertools import islice
+from typing import Protocol, Self
+
+import numpy as np
+from numpy.typing import NDArray
+
+from lesstests.coverage.restcov import Criterion
+from lesstests.http.exchange import Exchange
+from lesstests.record.recording import Recording
 from lesstests.select.selection import CoverageMatrix, RandomSelector
-from lesstests.subject.java import JavaTest
+from lesstests.subject.java import JavaSuite, JavaTest
 
 
 class Baseline(Protocol):
     """Pick a comparison suite for one Selected suite and draw."""
 
     name: str
+
+    # A baseline that gives the same suite for every seed is drawn once.
+    seeded: bool
 
     def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick from the same pool as Selected.
@@ -24,6 +39,7 @@ class UniformRandom:
     """Give every suite of the same size an equal chance."""
 
     name = "random"
+    seeded = True
 
     def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Sample without replacement.
@@ -38,6 +54,7 @@ class LengthMatchedRandom:
     """Sample within groups of tests that send exactly the same number of requests."""
 
     name = "length-matched-random"
+    seeded = True
 
     def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Match the number of tests Selected picked at each length.
@@ -56,4 +73,192 @@ class LengthMatchedRandom:
         return sorted(test for length, count in counts.items() for test in rng.sample(groups[length], count))
 
 
+class Greedy:
+    """Keep adding the test that reaches the most coverage items not reached yet.
+
+    A tie goes to the test with the fewest requests, then to the lower test id.
+    """
+
+    name = "greedy"
+    seeded = False
+
+    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+        """Pick as many tests as Selected. The seed changes nothing.
+
+        Returns:
+            The greedy suite, sorted.
+        """
+        return sorted(self.order(matrix, len(selected)))
+
+    def order(self, matrix: CoverageMatrix, size: int) -> list[JavaTest]:
+        """Take tests until the size is reached.
+
+        When no test adds an item, the reached items are forgotten and the rule goes on over the tests left.
+
+        Returns:
+            The tests in the order they were taken.
+        """
+        return list(islice(self._steps(matrix, frozenset(range(len(matrix.items))), again=True), size))
+
+    def cover(self, matrix: CoverageMatrix, criteria: Container[Criterion]) -> list[JavaTest]:
+        """Take tests until every item of the given criteria that the pool reaches is reached.
+
+        Returns:
+            The greedy cover, sorted.
+        """
+        wanted = frozenset(number for number, item in enumerate(matrix.items) if item.criterion in criteria)
+        return sorted(self._steps(matrix, wanted, again=False))
+
+    @staticmethod
+    def _steps(matrix: CoverageMatrix, wanted: frozenset[int], again: bool) -> Iterator[JavaTest]:
+        """Take one test per step. Without `again` the steps end when no test adds a wanted item.
+
+        Yields:
+            The next test.
+        """
+        left = {number: wanted.intersection(reached) for number, reached in enumerate(matrix.reaches)}
+        reached: set[int] = set()
+        while left:
+            gains = {number: len(items - reached) for number, items in left.items()}
+            if not any(gains.values()):
+                if not again:
+                    return
+                if reached:
+                    reached = set()
+                    continue
+            best = min(left, key=lambda n: (-gains[n], matrix.requests[n], matrix.tests[n].id))
+            reached |= left.pop(best)
+            yield matrix.tests[best]
+
+
+@dataclass(frozen=True, slots=True)
+class SuiteTexts:
+    """One text per test for FAST++, and what kind of text it is."""
+
+    CODE = "test code"
+    REQUESTS = "recorded requests"
+
+    kind: str
+    texts: dict[JavaTest, str]
+
+    @classmethod
+    def of(cls, recording: Recording) -> Self:
+        """Read the method text of every recorded test from the project copy of the recording.
+
+        When one method is missing, every test gets the text of its recorded requests, so all vectors are of one kind.
+
+        Returns:
+            The texts.
+        """
+        records = recording.records()
+        try:
+            found = JavaSuite(recording.project_folder, recording.meta()["package"]).sources()
+        except (OSError, ValueError, KeyError):
+            found = {}
+        if all(record.test in found for record in records):
+            return cls(cls.CODE, {record.test: found[record.test] for record in records})
+        return cls(cls.REQUESTS, {record.test: "\n".join(map(cls._request, record.exchanges)) for record in records})
+
+    @staticmethod
+    def _request(exchange: Exchange) -> str:
+        """Write the method, the path with its query and the body of one request.
+
+        Returns:
+            The request as text.
+        """
+        request = exchange.request
+        return f"{request.method} {request.target} {request.body.data.decode(errors='replace')}"
+
+
+class FastPlusPlus:
+    """FAST++ of Cruciani et al. (ICSE 2019): spread the suite over the texts of the tests, with no coverage data.
+
+    The first test is drawn at random. Each next test is drawn with a chance in proportion to its squared distance
+    to the nearest test already taken. The paper adds a random projection to make distances cheap on huge suites.
+    This class uses the exact distances.
+    """
+
+    name = "fast++"
+    seeded = True
+
+    # The words scikit-learn's HashingVectorizer counts, which the public FAST-R code uses.
+    _WORD = re.compile(r"\b\w\w+\b")
+
+    def __init__(self, texts: SuiteTexts) -> None:
+        """Turn every text into a vector and keep the squared distance between each two."""
+        self.texts = texts
+        self._rows = {test: number for number, test in enumerate(sorted(texts.texts))}
+        self._distances = self._squared_distances([texts.texts[test] for test in self._rows])
+
+    @classmethod
+    def _squared_distances(cls, texts: Sequence[str]) -> NDArray[np.float64]:
+        """Count the words of each text, scale each row to length 1 and measure every pair.
+
+        Returns:
+            The squared Euclidean distances, with exact zeros for equal vectors.
+        """
+        counts = [Counter(cls._WORD.findall(text.lower())) for text in texts]
+        columns = {word: number for number, word in enumerate(sorted(set().union(*counts)))}
+        vectors = np.zeros((len(texts), len(columns)))
+        for row, words in enumerate(counts):
+            for word, count in words.items():
+                vectors[row, columns[word]] = count
+        lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
+        vectors /= np.where(lengths > 0, lengths, 1)
+        squares = np.einsum("ij,ij->i", vectors, vectors)
+
+        # Rounding turns float noise between equal vectors into a true zero, so a twin of a taken test is never drawn.
+        return np.round(np.maximum(squares[:, None] + squares[None, :] - 2 * vectors @ vectors.T, 0), 9)
+
+    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+        """Pick as many tests as Selected.
+
+        Returns:
+            The FAST++ suite, sorted.
+        """
+        rng = random.Random(seed)
+        rows = [self._rows[test] for test in matrix.tests]
+        distances = self._distances[np.ix_(rows, rows)]
+        size = min(len(selected), len(rows))
+        if size == 0:
+            return []
+        taken = [rng.randrange(len(rows))]
+        nearest = distances[taken[0]].copy()
+        while len(taken) < size:
+            nearest[taken[-1]] = 0
+            if not nearest.any():
+                # Every test left has the text of a taken one. The public code fills the places at random too.
+                rest = sorted(set(range(len(rows))).difference(taken))
+                taken += rng.sample(rest, size - len(taken))
+                break
+            taken += rng.choices(range(len(rows)), weights=nearest.tolist())
+            nearest = np.minimum(nearest, distances[taken[-1]])
+        return sorted(matrix.tests[number] for number in taken)
+
+
 DEFAULT_BASELINES: tuple[Baseline, ...] = (UniformRandom(), LengthMatchedRandom())
+
+
+class BaselineCatalog:
+    """Builds baselines by name. FAST++ reads the texts of a recording, so it cannot be made ahead."""
+
+    NAMES = (UniformRandom.name, LengthMatchedRandom.name, Greedy.name, FastPlusPlus.name)
+
+    @staticmethod
+    def build(names: Sequence[str], recording: Recording) -> list[Baseline]:
+        """Make each named baseline once, in the order given.
+
+        Returns:
+            The baselines.
+
+        Raises:
+            ValueError: If a name is unknown.
+        """
+        simple: dict[str, Baseline] = {b.name: b for b in (UniformRandom(), LengthMatchedRandom(), Greedy())}
+        unknown = sorted(set(names).difference(BaselineCatalog.NAMES))
+        if unknown:
+            raise ValueError(f"Unknown baselines: {', '.join(unknown)}")
+        return [
+            FastPlusPlus(SuiteTexts.of(recording)) if name == FastPlusPlus.name else simple[name]
+            for name in dict.fromkeys(names)
+        ]

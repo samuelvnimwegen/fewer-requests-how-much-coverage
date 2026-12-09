@@ -13,8 +13,9 @@ from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import Recording
-from lesstests.select.baselines import DEFAULT_BASELINES, Baseline
+from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, FastPlusPlus
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
+from lesstests.select.named import NamedSuite, NamedSuites
 from lesstests.select.selection import (
     Budget,
     CoverageMatrix,
@@ -147,11 +148,15 @@ class SelectionStudy:
             for draw in range(1, self._draws + 1):
                 seed = RandomSelector.seed_for(self._seed, budget, draw)
                 for baseline in self._baselines:
-                    tests = baseline.draw(matrix, selected, seed)
-                    suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
+                    if baseline.seeded or draw == 1:
+                        tests = baseline.draw(matrix, selected, seed)
+                        suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
         if self._code is not None:
             suites = self._with_code(self._code, [record.test for record in records], suites)
-        self._write(out, len(records), sum(requests.values()), len(pool), suites)
+        named = NamedSuites(matrix, self._coverage, requests).build()
+        for suite in named:
+            self._check(suite.name, suite.tests, suite.coverage, out)
+        self._write(out, len(records), sum(requests.values()), len(pool), suites, named)
         return suites
 
     @staticmethod
@@ -176,14 +181,32 @@ class SelectionStudy:
     ) -> SmallerSuite:
         joined = self._coverage.of(tests)
         suite = SmallerSuite(name, budget, draw, tests, joined, sum(requests[test] for test in tests))
-        logs = self._recording.gather_logs(tests, out / "logs" / suite.name)
-        measured = self._restcov.measure(logs, out / "restcov" / suite.name).items()
-        if measured != joined:
-            raise ValueError(f"RESTCov and the joined items differ for {suite.name}")
+        self._check(suite.name, tests, joined, out)
         return suite
 
-    def _write(self, out: Path, records_count: int, requests: int, pool: int, suites: list[SmallerSuite]) -> None:
+    def _check(self, name: str, tests: list[JavaTest], joined: CoverageSet, out: Path) -> None:
+        """Measure a suite with RESTCov on its own logs. A suite without tests has no logs to measure.
+
+        Raises:
+            ValueError: If RESTCov counts other items than the tests reach together.
+        """
+        if not tests:
+            return
+        logs = self._recording.gather_logs(tests, out / "logs" / name)
+        if self._restcov.measure(logs, out / "restcov" / name).items() != joined:
+            raise ValueError(f"RESTCov and the joined items differ for {name}")
+
+    def _write(
+        self,
+        out: Path,
+        records_count: int,
+        requests: int,
+        pool: int,
+        suites: list[SmallerSuite],
+        named: list[NamedSuite],
+    ) -> None:
         full = self._coverage.full
+        texts = [baseline.texts.kind for baseline in self._baselines if isinstance(baseline, FastPlusPlus)]
         result = {
             "tests": records_count,
             "requests": requests,
@@ -194,7 +217,9 @@ class SelectionStudy:
             "draws": self._draws,
             "totals": self._coverage.totals,
             "full": {**full.counts(), "all": len(full)},
+            **({"fast_text": texts[0]} if texts else {}),
             "versions": [suite.to_dict(full) for suite in suites],
+            "named": [suite.to_dict(full) for suite in named],
         }
         out.mkdir(parents=True, exist_ok=True)
         (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
@@ -273,7 +298,8 @@ class StudyReport:
             "The full suite row counts the items the suite covers. Every other row counts the items that version "
             "loses against the full suite. Requests counts what the kept tests send. "
             f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
-            "Length matched random keeps the same number of tests at each exact request count as Selected.",
+            "Length matched random keeps the same number of tests at each exact request count as Selected. "
+            "A version with one pick, such as Greedy, shows plain numbers." + self._fast_note(),
             "",
             f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}.",
             "",
@@ -289,12 +315,24 @@ class StudyReport:
             lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(lost) + " |")
             for baseline, drawn in baselines.items():
                 name = self._baseline_label(baseline)
-                spread = [self._spread([version["lost"][key] for version in drawn]) for key in keys]
-                spread.append(self._spread([version["requests"] for version in drawn]))
+                counts = [[version["lost"][key] for version in drawn] for key in keys]
+                counts.append([version["requests"] for version in drawn])
+                spread = [str(values[0]) if len(values) == 1 else self._spread(values) for values in counts]
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
+        if self._result.get("named"):
+            lines += ["", *NamedSuites.table(self._result["named"], self._LABELS)]
         if self.has_code:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
+
+    def _fast_note(self) -> str:
+        """Say which text FAST++ read, when the study ran it.
+
+        Returns:
+            One sentence, or nothing.
+        """
+        kind = self._result.get("fast_text")
+        return f" FAST++ spreads its picks over the {kind} of the tests and reads no coverage." if kind else ""
 
     @property
     def has_code(self) -> bool:
@@ -451,7 +489,13 @@ class StudyReport:
         Returns:
             The display name of the baseline.
         """
-        return {"random": "Random", "length-matched-random": "Length matched random"}.get(name, name)
+        labels = {
+            "random": "Random",
+            "length-matched-random": "Length matched random",
+            "greedy": "Greedy",
+            "fast++": "FAST++",
+        }
+        return labels.get(name, name)
 
     @staticmethod
     def _share_spread(values: list[float], selected: float) -> str:

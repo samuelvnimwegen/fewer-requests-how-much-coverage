@@ -19,6 +19,7 @@ from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.select.baselines import BaselineCatalog
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
@@ -324,7 +325,13 @@ class SelectCommand(CoverCommand):
         super().add_arguments(parser)
         parser.add_argument("--budgets", nargs="+", type=self.budget, help="percentages to keep or cover")
         parser.add_argument("--filling-rule", choices=FILLING_RULES, default=FewestRequests.name)
-        parser.add_argument("--draws", type=int, help="random draws per budget")
+        parser.add_argument(
+            "--baselines",
+            nargs="+",
+            choices=BaselineCatalog.NAMES,
+            help="the suites to compare Selected with, by default all four",
+        )
+        parser.add_argument("--draws", type=int, help="draws per budget of each baseline with a seed")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--passing-only", action="store_true", help="only pick tests that passed alone")
 
@@ -335,8 +342,8 @@ class SelectCommand(CoverCommand):
             SystemExit: If a budget study option is used with the minimum cover.
         """
         options = self.options(args)
-        if options and any(value is not None for value in (args.budgets, args.draws, args.seed)):
-            raise SystemExit("Budgets, draws and seed apply only to the fixed budget study")
+        if options and any(value is not None for value in (args.budgets, args.draws, args.seed, args.baselines)):
+            raise SystemExit("Budgets, baselines, draws and seed apply only to the fixed budget study")
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
         coverage = self.coverage(recording, restcov)
@@ -355,7 +362,8 @@ class SelectCommand(CoverCommand):
                 1 if args.seed is None else args.seed,
                 args.passing_only,
                 code,
-                filling_rule=rule,
+                BaselineCatalog.build(args.baselines or BaselineCatalog.NAMES, recording),
+                rule,
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
