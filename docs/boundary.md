@@ -43,8 +43,8 @@ The proxy can apply a plan to the traffic of one test run. The test code stays a
 
 ```python
 session = WireSession(plan, api)
-proxy.wire(session)      # before the test starts
-...                      # the test runs alone
+proxy.wire(session)  # before the test starts
+...  # the test runs alone
 proxy.wire(None)
 log = session.log()
 ```
