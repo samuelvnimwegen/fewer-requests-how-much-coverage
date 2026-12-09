@@ -17,6 +17,8 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
+from lesstests.labels.labels import LabelFile
+from lesstests.labels.study import KnownBugsStudy, SavedSelection
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
@@ -601,6 +603,37 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class KnownBugsCommand:
+    """Counts the hand labelled faults that the saved versions of a `select` run keep."""
+
+    name = "known-bugs"
+    help = "count the hand labelled faults each saved version of a select run keeps"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, the labels file, the saved run and the output folder."""
+        parser.add_argument("--recording", type=Path, required=True, help="a recording with a saved `select` run")
+        parser.add_argument("--labels", type=Path, required=True, help="the labels file of this suite")
+        parser.add_argument("--selection", type=Path, help="a selection.json, by default the one in the recording")
+        parser.add_argument("--out", type=Path, help="the output folder, by default `known-bugs` in the recording")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Score the saved versions and print the report.
+
+        Raises:
+            SystemExit: If the saved run is missing, or the labels file breaks a rule or does not fit the recording.
+        """
+        recording = Recording(args.recording.resolve())
+        saved = args.selection or recording.folder / "selection" / "selection.json"
+        if not saved.exists():
+            raise SystemExit(f"{saved} is missing. Run `lesstests select` on the recording first")
+        out = (args.out or recording.folder / "known-bugs").resolve()
+        try:
+            KnownBugsStudy(recording, LabelFile.load(args.labels), SavedSelection.load(saved)).run(out)
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        print((out / "report.md").read_text(encoding="utf-8"))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -612,6 +645,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    KnownBugsCommand(),
 )
 
 

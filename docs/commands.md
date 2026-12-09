@@ -75,6 +75,62 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
 
+## known-bugs
+
+`known-bugs` counts how many hand labelled faults each saved version of a `select` run keeps. It reads the recording, the saved `selection/selection.json` and a labels file. It runs no test, makes no new pick and needs no RESTCov.
+
+```bash
+uv run lesstests known-bugs --recording runs/petstore-single --labels labels/petstore-single.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | A recording with a saved `select` run |
+| `--labels` | The labels file of this suite, see below |
+| `--selection` | Another `selection.json` than the one in the recording, such as one kept from an earlier run |
+| `--out` | The output folder, by default `known-bugs` in the recording |
+
+The report has one row for the full suite, one for Selected at each budget and one for each baseline at each budget. A baseline with several draws shows the mean with the lowest and highest draw, to two decimals. A run of `select --objective tests` gives one row for its minimum cover.
+
+* A version keeps a fault when it keeps at least one test that shows it. Two kept tests with the same fault count once.
+* The outcome of a kept test in the recording does not count. A label says what a person saw, and a test with a fault label may pass in a later recording. The report names those tests.
+* A fault column never rises above the full suite row, so the full suite row is the base of every count.
+
+### The labels file
+
+One JSON file per suite. Every test id is the id in the recording, such as `generations.Auth.authBothEmpty`.
+
+```json
+{
+ "about": "Hand labels of the failing tests, grouped into distinct faults.",
+ "fault_labels": ["Bug"],
+ "groupings": ["as made", "pairs joined"],
+ "tests": {
+  "generations.Auth.authBothEmpty": {"label": "Bug", "faults": {"as made": "RB-S-02", "pairs joined": "RB-S-01"}},
+  "generations.Auth.authEmptyPassword": {"label": "Bug", "faults": {"as made": "RB-S-03", "pairs joined": "RB-S-01"}},
+  "generations.Booking.createBookingNoBody": {"label": "Wrong Input", "note": "the test sends an empty body"}
+ }
+}
+```
+
+| Key | What it holds |
+|---|---|
+| `fault_labels` | The labels that mark a real fault of the service. Every other label marks a test that fails for another reason. |
+| `groupings` | The names of the ways the faults were grouped. One name is enough. Two or more let one file hold a fine and a coarse grouping. |
+| `tests` | One entry per labelled test. A test without an entry has no label. |
+| `label` | The label of the test, as free text. The report gets one column per label. |
+| `faults` | Only for a test with a fault label: the id of the distinct fault it shows, once per grouping. Tests that show the same fault share the id. |
+| `note` and `about` | Free text. The tool does not read it. |
+
+The file is checked when it is read. The command stops and names what is wrong when:
+
+* a labelled test is not in the recording
+* a test names a fault but has no label, or has a label that marks no real fault
+* a test has a fault label and names no fault under one of the groupings
+* a test names a fault under a grouping that `groupings` does not list
+* a test is named twice
+* `fault_labels` or `groupings` is empty or repeats a name, or the file has a key the format does not know
+
 ## merge
 
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
