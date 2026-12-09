@@ -177,7 +177,10 @@ class SourceFix(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class MissingImports:
-    """Adds an import for each class a file names but never imports, like `java.util.Map`."""
+    """Adds an import for each class a file names but never imports, like `java.util.Map`.
+
+    Only for files that do not compile, since a wildcard import of another package can already cover the name.
+    """
 
     classes: tuple[str, ...]
 
@@ -208,25 +211,30 @@ class MissingImports:
 class ClassNameFromFile:
     """Names a file's public class after the file, as javac demands. `Auth.java` with `class AuthTest` becomes `Auth`.
 
-    Every use of the old name in the code changes with it, so constructors keep working. Literals stay as they are.
+    Every use of the old name in the code changes with it, so constructors keep working. Literals, annotations and
+    qualified names like `org.testng.annotations.Test` stay as they are.
     """
 
     _CLASS = re.compile(r"\bpublic\s+(?:(?:final|abstract)\s+)*class\s+(\w+)")
 
     def fix(self, path: Path, source: str) -> str:
-        """Rename the class when its name and the file name differ.
+        """Rename the top level public class when its name and the file name differ.
 
         Returns:
             The new source.
         """
         masked = MaskedJava(source).masked
-        found = self._CLASS.search(masked)
+        found = next((match for match in self._CLASS.finditer(masked) if self._top_level(masked, match.start())), None)
         if found is None or found.group(1) == path.stem:
             return source
-        spans = [match.span() for match in re.finditer(rf"\b{found.group(1)}\b", masked)]
+        spans = [match.span() for match in re.finditer(rf"(?<![.@])\b{found.group(1)}\b", masked)]
         for start, end in reversed(spans):
             source = source[:start] + path.stem + source[end:]
         return source
+
+    @staticmethod
+    def _top_level(masked: str, offset: int) -> bool:
+        return masked.count("{", 0, offset) == masked.count("}", 0, offset)
 
 
 @dataclass(frozen=True, slots=True)

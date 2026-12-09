@@ -222,6 +222,11 @@ class Subject(Protocol):
         ...
 
     @property
+    def redo_skipped(self) -> int:
+        """How often Record resets and runs a skipped test again. Zero, unless a setup fails by chance."""
+        ...
+
+    @property
     def server_code(self) -> ServerCode | None:
         """What JaCoCo measures of the server, or None when the tool can't run the server, like a live API."""
         ...
@@ -313,7 +318,7 @@ class ServerAgent:
             return container, NoServerCoverage()
         code = subject.server_code
         if code is None:
-            raise ValueError(f"{subject.name} has no server the tool runs, so it has no code coverage")
+            raise ValueError(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         return code.container(container, jacoco), code.agent(jacoco, container.image)
 
 
@@ -332,6 +337,7 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the source project.
@@ -388,6 +394,7 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    redo_skipped: int = 0
 
     TRUSTSTORE_PASSWORD = "lesstests"
 
@@ -482,6 +489,7 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the built copy.
@@ -559,6 +567,9 @@ VAMPI = LocalSubject(
         ),
         "multi-agent": SuiteSource("generations"),
     },
+    # `/createdb` gives its seeded books random titles below 100, and two can be equal. Then it answers 500, the
+    # `@BeforeClass` fails and TestNG skips the test. That hit 8 of 193 tests, so 3 redos leave next to none.
+    redo_skipped=3,
 )
 
 RESTFUL_BOOKER = LocalSubject(

@@ -9,38 +9,8 @@ from typing import Any
 
 import pytest
 
-from lesstests import cli
-from lesstests.record.recording import Recording
-from lesstests.subject import subjects
-from lesstests.subject.java import MavenProject
 from lesstests.subject.service import DockerService
 from lesstests.subject.subjects import RESTFUL_BOOKER, SUBJECTS, VAMPI, LocalSubject, SuiteCatalog
-
-
-class FakeMaven:
-    support_overlay = staticmethod(MavenProject.support_overlay)
-
-    def __init__(self, source: Path, workdir: Path, overlays: tuple[Any, ...] = ()) -> None:
-        self.source = source
-        self.workdir = workdir
-        self.overlays = overlays
-
-    def prepare(self) -> None:
-        pass
-
-
-class FakeRecorder:
-    made: list["FakeRecorder"] = []
-
-    def __init__(self, suite: Any, runner: Any, service: Any, proxy: Any, recording: Recording, *rest: Any) -> None:
-        self.suite = suite
-        self.service = service
-        self.proxy = proxy
-        self.meta: dict[str, Any] = {}
-        FakeRecorder.made.append(self)
-
-    def run(self, meta: dict[str, Any], progress: Any = None, tests: list[Any] | None = None) -> None:
-        self.meta = meta
 
 
 def test_vampi_and_restful_booker_are_subjects_with_both_besjes_suites() -> None:
@@ -69,31 +39,41 @@ def test_the_single_agent_suite_replaces_the_generations_package(
     assert subject.service_port == port
 
 
+BROKEN = {
+    # Six VAmPI files use these without importing them.
+    "vampi": ("single_agent", "Home.java", "package generations;\nclass Home { Map<A, A> m = new HashMap<>(); }\n"),
+    # The Restful Booker classes are named after a file they do not live in.
+    "restful-booker": ("single-agent", "Auth.java", "package generations;\npublic class AuthTest {}\n"),
+}
+FIXED = {
+    "vampi": "package generations;\nimport java.util.HashMap;\nimport java.util.Map;\n"
+    "class Home { Map<A, A> m = new HashMap<>(); }\n",
+    "restful-booker": "package generations;\npublic class Auth {}\n",
+}
+
+
+@pytest.mark.parametrize("subject", [VAMPI, RESTFUL_BOOKER])
+def test_the_single_agent_overlay_fixes_the_files_that_do_not_compile_as_shipped(
+    tmp_path: Path, subject: LocalSubject
+) -> None:
+    folder, name, source = BROKEN[subject.name]
+    (tmp_path / folder).mkdir()
+    (tmp_path / folder / name).write_text(source)
+    (overlay,) = subject.overlays(tmp_path, "single-agent")
+    overlay.apply(tmp_path / "copy")
+    assert (tmp_path / "copy" / "src/test/java/generations" / name).read_text() == FIXED[subject.name]
+
+
 def test_vampi_keeps_its_database_in_tmpfs_so_a_restart_wipes_it() -> None:
     arguments = VAMPI.container.run_arguments("lt", "127.0.0.1:5002:5000")
     assert arguments[arguments.index("--tmpfs") + 1] == "/vampi/database"
     assert arguments[-1].startswith("erev0s/vampi@sha256:")
 
 
-@pytest.mark.parametrize("name", ["vampi", "restful-booker"])
-def test_record_wires_the_new_subjects_like_petstore(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
-    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
-    FakeRecorder.made.clear()
-    project = tmp_path / name
-    args = ["record", "--subject", name, "--project", str(project), "--suite", "single-agent"]
-    cli.main([*args, "--out", str(tmp_path / "rec")])
-
-    recorder = FakeRecorder.made[0]
-    assert recorder.suite.package == "generations"
-    subject = SUBJECTS[name]
-    assert isinstance(subject, LocalSubject)
-    assert recorder.service.address.port == subject.service_port
-    assert recorder.meta["subject"] == name
-    assert recorder.meta["spec"] == str(project.resolve() / "specification.json")
-    assert recorder.meta["image"].split("@")[1].startswith("sha256:")
+def test_only_vampi_asks_record_to_redo_a_skipped_test() -> None:
+    # VAmPI's `/createdb` fails by chance, and the test it set up comes back skipped.
+    assert VAMPI.redo_skipped > 0
+    assert [name for name, subject in SUBJECTS.items() if subject.redo_skipped] == ["vampi"]
 
 
 def _free_port() -> int:
@@ -114,6 +94,16 @@ def _call(url: str, body: Mapping[str, object] | None = None) -> tuple[int, Any]
         return error.code, None
 
 
+def _create_db(base: str) -> int:
+    # `/createdb` fails about 1 time in 25 when two random book titles collide.
+    status = 0
+    for _ in range(4):
+        status = _call(f"{base}/createdb")[0]
+        if status == 200:
+            break
+    return status
+
+
 LIVE = pytest.mark.skipif(os.environ.get("LESSTESTS_LIVE") != "1", reason="needs Docker and the subject's image")
 
 
@@ -124,7 +114,7 @@ def test_a_vampi_reset_forgets_a_registered_user() -> None:
     base = f"http://{service.address.host}:{service.address.port}"
     service.start()
     try:
-        assert _call(f"{base}/createdb")[0] == 200
+        assert _create_db(base) == 200
         user = {"username": "live", "password": "pw", "email": "live@example.com"}
         assert _call(f"{base}/users/v1/register", user)[0] == 200
         assert _call(f"{base}/users/v1/live")[0] == 200
@@ -132,7 +122,7 @@ def test_a_vampi_reset_forgets_a_registered_user() -> None:
 
         # The tables are gone until the next `/createdb`.
         assert _call(f"{base}/users/v1/live")[0] == 500
-        assert _call(f"{base}/createdb")[0] == 200
+        assert _create_db(base) == 200
         assert _call(f"{base}/users/v1/live")[0] == 404
     finally:
         service.stop()

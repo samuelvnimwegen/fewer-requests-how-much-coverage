@@ -68,7 +68,10 @@ class MergeRoundRunner:
         runner = Runners.of(self._subject, built, folder / "testng", connection.settings)
         suite = self._subject.toolchain.suite(built, self._meta["package"], connection.settings)
         reset = self._subject.reset_policy
-        recorder = Recorder(suite, runner, connection.service, connection.proxy, recording, reset, connection.code)
+        code = connection.code
+        recorder = Recorder(
+            suite, runner, connection.service, connection.proxy, recording, reset, code, self._subject.redo_skipped
+        )
         recorder.run(self._meta, self._progress, [merge.test for merge in merged])
         return {record.test: record for record in recording.records()}
 

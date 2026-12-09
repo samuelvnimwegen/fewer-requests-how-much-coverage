@@ -90,7 +90,7 @@ class Recording:
     has `code-coverage/`: one JaCoCo dump per test, the idle dump, and the server's class files.
     """
 
-    RUN_FACTS = frozenset({"tests", "started", "finished"})
+    RUN_FACTS = frozenset({"tests", "started", "finished", "redo_skipped"})
 
     # Facts that are false when they're missing, so a resume compares them both ways.
     SWITCHES = frozenset({"code_coverage"})
@@ -221,6 +221,14 @@ class Recording:
         if gone:
             raise ValueError(f"{self.folder} holds tests the suite no longer has: {', '.join(gone)}")
 
+    def skipped(self) -> list[JavaTest]:
+        """List the recorded tests that TestNG or JUnit skipped.
+
+        Returns:
+            The tests, sorted.
+        """
+        return sorted(record.test for record in self.records() if record.outcome is Outcome.SKIPPED)
+
     def meta(self) -> dict[str, Any]:
         """Read the facts stored by `write_meta`.
 
@@ -340,8 +348,13 @@ class Recorder:
         recording: Recording,
         reset: ResetPolicy | None = None,
         code: ServerCoverage | None = None,
+        redo_skipped: int = 0,
     ) -> None:
-        """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo."""
+        """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo.
+
+        A test that comes back skipped is reset and run again, at most `redo_skipped` more times.
+        """
+        self._redo_skipped = redo_skipped
         self._suite = suite
         self._runner = runner
         self._service = service
@@ -363,6 +376,8 @@ class Recorder:
         # The suite's order stays, since JUnit's order keeps @Order and the tests of a class together.
         tests = list(self._suite.tests() if tests is None else tests)
         meta = {**meta, **self._reset.facts(), **self._code.facts()}
+        if self._redo_skipped:
+            meta["redo_skipped"] = self._redo_skipped
         self._recording.check_resume(meta, tests)
         started = datetime.now(UTC).isoformat(timespec="seconds")
         if self._recording.has_meta:
@@ -397,6 +412,15 @@ class Recorder:
             self._code.idle(self._recording.idle_file)
 
     def _record_one(self, test: JavaTest, reset: bool) -> RecordedTest:
+        record = self._attempt(test, reset)
+        for attempt in range(1, self._redo_skipped + 1):
+            if record.outcome is not Outcome.SKIPPED:
+                break
+            print(f"Redo {attempt} of {self._redo_skipped}: {test.id} was skipped, so it runs again", flush=True)
+            record = self._attempt(test, True)
+        return record
+
+    def _attempt(self, test: JavaTest, reset: bool) -> RecordedTest:
         if reset:
             self._service.reset()
             self._code.clear()

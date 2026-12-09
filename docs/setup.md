@@ -41,6 +41,10 @@ The compose file of Besjes et al. names `mwinteringham/restful-booker`, which do
 
 The proxy takes the port the tests call, 5001 for VAmPI and 3001 for Restful Booker. A restart before each test resets both. Restful Booker keeps its bookings in memory and seeds ten random ones at start. VAmPI keeps a SQLite file, which the tool puts in tmpfs so a restart wipes it. VAmPI then has no tables until a test calls `/createdb`, which every test class of Besjes et al. does before its tests. Neither server runs on the JVM, so neither has code coverage.
 
+`/createdb` fails by chance about 1 time in 25. It gives its seeded books random titles below 100, and when two are equal it answers 500. The class setup then fails and TestNG skips the test. So for VAmPI, Record resets and runs a skipped test again, up to 3 more times, and prints a line for each redo. Other subjects keep a skipped test as it is, since a test can be skipped on purpose. At the end `record` lists every test that is still skipped. To try those again, delete their files under `tests/` in the recording and run `record` on the same folder.
+
+Every VAmPI record starts with that `GET /createdb`, so it counts once per test in the request numbers of `select`. A run of the whole suite sends it once per class. It adds the same coverage items to every test, so it does not change which tests Select keeps.
+
 ## Fineract
 
 Fineract needs Java 25, since its build plugins load the server's classes. Run the tool with `JAVA_HOME` pointing at a JDK 25, and the tests run on the JDK that Gradle's toolchain picks.

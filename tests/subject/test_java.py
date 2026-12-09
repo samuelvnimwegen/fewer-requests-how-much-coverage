@@ -338,3 +338,14 @@ def test_an_overlay_fixes_every_java_file_it_puts_in(tmp_path: Path) -> None:
 
     # The source stays as it was shipped.
     assert (single / "Auth.java").read_text() == "package g;\npublic class AuthTest {}\n"
+
+
+def test_a_nested_public_class_is_not_taken_for_the_file_class() -> None:
+    source = "package g;\nclass Outer { public class Inner {} }\n"
+    assert ClassNameFromFile().fix(Path("Outer.java"), source) == source
+
+
+def test_the_rename_leaves_imports_and_annotations_of_the_same_name_alone() -> None:
+    source = "package g;\nimport org.testng.annotations.Test;\npublic class Test {\n  @Test public void a() {}\n}\n"
+    fixed = ClassNameFromFile().fix(Path("Foo.java"), source)
+    assert fixed == source.replace("public class Test", "public class Foo")

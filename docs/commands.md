@@ -12,7 +12,7 @@ uv run lesstests merge --recording runs/petstore-single --out runs/petstore-sing
 uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
 ```
 
-VAmPI and Restful Booker work the same way as PetStore. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project.
+VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
 
 Fineract, with Plan in place of Merge:
 
@@ -129,7 +129,7 @@ uv run lesstests fault-plan --recording runs/petstore-single --size 20 --seed 25
 
 ## fault-run
 
-Run the saved schedule against a subject the tool runs locally: PetStore, VAmPI, Restful Booker or Fineract. Spell out `--live` in full. Without it the command prints the estimate and exits before starting the service.
+Run the saved schedule against PetStore, VAmPI, Restful Booker or Fineract. Spell out `--live` in full. Without it the command prints the estimate and exits before starting the service.
 
 ```bash
 uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results --gate --live
