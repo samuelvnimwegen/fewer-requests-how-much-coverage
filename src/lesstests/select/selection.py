@@ -3,18 +3,54 @@
 import math
 import random
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal, Protocol
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array, eye, hstack, lil_array
 
-from lesstests.coverage.restcov import CoverageItem, CoverageSet, SuiteCoverage
-from lesstests.coverage.traffic import FAMILIES, TrafficCoverage
+from lesstests.coverage.restcov import SuiteCoverage
+from lesstests.coverage.traffic import FAMILIES, Item
 from lesstests.subject.java import JavaTest
+
+
+class Ordered(Protocol):
+    """A test of any framework. A selector only sorts and hashes it."""
+
+    def __lt__(self, other: Any, /) -> bool:
+        """Sort before another test."""
+        ...
+
+
+class Reach(Protocol):
+    """The items one test or one target holds, of any kind that sorts and hashes."""
+
+    @property
+    def items(self) -> Collection[Any]:
+        """The items."""
+        ...
+
+
+class PerTest[T](Protocol):
+    """The items of every test."""
+
+    @property
+    def per_test(self) -> Mapping[T, Reach]:
+        """The items each test reaches."""
+        ...
+
+
+class Witnesses[T](Protocol):
+    """The tests that show each traffic item, by family."""
+
+    @property
+    def witnesses(self) -> Mapping[str, Mapping[Item, AbstractSet[T]]]:
+        """The tests per item."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,7 +70,7 @@ class Budget:
 
     def pick(
         self,
-        matrix: "CoverageMatrix",
+        matrix: "CoverageMatrix[JavaTest]",
         coverage: SuiteCoverage,
         requests: dict[JavaTest, int],
         select: Callable[[int], list[JavaTest]] | None = None,
@@ -68,7 +104,9 @@ class CoverBudget:
     label = "cover"
     share: Literal["cover"] = "cover"
 
-    def pick(self, matrix: "CoverageMatrix", coverage: SuiteCoverage, requests: dict[JavaTest, int]) -> list[JavaTest]:
+    def pick(
+        self, matrix: "CoverageMatrix[JavaTest]", coverage: SuiteCoverage, requests: dict[JavaTest, int]
+    ) -> list[JavaTest]:
         """Cover the items the eligible tests can reach.
 
         Returns:
@@ -78,14 +116,14 @@ class CoverBudget:
         return SmallestCover().select(candidates, requests, coverage.of(matrix.tests))
 
 
-class CoverageMatrix:
+class CoverageMatrix[T: Ordered]:
     """Which tests reach which coverage items, plus the requests each test sends."""
 
-    def __init__(self, coverage: SuiteCoverage, requests: dict[JavaTest, int], tests: list[JavaTest]) -> None:
+    def __init__(self, coverage: PerTest[T], requests: Mapping[T, int], tests: Iterable[T]) -> None:
         """Build the matrix over the given tests. Items no test reaches are left out."""
-        self.tests = sorted(tests)
+        self.tests: list[T] = sorted(tests)
         self.requests = [requests[test] for test in self.tests]
-        self.items: list[CoverageItem] = sorted({item for test in self.tests for item in coverage.per_test[test].items})
+        self.items: list[Any] = sorted({item for test in self.tests for item in coverage.per_test[test].items})
         index = {item: number for number, item in enumerate(self.items)}
         self.reaches = [sorted(index[item] for item in coverage.per_test[test].items) for test in self.tests]
 
@@ -99,7 +137,7 @@ class RandomSelector:
         """Seed the draw."""
         self._random = random.Random(seed)
 
-    def select(self, matrix: CoverageMatrix, size: int) -> list[JavaTest]:
+    def select(self, matrix: CoverageMatrix[JavaTest], size: int) -> list[JavaTest]:
         """Pick tests at random.
 
         Returns:
@@ -135,7 +173,7 @@ class CoverageSelector:
 
     name = "selected"
 
-    def select(self, matrix: CoverageMatrix, size: int) -> list[JavaTest]:
+    def select[T: Ordered](self, matrix: CoverageMatrix[T], size: int) -> list[T]:
         """Pick the tests.
 
         Returns:
@@ -169,7 +207,7 @@ class CoverageSelector:
         return sorted(test for test, chosen in zip(matrix.tests, second.x[:tests], strict=True) if chosen > 0.5)
 
     @staticmethod
-    def _constraints(matrix: CoverageMatrix, size: int) -> list[LinearConstraint]:
+    def _constraints[T: Ordered](matrix: CoverageMatrix[T], size: int) -> list[LinearConstraint]:
         """Item i counts only when a picked test reaches it, and exactly `size` tests are picked.
 
         Returns:
@@ -221,14 +259,14 @@ class SmallestCover:
     The first program finds the smallest size. The second keeps that size and asks for the fewest requests.
     """
 
-    def select(
+    def select[T: Ordered](
         self,
-        candidates: dict[JavaTest, CoverageSet],
-        requests: dict[JavaTest, int],
-        target: CoverageSet,
-        traffic: TrafficCoverage | None = None,
+        candidates: Mapping[T, Reach],
+        requests: Mapping[T, int],
+        target: Reach,
+        traffic: Witnesses[T] | None = None,
         share: float = 1.0,
-    ) -> list[JavaTest]:
+    ) -> list[T]:
         """Pick the tests.
 
         Returns:
@@ -244,10 +282,10 @@ class SmallestCover:
         items = sorted(target.items)
 
         # Items with the same witnesses count together even when only part of the traffic is required.
-        groups: Counter[frozenset[JavaTest]] = Counter()
+        groups: Counter[frozenset[T]] = Counter()
         if traffic is not None and share > 0:
             groups.update(
-                frozenset(family[item].intersection(candidates))
+                frozenset(family[item] & candidates.keys())
                 for family in traffic.witnesses.values()
                 for item in sorted(family)
             )
