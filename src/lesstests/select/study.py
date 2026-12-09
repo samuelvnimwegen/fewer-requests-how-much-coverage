@@ -13,7 +13,7 @@ from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import Recording
-from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, FastPlusPlus
+from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
 from lesstests.select.named import NamedSuite, NamedSuites
 from lesstests.select.selection import (
@@ -153,7 +153,8 @@ class SelectionStudy:
                         suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
         if self._code is not None:
             suites = self._with_code(self._code, [record.test for record in records], suites)
-        named = NamedSuites(matrix, self._coverage, requests).build()
+        greedy = any(isinstance(baseline, Greedy) for baseline in self._baselines)
+        named = NamedSuites(matrix, self._coverage, requests).build(greedy)
         for suite in named:
             self._check(suite.name, suite.tests, suite.coverage, out)
         self._write(out, len(records), sum(requests.values()), len(pool), suites, named)
@@ -298,8 +299,8 @@ class StudyReport:
             "The full suite row counts the items the suite covers. Every other row counts the items that version "
             "loses against the full suite. Requests counts what the kept tests send. "
             f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
-            "Length matched random keeps the same number of tests at each exact request count as Selected. "
-            "A version with one pick, such as Greedy, shows plain numbers." + self._fast_note(),
+            "Length matched random keeps the same number of tests at each exact request count as Selected."
+            + self._baseline_notes(),
             "",
             f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}.",
             "",
@@ -317,7 +318,8 @@ class StudyReport:
                 name = self._baseline_label(baseline)
                 counts = [[version["lost"][key] for version in drawn] for key in keys]
                 counts.append([version["requests"] for version in drawn])
-                spread = [str(values[0]) if len(values) == 1 else self._spread(values) for values in counts]
+                plain = baseline in BaselineCatalog.ONE_PICK
+                spread = [str(values[0]) if plain else self._spread(values) for values in counts]
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
         if self._result.get("named"):
             lines += ["", *NamedSuites.table(self._result["named"], self._LABELS)]
@@ -325,14 +327,17 @@ class StudyReport:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
 
-    def _fast_note(self) -> str:
-        """Say which text FAST++ read, when the study ran it.
+    def _baseline_notes(self) -> str:
+        """Explain the Greedy and FAST++ rows, when the study ran them.
 
         Returns:
-            One sentence, or nothing.
+            One sentence per baseline, or nothing.
         """
+        names = {version["version"] for version in self._result["versions"]}
         kind = self._result.get("fast_text")
-        return f" FAST++ spreads its picks over the {kind} of the tests and reads no coverage." if kind else ""
+        greedy = " Greedy is one pick per budget, so it shows plain numbers." if Greedy.name in names else ""
+        fast = f" FAST++ spreads its picks over the {kind} of the tests and reads no coverage." if kind else ""
+        return greedy + fast
 
     @property
     def has_code(self) -> bool:
@@ -375,7 +380,9 @@ class StudyReport:
                 name = self._baseline_label(baseline)
                 codes = [CodeKept.from_dict(version["code"]) for version in drawn]
                 spread = [
-                    self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
+                    f"{codes[0].share(kind):.1%}"
+                    if baseline in BaselineCatalog.ONE_PICK
+                    else self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
                     for kind in CodeKept.KINDS
                 ]
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |  |  |" + blanks)

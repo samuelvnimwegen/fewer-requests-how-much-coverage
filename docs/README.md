@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|---|
 | Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
 | Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
-| Select | `lesstests select` | Builds smaller suites by coverage and compares them with Random, Greedy and FAST++ ones. | `select/` |
+| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones, and with Greedy and FAST++ ones on request. | `select/` |
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |

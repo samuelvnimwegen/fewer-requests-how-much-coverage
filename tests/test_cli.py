@@ -47,20 +47,20 @@ def test_select_measures_the_suite_once_then_reuses_the_saved_coverage(
     args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
     args += ["--draws", "2"]
 
-    # A cache miss measures 4 single tests and the whole suite, then Selected, 2 draws of each of the three seeded
-    # baselines, Greedy once and the two regression suites. The fake has no operations, so the smoke suites are empty.
+    # A cache miss measures 4 single tests and the whole suite, then Selected, 2 draws of each baseline and the
+    # regression suite. The fake has no operations, so the smoke suite is empty and is not measured.
     cli.main(args)
-    assert len(fake.measured) == 15
+    assert len(fake.measured) == 11
     assert (recording.folder / "coverage" / "coverage.json").exists()
     result = json.loads((recording.folder / "selection" / "selection.json").read_text())
     assert {version["budget"] for version in result["versions"]} == {0.5}
     assert {version["kept"] for version in result["versions"]} == {2}
 
-    # A cache hit only measures the 10 smaller versions again.
+    # A cache hit only measures the 6 smaller versions again.
     fake.measured.clear()
     cli.main(args)
     assert all(recording.folder / "selection" in logs.parents for logs in fake.measured)
-    assert len(fake.measured) == 10
+    assert len(fake.measured) == 6
 
 
 def test_select_measures_again_when_the_recording_changed(
@@ -74,12 +74,12 @@ def test_select_measures_again_when_the_recording_changed(
     cli.main(args)
     saved = recording.folder / "coverage" / "coverage.json"
 
-    # A new test: 5 single tests, the whole suite and 10 versions.
+    # A new test: 5 single tests, the whole suite and 6 versions.
     exchange = Exchange(HttpRequest("GET", "/v2/e", Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
     recording.save(RecordedTest(JavaTest("suite.Api", "e"), Outcome.PASSED, 1.0, [exchange]))
     fake.measured.clear()
     cli.main(args)
-    assert len(fake.measured) == 16
+    assert len(fake.measured) == 12
     assert json.loads((recording.folder / "selection" / "selection.json").read_text())["tests"] == 5
 
     # The same test recorded again. The saved file is pushed back in time, so the order doesn't hang on the clock.
@@ -87,7 +87,7 @@ def test_select_measures_again_when_the_recording_changed(
     os.utime(saved, (0, 0))
     fake.measured.clear()
     cli.main(args)
-    assert len(fake.measured) == 16
+    assert len(fake.measured) == 12
     assert json.loads(saved.read_text())["tests"]["suite.Api.a"] == [["path", "GET /v2/e HTTP/1.1"]]
 
 
@@ -636,10 +636,10 @@ def test_cover_and_percentage_use_the_same_passing_pool(
     assert all(v["kept"] == (4 if v["budget"] == "cover" else 3) for v in versions)
 
 
-def test_select_takes_the_baselines_by_name_and_runs_all_four_by_default(
+def test_select_keeps_its_two_random_baselines_by_default_and_takes_others_by_name(
     tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
 ) -> None:
-    """Requirement: `--baselines` chooses the comparison suites of the budget study and of nothing else."""
+    """Requirement: A plain `select` compares with the two random baselines. Greedy and FAST++ come by name."""
     recording = _recording(tmp_path / "rec")
     common = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py"]
     saved = recording.folder / "selection" / "selection.json"
@@ -650,16 +650,31 @@ def test_select_takes_the_baselines_by_name_and_runs_all_four_by_default(
         ("selected", 0),
         ("random", 1),
         ("length-matched-random", 1),
+        ("random", 2),
+        ("length-matched-random", 2),
+    ]
+    assert "fast_text" not in result
+    assert [(suite["suite"], suite["version"]) for suite in result["named"]] == [
+        ("regression", "selected"),
+        ("smoke", "selected"),
+    ]
+    report = saved.with_name("report.md").read_text()
+    assert "Greedy" not in report and "FAST++" not in report
+
+    cli.main([*common, "--budgets", "50", "--draws", "2", "--baselines", "random", "greedy", "fast++"])
+    result = json.loads(saved.read_text())
+    assert [(v["version"], v["draw"]) for v in result["versions"]] == [
+        ("selected", 0),
+        ("random", 1),
         ("greedy", 1),
         ("fast++", 1),
         ("random", 2),
-        ("length-matched-random", 2),
         ("fast++", 2),
     ]
 
     # The fake recording has no project copy, so FAST++ reads the recorded requests.
     assert result["fast_text"] == "recorded requests"
-    assert [suite["suite"] for suite in result["named"]] == ["regression", "regression", "smoke", "smoke"]
+    assert [suite["version"] for suite in result["named"]] == ["selected", "greedy", "selected", "greedy"]
 
     cli.main([*common, "--budgets", "50", "--draws", "2", "--baselines", "greedy", "random"])
     result = json.loads(saved.read_text())

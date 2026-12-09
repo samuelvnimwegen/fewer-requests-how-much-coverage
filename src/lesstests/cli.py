@@ -19,7 +19,7 @@ from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
-from lesstests.select.baselines import BaselineCatalog
+from lesstests.select.baselines import DEFAULT_BASELINES, BaselineCatalog
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
@@ -329,7 +329,7 @@ class SelectCommand(CoverCommand):
             "--baselines",
             nargs="+",
             choices=BaselineCatalog.NAMES,
-            help="the suites to compare Selected with, by default all four",
+            help="the suites to compare Selected with, by default " + " and ".join(b.name for b in DEFAULT_BASELINES),
         )
         parser.add_argument("--draws", type=int, help="draws per budget of each baseline with a seed")
         parser.add_argument("--seed", type=int)
@@ -362,7 +362,7 @@ class SelectCommand(CoverCommand):
                 1 if args.seed is None else args.seed,
                 args.passing_only,
                 code,
-                baselines=BaselineCatalog.build(args.baselines or BaselineCatalog.NAMES, recording),
+                baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
                 filling_rule=rule,
             )
             study.run(out)

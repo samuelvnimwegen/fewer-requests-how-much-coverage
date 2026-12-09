@@ -305,6 +305,7 @@ def test_the_study_draws_greedy_once_and_saves_the_named_suites(tmp_path: Path) 
     assert [test.method for test in greedy.tests] == ["a", "b"]
     report = (out / "report.md").read_text()
     assert "| 50% | 2 | Greedy | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 5 |" in report
+    assert "Greedy is one pick per budget, so it shows plain numbers." in report
     assert "FAST++ spreads its picks over the recorded requests of the tests" in report
     assert "| 50% | 2 | FAST++ | " in report
 
@@ -333,4 +334,18 @@ def test_a_report_of_an_older_study_has_no_named_suites_and_no_fast_note() -> No
         "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
     }
     report = StudyReport(result).markdown()
-    assert "Regression and smoke suites" not in report and "FAST++" not in report
+    assert "Regression and smoke suites" not in report and "FAST++" not in report and "Greedy" not in report
+
+
+def test_greedy_shows_plain_numbers_in_both_tables_also_with_one_draw() -> None:
+    """Requirement: One pick has no spread and no rank. A seeded baseline keeps both, even with a single draw."""
+    rows = [
+        {"version": name, "budget": 0.5, "kept": 2, "requests": 3, "lost": _counts(path=1, all=1), "code": _code(lines)}
+        for name, lines in [("selected", 50), ("greedy", 40), ("random", 60)]
+    ]
+    result = {"tests": 4, "requests": 9, "pool": 4, "draws": 1, "full": _counts(path=2, all=2), "versions": rows}
+    lines = StudyReport(result).markdown().splitlines()
+    assert "| 50% | 2 | Greedy | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 |" in lines
+    assert "| 50% | 2 | Greedy | 40.0% | 50.0% | 50.0% |  |  |" in lines
+    assert any(line.startswith("| 50% | 2 | Random | 1.0 (1, 1) |") for line in lines)
+    assert any(line.startswith("| 50% | 2 | Random | 60.0% (60.0%, 60.0%), rank 2/2 |") for line in lines)

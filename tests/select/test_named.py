@@ -34,7 +34,7 @@ REQUESTS = {"a": 1, "b": 1, "c": 3, "e": 1}
 def test_the_exact_suites_are_smaller_than_or_equal_to_the_greedy_ones() -> None:
     """Requirement: Selected keeps the fewest tests for each named set, Greedy stops when the set is reached."""
     suites, full = _suites(REACHES, REQUESTS, "abce")
-    found = {suite.name: suite for suite in suites.build()}
+    found = {suite.name: suite for suite in suites.build(greedy=True)}
     assert list(found) == ["regression-selected", "regression-greedy", "smoke-selected", "smoke-greedy"]
     methods = {name: "".join(test.method for test in suite.tests) for name, suite in found.items()}
 
@@ -60,7 +60,7 @@ def test_the_exact_suites_are_smaller_than_or_equal_to_the_greedy_ones() -> None
 def test_the_named_suites_keep_what_the_eligible_pool_reaches() -> None:
     """Requirement: A test outside the pool is never picked and its items are not asked for."""
     suites, full = _suites(REACHES, REQUESTS, "ab")
-    found = {suite.name: suite for suite in suites.build()}
+    found = {suite.name: suite for suite in suites.build(greedy=True)}
     assert [suite.tests for suite in found.values()] == [[_test("a"), _test("b")]] * 4
 
     # Only test e reaches the third operation, and e is not eligible.
@@ -73,14 +73,25 @@ def test_the_named_suites_keep_what_the_eligible_pool_reaches() -> None:
 
 def test_a_pool_without_items_gives_empty_suites() -> None:
     suites, _ = _suites({"a": set()}, {"a": 1}, "a")
-    assert [suite.tests for suite in suites.build()] == [[], [], [], []]
+    assert [suite.tests for suite in suites.build(greedy=True)] == [[], [], [], []]
+
+
+def test_the_greedy_suites_are_built_only_when_asked() -> None:
+    """Requirement: A study without the Greedy baseline gets the two exact suites and nothing else."""
+    suites, full = _suites(REACHES, REQUESTS, "abce")
+    found = suites.build(greedy=False)
+    assert [suite.name for suite in found] == ["regression-selected", "smoke-selected"]
+    assert found == [suite for suite in suites.build(greedy=True) if suite.version == "selected"]
+    table = "\n".join(NamedSuites.table([suite.to_dict(full) for suite in found], {Criterion.STATUS: "Status codes"}))
+    assert "Greedy" not in table and "| Smoke | Selected | 2 | 4 | 2 | 2 |" in table
 
 
 def test_the_table_has_one_row_per_suite_and_version() -> None:
     suites, full = _suites(REACHES, REQUESTS, "abce")
-    saved = [suite.to_dict(full) for suite in suites.build()]
+    saved = [suite.to_dict(full) for suite in suites.build(greedy=True)]
     lines = NamedSuites.table(saved, {Criterion.OPERATION: "Operations", Criterion.STATUS: "Status codes"})
     assert lines[0] == "## Regression and smoke suites"
+    assert "Greedy stops adding tests when the set is reached." in lines[2]
     assert lines[4] == "| Suite | Version | Tests | Requests | Operations | Status codes | All |"
     assert lines[-4:] == [
         "| Regression | Selected | 3 | 3 | 0 | 0 | 0 |",

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -73,6 +74,20 @@ def test_greedy_cover_stops_when_the_wanted_items_are_reached() -> None:
     assert _names(Greedy().cover(matrix, {Criterion.OPERATION})) == "c"
     assert _names(Greedy().cover(matrix, frozenset(Criterion))) == "abd"
     assert Greedy().cover(matrix, set()) == []
+
+
+def test_greedy_counts_restcov_items_only() -> None:
+    """Requirement: An item of another kind in the matrix, such as a traffic tuple, never steers Greedy."""
+    matrix = _matrix({"a": {"1"}, "b": {"1", "2"}})
+    items = cast(list[object], matrix.items)
+    for traffic in (("fields", "GET /pets", "id"), ("fields", "GET /pets", "name")):
+        matrix.reaches[0].append(len(items))
+        items.append(traffic)
+
+    # Test a reaches three items with the tuples and one without them. Test b reaches two RESTCov items.
+    assert _names(Greedy().order(matrix, 2)) == "ba"
+    assert _names(Greedy().cover(matrix, frozenset(Criterion))) == "b"
+    assert Greedy().cover(matrix, {Criterion.OPERATION}) == []
 
 
 def _texts(**texts: str) -> SuiteTexts:

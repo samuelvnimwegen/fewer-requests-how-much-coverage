@@ -12,7 +12,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.sparse import csr_array
 
-from lesstests.coverage.restcov import Criterion
+from lesstests.coverage.restcov import CoverageItem, Criterion
 from lesstests.http.exchange import Exchange
 from lesstests.record.recording import Recording
 from lesstests.select.selection import CoverageMatrix, RandomSelector
@@ -75,7 +75,7 @@ class LengthMatchedRandom:
 
 
 class Greedy:
-    """Keep adding the test that reaches the most coverage items not reached yet.
+    """Keep adding the test that reaches the most RESTCov items not reached yet.
 
     A tie goes to the test with the fewest requests, then to the lower test id.
     """
@@ -99,7 +99,7 @@ class Greedy:
         Returns:
             The tests in the order they were taken.
         """
-        return list(islice(self._steps(matrix, frozenset(range(len(matrix.items))), again=True), size))
+        return list(islice(self._steps(matrix, self._wanted(matrix, frozenset(Criterion)), again=True), size))
 
     def cover(self, matrix: CoverageMatrix, criteria: Container[Criterion]) -> list[JavaTest]:
         """Take tests until every item of the given criteria that the pool reaches is reached.
@@ -107,8 +107,20 @@ class Greedy:
         Returns:
             The greedy cover, sorted.
         """
-        wanted = frozenset(number for number, item in enumerate(matrix.items) if item.criterion in criteria)
-        return sorted(self._steps(matrix, wanted, again=False))
+        return sorted(self._steps(matrix, self._wanted(matrix, criteria), again=False))
+
+    @staticmethod
+    def _wanted(matrix: CoverageMatrix, criteria: Container[Criterion]) -> frozenset[int]:
+        """Number the RESTCov items of the criteria. Any other kind of item in the matrix never counts.
+
+        Returns:
+            The item numbers.
+        """
+        return frozenset(
+            number
+            for number, item in enumerate(matrix.items)
+            if isinstance(item, CoverageItem) and item.criterion in criteria
+        )
 
     @staticmethod
     def _steps(matrix: CoverageMatrix, wanted: frozenset[int], again: bool) -> Iterator[JavaTest]:
@@ -175,8 +187,7 @@ class FastPlusPlus:
     """FAST++ of Cruciani et al. (ICSE 2019): spread the suite over the texts of the tests, with no coverage data.
 
     The first test is drawn at random. Each next test is drawn with a chance in proportion to its squared distance
-    to the nearest test already taken. The paper adds a random projection to make distances cheap on huge suites.
-    This class uses the exact distances.
+    to the nearest test already taken. The distances are exact, without the random projection of the paper.
     """
 
     name = "fast++"
@@ -245,6 +256,9 @@ class BaselineCatalog:
     """Builds baselines by name. FAST++ reads the texts of a recording, so it cannot be made ahead."""
 
     NAMES = (UniformRandom.name, LengthMatchedRandom.name, Greedy.name, FastPlusPlus.name)
+
+    # The baselines with one pick per budget, which a report shows as plain numbers.
+    ONE_PICK = frozenset({Greedy.name})
 
     @staticmethod
     def build(names: Sequence[str], recording: Recording) -> list[Baseline]:

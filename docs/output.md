@@ -12,7 +12,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite |
 | `selection/report.md` | RESTCov items lost per budget for Selected and each baseline, the regression and smoke suites and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
-| `selection/selection.json` | Every smaller suite with its tests, items and requests under `versions`, the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` |
+| `selection/selection.json` | Every smaller suite with its tests, items and requests under `versions`, the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` when FAST++ ran |
 
 With code coverage it also holds:
 

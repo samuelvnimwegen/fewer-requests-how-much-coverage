@@ -45,7 +45,6 @@ class NamedSuites:
     """Builds the fewest tests that keep a chosen set of items, with no budget.
 
     The regression suite keeps every RESTCov item the eligible tests reach. The smoke suite keeps every operation.
-    Selected uses the exact program of the smallest cover. Greedy stops when the set is reached.
     """
 
     TARGETS: dict[str, frozenset[Criterion]] = {
@@ -60,11 +59,11 @@ class NamedSuites:
         self._coverage = coverage
         self._requests = requests
 
-    def build(self) -> list[NamedSuite]:
-        """Pick both suites with both pickers.
+    def build(self, greedy: bool) -> list[NamedSuite]:
+        """Pick both suites with the exact program of the smallest cover and, when asked, with Greedy.
 
         Returns:
-            The four suites, the regression suites first.
+            The suites, the regression suites first.
         """
         candidates = {test: self._coverage.per_test[test] for test in self._matrix.tests}
         reached = self._coverage.of(self._matrix.tests)
@@ -72,8 +71,10 @@ class NamedSuites:
         for suite, criteria in self.TARGETS.items():
             target = CoverageSet(item for item in reached.items if item.criterion in criteria)
             exact = SmallestCover().select(candidates, self._requests, target)
-            greedy = Greedy().cover(self._matrix, criteria)
-            for version, tests in ((CoverageSelector.name, exact), (Greedy.name, greedy)):
+            picks = {CoverageSelector.name: exact}
+            if greedy:
+                picks[Greedy.name] = Greedy().cover(self._matrix, criteria)
+            for version, tests in picks.items():
                 requests = sum(self._requests[test] for test in tests)
                 found.append(NamedSuite(suite, version, tests, self._coverage.of(tests), requests))
         return found
@@ -86,12 +87,14 @@ class NamedSuites:
             The table lines.
         """
         columns = [*labels.values(), "All"]
+        greedy = any(suite["version"] == Greedy.name for suite in suites)
         lines = [
             "## Regression and smoke suites",
             "",
             "The regression suite is the fewest tests that keep every item the eligible tests reach. The smoke suite "
-            "is the fewest tests that keep every operation. Selected finds them with the exact program, Greedy stops "
-            "adding tests when the set is reached. The item columns count what the suite loses against the full suite.",
+            "is the fewest tests that keep every operation they reach. Selected finds them with the exact program. "
+            + ("Greedy stops adding tests when the set is reached. " if greedy else "")
+            + "The item columns count what the suite loses against the full suite.",
             "",
             "| Suite | Version | Tests | Requests | " + " | ".join(columns) + " |",
             "|---|---|---:|---:|" + "---:|" * len(columns),
