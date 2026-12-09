@@ -62,6 +62,9 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
+| `repair/loop.py` | The loop that adds dropped tests back until a red kept test is green |
+| `repair/runner.py` | Runs a list with the suite's own runner and reads its JUnit report |
+| `repair/study.py` | `repair`: the picked list alone, the loop and the check of the repaired list |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks
