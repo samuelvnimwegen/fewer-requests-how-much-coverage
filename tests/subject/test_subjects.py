@@ -120,12 +120,19 @@ def test_maven_junit_compiles_the_junit_helpers_and_cannot_be_merged(tmp_path: P
     assert not toolchain.mergeable
 
 
+def test_only_the_catalog_looks_subjects_up_by_name() -> None:
+    """Requirement: code that reads a recording takes the suite's toolchain through `SuiteCatalog`."""
+    source = Path(subjects.__file__).parents[1]
+    users = sorted(path.name for path in source.rglob("*.py") if "SUBJECTS[" in path.read_text(encoding="utf-8"))
+    assert users == ["subjects.py"]
+
+
 def test_merge_refuses_a_junit_suite_under_maven(tmp_path: Path) -> None:
     recording = Recording(tmp_path / "rec")
     recording.folder.mkdir()
     meta = {"subject": "vampi", "suite": "evomaster", "spec": "unused.json"}
     (recording.folder / "meta.json").write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="only rewrites TestNG"):
+    with pytest.raises(ValueError, match="not the evomaster suite of vampi"):
         MergeStudy(recording, cast(Any, None), cast(Any, None), {}, 1).run(tmp_path / "merge")
 
 

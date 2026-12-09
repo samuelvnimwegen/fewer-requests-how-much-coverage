@@ -1,8 +1,8 @@
 """The APIs of the study: where their suites live and how a run reaches each one."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol
 
 from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
 from lesstests.record.proxy import Address, InterceptingProxy, Proxy, RecordingProxy
@@ -36,7 +36,7 @@ from lesstests.subject.service import (
 
 
 class Toolchain(Protocol):
-    """How a subject's suite gets built, found and run: Maven with TestNG, or Gradle with JUnit 5."""
+    """How a subject's suite gets built, found and run: Maven with TestNG, or JUnit 5 under Gradle or Maven."""
 
     @property
     def mergeable(self) -> bool:
@@ -102,17 +102,39 @@ class MavenTestNg:
         return TestNgLauncher()
 
 
-@dataclass(frozen=True, slots=True)
-class GradleJUnit:
-    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+class JUnitToolchain:
+    """The JUnit 5 side that every JUnit toolchain shares: `LesstestsJUnit` finds and runs the tests."""
 
-    module: str
-    env: dict[str, str] = field(default_factory=dict)
+    __slots__ = ()
 
     @property
     def mergeable(self) -> bool:
         """Merge can't rewrite these tests, since it reads the `Map.of` calls of TestNG sources."""
         return False
+
+    def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
+        """Ask JUnit for the tests.
+
+        Returns:
+            The suite.
+        """
+        return JUnitSuite(project, package, settings)
+
+    def launcher(self) -> Launcher:
+        """Run JUnit through `LesstestsJUnit`.
+
+        Returns:
+            The launcher.
+        """
+        return JUnitLauncher()
+
+
+@dataclass(frozen=True, slots=True)
+class GradleJUnit(JUnitToolchain):
+    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+
+    module: str
+    env: dict[str, str] = field(default_factory=dict)
 
     def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
         """Set up a Gradle copy that also compiles `LesstestsJUnit`.
@@ -122,34 +144,13 @@ class GradleJUnit:
         """
         return GradleProject(source, workdir, self.module, overlays, self.env, JUnitLauncher.HELPERS)
 
-    def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
-        """Ask JUnit for the tests.
-
-        Returns:
-            The suite.
-        """
-        return JUnitSuite(project, package, settings)
-
-    def launcher(self) -> Launcher:
-        """Run JUnit through `LesstestsJUnit`.
-
-        Returns:
-            The launcher.
-        """
-        return JUnitLauncher()
-
 
 @dataclass(frozen=True, slots=True)
-class MavenJUnit:
+class MavenJUnit(JUnitToolchain):
     """Maven builds the copy, and JUnit 5 finds and runs its tests.
 
     The project needs `junit-platform-launcher` on its test classpath, since `LesstestsJUnit` compiles against it.
     """
-
-    @property
-    def mergeable(self) -> bool:
-        """Merge can't rewrite these tests, since it reads the `Map.of` calls of TestNG sources."""
-        return False
 
     def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
         """Set up a Maven copy that also compiles `LesstestsJUnit`.
@@ -159,30 +160,12 @@ class MavenJUnit:
         """
         return MavenProject(source, workdir, overlays, JUnitLauncher.HELPERS)
 
-    def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
-        """Ask JUnit for the tests.
-
-        Returns:
-            The suite.
-        """
-        return JUnitSuite(project, package, settings)
-
-    def launcher(self) -> Launcher:
-        """Run JUnit through `LesstestsJUnit`.
-
-        Returns:
-            The launcher.
-        """
-        return JUnitLauncher()
-
 
 @dataclass(frozen=True, slots=True)
 class SuiteSource:
     """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
 
-    Example: the single agent Google Drive suite sits in `single-agent/fixed-tests` but declares `package generations`.
-    The `fixes` run on the files of `folder`, for generated files that do not compile as they were shipped. A
-    `toolchain` takes the place of the subject's own, for a suite in another framework.
+    `fixes` mend files of `folder` that do not compile as shipped. A `toolchain` replaces the subject's own.
     """
 
     package: str
@@ -328,12 +311,26 @@ class SuiteCatalog:
 
         Returns:
             The subject as that suite runs. Without a suite it is the subject as it is.
+
+        Raises:
+            TypeError: If a suite needs its own toolchain on a subject that is no dataclass.
         """
         subject = SUBJECTS[name]
         toolchain = None if suite is None else cls.source(subject, suite).toolchain
         if toolchain is None:
             return subject
-        return replace(cast("Any", subject), toolchain=toolchain)
+        if not is_dataclass(subject) or isinstance(subject, type):
+            raise TypeError(f"{name} can't take the toolchain of its suite {suite!r}")
+        return replace(subject, toolchain=toolchain)
+
+    @classmethod
+    def recorded(cls, meta: dict[str, Any]) -> Subject:
+        """Find the subject a recording ran on, as its suite runs. Code that reads a recording uses this.
+
+        Returns:
+            The subject.
+        """
+        return cls.subject(meta["subject"], meta.get("suite"))
 
     @staticmethod
     def source(subject: Subject, suite: str) -> SuiteSource:

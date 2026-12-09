@@ -24,6 +24,7 @@ PetStore runs in a local container that restarts before each test. The tests cal
 
 * **Build.** EvoMaster writes JUnit 5 tests, and the tool runs them from a Maven project. A suite can name its own toolchain in place of the one of its subject, so PetStore keeps TestNG for the Besjes suites and uses JUnit 5 for its `evomaster` suite.
 * **Finding and running the tests.** The same `LesstestsJUnit` as for Fineract. Maven compiles the project, and then `javac` compiles `LesstestsJUnit` on its own against the test classpath, so the project needs `junit-platform-launcher` there.
+* **Looking up the subject.** Code that reads a recording calls `SuiteCatalog.recorded(meta)`, which gives the subject with the toolchain of the recorded suite. `SUBJECTS[name]` would give TestNG, so a test fails when any module but `subjects.py` indexes it.
 * **Reset and address.** As for the other suites of the subject. Each test runs alone after a restart of the container, and calls the proxy through the `baseUrlOfSut` of its class.
 
 ### Google Drive

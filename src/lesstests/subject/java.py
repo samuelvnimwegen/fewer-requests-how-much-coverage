@@ -338,7 +338,10 @@ class JavaHelpers:
         if not self.sources:
             return
         command = [javac, "-d", str(self.output), "-cp", classpath, *map(str, self.sources)]
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        except FileNotFoundError as error:
+            raise CompileError(f"No javac at {javac!r} to compile the lesstests helpers. Use a JDK") from error
         if result.returncode != 0:
             output = f"{result.stdout[-4000:]}{result.stderr[-4000:]}"
             raise CompileError(f"javac failed on the lesstests helpers:\n{output}")
@@ -424,7 +427,7 @@ class MavenProject:
         return Overlay(source, str(Path("src", "test", "java", *package.split("."), f"{name}.java")))
 
     @property
-    def _helpers(self) -> JavaHelpers:
+    def _java_helpers(self) -> JavaHelpers:
         return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
 
     def prepare(self) -> None:
@@ -439,7 +442,7 @@ class MavenProject:
         if result.returncode != 0:
             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
         if self.helpers:
-            self._helpers.compile("javac", self._project_classpath)
+            self._java_helpers.compile("javac", self._project_classpath)
 
     @property
     def _project_classpath(self) -> str:
@@ -450,7 +453,7 @@ class MavenProject:
     @property
     def classpath(self) -> str:
         """The helpers, compiled tests, compiled main code and every dependency, in that order."""
-        return self._helpers.first_on(self._project_classpath)
+        return self._java_helpers.first_on(self._project_classpath)
 
 
 class GradleProject:
@@ -479,11 +482,11 @@ class GradleProject:
         self.module = module
         self.overlays = overlays
         self._env = env or {}
-        self._helpers = helpers
+        self.helpers = helpers
 
     @property
-    def _helper_classes(self) -> JavaHelpers:
-        return JavaHelpers(self._helpers, self.workdir / "lesstests-classes")
+    def _java_helpers(self) -> JavaHelpers:
+        return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
 
     @staticmethod
     def folder_of(module: str) -> str:
@@ -526,14 +529,14 @@ class GradleProject:
         )
         if result.returncode != 0:
             raise CompileError(f"Gradle failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
-        if self._helpers:
+        if self.helpers:
             javac = str(Path(self.java).with_name("javac"))
-            self._helper_classes.compile(javac, self._written("lesstests-classpath.txt"))
+            self._java_helpers.compile(javac, self._written("lesstests-classpath.txt"))
 
     @property
     def classpath(self) -> str:
         """The helpers first, then the module's test runtime classpath as Gradle gave it."""
-        return self._helper_classes.first_on(self._written("lesstests-classpath.txt"))
+        return self._java_helpers.first_on(self._written("lesstests-classpath.txt"))
 
     @property
     def test_roots(self) -> list[Path]:

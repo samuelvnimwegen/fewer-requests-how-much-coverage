@@ -180,9 +180,11 @@ class MergeStudy:
         folder = MergeFolder(out)
         folder.check_outside(self._recording)
         meta = self._recording.meta()
-        subject = SuiteCatalog.subject(meta["subject"], meta.get("suite"))
+        subject = SuiteCatalog.recorded(meta)
         if not subject.toolchain.mergeable:
-            raise ValueError(f"Merge only rewrites TestNG suites, not {subject.name}. Use `lesstests plan`")
+            suite = meta.get("suite")
+            named = f"the {suite} suite of {subject.name}" if suite else subject.name
+            raise ValueError(f"Merge only rewrites TestNG suites, not {named}. Use `lesstests plan`")
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         records = self._recording.records()
         MergePlanner.check_matching(records, api, self._coverage)

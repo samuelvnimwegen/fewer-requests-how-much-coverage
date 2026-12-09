@@ -339,6 +339,27 @@ def test_bench_runs_the_merge_projects_copy_with_the_recordings_base_path(
     assert (folder / "bench" / "report.md").read_text() == "report\n"
 
 
+def test_bench_runs_an_evomaster_plan_with_junit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: bench takes the toolchain of the suite the plan was made from."""
+    folder = tmp_path / "plan"
+    folder.mkdir()
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "vampi", "suite": "evomaster", "spec": str(tmp_path / "spec.json")}
+    (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path / "vampi-evomaster")}))
+    (folder / "plan.json").write_text(json.dumps({"versions": []}))
+    monkeypatch.setattr(cli, "RestCov", lambda *args, **kwargs: FakeRestCov())
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    FakeBenchmark.made.clear()
+    cli.main(["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "restcov.py"])
+
+    runner = FakeBenchmark.made[0].runner
+    assert isinstance(runner.launcher, JUnitLauncher)
+    assert isinstance(runner.project, MavenProject)
+    assert runner.project.helpers == JUnitLauncher.HELPERS
+
+
 def test_merge_stops_when_its_matching_differs_from_restcov(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
 ) -> None:

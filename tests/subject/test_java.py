@@ -8,6 +8,7 @@ import pytest
 
 from lesstests.subject.java import (
     ClassNameFromFile,
+    CompileError,
     JavaSuite,
     JavaTest,
     JvmRunner,
@@ -179,6 +180,20 @@ def test_a_maven_copy_compiles_its_helpers_with_javac_and_puts_them_first(
     tests_first = f"{target / 'test-classes'}:{target / 'classes'}:dep.jar"
     assert commands[1] == ["javac", "-d", str(helpers), "-cp", tests_first, str(helper)]
     assert project.classpath == f"{helpers}{os.pathsep}{tests_first}"
+
+
+def test_a_missing_javac_is_a_compile_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == "javac":
+            raise FileNotFoundError(command[0])
+        (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    (tmp_path / "source").mkdir()
+    project = MavenProject(tmp_path / "source", tmp_path / "copy", helpers=(tmp_path / "LesstestsJUnit.java",))
+    with pytest.raises(CompileError, match="No javac"):
+        project.prepare()
 
 
 def test_a_maven_copy_without_helpers_runs_no_javac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
