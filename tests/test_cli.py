@@ -744,3 +744,76 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert result["plan_select"]["random_mean"] == 1
     assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
     assert path.read_text() == original
+
+
+def _labels_file(folder: Path, **tests: dict[str, Any]) -> Path:
+    path = folder / "labels.json"
+    path.write_text(json.dumps({"fault_labels": ["Bug"], "groupings": ["as made"], "tests": tests}))
+    return path
+
+
+def test_known_bugs_scores_the_saved_select_run_next_to_it_and_leaves_it_alone(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: The score comes from the saved picks, without RESTCov and without a new pick."""
+    fake, _ = restcov
+    recording = _recording(tmp_path / "rec")
+    args = ["--recording", str(recording.folder)]
+    cli.main(["select", *args, "--restcov", "restcov.py", "--budgets", "50", "--draws", "3"])
+    saved = recording.folder / "selection" / "selection.json"
+    before = saved.read_text()
+    fake.measured.clear()
+    bug = {"label": "Bug", "faults": {"as made": "F1"}}
+    labels = _labels_file(tmp_path, **{"suite.Api.a": bug, "suite.Api.b": bug, "suite.Api.c": {"label": "Wrong Input"}})
+    capsys.readouterr()
+
+    cli.main(["known-bugs", *args, "--labels", str(labels)])
+
+    assert fake.measured == [] and saved.read_text() == before
+    result = json.loads((recording.folder / "known-bugs" / "known-bugs.json").read_text())
+    assert result["full"]["faults"] == {"as made": 1}
+    picks = {(v["version"], v["draw"]): v["tests"] for v in json.loads(before)["versions"]}
+    assert len(result["versions"]) == len(picks) == 7
+    for version in result["versions"]:
+        kept = set(picks[version["version"], version["draw"]])
+        assert version["faults"]["as made"] == int(bool(kept & {"suite.Api.a", "suite.Api.b"}))
+        assert version["labelled"]["Bug"] == len(kept & {"suite.Api.a", "suite.Api.b"})
+    printed = capsys.readouterr().out
+    assert "| 100% | 4 | Full suite | 1 | 2 | 1 | 1 |" in printed
+    assert printed.strip() == (recording.folder / "known-bugs" / "report.md").read_text().strip()
+
+
+def test_known_bugs_takes_another_saved_run_and_another_output_folder(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    saved = tmp_path / "elsewhere.json"
+    version = {"version": "selected", "budget": 0.25, "draw": 0, "tests": ["suite.Api.a"]}
+    saved.write_text(json.dumps({"versions": [version]}))
+    labels = _labels_file(tmp_path, **{"suite.Api.a": {"label": "Bug", "faults": {"as made": "F1"}}})
+    out = tmp_path / "out"
+    cli.main(["known-bugs", "--recording", str(recording.folder), "--labels", str(labels), "--selection", str(saved)])
+    cli.main(
+        ["known-bugs", "--recording", str(recording.folder), "--labels", str(labels), "--selection", str(saved)]
+        + ["--out", str(out)]
+    )
+    assert "| 25% | 1 | Selected | 1 | 1 | 0 |" in (out / "report.md").read_text()
+    assert (out / "report.md").read_text() == (recording.folder / "known-bugs" / "report.md").read_text()
+    assert not (recording.folder / "selection").exists()
+
+
+def test_known_bugs_stops_with_a_message_without_a_saved_run_or_with_labels_that_do_not_fit(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    labels = _labels_file(tmp_path, **{"suite.Api.gone": {"label": "Wrong Input"}})
+    args = ["known-bugs", "--recording", str(recording.folder), "--labels", str(labels)]
+    with pytest.raises(SystemExit, match="Run `lesstests select` on the recording first"):
+        cli.main(args)
+    saved = recording.folder / "selection" / "selection.json"
+    saved.parent.mkdir()
+    saved.write_text(json.dumps({"versions": []}))
+    with pytest.raises(SystemExit, match="`suite.Api.gone` has a label but is not a test of the suite"):
+        cli.main(args)
+    with pytest.raises(SystemExit, match="No such file"):
+        cli.main([*args[:-1], str(tmp_path / "missing.json")])
+    labels.write_text(json.dumps({"fault_labels": ["Bug"], "groupings": ["g"], "tests": {"suite.Api.a": {}}}))
+    with pytest.raises(SystemExit, match="`suite.Api.a` has no label"):
+        cli.main(args)
+    assert not (recording.folder / "known-bugs").exists()

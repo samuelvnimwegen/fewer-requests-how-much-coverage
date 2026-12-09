@@ -13,6 +13,8 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite |
 | `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
 | `selection/selection.json` | Every smaller suite with its tests, items and requests |
+| `known-bugs/report.md` | Distinct labelled faults and labelled tests kept per version, after `known-bugs` |
+| `known-bugs/known-bugs.json` | The same counts for the full suite and for every saved version and draw, with the hash of the labels file |
 
 With code coverage it also holds:
 
