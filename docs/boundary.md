@@ -1,6 +1,6 @@
 # Boundary values
 
-The Boundary values step swaps values in the requests of a reduced suite for edges of the API description. This page explains where the edges come from, how the proxy changes a request in flight, which values of a test count as candidates, and how one test runs under a plan. The part that tries each edge builds on it.
+The Boundary values step swaps values in the requests of a reduced suite for edges of the API description. This page explains where the edges come from, how the proxy changes a request in flight, which values of a test count as candidates, how one test runs under a plan, and how the `boundary` command tries each value.
 
 ## Limits
 
@@ -113,3 +113,53 @@ A try is one test alone after a reset, as in Record, with one plan at the proxy.
 The step resets before every test, so it only takes a recording that did the same. A recording that reset once per class, as Fineract does, is refused with a message. Its tests ran on data an earlier test of the class left behind, and alone after a reset they could go red under any plan.
 
 Every run lands in a store, a folder with one file per run: `<test id>/<key of the plan>-<index>.json`. The index tells repeats of the same plan apart. A run that the store holds is never made again, and a job that finds every run in the store starts no service.
+
+## The boundary command
+
+`lesstests boundary` takes a recording and a list of kept tests. It finds the [candidate values](#candidates), tries new values one at a time, keeps the ones the tests accept, and then runs the reduced suite with every kept value in place.
+
+```bash
+uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/petstore-single-boundary
+uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/petstore-single-boundary --live
+```
+
+Without `--live` the command prints the number of runs and a time estimate and stops. Each run is [one test under a plan](#one-test-under-a-plan), so the estimate is the number of runs times the time Record took per test.
+
+| Option | What it does |
+|---|---|
+| `--kept` | A text file with one kept test id per line, such as the tests of one Selected suite |
+| `--out` | The folder for the report of this run |
+| `--store` | A folder of test runs to reuse (default `runs` in `--out`). Arms and budgets that share a store never repeat a run. |
+| `--random SEED` | Tries one random valid value per candidate, the control "Random values". Without it every candidate gets its edges. |
+| `--two-way` | Lets the proxy give the test its own value back in answers and carry the new value into later requests |
+| `--final-runs` | How often the reduced suite runs at the end with every kept value in place (default 3) |
+| `--list-items N` | Only the first `N` items of each JSON list get new values. A body with a list of 1,000 users has 8,000 values otherwise. |
+| `--live` | Starts the service and runs the tests |
+
+### The keep rule
+
+A value stays when the test has the outcome it had in Record. Every refused value gets one reason:
+
+| Reason | When |
+|---|---|
+| service answered another status class | The answer to the changed request has another status class than in Record |
+| echo not exact | With `--two-way` only: the status class is the same, the recorded answer holds the test's own value, and the new value did not come back in the same places |
+| test went red | Everything else |
+
+* A value that equals the test's own value changes nothing. It is counted and not run.
+* A candidate with several kept values carries the first one into the reduced suite. The order is: listed values, lowest, highest, shortest, longest. The fallback order is `0`, `1` for a number and `false`, `true` for a boolean.
+* A random value comes from the seed and the name of the candidate, so it is the same in every run and every order.
+
+### The report
+
+`report.md` and `boundary.json` in `--out` hold:
+
+| Part | What it says |
+|---|---|
+| Values | Candidates found, tried and kept. Values tried, kept and refused with the reason, per kind of limit. |
+| Cost | Test runs and seconds to find the values, the final runs, and the changed and extra requests in one run of the reduced suite |
+| Safety | The kept tests whose outcome or answer statuses differ from Record in any final run |
+| Coverage | Per RESTCov criterion, for all RESTCov items and for the tool's own parameter values: the items of the full suite, of the kept tests, the items lost, the lost items the reduced suite reaches again, the items beyond the full suite, and the items the kept tests reached that the reduced suite no longer reaches. "By any kept value" also counts the kept values the reduced suite does not carry. |
+| Findings | Valid values the service refused, did not find or answered with a server error, and values that did not come back exactly |
+
+The other files in `--out`: `runs/` is the store, `reports/` the framework output of the last run of each test, `logs/` and `restcov/` the RESTCov logs and reports of the final suite.

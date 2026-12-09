@@ -54,3 +54,13 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## The boundary folder
+
+| Path in the `boundary --out` folder | What it holds |
+|---|---|
+| `report.md` | Values kept and refused, cost, safety, coverage recovered and findings |
+| `boundary.json` | The same numbers, the plan of every kept test and every trial with its verdict |
+| `runs/` | The store: one JSON file per test, plan and run number, with the outcome, every exchange and the log of the proxy. `--store` puts it elsewhere. |
+| `reports/` | The framework report and console output of the last run of each test |
+| `logs/` and `restcov/` | The RESTCov logs and reports of the final suite and of every kept value |

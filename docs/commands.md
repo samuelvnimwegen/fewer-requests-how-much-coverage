@@ -139,3 +139,23 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## boundary
+
+Try edges of the API description in the requests of kept tests. Spell out `--live` in full. Without it the command prints the number of runs with a time estimate and exits before starting the service. [Boundary values](boundary.md) explains the candidates, the keep rule and the report.
+
+```bash
+uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/petstore-single-boundary --live
+```
+
+| Option | What it does |
+|---|---|
+| `--kept` | Read one kept test id per line |
+| `--out` | Write `report.md`, `boundary.json` and the logs of the final suite here |
+| `--store` | Reuse the test runs in this folder (default `runs` in `--out`) |
+| `--random SEED` | Try one random valid value per candidate in place of the edges |
+| `--two-way` | Give the test its own value back in answers |
+| `--final-runs` | Runs of the reduced suite with every kept value in place (default 3) |
+| `--list-items N` | Give new values to the first `N` items of each JSON list only |
+| `--live` | Start the service and run the tests |
+| `--env-file` | Read `NAME=value` lines for the tests |

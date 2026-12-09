@@ -25,6 +25,7 @@ flowchart LR
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
+| Boundary values | `lesstests boundary` | Swaps made up request values of kept tests for edges of the API description and keeps the ones the tests accept. | `boundary/`, `wire/` |
 
 `record --code-coverage` adds server code coverage with JaCoCo to every step after it.
 
@@ -36,7 +37,7 @@ flowchart LR
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
 | [Output](output.md) | The files a run writes |
-| [Boundary values](boundary.md) | Where the edges of a request value come from, and how the proxy changes a request in flight |
+| [Boundary values](boundary.md) | Where the edges of a request value come from, how the proxy changes a request in flight, and what the `boundary` command does |
 
 ## Where the code is
 
@@ -67,6 +68,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `boundary/values.py` | The edges, off points and random valid values of one request value |
 | `boundary/candidates.py` | The candidate values of a recorded test |
 | `boundary/runs.py` | One test alone under a plan, and the folder that keeps every such run |
+| `boundary/study.py` | The Boundary values step with its keep rule |
+| `boundary/report.py` | Values kept, cost, safety, coverage recovered and findings |
 | `wire/plan.py` | The plan of one test run: values to replace and requests to add |
 | `wire/rewrite.py` | Reads and replaces single values of a request, and translates answers back |
 | `wire/session.py` | Applies a plan inside the proxy and logs what it changed |

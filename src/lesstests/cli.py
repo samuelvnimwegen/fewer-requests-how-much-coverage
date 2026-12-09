@@ -10,6 +10,9 @@ from typing import Any, Protocol
 
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
+from lesstests.boundary.report import BoundaryReport
+from lesstests.boundary.runs import BoundarySession, PlanRuns, RunStore
+from lesstests.boundary.study import BoundaryOptions, BoundaryStudy
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
@@ -596,6 +599,58 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class BoundaryCommand(RecordingCommand):
+    """Swaps made up request values of kept tests for edges, or for random valid values, and keeps what passes."""
+
+    name = "boundary"
+    help = "try edges of the API description in the requests of kept tests and keep the ones the tests accept"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, the kept tests, the output and how the values are picked."""
+        super().add_arguments(parser)
+        parser.add_argument("--kept", type=Path, required=True, help="text file with one kept test id per line")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the report of this run")
+        parser.add_argument("--store", type=Path, help="folder of test runs to reuse, by default `runs` in --out")
+        parser.add_argument("--random", type=int, metavar="SEED", help="try one random valid value per candidate")
+        parser.add_argument("--two-way", action="store_true", help="give the test its own value back in answers")
+        parser.add_argument(
+            "--final-runs", type=BenchCommand.at_least_one, default=3, help="runs of the reduced suite at the end"
+        )
+        parser.add_argument(
+            "--list-items", type=BenchCommand.at_least_one, help="only this many items of a JSON list get new values"
+        )
+        parser.allow_abbrev = False
+        parser.add_argument("--live", action="store_true", help="start the service and run the tests")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the budget, and with `--live` run the step and write its report.
+
+        Raises:
+            SystemExit: If the run lacks `--live`.
+        """
+        recording = Recording(args.recording.resolve())
+        ids = [line.strip() for line in args.kept.read_text(encoding="utf-8").splitlines() if line.strip()]
+        options = BoundaryOptions(args.random, args.two_way, args.final_runs, args.list_items)
+        study = BoundaryStudy(recording, ids, options)
+        out = args.out.resolve()
+        store = RunStore((args.store or out / "runs").resolve())
+        print(f"{options.arm}\n{json.dumps(study.budget(store), indent=2)}", flush=True)
+        if not args.live:
+            raise SystemExit("Pass --live to start this boundary run")
+        restcov = RestCovOption.restcov(args, recording.meta())
+        coverage = self.coverage(recording, restcov)
+        env = EnvFile.read(args.env_file)
+        out.mkdir(parents=True, exist_ok=True)
+        with PlanRuns(store, lambda: BoundarySession.open(recording, out, env)) as runs:
+            result = study.run(runs)
+        report = BoundaryReport(study, result)
+        data = report.data(report.coverage(coverage, restcov, out))
+        (out / "boundary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+        (out / "report.md").write_text(report.markdown(data), encoding="utf-8")
+        print(report.markdown(data))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +662,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    BoundaryCommand(),
 )
 
 
