@@ -103,7 +103,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         request = self._request(Body(body))
 
         # A plan may change the request here. The log then holds the request as it went on to the service.
-        wire = self._proxy.wire
+        wire = self._wired()
         passage = wire.outgoing(request) if wire is not None else None
         request = passage.sent if passage is not None else request
         try:
@@ -127,6 +127,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         if matched:
             matched.sent = True
+
+    def _wired(self) -> "WireSession | None":
+        return self._proxy.wire
 
     def _send_response(self, response: HttpResponse, matched: "ProxyFault | None") -> None:
 
@@ -295,6 +298,10 @@ class _TunnelHandler(_ForwardingHandler):
         response = self._proxy.response(exchange)
         self._proxy.log.add(self._intercepting.redactor.apply(Exchange(exchange.request, response)))
         return response
+
+    def _wired(self) -> "WireSession | None":
+        # The recording leaves out a passthrough host, so a plan must not count or change its requests either.
+        return None if self._host.lower() in self._intercepting.passthrough else self._proxy.wire
 
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context

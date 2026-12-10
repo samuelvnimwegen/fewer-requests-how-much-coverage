@@ -66,6 +66,7 @@ A value sits in one of three places:
 | A leaf of a JSON body | its path in the JSON | `{"location": "body", "path": [0, "username"]}` |
 
 * The proxy counts the requests of the run in the order they arrive. So a plan fits a test that runs alone and sends one request at a time.
+* The intercepting proxy leaves a request to a passthrough host alone. It gets no place and no edit, since the recording does not hold it either.
 * An edit is applied only when the request at its place belongs to the operation the edit names. A request that fits no operation goes by its method and path, like `DELETE /store/inventory/999`. Such a request has no path values.
 * A replaced value changes only its own bytes. The rest of the query, the path and the body stay as the test wrote them.
 * A body counts as JSON when its content type says so and it parses. Form bodies and XML bodies are not edited.

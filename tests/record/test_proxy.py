@@ -15,6 +15,8 @@ from lesstests.faults.faults import FaultFamily, ProxyFault
 from lesstests.http.api import ApiDescription, Operation
 from lesstests.record.proxy import Address, InterceptingProxy, RecordingProxy, _TunnelHandler
 from lesstests.record.tls import CertificateAuthority
+from lesstests.wire.plan import Change, Edit, Place, WirePlan
+from lesstests.wire.session import WireSession
 
 
 class EchoHandler(BaseHTTPRequestHandler):
@@ -345,6 +347,31 @@ def test_passthrough_hosts_are_forwarded_but_never_logged(
     assert status == 201
     assert body.startswith(b"POST /token refresh_token=secret")
     assert intercepting.log.take() == ([], [])
+
+
+def test_a_plan_skips_the_requests_of_a_passthrough_host(
+    intercepting: InterceptingProxy,
+    authorities: tuple[CertificateAuthority, CertificateAuthority],
+    api_port: int,
+    token_port: int,
+) -> None:
+    api = ApiDescription([Operation("GET", "/files/{fileId}", frozenset())], [])
+    session = WireSession(WirePlan((Edit(0, "GET /files/{fileId}", Change(Place("path", ("fileId",)), 0)),)), api)
+    intercepting.wire(session)
+    answers = []
+    for host, port in (("127.0.0.1", token_port), ("localhost", api_port)):
+        connection = _tunnel(intercepting, host, port, authorities[0].ca_pem)
+        try:
+            answers.append(_ask(connection, "GET", "/files/5")[1].split(b" ")[1])
+        finally:
+            connection.close()
+
+    # The recording never holds the first request, so the place 0 of the plan is the second one.
+    assert answers == [b"/files/5", b"/files/0"]
+    log = session.log()
+    assert log["requests"] == 1 and log["missed"] == []
+    assert [changed["position"] for changed in log["changed"]] == [0]
+    assert [exchange.request.target for exchange in intercepting.log.take()[0]] == ["/files/0"]
 
 
 def test_a_request_without_host_gets_the_tunnel_host_in_the_log(
