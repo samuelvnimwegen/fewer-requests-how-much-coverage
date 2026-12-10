@@ -318,7 +318,8 @@ class GenericTwins(TwinArm):
             # JSON refuses a leading zero, as in the zip code 02134, so the text is read as a Python number.
             number = float(value) if match.group(1) else int(value)
         if kind == "drop":
-            fits = place.location == Place.QUERY or (not candidate.text and isinstance(place.path[-1], str))
+            named = bool(place.path) and isinstance(place.path[-1], str)
+            fits = place.location == Place.QUERY or (not candidate.text and named)
             return Change(place, None, remove=True) if fits else None
         if kind == "null":
             return Change(place, None) if not candidate.text and value is not None else None

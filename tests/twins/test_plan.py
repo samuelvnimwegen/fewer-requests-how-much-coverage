@@ -153,6 +153,12 @@ def test_a_text_number_with_a_leading_zero_is_read_as_a_number() -> None:
     assert GenericTwins.change(Candidate(ORDER, "-0.50", None), "negate") == Change(ORDER, "0.5")
 
 
+def test_a_body_that_is_one_bare_value_cannot_be_dropped() -> None:
+    bare = Candidate(Place("body", ()), "secret", None)
+    assert GenericTwins.change(bare, "drop") is None
+    assert GenericTwins.change(bare, "null") == Change(Place("body", ()), None)
+
+
 def test_inside_reads_lists_ranges_and_lengths() -> None:
     assert Candidate(STATUS, "sold", Limits("string", listed=("sold",))).inside("x") is False
     assert Candidate(ORDER, "5", Limits("integer", 1, 10)).inside("11") is False

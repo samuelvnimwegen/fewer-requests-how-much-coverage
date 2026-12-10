@@ -254,3 +254,10 @@ def test_an_extra_request_can_leave_a_value_out() -> None:
     other = WireSession(WirePlan(extras=(Extra(0, "GET /pet/{petId}", (drop_path,), "path"),)), API)
     other.send_extras(other.outgoing(_request("GET", "/v2/pet/7")), send)
     assert other.log()["missed"][0]["found"] == "the request has no such value"
+
+
+def test_a_body_that_is_one_bare_value_cannot_leave() -> None:
+    drop = Change(Place("body", ()), None, remove=True)
+    session = WireSession(WirePlan(extras=(Extra(0, "POST /pet", (drop,), "bare"),)), API)
+    session.send_extras(session.outgoing(_request("POST", "/v2/pet", '"secret"')), lambda request: _answer("{}"))
+    assert session.log()["missed"][0]["found"] == "the request has no such value"

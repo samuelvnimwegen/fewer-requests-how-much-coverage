@@ -87,7 +87,7 @@ The translation is by value alone. An answer that holds the sent value for anoth
 
 An extra request names the place and operation of a request of the test, the changes to make, and a tag for the log. The proxy copies the request as the test sent it, applies the changes, and sends the copy after the service answered the test's request and before the test gets that answer. So the order on the service is fixed. The test never sees the copy or its answer, and the recording of the run does not hold it.
 
-A change can also leave a value out of the copy: a `Change` with `remove` takes a query value or a named member of a JSON body away. A path value cannot leave, so such an extra request lands in `missed`.
+A change can also leave a value out of the copy: a `Change` with `remove` takes a query value or a named member of a JSON body away. A path value and a body that is one bare value cannot leave, so such an extra request lands in `missed`.
 
 ### The log
 

@@ -22,7 +22,7 @@ There are three arms. Each one gives a carrier the same number of twins.
 * Edges and off points come from the API description, as in [Boundary values](boundary.md).
 * Arm `T` sets the number of twins per carrier. `TR` and `TF` take the candidates of a carrier in turn until they reach that number. The kinds of `TF` rotate over the candidates, so each candidate meets each kind.
 * A twin that would send the carrier's own value, or repeat an earlier twin, is left out.
-* A null can only go in a body. A path value cannot be dropped. In a query or a path a type swap sends `x` for a number and `1` for a text.
+* A null can only go in a body. A path value and a body that is one bare value cannot be dropped. In a query or a path a type swap sends `x` for a number and `1` for a text.
 
 ## Caps
 

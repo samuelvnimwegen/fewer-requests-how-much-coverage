@@ -137,7 +137,7 @@ class RequestValues:
             return replace(self.request, target=self._target.path + ("?" + "&".join(parts) if parts else ""))
         document = self._document()
         location = next(item for item in document.locations if item.path == place.path) if document else None
-        if document is None or location is None or not isinstance(place.path[-1], str):
+        if document is None or location is None or not place.path or not isinstance(place.path[-1], str):
             return None
         text = document.text[: location.member_start] + document.text[location.member_end :]
         return replace(self.request, body=Body(text.encode(document.encoding, errors="surrogatepass")))
