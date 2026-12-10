@@ -21,7 +21,7 @@ It also reads the type (`integer`, `number`, `string` or `boolean`) and whether 
 * Local `$ref`s and `allOf` are followed. `anyOf` and `oneOf` are not read, so a value below them has no limits.
 * A list parameter gives the limits of its items.
 * An exclusive limit of an integer moves one step inside, so "below 30" becomes a highest of 29. An exclusive limit of a number stays where it is.
-* A `format` such as `int64` is not read as a limit.
+* A `format` such as `int64` and a `pattern` are not read as limits, so a random valid value can break them.
 
 ## Values to try
 

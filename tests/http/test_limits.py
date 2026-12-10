@@ -75,7 +75,8 @@ OPENAPI: dict[str, Any] = {
         "/booking": {
             "post": {
                 "parameters": [
-                    {"in": "query", "name": "nights", "schema": {"type": "integer", "exclusiveMaximum": 30}}
+                    {"in": "query", "name": "nights", "schema": {"type": "integer", "exclusiveMaximum": 30}},
+                    {"in": "header", "name": "X-Api-Key", "schema": {"type": "string", "minLength": 8}},
                 ],
                 "requestBody": {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Booking"}}},
@@ -158,6 +159,13 @@ def test_openapi_3_reads_schemas_all_of_and_exclusive_limits() -> None:
     assert limits.parameter(booking, "query", "nights") == Limits("integer", highest=29)
     assert limits.field(booking, ("id",)) == Limits("integer", lowest=1, required=True)
     assert limits.field(booking, ("price",)) == Limits("number", lowest=0, highest=99.5)
+
+
+def test_a_header_parameter_is_found_whatever_its_case() -> None:
+    limits = ApiLimits(OPENAPI)
+    booking = _operation("POST", "/booking")
+    assert limits.parameter(booking, "header", "x-api-key") == Limits("string", shortest=8)
+    assert limits.parameter(booking, "query", "Nights") is None
 
 
 def test_a_value_without_any_limit_is_not_bounded() -> None:

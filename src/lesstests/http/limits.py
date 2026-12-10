@@ -162,8 +162,10 @@ class ApiLimits:
         Returns:
             The limits, or None when the operation does not document the parameter.
         """
+        # HTTP header names ignore case.
+        fold = str.lower if location == "header" else str
         for parameter in self._parameters(operation):
-            if parameter.get("in") == location and parameter.get("name") == name:
+            if parameter.get("in") == location and fold(str(parameter.get("name"))) == fold(name):
                 # Swagger 2 writes the limits on the parameter itself, OpenAPI 3 in its schema.
                 schema = self._schemas.resolve(parameter["schema"]) if "schema" in parameter else parameter
                 return Limits.of(self._schemas.with_items(schema), bool(parameter.get("required")))
