@@ -48,7 +48,7 @@ uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes
 | `--recording` | The recording to run from |
 | `--out` | A new folder for the run. A folder that already holds a run is refused, since a run can't pick up where it stopped. |
 | `--policy` | When the service is reset, see the table below. The default is `every-test`. |
-| `--order` | A file with one test id per line. Without it, every recorded test runs, sorted by id, which is the order `record` runs a TestNG suite in. |
+| `--order` | A file with one test id per line. Without it, every recorded test runs, sorted by id, which is the order `record` runs a TestNG suite in. A recording doesn't store its order, so for a JUnit suite such as Fineract this is not the order `record` used. |
 | `--seed` | Shuffles the order with this seed |
 | `--env-file` | A file of `NAME=value` lines the tests read |
 

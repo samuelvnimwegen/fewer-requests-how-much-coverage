@@ -53,6 +53,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/recording.py` | The Record step and the recording folder |
 | `record/policies.py` | The reset policies that look at the traffic since the last reset |
 | `rerun/run.py` | Runs a recording's tests again in an order under a reset policy, and times each reset |
+| `rerun/order.py` | The order of the tests in a run, from the recording, a file or a seeded shuffle |
 | `rerun/compare.py` | Compares two runs test by test |
 | `subject/java.py` | The Java tests, the compiled copy of their project and the JVM that runs them |
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
