@@ -689,6 +689,22 @@ def test_select_keeps_its_two_random_baselines_by_default_and_takes_others_by_na
         cli.main([*common, "--baselines", "fast-r"])
 
 
+def test_select_draws_the_tied_picks_by_name(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: `--baselines tied` adds picks with the tests, items and requests of Selected."""
+    recording = _recording(tmp_path / "rec")
+    common = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
+    cli.main([*common, "--draws", "3", "--baselines", "tied"])
+    versions = json.loads((recording.folder / "selection" / "selection.json").read_text())["versions"]
+    assert [(v["version"], v["draw"]) for v in versions] == [("selected", 0), ("tied", 1), ("tied", 2), ("tied", 3)]
+    assert len({(v["kept"], v["covered"]["all"], v["requests"]) for v in versions}) == 1
+    assert "| Tied picks (" in (recording.folder / "selection" / "report.md").read_text()
+
+    with pytest.raises(SystemExit, match="The tied picks hold the program of fewest-requests only"):
+        cli.main([*common, "--baselines", "tied", "--filling-rule", "cover-twice"])
+
+
 @pytest.mark.parametrize("budgets", [[], ["--budgets", "75", "50", "25"], ["--budgets", "cover", "75", "50", "25"]])
 def test_percentage_budgets_keep_their_selected_and_random_tests(
     tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], budgets: list[str]

@@ -45,7 +45,7 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
-| `--baselines` | The suites Selected is compared with: `random`, `length-matched-random`, `greedy` and `fast++` (default `random length-matched-random`), see below |
+| `--baselines` | The suites Selected is compared with: `random`, `length-matched-random`, `greedy`, `fast++` and `tied` (default `random length-matched-random`), see below |
 | `--draws` | How many suites per budget each baseline with a seed draws (default 30) |
 | `--seed` | The seed of the draws |
 | `--passing-only` | Limits every pick to tests that passed alone |
@@ -54,13 +54,13 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 
 ### Baselines
 
-Every baseline keeps as many tests as Selected at the same budget and picks from the same pool. A plain `select` runs the two random baselines. Greedy and FAST++ come in by name. This command gives the comparison of the scope, Selected against Random, Greedy and FAST++:
+Every baseline keeps as many tests as Selected at the same budget and picks from the same pool. A plain `select` runs the two random baselines. Greedy, FAST++ and the tied picks come in by name. This command gives the comparison of the scope, Selected against Random, Greedy and FAST++:
 
 ```bash
 uv run lesstests select --recording runs/petstore-single --baselines random greedy fast++
 ```
 
-RESTCov measures every suite once more, so the cost grows with the suites. At the default of 30 draws a plain `select` measures 61 suites per budget, this command 62, and all four baselines together 92.
+RESTCov measures every suite once more, so the cost grows with the suites. At the default of 30 draws a plain `select` measures 61 suites per budget, this command 62, and all five baselines together 122.
 
 | Baseline | How it picks | Picks per budget |
 |---|---|---|
@@ -68,6 +68,7 @@ RESTCov measures every suite once more, so the cost grows with the suites. At th
 | `length-matched-random` | Random, with as many tests at each exact request count as Selected. | One per draw |
 | `greedy` | It keeps adding the test that reaches the most RESTCov items not reached yet. A tie goes to the test with the fewest requests, then to the lower test ID. When no test adds an item and places are left, it forgets the reached items and goes on over the tests not yet taken. | One |
 | `fast++` | FAST++ of Cruciani et al. (ICSE 2019). It reads the text of the tests and no coverage. The first test is random. Each next test is drawn with a chance in proportion to its squared distance to the nearest test already taken. | One per draw |
+| `tied` | Another suite that is exactly as good as Selected: as many tests, as many items, as many requests. See [Tied picks](#tied-picks). | One per draw |
 
 Greedy counts RESTCov items only. An item of another kind in the study, such as a traffic item, never steers it. The same holds for the regression and smoke suites below.
 
@@ -81,6 +82,32 @@ FAST++ here differs from the paper and from its public code in these points:
 * The paper reads whole test classes for Java. The tool reads one method, so the method name and its annotation are words of the vector. Two tests with the same body and different names are close but not equal.
 * Distances are rounded to 9 decimals, so that equal texts are at distance zero exactly. A test at distance zero from a taken test is never drawn while another text is left.
 * Draw `n` of FAST++ gets the seed of draw `n` of Random. Python gives both the same first number, so every FAST++ suite starts from the first test that Random drew in the same draw. The first test is still uniform over the pool, so the FAST++ mean is not biased. But the two baselines are tied draw by draw and are not independent.
+
+### Tied picks
+
+Selected is the answer of an exact program: the most items at the budget, then the fewest requests. Often many suites share that answer, and the solver returns one of them. Which one is the solver's choice and not part of the method. On suites where many tests reach the same items, most of what Selected keeps can hang on that choice. The baseline `tied` shows it:
+
+```bash
+uv run lesstests select --recording runs/petstore-single --baselines random tied --draws 100
+```
+
+A pick is **tied** with Selected when three counts are equal: the number of tests, the number of items the tests reach together, and the number of requests they send. The items need not be the same ones. At a budget where Selected loses items, a tied pick can lose other items, as long as it loses as many. A pick that reaches more items than Selected is not tied. Such a pick can only exist when the solver of Selected stopped inside its default gap before it reached the most items.
+
+The three counts are the program of the default filling rule `fewest-requests`. The other filling rules fill their free places by an aim of their own, such as second hits or new values, which a tied pick would not hold. So `select` refuses `tied` together with another `--filling-rule` and says why. `--budgets cover` works: a tied pick of the smallest cover is another smallest cover with as few requests.
+
+How one draw is made:
+
+1. Every test of the pool gets a random weight between 0 and 1 from the seed of the draw.
+2. An integer program takes, among all tied picks, the one with the lowest total weight. The three equalities are constraints of that program. The solver has to prove the lowest weight up to its tolerance of 1e-6. Two tied picks whose weights are closer than that are equal to the solver. So the pick follows from the seed, the pool and the solver version, and it repeats with the solver that `uv.lock` pins.
+3. The tool counts the tests, items and requests of the drawn pick once more, without the solver. If one of the three differs from Selected, `select` stops with an error that names the budget and the draw. No draw is skipped.
+
+One draw may take 600 seconds. If the solver has not proven the lowest weight by then, `select` stops with an error that names the budget and the draw. A pick found in that time is tied but not proven the lightest, so it is not used.
+
+**The draws are not spread evenly over the tied picks.** Every tied pick can be drawn, because each one is the lightest for some weights. But a pick that is the lightest for more of the possible weights comes out more often. Tests that can stand in for each other, with the same items and the same requests, do get the same chance. So read the rows as "what other exact answers look like", not as a fair sample of all of them. Selected itself can be drawn too.
+
+In both report tables the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, and how many are Selected itself when there are any, like `Tied picks (97 different in 100 draws, 2 equal to Selected)`. When Selected is the only tied pick, every draw is Selected and the row says so. The items lost in total and the requests are the same in every draw by definition. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
+
+The draws use the seeds of Random, one per budget and draw number, so adding the baseline or a budget changes no other suite of the study. Draw `n` of the tied picks and draw `n` of Random read the same random numbers from that seed, as FAST++ does. The first weights of a tied draw follow the numbers that chose the tests of the Random draw, so the two picks share slightly more tests than two independent picks would. The means of both baselines are not biased by this. But the two are linked draw by draw, so do not treat tied draw `n` and Random draw `n` as independent.
 
 ### Regression and smoke suites
 
