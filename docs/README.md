@@ -65,6 +65,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
 | `boundary/values.py` | The edges, off points and random valid values of one request value |
+| `boundary/candidates.py` | The candidate values of a recorded test |
+| `boundary/runs.py` | One test alone under a plan, and the folder that keeps every such run |
 | `wire/plan.py` | The plan of one test run: values to replace and requests to add |
 | `wire/rewrite.py` | Reads and replaces single values of a request, and translates answers back |
 | `wire/session.py` | Applies a plan inside the proxy and logs what it changed |
