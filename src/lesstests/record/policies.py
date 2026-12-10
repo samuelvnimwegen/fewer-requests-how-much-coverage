@@ -199,9 +199,13 @@ class ResetPolicies:
             The method in capitals, one space and the path without its query.
 
         Raises:
-            ValueError: If the text is not a method and a path starting with a slash.
+            ValueError: If the text is not a safe method and a path starting with a slash.
         """
         parts = text.split()
         if len(parts) != 2 or not parts[1].startswith("/"):
             raise ValueError(f"Name a write as a method and a path, like 'GET /reset', not {text!r}")
-        return f"{parts[0].upper()} {urlsplit(parts[1]).path}"
+        method = parts[0].upper()
+        if method not in AfterTraffic.SAFE_METHODS:
+            safe = ", ".join(sorted(AfterTraffic.SAFE_METHODS))
+            raise ValueError(f"Name a write with one of {safe}, since other methods already count, not {text!r}")
+        return f"{method} {urlsplit(parts[1]).path}"

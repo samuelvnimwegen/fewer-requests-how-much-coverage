@@ -71,6 +71,12 @@ def test_a_named_get_counts_as_a_write_for_both_traffic_policies(tmp_path: Path)
         ResetPolicies.write("/reset")
 
 
+@pytest.mark.parametrize("text", ["GTE /reset", "POST /reset"])
+def test_a_named_write_with_a_mistyped_or_already_counted_method_is_refused(text: str) -> None:
+    with pytest.raises(ValueError, match="other methods already count"):
+        ResetPolicies.write(text)
+
+
 def test_the_registry_makes_a_fresh_policy_each_time(tmp_path: Path) -> None:
     recording = Recording(tmp_path)
     first = ResetPolicies.make("after-writes", recording)
