@@ -95,6 +95,7 @@ def test_arm_t_sends_dropped_values_first_then_off_points_then_edges(finder: Car
 
     # The failing kept test carries nothing. The dropped test gave its status to the only carrier of that operation.
     plan = planner.plan("T")
+    assert "suite.Api.failing" not in plan.twins
     twins = plan.twins["suite.Api.kept"]
     on_status = [twin for twin in twins if twin.position == 2]
     assert [(twin.source, twin.change.value) for twin in on_status] == [
