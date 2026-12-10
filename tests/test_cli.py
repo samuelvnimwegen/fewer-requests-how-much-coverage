@@ -749,6 +749,14 @@ def test_rerun_refuses_an_out_folder_inside_the_recording(tmp_path: Path) -> Non
         cli.main(["rerun", "--recording", str(recording.folder), "--out", str(recording.folder / "w")])
 
 
+def test_rerun_refuses_an_order_with_a_test_the_recording_lacks(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    order = tmp_path / "order.txt"
+    order.write_text("suite.Api.a\nsuite.Api.zzz\n")
+    with pytest.raises(SystemExit, match="suite.Api.zzz"):
+        cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "w"), "--order", str(order)])
+
+
 def test_compare_prints_the_counts_and_writes_every_difference(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -246,13 +246,16 @@ class RerunCommand:
         """Run the tests and print what the resets cost.
 
         Raises:
-            SystemExit: If the new run would land inside the recording.
+            SystemExit: If the new run would land inside the recording, or the order names a test it lacks.
         """
         recording = Recording(args.recording.resolve())
         out = Recording(args.out.resolve())
         if out.folder.is_relative_to(recording.folder):
             raise SystemExit("Choose an --out folder outside the recording")
         order = RunOrder.load(args.order) if args.order is not None else RunOrder.of(recording)
+        unknown = [test.id for test in order.tests if not recording.has(test)]
+        if unknown:
+            raise SystemExit(f"The recording has no test {', '.join(unknown)}")
         if args.seed is not None:
             order = order.shuffled(args.seed)
         log = PolicyRun(recording, out, args.policy).run(order, EnvFile.read(args.env_file), Progress.recorded)
