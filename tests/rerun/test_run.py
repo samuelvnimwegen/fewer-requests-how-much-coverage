@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +10,7 @@ from lesstests.record.policies import AfterWrites
 from lesstests.record.recording import RecordedTest, Recording, ResetTime
 from lesstests.rerun import run
 from lesstests.rerun.order import RunOrder
-from lesstests.rerun.run import PolicyRun
+from lesstests.rerun.run import PolicyRun, ToolCommit
 from lesstests.subject.java import JavaTest, Outcome
 from lesstests.subject.subjects import SUBJECTS
 
@@ -47,6 +48,7 @@ class FakeRecorder:
 
 def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run, "Recorder", FakeRecorder)
+    monkeypatch.setattr(ToolCommit, "of", classmethod(lambda cls: "abc123"))
     FakeRecorder.made.clear()
     source = _source(tmp_path / "rec")
     order = RunOrder((JavaTest("s.Api", "c"), JavaTest("s.Api", "a")))
@@ -54,6 +56,7 @@ def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, m
 
     recorder = FakeRecorder.made[0]
     assert isinstance(recorder.reset, AfterWrites)
+    assert recorder.meta["tool_commit"] == "abc123"
     assert recorder.meta["policy"] == "after-writes"
     assert recorder.meta["copy"] == str(source.project_folder)
     assert "code_coverage" not in recorder.meta
@@ -73,3 +76,22 @@ def test_a_folder_that_holds_a_run_is_refused(tmp_path: Path, monkeypatch: pytes
     out.write_meta({"policy": "once"})
     with pytest.raises(ValueError, match="already holds a run"):
         PolicyRun(_source(tmp_path / "rec"), out, "once").run(RunOrder(()), {})
+
+
+def test_the_tool_commit_comes_from_git_and_says_so_plainly_without_a_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+    head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+    assert ToolCommit.of(checkout) == head
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert ToolCommit.of(plain) == ToolCommit.UNKNOWN
+    monkeypatch.setenv("PATH", str(plain))
+    assert ToolCommit.of(checkout) == ToolCommit.UNKNOWN

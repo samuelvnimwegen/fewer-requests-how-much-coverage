@@ -39,7 +39,7 @@ With code coverage, `rounds/` also holds a dump per merged copy, and `merged/` t
 
 ## The rerun folder
 
-`rerun --out` writes a folder in the layout of a recording: `meta.json`, `tests/`, `restcov-logs/` and `testng/`, but no `project/`. Its `meta.json` also names the recording it ran from, the copy it ran and the policy under `policy`. Every policy but `every-test` also writes a name in words under `reset`, such as `after writes`, as `record` does. With `--write`, the named requests stand under `reset_writes`.
+`rerun --out` writes a folder in the layout of a recording: `meta.json`, `tests/`, `restcov-logs/` and `testng/`, but no `project/`. Its `meta.json` also names the recording it ran from, the copy it ran and the policy under `policy`. Every policy but `every-test` also writes a name in words under `reset`, such as `after writes`, as `record` does. With `--write`, the named requests stand under `reset_writes`. `tool_commit` holds the git commit of the `lesstests` code that made the run. When that code is not in a git checkout, or git is missing, it says `unknown, the tool does not run from a git checkout`.
 
 | Path | What it holds |
 |---|---|

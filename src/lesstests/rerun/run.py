@@ -1,6 +1,7 @@
 """Runs the tests of a recording again, in a given order, under one reset policy, and times the resets."""
 
 import json
+import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -56,6 +57,28 @@ class RunLog:
         path.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
 
 
+class ToolCommit:
+    """The git commit of the tool's own code, for the meta of a run."""
+
+    UNKNOWN: ClassVar[str] = "unknown, the tool does not run from a git checkout"
+
+    @classmethod
+    def of(cls, folder: Path = Path(__file__).parent) -> str:
+        """Ask git for the commit of the checkout that holds `folder`. A missing git counts as no checkout.
+
+        Returns:
+            The commit hash, or `UNKNOWN`.
+        """
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False
+            )
+        except (OSError, subprocess.SubprocessError):
+            return cls.UNKNOWN
+        commit = done.stdout.strip()
+        return commit if done.returncode == 0 and commit else cls.UNKNOWN
+
+
 class PolicyRun:
     """Runs the tests of a recording again, each alone in its own JVM, under one reset policy.
 
@@ -74,7 +97,7 @@ class PolicyRun:
     )
 
     def __init__(self, recording: Recording, out: Recording, policy: str, writes: frozenset[str] = frozenset()) -> None:
-        """Name the recording to run from, the folder of the new run, the policy and the requests that count as writes."""
+        """Name the recording to run from, the new run's folder, the policy and the requests that count as writes."""
         self._recording = recording
         self._out = out
         self._policy = policy
@@ -107,6 +130,7 @@ class PolicyRun:
         recorder = Recorder(suite, runner, connection.service, connection.proxy, self._out, policy)
         facts = {key: meta[key] for key in self.KEPT_FACTS if key in meta} | subject.meta()
         facts |= {"recording": str(self._recording.folder), "copy": str(copy), "policy": self._policy}
+        facts["tool_commit"] = ToolCommit.of()
         order.save(self._out.folder / self.ORDER)
         started = time.monotonic()
         recorder.run(facts, progress, list(order.tests))
