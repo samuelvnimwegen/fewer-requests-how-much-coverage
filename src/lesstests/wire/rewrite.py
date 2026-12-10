@@ -10,7 +10,7 @@ from xml.sax.saxutils import escape, unescape
 from lesstests.faults.faults import JsonDocument
 from lesstests.http.api import ApiDescription, Operation
 from lesstests.http.exchange import Body, Exchange, HttpRequest, HttpResponse
-from lesstests.wire.plan import Place
+from lesstests.wire.plan import Change, Place
 
 
 class WireText:
@@ -112,6 +112,35 @@ class RequestValues:
             index = matching[int(repeat)]
             parts[index] = f"{parts[index].partition('=')[0]}={text}"
         return replace(self.request, target=path + ("?" + "&".join(parts) if parts else ""))
+
+    def apply(self, change: Change) -> HttpRequest | None:
+        """Make one change: a new value, or the value removed.
+
+        Returns:
+            The changed request, or None when the request has no such place.
+        """
+        return self.without(change.place) if change.remove else self.replace(change.place, change.value)
+
+    def without(self, place: Place) -> HttpRequest | None:
+        """Take a query value or a named body member out of the request. A path value cannot leave.
+
+        Returns:
+            The changed request, or None when the place is missing or cannot be removed.
+        """
+        if place not in self.places() or place.location == Place.PATH:
+            return None
+        if place.location == Place.QUERY:
+            name, repeat = place.path
+            parts = self._query()
+            matching = [index for index, part in enumerate(parts) if unquote_plus(part.partition("=")[0]) == name]
+            del parts[matching[int(repeat)]]
+            return replace(self.request, target=self._target.path + ("?" + "&".join(parts) if parts else ""))
+        document = self._document()
+        location = next(item for item in document.locations if item.path == place.path) if document else None
+        if document is None or location is None or not isinstance(place.path[-1], str):
+            return None
+        text = document.text[: location.member_start] + document.text[location.member_end :]
+        return replace(self.request, body=Body(text.encode(document.encoding, errors="surrogatepass")))
 
     def _query(self) -> list[str]:
         return self._target.query.split("&") if self._target.query else []

@@ -27,3 +27,9 @@ def test_the_key_tells_plans_apart_but_not_two_plans_that_do_nothing() -> None:
     assert WirePlan((EDIT,)).key != WirePlan((EDIT,), True).key
     assert WirePlan((EDIT,)).key == WirePlan.from_dict(WirePlan((EDIT,)).to_dict()).key
     assert len({WirePlan().key, WirePlan((EDIT,)).key, WirePlan(extras=(EXTRA,)).key}) == 3
+
+
+def test_a_removal_survives_json_and_a_plain_change_keeps_its_old_form() -> None:
+    removal = Change(Place("body", ("name",)), None, remove=True)
+    assert Change.from_dict(removal.to_dict()) == removal
+    assert "remove" not in Change(Place("body", ("name",)), 1).to_dict()

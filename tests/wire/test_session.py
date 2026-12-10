@@ -222,3 +222,35 @@ def test_a_failed_extra_request_is_logged_with_its_error() -> None:
     session.send_extras(passage, send)
     (row,) = session.log()["extras"]
     assert row["error"] == "gone" and "response" not in row
+
+
+def test_an_extra_request_can_leave_a_value_out() -> None:
+    drop_query = Change(Place("query", ("a", 0)), None, remove=True)
+    drop_name = Change(Place("body", ("name",)), None, remove=True)
+    drop_path = Change(PET_ID, None, remove=True)
+    plan = WirePlan(
+        extras=(
+            Extra(0, "POST /pet", (drop_query,), "query"),
+            Extra(0, "POST /pet", (drop_name,), "body"),
+            Extra(0, "POST /pet", (Change(BODY_ID, None, remove=True),), "first"),
+        )
+    )
+    session = WireSession(plan, API)
+    passage = session.outgoing(_request("POST", "/v2/pet?a=1&b=2", '{"id": 7, "name": "Rex"}'))
+    sent: list[tuple[str, bytes]] = []
+
+    def send(request: HttpRequest) -> HttpResponse:
+        sent.append((request.target, request.body.data))
+        return _answer("{}")
+
+    session.send_extras(passage, send)
+    assert sent == [
+        ("/v2/pet?b=2", b'{"id": 7, "name": "Rex"}'),
+        ("/v2/pet?a=1&b=2", b'{"id": 7}'),
+        ("/v2/pet?a=1&b=2", b'{ "name": "Rex"}'),
+    ]
+
+    # A path value cannot leave, so that extra request is missed.
+    other = WireSession(WirePlan(extras=(Extra(0, "GET /pet/{petId}", (drop_path,), "path"),)), API)
+    other.send_extras(other.outgoing(_request("GET", "/v2/pet/7")), send)
+    assert other.log()["missed"][0]["found"] == "the request has no such value"

@@ -48,10 +48,11 @@ class Place:
 
 @dataclass(frozen=True, slots=True)
 class Change:
-    """A new value for one place of a request."""
+    """A new value for one place of a request. With `remove` the value leaves the request instead."""
 
     place: Place
     value: Any
+    remove: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the change into JSON friendly data.
@@ -59,7 +60,7 @@ class Change:
         Returns:
             The change as a dict.
         """
-        return {"place": self.place.to_dict(), "value": self.value}
+        return {"place": self.place.to_dict(), "value": self.value, **({"remove": True} if self.remove else {})}
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Self:
@@ -68,7 +69,7 @@ class Change:
         Returns:
             The change.
         """
-        return cls(Place.from_dict(raw["place"]), raw["value"])
+        return cls(Place.from_dict(raw["place"]), raw["value"], bool(raw.get("remove")))
 
 
 @dataclass(frozen=True, slots=True)

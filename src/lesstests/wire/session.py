@@ -107,7 +107,7 @@ class WireSession:
             request: HttpRequest | None = passage.original
             for change in extra.changes if extra.operation == label else ():
                 values = RequestValues(request, passage.values.operation, label) if request else None
-                request = values.replace(change.place, change.value) if values else None
+                request = values.apply(change) if values else None
             if extra.operation != label or request is None:
                 found = "the request has no such value" if extra.operation == label else label
                 with self._lock:
