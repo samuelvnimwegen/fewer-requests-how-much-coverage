@@ -764,3 +764,10 @@ def test_compare_prints_the_counts_and_writes_every_difference(
     assert json.loads(printed.splitlines()[0])["calls"] == 1
     assert "suite.Api.a" in printed
     assert json.loads(out.read_text())["differences"][0]["calls"] == [["GET /v2/a 200"], ["POST /v2/a 200"]]
+
+
+def test_compare_refuses_a_folder_without_records(tmp_path: Path) -> None:
+    base = _recording(tmp_path / "e")
+    noise = ["--noise", str(base.folder), str(tmp_path / "typo")]
+    with pytest.raises(SystemExit, match="typo"):
+        cli.main(["compare", "--base", str(base.folder), "--other", str(base.folder), *noise])

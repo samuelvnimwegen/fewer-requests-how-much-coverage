@@ -275,7 +275,15 @@ class CompareCommand:
         parser.add_argument("--out", type=Path, help="write the full comparison to this JSON file")
 
     def run(self, args: argparse.Namespace) -> None:
-        """Compare and print the counts."""
+        """Compare and print the counts.
+
+        Raises:
+            SystemExit: If a folder holds no records, which mostly means a typo in its path.
+        """
+        paths = [args.base, args.other, *(args.noise or ())]
+        empty = [str(path) for path in paths if not any(Recording(path).tests_folder.glob("*.json"))]
+        if empty:
+            raise SystemExit(f"No records in {', '.join(empty)}")
         noise = NoiseFields.between(*(Recording(path) for path in args.noise)) if args.noise else NoiseFields()
         comparison = RunComparison.of(Recording(args.base), Recording(args.other), noise)
         print(json.dumps(comparison.counts()), flush=True)
