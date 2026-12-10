@@ -55,7 +55,7 @@ uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes
 | Policy | The service is reset before a test when |
 |---|---|
 | `every-test` | Always. This is what `record` does on PetStore. |
-| `every-class` | The test is the first of its class |
+| `every-class` | The test is of another class than the test before it. In a shuffled order a class can come back and then gets another reset. |
 | `after-writes` | Since the last reset, a request with a method other than GET, HEAD or OPTIONS got a status under 400 |
 | `after-unsafe` | Since the last reset, any request with a method other than GET, HEAD or OPTIONS was sent, whatever its status |
 | `once` | The test is the first of the run |
