@@ -11,6 +11,7 @@ from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpRe
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select import tied
 from lesstests.select.baselines import BaselineCatalog
+from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget
 from lesstests.select.study import SelectionStudy, StudyReport
 from lesstests.select.tied import PickWorth, TiedPicks
@@ -137,16 +138,40 @@ def test_the_smallest_cover_has_tied_picks_too() -> None:
 def test_a_draw_that_is_not_tied_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """Requirement: Every draw is counted again without the solver, and a wrong one stops the study."""
     matrix = _matrix({"a": {"1"}, "b": {"1", "2"}}, {"a": 1, "b": 1})
-    monkeypatch.setattr(TiedPicks, "_lightest", classmethod(lambda cls, matrix, worth, weights: [_test("b")]))
-    message = "must have 1 tests, 1 items and 1 requests like Selected, but the draw of seed 5 has 1 tests, 2 items"
+    monkeypatch.setattr(TiedPicks, "_lightest", lambda self, matrix, worth, weights: [_test("b")])
+    message = "must have 1 tests, 1 items and 1 requests like Selected, but this one has 1 tests, 2 items"
     with pytest.raises(ValueError, match=message):
         TiedPicks().draw(matrix, [_test("a")], 5)
 
 
 def test_a_failed_solve_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tied, "milp", lambda *args, **kwargs: SimpleNamespace(success=False, message="no luck"))
+    failed = SimpleNamespace(success=False, status=2, message="no luck")
+    monkeypatch.setattr(tied, "milp", lambda *args, **kwargs: failed)
     with pytest.raises(RuntimeError, match="The tied pick program failed: no luck"):
         TiedPicks().draw(_matrix({"a": {"1"}, "b": {"1"}}), [_test("a")], 1)
+
+
+def test_a_draw_that_hits_the_time_limit_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: A pick the solver could not prove the lightest in time is not a draw, even when one was found."""
+    asked = {}
+
+    def out_of_time(*args: object, **kwargs: dict[str, float]) -> SimpleNamespace:
+        asked.update(kwargs["options"])
+        return SimpleNamespace(success=False, status=1, message="Time limit reached", x=[1.0, 0.0, 1.0])
+
+    monkeypatch.setattr(tied, "milp", out_of_time)
+    with pytest.raises(RuntimeError, match="The tied pick was not proven the lightest in 2.5 seconds"):
+        TiedPicks(seconds=2.5).draw(_matrix({"a": {"1"}, "b": {"1"}}), [_test("a")], 1)
+    assert asked == {"mip_rel_gap": 0.0, "time_limit": 2.5}
+
+
+def test_a_selected_test_outside_the_pool_is_an_error() -> None:
+    """Requirement: The worth never drops a test in silence, or a draw could pass its own check with fewer tests."""
+    matrix = _matrix({"a": {"1"}, "b": {"1"}})
+    with pytest.raises(ValueError, match="1 tests of the pick are not in the pool"):
+        PickWorth.of(matrix, [_test("a"), _test("zzz")])
+    with pytest.raises(ValueError, match="not in the pool"):
+        TiedPicks().draw(matrix, [_test("a"), _test("zzz")], 1)
 
 
 def _recording(folder: Path) -> Recording:
@@ -176,8 +201,10 @@ def test_the_study_saves_the_tied_picks_and_the_report_counts_the_different_ones
     # One test per path, so there are eight tied picks.
     different = len({tuple(suite.tests) for suite in drawn})
     assert 1 < different <= 8
+    same = sum(suite.tests == selected.tests for suite in drawn)
+    equal = f", {same} equal to Selected" if same else ""
     report = (out / "report.md").read_text()
-    assert f"| 50% | 3 | Tied picks ({different} different in 20 draws) | 0.0 (0, 0) |" in report
+    assert f"| 50% | 3 | Tied picks ({different} different in 20 draws{equal}) | 0.0 (0, 0) |" in report
     assert "Their draws are not spread evenly over all such suites." in report
     saved = json.loads((out / "selection.json").read_text())
     assert sum(version["version"] == "tied" for version in saved["versions"]) == 20
@@ -196,6 +223,60 @@ def test_the_tied_picks_leave_selected_and_random_as_they_were(tmp_path: Path) -
         versions = json.loads((out / "selection.json").read_text())["versions"]
         saved.append([version for version in versions if version["version"] != "tied"])
     assert saved[0] == saved[1]
+
+
+def test_the_row_says_when_draws_are_selected_itself() -> None:
+    """Requirement: A reader can tell one other pick drawn many times from Selected drawn many times."""
+    full = {**{criterion.value: 0 for criterion in Criterion}, "all": 0}
+    row = {"budget": 0.5, "kept": 1, "requests": 1, "lost": full}
+    versions = [
+        {**row, "version": "selected", "draw": 0, "tests": ["a"]},
+        *({**row, "version": "tied", "draw": draw, "tests": ["a"]} for draw in (1, 2, 3)),
+    ]
+    result = {"tests": 2, "requests": 2, "pool": 2, "draws": 3, "full": full, "versions": versions}
+    assert "| Tied picks (1 different in 3 draws, 3 equal to Selected) |" in StudyReport(result).markdown()
+    versions[2]["tests"] = versions[3]["tests"] = ["b"]
+    assert "| Tied picks (2 different in 3 draws, 1 equal to Selected) |" in StudyReport(result).markdown()
+    versions[1]["tests"] = ["b"]
+    assert "| Tied picks (1 different in 3 draws) |" in StudyReport(result).markdown()
+
+
+def test_the_tied_picks_are_refused_with_another_filling_rule(tmp_path: Path) -> None:
+    """Requirement: A tied pick holds the three counts of fewest-requests, which is not what the other rules aim at."""
+    recording = _recording(tmp_path / "rec")
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    for rule in FILLING_RULES.values():
+        if rule is FewestRequests:
+            continue
+        with pytest.raises(ValueError, match=f"hold the program of fewest-requests only.*filling rule {rule.name}"):
+            SelectionStudy(
+                recording, coverage, restcov, [Budget(0.5)], 2, 1, baselines=[TiedPicks()], filling_rule=rule
+            )
+
+        # The same rule without the tied picks is still fine.
+        SelectionStudy(recording, coverage, restcov, [Budget(0.5)], 2, 1, filling_rule=rule)
+
+
+def test_a_failed_draw_names_its_budget_and_draw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: The error of a failed draw says where in the study it happened and stops the study."""
+    recording = _recording(tmp_path / "rec")
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    calls = []
+
+    def lightest(self: TiedPicks, matrix: CoverageMatrix, worth: PickWorth, weights: list[float]) -> list[JavaTest]:
+        calls.append(worth)
+
+        # Every second test is one test per path, a tied pick. The first two tests share a path and are one short.
+        return matrix.tests[::2] if len(calls) < 2 else matrix.tests[:2]
+
+    monkeypatch.setattr(TiedPicks, "_lightest", lightest)
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=5, seed=1, baselines=[TiedPicks()])
+    message = "The tied pick of budget 50%, draw 2 failed. A tied pick must have 3 tests, 3 items and 3 requests"
+    with pytest.raises(RuntimeError, match=message):
+        study.run(tmp_path / "selection")
+    assert not (tmp_path / "selection" / "selection.json").exists()
 
 
 def test_a_report_without_tied_picks_does_not_name_them() -> None:

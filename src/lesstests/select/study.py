@@ -104,7 +104,8 @@ class SelectionStudy:
         With `code`, every smaller suite also gets the server code it keeps, and Selected the methods it lost.
 
         Raises:
-            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected.
+            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name
+                selected, or if the tied picks are asked for with a filling rule other than fewest-requests.
         """
         labels = [budget.label for budget in budgets]
         if len(set(labels)) != len(labels):
@@ -112,6 +113,13 @@ class SelectionStudy:
         names = [baseline.name for baseline in baselines]
         if "selected" in names or len(set(names)) != len(names):
             raise ValueError("Baseline names must be unique and cannot be selected")
+
+        # A floor rule fills its free places by an aim of its own, which the three counts of a tied pick do not hold.
+        if filling_rule is not FewestRequests and any(isinstance(baseline, TiedPicks) for baseline in baselines):
+            raise ValueError(
+                f"The tied picks hold the program of {FewestRequests.name} only. "
+                f"Drop the baseline {TiedPicks.name} or the filling rule {filling_rule.name}"
+            )
         self._recording = recording
         self._coverage = coverage
         self._restcov = restcov
@@ -150,7 +158,7 @@ class SelectionStudy:
                 seed = RandomSelector.seed_for(self._seed, budget, draw)
                 for baseline in self._baselines:
                     if baseline.seeded or draw == 1:
-                        tests = baseline.draw(matrix, selected, seed)
+                        tests = self._draw(baseline, matrix, selected, seed, f"budget {budget.label}, draw {draw}")
                         suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
         if self._code is not None:
             suites = self._with_code(self._code, [record.test for record in records], suites)
@@ -160,6 +168,23 @@ class SelectionStudy:
             self._check(suite.name, suite.tests, suite.coverage, out)
         self._write(out, len(records), sum(requests.values()), len(pool), suites, named)
         return suites
+
+    @staticmethod
+    def _draw(
+        baseline: Baseline, matrix: CoverageMatrix, selected: list[JavaTest], seed: int, place: str
+    ) -> list[JavaTest]:
+        """Draw one comparison suite. A failed draw names its budget and draw, which the baseline does not know.
+
+        Returns:
+            The suite.
+
+        Raises:
+            RuntimeError: If the baseline fails. No draw is skipped.
+        """
+        try:
+            return baseline.draw(matrix, selected, seed)
+        except (ValueError, RuntimeError) as error:
+            raise RuntimeError(f"The {baseline.name} pick of {place} failed. {error}") from error
 
     @staticmethod
     def _with_code(code: RecordingCode, full: list[JavaTest], suites: list[SmallerSuite]) -> list[SmallerSuite]:
@@ -316,7 +341,7 @@ class StudyReport:
                 name += f" ({selected['applied_rule']}, eligible pool cover needs {selected['floor_size']} tests)"
             lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(lost) + " |")
             for baseline, drawn in baselines.items():
-                name = self._row_name(baseline, drawn)
+                name = self._row_name(baseline, drawn, selected)
                 counts = [[version["lost"][key] for version in drawn] for key in keys]
                 counts.append([version["requests"] for version in drawn])
                 plain = baseline in BaselineCatalog.ONE_PICK
@@ -384,7 +409,7 @@ class StudyReport:
                 kept += self._ceiling_cells(selected)
             lines.append(f"| {label} | {selected['kept']} | Selected | " + " | ".join(kept) + " |")
             for baseline, drawn in baselines.items():
-                name = self._row_name(baseline, drawn)
+                name = self._row_name(baseline, drawn, selected)
                 codes = [CodeKept.from_dict(version["code"]) for version in drawn]
                 spread = [
                     f"{codes[0].share(kind):.1%}"
@@ -513,8 +538,8 @@ class StudyReport:
         return labels.get(name, name)
 
     @classmethod
-    def _row_name(cls, baseline: str, drawn: list[dict[str, Any]]) -> str:
-        """Name the row of a baseline. The tied picks also say how many of their draws are different suites.
+    def _row_name(cls, baseline: str, drawn: list[dict[str, Any]], selected: dict[str, Any]) -> str:
+        """Name the row of a baseline. The tied picks also count their different draws and those equal to Selected.
 
         Returns:
             The name in the Version column.
@@ -522,8 +547,10 @@ class StudyReport:
         label = cls._baseline_label(baseline)
         if baseline != TiedPicks.name:
             return label
-        different = len({tuple(version["tests"]) for version in drawn})
-        return f"{label} ({different} different in {len(drawn)} draws)"
+        picks = [tuple(version["tests"]) for version in drawn]
+        same = picks.count(tuple(selected["tests"]))
+        equal = f", {same} equal to Selected" if same else ""
+        return f"{label} ({len(set(picks))} different in {len(drawn)} draws{equal})"
 
     @staticmethod
     def _share_spread(values: list[float], selected: float) -> str:

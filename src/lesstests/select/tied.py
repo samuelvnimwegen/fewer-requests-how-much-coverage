@@ -6,9 +6,9 @@ from typing import Self
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
-from scipy.sparse import csr_array, eye, hstack
+from scipy.sparse import csr_array, hstack
 
-from lesstests.select.selection import CoverageMatrix
+from lesstests.select.selection import CoverageMatrix, CoverageSelector
 from lesstests.subject.java import JavaTest
 
 
@@ -29,9 +29,14 @@ class PickWorth:
 
         Returns:
             The worth of the pick.
+
+        Raises:
+            ValueError: If a test of the pick is not in the pool.
         """
         picked = set(tests)
         rows = [number for number, test in enumerate(matrix.tests) if test in picked]
+        if len(rows) != len(picked):
+            raise ValueError(f"{len(picked) - len(rows)} tests of the pick are not in the pool")
         reached = {item for row in rows for item in matrix.reaches[row]}
         return cls(len(rows), len(reached), sum(matrix.requests[row] for row in rows))
 
@@ -49,10 +54,15 @@ class TiedPicks:
 
     A draw gives every test a random weight from its seed and takes the tied pick with the lowest total weight.
     Every tied pick can be drawn, but not with the same chance, so the draws are not an even sample of the tied picks.
+    The three counts are the program of the filling rule `fewest-requests`, so a study refuses any other rule.
     """
 
     name = "tied"
     seeded = True
+
+    def __init__(self, seconds: float = 600.0) -> None:
+        """Keep the time one draw may take before it is an error."""
+        self._seconds = seconds
 
     def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Draw one tied pick. It can be Selected itself.
@@ -64,23 +74,24 @@ class TiedPicks:
             ValueError: If the drawn pick is not tied with Selected.
         """
         worth = PickWorth.of(matrix, selected)
+
+        # Random draws from the same seed, so tied draw n and Random draw n of a study are linked. The docs say so.
         rng = random.Random(seed)
         weights = [rng.random() for _ in matrix.tests]
         tests = self._lightest(matrix, worth, weights)
         drawn = PickWorth.of(matrix, tests)
         if drawn != worth:
-            raise ValueError(f"A tied pick must have {worth} like Selected, but the draw of seed {seed} has {drawn}")
+            raise ValueError(f"A tied pick must have {worth} like Selected, but this one has {drawn}")
         return tests
 
-    @classmethod
-    def _lightest(cls, matrix: CoverageMatrix, worth: PickWorth, weights: list[float]) -> list[JavaTest]:
+    def _lightest(self, matrix: CoverageMatrix, worth: PickWorth, weights: list[float]) -> list[JavaTest]:
         """Solve one integer program: the lowest total weight among the picks with this worth.
 
         Returns:
             The picked tests, sorted.
 
         Raises:
-            RuntimeError: If the solver finds no plan.
+            RuntimeError: If the solver finds no plan or does not prove the lowest weight in time.
         """
         tests, items = len(matrix.tests), len(matrix.items)
         if worth.tests == 0:
@@ -93,16 +104,21 @@ class TiedPicks:
             LinearConstraint(sent, worth.requests, worth.requests),
         ]
         if items:
-            constraints += cls._item_constraints(matrix, worth.items)
+            constraints += self._item_constraints(matrix, worth.items)
 
-        # A gap of zero makes the solver prove the lowest weight, so the pick follows from the seed and the pool alone.
+        # A relative gap of zero makes the solver prove the lowest weight, up to its absolute tolerance of 1e-6.
+        # Without it the pick would hang on where the search stops inside the default gap.
         found = milp(
             np.r_[weights, no_items],
             constraints=constraints,
             integrality=np.r_[np.ones(tests), no_items],
             bounds=Bounds(0, 1),
-            options={"mip_rel_gap": 0.0},
+            options={"mip_rel_gap": 0.0, "time_limit": self._seconds},
         )
+
+        # Status 1 is the time limit. A pick found by then is tied but not proven the lightest, so it is not a draw.
+        if found.status == 1:
+            raise RuntimeError(f"The tied pick was not proven the lightest in {self._seconds:g} seconds")
         if not found.success:
             raise RuntimeError(f"The tied pick program failed: {found.message}")
         return sorted(test for test, chosen in zip(matrix.tests, found.x[:tests], strict=True) if chosen > 0.5)
@@ -127,7 +143,7 @@ class TiedPicks:
         # The first block lets an item count only when a picked test reaches it. The second makes it count then.
         # Without the second a pick that reaches more items than Selected could pass as tied.
         return [
-            LinearConstraint(hstack([-reach, eye(items)], format="csr"), -np.inf, 0),
+            CoverageSelector.reach_constraint(reach),
             LinearConstraint(hstack([test_of, -item_of], format="csr"), -np.inf, 0),
             LinearConstraint(count, wanted, wanted),
         ]

@@ -91,19 +91,23 @@ Selected is the answer of an exact program: the most items at the budget, then t
 uv run lesstests select --recording runs/petstore-single --baselines random tied --draws 100
 ```
 
-A pick is **tied** with Selected when three counts are equal: the number of tests, the number of items the tests reach together, and the number of requests they send. The items need not be the same ones. At a budget where Selected loses items, a tied pick can lose other items, as long as it loses as many. A pick that reaches more items than Selected is not tied. That can only exist when a filling rule other than `fewest-requests` made Selected.
+A pick is **tied** with Selected when three counts are equal: the number of tests, the number of items the tests reach together, and the number of requests they send. The items need not be the same ones. At a budget where Selected loses items, a tied pick can lose other items, as long as it loses as many. A pick that reaches more items than Selected is not tied. Such a pick can only exist when the solver of Selected stopped inside its default gap before it reached the most items.
+
+The three counts are the program of the default filling rule `fewest-requests`. The other filling rules fill their free places by an aim of their own, such as second hits or new values, which a tied pick would not hold. So `select` refuses `tied` together with another `--filling-rule` and says why. `--budgets cover` works: a tied pick of the smallest cover is another smallest cover with as few requests.
 
 How one draw is made:
 
 1. Every test of the pool gets a random weight between 0 and 1 from the seed of the draw.
-2. An integer program takes, among all tied picks, the one with the lowest total weight. The three equalities are constraints of that program. The solver has to prove the lowest weight, so the pick follows from the seed and the pool and not from the order in which a solver happens to search.
-3. The tool counts the tests, items and requests of the drawn pick once more, without the solver. If one of the three differs from Selected, `select` stops with an error. No draw is skipped.
+2. An integer program takes, among all tied picks, the one with the lowest total weight. The three equalities are constraints of that program. The solver has to prove the lowest weight up to its tolerance of 1e-6. Two tied picks whose weights are closer than that are equal to the solver. So the pick follows from the seed, the pool and the solver version, and it repeats with the solver that `uv.lock` pins.
+3. The tool counts the tests, items and requests of the drawn pick once more, without the solver. If one of the three differs from Selected, `select` stops with an error that names the budget and the draw. No draw is skipped.
+
+One draw may take 600 seconds. If the solver has not proven the lowest weight by then, `select` stops with an error that names the budget and the draw. A pick found in that time is tied but not proven the lightest, so it is not used.
 
 **The draws are not spread evenly over the tied picks.** Every tied pick can be drawn, because each one is the lightest for some weights. But a pick that is the lightest for more of the possible weights comes out more often. Tests that can stand in for each other, with the same items and the same requests, do get the same chance. So read the rows as "what other exact answers look like", not as a fair sample of all of them. Selected itself can be drawn too.
 
-In both report tables the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, like `Tied picks (97 different in 100 draws)`. The items lost in total and the requests are the same in every draw by definition. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
+In both report tables the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, and how many are Selected itself when there are any, like `Tied picks (97 different in 100 draws, 2 equal to Selected)`. When Selected is the only tied pick, every draw is Selected and the row says so. The items lost in total and the requests are the same in every draw by definition. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
 
-The draws use the seeds of Random, one per budget and draw number, so adding the baseline or a budget changes no other suite of the study.
+The draws use the seeds of Random, one per budget and draw number, so adding the baseline or a budget changes no other suite of the study. Draw `n` of the tied picks and draw `n` of Random read the same random numbers from that seed, as FAST++ does. The first weights of a tied draw follow the numbers that chose the tests of the Random draw, so the two picks share slightly more tests than two independent picks would. The means of both baselines are not biased by this. But the two are linked draw by draw, so do not treat tied draw `n` and Random draw `n` as independent.
 
 ### Regression and smoke suites
 

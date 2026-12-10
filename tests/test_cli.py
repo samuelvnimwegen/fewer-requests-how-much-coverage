@@ -701,6 +701,9 @@ def test_select_draws_the_tied_picks_by_name(
     assert len({(v["kept"], v["covered"]["all"], v["requests"]) for v in versions}) == 1
     assert "| Tied picks (" in (recording.folder / "selection" / "report.md").read_text()
 
+    with pytest.raises(SystemExit, match="The tied picks hold the program of fewest-requests only"):
+        cli.main([*common, "--baselines", "tied", "--filling-rule", "cover-twice"])
+
 
 @pytest.mark.parametrize("budgets", [[], ["--budgets", "75", "50", "25"], ["--budgets", "cover", "75", "50", "25"]])
 def test_percentage_budgets_keep_their_selected_and_random_tests(

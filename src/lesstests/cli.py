@@ -339,7 +339,7 @@ class SelectCommand(CoverCommand):
         """Run the study and print the report.
 
         Raises:
-            SystemExit: If a budget study option is used with the minimum cover.
+            SystemExit: If a budget study option is used with the minimum cover, or the study refuses its settings.
         """
         options = self.options(args)
         if options and any(value is not None for value in (args.budgets, args.draws, args.seed, args.baselines)):
@@ -353,18 +353,21 @@ class SelectCommand(CoverCommand):
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
             rule = FILLING_RULES[args.filling_rule]
-            study = SelectionStudy(
-                recording,
-                coverage,
-                restcov,
-                args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
-                30 if args.draws is None else args.draws,
-                1 if args.seed is None else args.seed,
-                args.passing_only,
-                code,
-                baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
-                filling_rule=rule,
-            )
+            try:
+                study = SelectionStudy(
+                    recording,
+                    coverage,
+                    restcov,
+                    args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
+                    30 if args.draws is None else args.draws,
+                    1 if args.seed is None else args.seed,
+                    args.passing_only,
+                    code,
+                    baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
+                    filling_rule=rule,
+                )
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
 
