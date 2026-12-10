@@ -48,7 +48,10 @@ class Place:
 
 @dataclass(frozen=True, slots=True)
 class Change:
-    """A new value for one place of a request. With `remove` the value leaves the request instead."""
+    """A new value for one place of a request. With `remove` the value leaves the request instead.
+
+    Only an extra request can remove a value. An `Edit` refuses such a change.
+    """
 
     place: Place
     value: Any
@@ -83,6 +86,15 @@ class Edit:
     position: int
     operation: str
     change: Change
+
+    def __post_init__(self) -> None:
+        """Refuse a removal, which the proxy would send as `null` and log as made.
+
+        Raises:
+            ValueError: When the change has `remove`.
+        """
+        if self.change.remove:
+            raise ValueError("an edit cannot remove a value, only an extra request can")
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the edit into JSON friendly data.
