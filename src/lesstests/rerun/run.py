@@ -41,7 +41,12 @@ class RunLog:
             "reset_seconds": [{"before": reset.before.id, "seconds": round(reset.seconds, 3)} for reset in self.resets],
             "test_seconds": [{"test": test.id, "seconds": self.test_seconds[test.id]} for test in self.order.tests],
             "repeated": [
-                {"test": first.test.id, "first_outcome": first.outcome.value, "seconds": round(first.seconds, 3)}
+                {
+                    "test": first.test.id,
+                    "first_outcome": first.outcome.value,
+                    "seconds": round(first.seconds, 3),
+                    "requests": first.requests,
+                }
                 for first in self.repeats
             ],
         }

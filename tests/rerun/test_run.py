@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.policies import AfterWrites
 from lesstests.record.recording import RecordedTest, Recording, ResetTime
 from lesstests.rerun import run
@@ -39,7 +40,8 @@ class FakeRecorder:
             self.recording.save(RecordedTest(test, Outcome.PASSED, 1.5 + number))
         self.resets.append(ResetTime(tests[0] if tests else JavaTest("s.Api", "a"), 2.25))
         if tests:
-            self.repeats.append(RecordedTest(tests[-1], Outcome.FAILED, 0.75))
+            first = Exchange(HttpRequest("GET", "/p", Headers(), Body()), HttpResponse(500, "", Headers(), Body()))
+            self.repeats.append(RecordedTest(tests[-1], Outcome.FAILED, 0.75, [first]))
 
 
 def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,7 +60,7 @@ def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, m
     assert saved["resets"] == 1
     assert saved["reset_seconds"] == [{"before": "s.Api.c", "seconds": 2.25}]
     assert saved["test_seconds"] == [{"test": "s.Api.c", "seconds": 1.5}, {"test": "s.Api.a", "seconds": 2.5}]
-    assert saved["repeated"] == [{"test": "s.Api.a", "first_outcome": "failed", "seconds": 0.75}]
+    assert saved["repeated"] == [{"test": "s.Api.a", "first_outcome": "failed", "seconds": 0.75, "requests": 1}]
     assert (tmp_path / "w" / "order.txt").read_text() == "s.Api.c\ns.Api.a\n"
     assert log.seconds >= 0
 
