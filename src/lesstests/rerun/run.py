@@ -66,17 +66,22 @@ class ToolCommit:
     def of(cls, folder: Path = Path(__file__).parent) -> str:
         """Ask git for the commit of the checkout that holds `folder`. A missing git counts as no checkout.
 
+        Git walks up to any repository above `folder`. So the folder must also hold files that repository tracks,
+        or a tool installed in the ignored `.venv` of another project would name that project's commit.
+
         Returns:
             The commit hash, or `UNKNOWN`.
         """
+        git = ["git", "-C", str(folder)]
         try:
-            done = subprocess.run(
-                ["git", "-C", str(folder), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False
+            tracked = subprocess.run(
+                [*git, "ls-files", "--error-unmatch", "."], capture_output=True, timeout=10, check=False
             )
+            done = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False)
         except (OSError, subprocess.SubprocessError):
             return cls.UNKNOWN
         commit = done.stdout.strip()
-        return commit if done.returncode == 0 and commit else cls.UNKNOWN
+        return commit if tracked.returncode == 0 and done.returncode == 0 and commit else cls.UNKNOWN
 
 
 class PolicyRun:

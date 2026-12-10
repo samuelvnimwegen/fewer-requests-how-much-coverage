@@ -85,9 +85,18 @@ def test_the_tool_commit_comes_from_git_and_says_so_plainly_without_a_checkout(
     checkout.mkdir()
     git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@t"]
     subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "first"], check=True)
+    (checkout / "run.py").write_text("", encoding="utf-8")
+    (checkout / ".gitignore").write_text(".venv/\n", encoding="utf-8")
+    subprocess.run([*git, "add", "run.py", ".gitignore"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
     head = subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
     assert ToolCommit.of(checkout) == head
+
+    # A tool installed into the ignored environment of another project must not take that project's commit.
+    installed = checkout / ".venv" / "lib" / "site-packages" / "lesstests" / "rerun"
+    installed.mkdir(parents=True)
+    (installed / "run.py").write_text("", encoding="utf-8")
+    assert ToolCommit.of(installed) == ToolCommit.UNKNOWN
 
     plain = tmp_path / "plain"
     plain.mkdir()
