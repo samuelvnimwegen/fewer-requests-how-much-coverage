@@ -50,6 +50,7 @@ uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes
 | `--policy` | When the service is reset, see the table below. The default is `every-test`. |
 | `--order` | A file with one test id per line. Without it, every recorded test runs, sorted by id, which is the order `record` runs a TestNG suite in. A recording doesn't store its order, so for a JUnit suite such as Fineract this is not the order `record` used. |
 | `--seed` | Shuffles the order with this seed |
+| `--write` | A request that changes the data although its method is GET, HEAD or OPTIONS, named as `'GET /reset'`. The path is matched exactly and the query is left out. `after-writes` and `after-unsafe` count it as a request with another method. It may repeat. Without it nothing changes. |
 | `--env-file` | A file of `NAME=value` lines the tests read |
 
 | Policy | The service is reset before a test when |
@@ -72,6 +73,8 @@ uv run lesstests compare --base runs/single-every --other runs/single-writes --n
 ```
 
 A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in the same answer of the test and in every item of a list. A field that is noisy in the first answer still counts in the second. A test whose outcome or calls differ between the two noise runs is listed as unstable.
+
+A test whose only differences sit in the bodies of answers with a 5xx status, such as a stack trace, is listed apart under `Only the body of a server error differs:`. It counts under `error_bodies` and not under `differ` or `fields`. A test whose status differs is never in this group, since its calls differ. `compare` exits with 0 whatever differs, as it did before, so a run where only error bodies differ also exits with 0.
 
 ## select
 

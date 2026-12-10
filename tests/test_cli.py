@@ -711,10 +711,11 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
 class FakePolicyRun:
     made: list["FakePolicyRun"] = []
 
-    def __init__(self, recording: Recording, out: Recording, policy: str) -> None:
+    def __init__(self, recording: Recording, out: Recording, policy: str, writes: frozenset[str] = frozenset()) -> None:
         self.recording = recording
         self.out = out
         self.policy = policy
+        self.writes = writes
         FakePolicyRun.made.append(self)
 
     def run(self, order: Any, env: dict[str, str], progress: Any = None) -> Any:
@@ -741,6 +742,21 @@ def test_rerun_shuffles_the_recorded_order_with_the_seed(tmp_path: Path, monkeyp
     assert shuffled.order == cli.RunOrder.of(recording).shuffled(2)
     assert plain.policy == "once"
     assert [test.method for test in plain.order.tests] == ["a", "b", "c", "d"]
+
+
+def test_rerun_passes_each_named_write_to_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "PolicyRun", FakePolicyRun)
+    FakePolicyRun.made.clear()
+    recording = _recording(tmp_path / "rec")
+    names = ["--write", "get /reset?all=1", "--write", "GET /refill"]
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "w"), *names])
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "o")])
+
+    named, plain = FakePolicyRun.made
+    assert named.writes == {"GET /reset", "GET /refill"}
+    assert plain.writes == frozenset()
+    with pytest.raises(SystemExit):
+        cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "x"), "--write", "/reset"])
 
 
 def test_rerun_refuses_an_out_folder_inside_the_recording(tmp_path: Path) -> None:
@@ -779,3 +795,18 @@ def test_compare_refuses_a_folder_without_records(tmp_path: Path) -> None:
     noise = ["--noise", str(base.folder), str(tmp_path / "typo")]
     with pytest.raises(SystemExit, match="typo"):
         cli.main(["compare", "--base", str(base.folder), "--other", str(base.folder), *noise])
+
+
+def test_compare_prints_the_tests_that_differ_only_in_an_error_body_apart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, other = _recording(tmp_path / "e"), _recording(tmp_path / "w")
+    for run, trace in ((base, b"at x"), (other, b"at y")):
+        answer = HttpResponse(500, "", Headers(), Body(trace))
+        exchange = Exchange(HttpRequest("GET", "/v2/a", Headers(), Body()), answer)
+        run.save(RecordedTest(JavaTest("suite.Api", "a"), Outcome.PASSED, 1.0, [exchange]))
+    cli.main(["compare", "--base", str(base.folder), "--other", str(other.folder)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert json.loads(lines[0])["differ"] == 0
+    assert lines[1:] == ["Only the body of a server error differs:", "  suite.Api.a"]

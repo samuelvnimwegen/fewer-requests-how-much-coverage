@@ -238,6 +238,14 @@ class RerunCommand:
         parser.add_argument("--recording", type=Path, required=True, help="a folder made by `lesstests record`")
         parser.add_argument("--out", type=Path, required=True, help="a new folder for the run")
         parser.add_argument("--policy", default="every-test", choices=sorted(ResetPolicies.CHOICES))
+        parser.add_argument(
+            "--write",
+            action="append",
+            default=[],
+            type=ResetPolicies.write,
+            metavar="'METHOD /PATH'",
+            help="a request that writes although its method is safe, like 'GET /reset'. May repeat",
+        )
         parser.add_argument("--order", type=Path, help="one test id per line, by default every recorded test by id")
         parser.add_argument("--seed", type=int, help="shuffle the order with this seed")
         EnvFile.add_argument(parser)
@@ -258,7 +266,8 @@ class RerunCommand:
             raise SystemExit(f"The recording has no test {', '.join(unknown)}")
         if args.seed is not None:
             order = order.shuffled(args.seed)
-        log = PolicyRun(recording, out, args.policy).run(order, EnvFile.read(args.env_file), Progress.recorded)
+        writes = frozenset(args.write)
+        log = PolicyRun(recording, out, args.policy, writes).run(order, EnvFile.read(args.env_file), Progress.recorded)
         print(f"{log.policy}: {len(order.tests)} tests, {len(log.resets)} resets, {log.seconds:.1f} s", flush=True)
 
 
@@ -291,6 +300,10 @@ class CompareCommand:
         comparison = RunComparison.of(Recording(args.base), Recording(args.other), noise)
         print(json.dumps(comparison.counts()), flush=True)
         for difference in comparison.differences:
+            print(f"  {difference.test}", flush=True)
+        if comparison.error_bodies:
+            print("Only the body of a server error differs:", flush=True)
+        for difference in comparison.error_bodies:
             print(f"  {difference.test}", flush=True)
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)

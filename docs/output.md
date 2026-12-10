@@ -39,14 +39,14 @@ With code coverage, `rounds/` also holds a dump per merged copy, and `merged/` t
 
 ## The rerun folder
 
-`rerun --out` writes a folder in the layout of a recording: `meta.json`, `tests/`, `restcov-logs/` and `testng/`, but no `project/`. Its `meta.json` also names the recording it ran from, the copy it ran and the policy under `policy`. Every policy but `every-test` also writes a name in words under `reset`, such as `after writes`, as `record` does.
+`rerun --out` writes a folder in the layout of a recording: `meta.json`, `tests/`, `restcov-logs/` and `testng/`, but no `project/`. Its `meta.json` also names the recording it ran from, the copy it ran and the policy under `policy`. Every policy but `every-test` also writes a name in words under `reset`, such as `after writes`, as `record` does. With `--write`, the named requests stand under `reset_writes`. `tool_commit` holds the git commit of the `lesstests` code that made the run. When that code is not in a git checkout, or git is missing, it says `unknown, the tool does not run from a git checkout`.
 
 | Path | What it holds |
 |---|---|
 | `order.txt` | The tests in the order they ran, one id per line |
 | `run.json` | The policy, the number of tests and resets, the wall time of the whole run with the start and the stop of the service, the time of each reset with the test it came before, the time of each test in run order, and under `after-difference` the first outcome, time and number of requests of each test that ran twice. Times are in seconds. |
 
-`compare --out` writes `counts`, one entry per test that differs with its outcomes, calls and fields, the tests only one run has, and the noise it left out.
+`compare --out` writes `counts`, one entry per test that differs with its outcomes, calls and fields, the tests that differ only in the body of a server error under `error_bodies` in the same form, the tests only one run has, and the noise it left out.
 
 ## The plan folder
 

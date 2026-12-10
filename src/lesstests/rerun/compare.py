@@ -104,11 +104,21 @@ class RunDifference:
     outcomes: tuple[str, str] | None = None
     calls: tuple[list[str], list[str]] | None = None
     fields: list[str] = field(default_factory=list)
+    errors: frozenset[int] = frozenset()
 
     @property
     def differs(self) -> bool:
         """Whether any part differs."""
         return self.outcomes is not None or self.calls is not None or bool(self.fields)
+
+    @property
+    def only_error_bodies(self) -> bool:
+        """Whether only fields of answers with a 5xx status differ, such as a stack trace.
+
+        The calls agree here, so both runs got the same status in each exchange.
+        """
+        numbers = {int(entry.split(" ", 1)[0]) for entry in self.fields}
+        return self.outcomes is None and self.calls is None and bool(numbers) and numbers <= self.errors
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the difference into JSON friendly data.
@@ -134,6 +144,9 @@ class RunDifference:
         if calls[0] != calls[1]:
             difference.calls = (calls[0], calls[1])
             return difference
+        difference.errors = frozenset(
+            number for number, exchange in enumerate(first.exchanges, start=1) if exchange.response.status >= 500
+        )
         for number, pair in enumerate(zip(first.exchanges, second.exchanges, strict=True), start=1):
             paths = AnswerFields.changed(*pair)
             kept = [path for path in paths if f"{number} {AnswerFields.general(path)}" not in ignored]
@@ -197,12 +210,16 @@ class NoiseFields:
 
 @dataclass(slots=True)
 class RunComparison:
-    """Every test of a base run against the same test in another run, with the noise of the base arm left out."""
+    """Every test of a base run against the same test in another run, with the noise of the base arm left out.
+
+    A test that differs only in the body of a 5xx answer goes to `error_bodies`, apart from the other differences.
+    """
 
     differences: list[RunDifference]
     missing: list[str]
     tests: int
     noise: NoiseFields
+    error_bodies: list[RunDifference] = field(default_factory=list)
 
     @classmethod
     def of(cls, base: Recording, other: Recording, noise: NoiseFields) -> Self:
@@ -216,7 +233,9 @@ class RunComparison:
         shared = sorted(first.keys() & second.keys())
         differences = [RunDifference.between(first[test], second[test], noise.of(test)) for test in shared]
         missing = sorted(first.keys() ^ second.keys())
-        return cls([difference for difference in differences if difference.differs], missing, len(first), noise)
+        errors = [difference for difference in differences if difference.only_error_bodies]
+        others = [difference for difference in differences if difference.differs and not difference.only_error_bodies]
+        return cls(others, missing, len(first), noise, errors)
 
     def counts(self) -> dict[str, int]:
         """Count the tests that differ in each part, and the unstable ones of the noise. One test can count in several.
@@ -232,6 +251,7 @@ class RunComparison:
             "fields": sum(bool(difference.fields) for difference in self.differences),
             "missing": len(self.missing),
             "unstable": len(self.noise.unstable),
+            "error_bodies": len(self.error_bodies),
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -243,6 +263,7 @@ class RunComparison:
         return {
             "counts": self.counts(),
             "differences": [difference.to_dict() for difference in self.differences],
+            "error_bodies": [difference.to_dict() for difference in self.error_bodies],
             "missing": self.missing,
             "noise": self.noise.to_dict(),
         }
