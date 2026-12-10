@@ -1,5 +1,6 @@
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fake_boundary import GET_ORDER, FakeSession, make_recording
@@ -87,6 +88,20 @@ def test_a_session_resets_arms_the_plan_and_takes_the_traffic_of_one_test(tmp_pa
     with pytest.raises(RuntimeError, match="JVM failed"):
         session.run(GET_ORDER, WirePlan(), 0)
     assert order[-1] == "cleared"
+
+
+def test_a_session_refuses_a_recording_that_did_not_reset_before_every_test(tmp_path: Path) -> None:
+    recording = make_recording(tmp_path / "rec")
+    recording.write_meta({**recording.meta(), "reset": "every class"})
+    subject = MagicMock()
+    with (
+        patch.dict("lesstests.boundary.runs.SUBJECTS", {"petstore": subject}),
+        patch("lesstests.boundary.runs.Runners"),
+        pytest.raises(ValueError, match="reset before every test, this one reset every class"),
+        BoundarySession.open(recording, tmp_path / "out", {}),
+    ):
+        pass
+    subject.connect.assert_not_called()
 
 
 def test_a_plan_run_is_typed() -> None:

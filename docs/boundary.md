@@ -110,4 +110,6 @@ A candidate is a value in a request of a kept test that passed in Record: a quer
 
 A try is one test alone after a reset, as in Record, with one plan at the proxy. The run keeps the outcome of the test, its time, the traffic and the log of the plan. The tail of the console output is kept for a test that did not pass.
 
+The step resets before every test, so it only takes a recording that did the same. A recording that reset once per class, as Fineract does, is refused with a message. Its tests ran on data an earlier test of the class left behind, and alone after a reset they could go red under any plan.
+
 Every run lands in a store, a folder with one file per run: `<test id>/<key of the plan>-<index>.json`. The index tells repeats of the same plan apart. A run that the store holds is never made again, and a job that finds every run in the store starts no service.

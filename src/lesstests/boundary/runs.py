@@ -161,8 +161,15 @@ class BoundarySession:
 
         Yields:
             The session, with the service up.
+
+        Raises:
+            ValueError: If Record did not reset before every test.
         """
         meta = recording.meta()
+        if meta.get("reset"):
+            # Such a test ran on data an earlier test of its class left behind. Alone after a reset it can go red
+            # under any plan, and the value would get the blame.
+            raise ValueError(f"boundary needs a recording that reset before every test, this one reset {meta['reset']}")
         subject = SUBJECTS[meta["subject"]]
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         connection = subject.connect(env)
