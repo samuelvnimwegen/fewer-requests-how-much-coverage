@@ -17,6 +17,7 @@ from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
+from lesstests.http.limits import ApiLimits
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
@@ -25,6 +26,9 @@ from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
 from lesstests.subject.java import Outcome
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
+from lesstests.twins.plan import ARMS, CarrierFinder, TwinCap, TwinPlan, TwinPlanner
+from lesstests.twins.report import TwinReport
+from lesstests.twins.run import TwinRunner, TwinStudy
 
 
 class Command(Protocol):
@@ -596,6 +600,58 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class TwinsCommand(RecordingCommand):
+    """Plans the twins of one arm for the kept tests and, with `--live`, finds and checks the stable ones."""
+
+    name = "twins"
+    help = "send copies of kept requests with one value changed, and keep the twins with a stable status"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the kept tests, the arm, the caps and the runs."""
+        super().add_arguments(parser)
+        parser.add_argument("--kept", type=Path, required=True, help="a file with one kept test id per line")
+        parser.add_argument("--arm", choices=ARMS, default="T", help="T edges, TR random values, TF generic changes")
+        parser.add_argument("--seed", type=int, default=1, help="the seed of the random values of arm TR")
+        parser.add_argument("--cap-carrier", type=int, default=TwinCap().carrier, help="most twins per request")
+        parser.add_argument("--cap-test", type=int, default=TwinCap().test, help="most twins per test")
+        parser.add_argument("--checks", type=int, default=3, help="runs that check the stable twins")
+        parser.add_argument("--out", type=Path, required=True, help="results folder, also used to resume")
+        parser.add_argument("--live", action="store_true", help="start the service and run the tests")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the plan, run it when asked, and write the measures.
+
+        Raises:
+            SystemExit: If the folder holds another plan.
+        """
+        recording = Recording(args.recording.resolve())
+        meta = recording.meta()
+        spec = Path(meta["spec"])
+        api = ApiDescription.load(spec, meta.get("restcov_base_path"))
+        records = recording.records()
+        kept = args.kept.read_text(encoding="utf-8").split()
+        cap = TwinCap(args.cap_carrier, args.cap_test)
+        planner = TwinPlanner(records, kept, CarrierFinder(api, ApiLimits.load(spec)), cap)
+        plan = planner.plan(args.arm, args.seed)
+        out = args.out.resolve()
+        if (out / "plan.json").exists() and TwinPlan.load(out / "plan.json").to_dict() != plan.to_dict():
+            raise SystemExit(f"{out} holds another plan. Pick a new --out")
+        digest = plan.save(out / "plan.json")
+        study = TwinStudy(plan, records, out / "runs", args.checks)
+        runs = len(plan.twins) * (len(study.FIND) + len(study.checks))
+        print(f"Arm {plan.arm}: {plan.size} twins on {len(plan.twins)} tests, at most {runs} runs, plan {digest[:12]}")
+        if args.live:
+            with TwinRunner.open(recording, out, EnvFile.read(args.env_file)) as runner:
+                study.execute(runner, lambda stage, test: print(f"{stage} {test}", flush=True))
+        report = TwinReport(study, recording, api)
+        restcov = RestCovOption.restcov(args, meta) if args.restcov else None
+        suite = self.coverage(recording, restcov) if restcov is not None else None
+        summary = {**report.summary(), "coverage": report.coverage(out / "coverage", restcov, suite)}
+        (out / "report.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        print(json.dumps({key: value for key, value in summary.items() if key != "findings"}, indent=1))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +663,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    TwinsCommand(),
 )
 
 

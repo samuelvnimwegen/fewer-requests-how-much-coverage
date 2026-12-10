@@ -139,3 +139,24 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## twins
+
+Plan the twins of one arm for a list of kept tests and, with `--live`, run them. See [Twins](twins.md). Without `--live` it writes the plan and the base of the coverage measure and exits before starting the service.
+
+```bash
+uv run lesstests twins --recording runs/petstore-single --kept runs/kept-50.txt --arm T --out runs/twins-t --live
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording of the full suite |
+| `--kept` | A file with one kept test id per line |
+| `--arm` | `T` (dropped values, off points, edges), `TR` (random valid values) or `TF` (generic changes). Default `T` |
+| `--seed` | The seed of the random values of arm `TR` (default 1) |
+| `--cap-carrier`, `--cap-test` | The most twins per request (default 4) and per test (default 12) |
+| `--checks` | The runs that check the stable twins (default 3) |
+| `--out` | The results folder. The same folder resumes a stopped run of the same plan. |
+| `--live` | Start the service and run the tests |
+| `--restcov` | Also count RESTCov items |
+| `--env-file` | `NAME=value` lines the tests read |

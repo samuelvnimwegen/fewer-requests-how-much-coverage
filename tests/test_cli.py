@@ -706,3 +706,34 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert result["plan_select"]["random_mean"] == 1
     assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
     assert path.read_text() == original
+
+
+def test_twins_without_live_writes_the_plan_and_the_base_of_the_coverage_measure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    spec = {
+        "swagger": "2.0",
+        "basePath": "/v2",
+        "paths": {"/pet/findByStatus": {"get": {"parameters": [{"in": "query", "name": "status", "type": "string"}]}}},
+    }
+    recording = Recording(tmp_path / "rec")
+    for name, status in (("kept", "available"), ("dropped", "sold")):
+        request = HttpRequest("GET", f"/v2/pet/findByStatus?status={status}", Headers(), Body())
+        exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, [exchange]))
+    (tmp_path / "spec.json").write_text(json.dumps(spec))
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    (tmp_path / "kept.txt").write_text("suite.Api.kept\n")
+    out = tmp_path / "twins"
+    args = ["twins", "--recording", str(recording.folder), "--kept", str(tmp_path / "kept.txt"), "--out", str(out)]
+    cli.main(args)
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["twins"]["suite.Api.kept"][0]["change"]["value"] == "sold"
+    report = json.loads((out / "report.json").read_text())
+    assert report["verdicts"] == {"not run": len(plan["twins"]["suite.Api.kept"])}
+    assert report["coverage"]["values"]["lost"] == 1
+    assert "Arm T" in capsys.readouterr().out
+
+    # The same folder refuses another plan.
+    with pytest.raises(SystemExit, match="another plan"):
+        cli.main([*args, "--arm", "TF"])

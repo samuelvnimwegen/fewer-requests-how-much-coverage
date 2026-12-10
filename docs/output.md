@@ -54,3 +54,12 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## Twin runs
+
+| Path in the `twins --out` folder | What it holds |
+|---|---|
+| `plan.json`, `plan.sha256` | The twins per kept test, with the arm, seed and caps, and the hash of the plan file |
+| `runs/find-1/`, `runs/find-2/`, `runs/check-1/`, … | One JSON file per test and run: outcome, JVM seconds, wall seconds with the reset, the exchanges the test saw, proxy errors, and the log of the plan with each twin's request and answer |
+| `report.json` | The measures of [Twins](twins.md) |
+| `coverage/` | The RESTCov logs of the kept tests and the confirmed twins, and RESTCov's report on them |

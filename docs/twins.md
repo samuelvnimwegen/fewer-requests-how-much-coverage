@@ -27,3 +27,42 @@ There are three arms. Arm `T` sets the number of twins per carrier. The other tw
 ## Caps
 
 `--cap-carrier` limits the twins per carrier (default 4) and `--cap-test` the twins per test (default 12). The caps cut arm `T`. Within a test the twins of an earlier source win, then those of an earlier request. The control arms then follow the counts of `T`. So they send at most as many twins per carrier as `T`, and fewer when a carrier has too few values to draw or change.
+
+## The runs
+
+Each kept test with twins runs alone after a reset, like in Record.
+
+| Run | Twins sent | What it decides |
+|---|---|---|
+| `find-1`, `find-2` | All twins of the plan | A twin is stable when both runs give it the same status and the carrier test ends as in Record with the same answer statuses. |
+| `check-1` to `check-N` | The stable twins only | A stable twin is confirmed when every check run gives it its expected status again. A test that does not end as in Record in a check run is unsafe. |
+
+Each verdict is one of these.
+
+| Verdict | Meaning |
+|---|---|
+| `stable` | The same status in both find runs |
+| `unstable` | Two different statuses |
+| `carrier changed` | The carrier test did not end as in Record in a find run, so none of its twins count |
+| `not answered` | The twin got no answer, or was not sent because its request was not there |
+| `not run` | A find run of the test is missing |
+
+## What the report counts
+
+| Field | What it holds |
+|---|---|
+| `verdicts`, `confirmed` | The count of each verdict, and of confirmed twins |
+| `unstable_share` | Unstable twins over stable and unstable ones |
+| `unsafe_tests` | Per test, the check runs where it did not end as in Record |
+| `cost` | Extra requests per run of the reduced suite (the confirmed twins), and the runs and seconds of the find and check runs, reset included |
+| `findings` | Confirmed twins where the service accepts a value outside a described limit, refuses one inside it, or answers 500 or above |
+| `coverage.values` | Value items (documented query and header values) that Reduce lost, that the confirmed twins got back, and that lie beyond the full suite |
+| `coverage.restcov` | The same for RESTCov items, when `--restcov` is given |
+
+Items of a kept test count whatever its outcome. The coverage of a twin is read from its exchange in the first check run.
+
+## Limits
+
+* The proxy counts the requests of a run in the order they arrive. So a twin fits a test that runs alone and sends one request at a time.
+* A header value is never changed, and a body that is no JSON is never changed.
+* A twin changes state on the service like any request. A twin of a `DELETE` can remove what the test reads later. The keep rule catches that, and the twins of such a test do not count.

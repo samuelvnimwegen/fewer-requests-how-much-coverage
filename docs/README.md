@@ -25,6 +25,7 @@ flowchart LR
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
+| Twins | `lesstests twins` | Sends changed copies of kept requests and keeps the ones with a stable status. | `twins/` |
 
 `record --code-coverage` adds server code coverage with JaCoCo to every step after it.
 
@@ -70,6 +71,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `wire/rewrite.py` | Reads and replaces single values of a request, and translates answers back |
 | `wire/session.py` | Applies a plan inside the proxy and logs what it changed |
 | `twins/plan.py` | The carriers, candidates and twins of the three twin arms |
+| `twins/run.py` | The find and check runs of a twin plan |
+| `twins/report.py` | The measures of a twin plan |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks
