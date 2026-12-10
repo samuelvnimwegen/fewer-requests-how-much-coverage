@@ -76,7 +76,7 @@ A value sits in one of three places:
 
 With `translate_back` the proxy keeps each swap it made: the value of the test and the value it sent in its place.
 
-* Wherever a later answer holds exactly the sent value, the test gets its own value again. This covers every leaf of a JSON answer and every element of an XML answer that holds only text. The comparison is on the text of the value, so the number `0` in an answer fits a `0` sent in a path.
+* Wherever an answer from then on holds exactly the sent value, the test gets its own value again. That includes the answer to the changed request itself. This covers every leaf of a JSON answer and every element of an XML answer that holds only text. The comparison is on the text of the value, so the number `0` in an answer fits a `0` sent in a path.
 * A later request of the test that carries the test's own value goes on with the sent value. The request that was edited itself is not translated again.
 * When several swaps fit one value, the swap with the same field name wins, then the first one made.
 * A translated answer loses its `ETag` and digest headers, and a gzip answer goes on unpacked.
