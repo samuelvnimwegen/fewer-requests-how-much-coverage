@@ -795,3 +795,18 @@ def test_compare_refuses_a_folder_without_records(tmp_path: Path) -> None:
     noise = ["--noise", str(base.folder), str(tmp_path / "typo")]
     with pytest.raises(SystemExit, match="typo"):
         cli.main(["compare", "--base", str(base.folder), "--other", str(base.folder), *noise])
+
+
+def test_compare_prints_the_tests_that_differ_only_in_an_error_body_apart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, other = _recording(tmp_path / "e"), _recording(tmp_path / "w")
+    for run, trace in ((base, b"at x"), (other, b"at y")):
+        answer = HttpResponse(500, "", Headers(), Body(trace))
+        exchange = Exchange(HttpRequest("GET", "/v2/a", Headers(), Body()), answer)
+        run.save(RecordedTest(JavaTest("suite.Api", "a"), Outcome.PASSED, 1.0, [exchange]))
+    cli.main(["compare", "--base", str(base.folder), "--other", str(other.folder)])
+
+    lines = capsys.readouterr().out.splitlines()
+    assert json.loads(lines[0])["differ"] == 0
+    assert lines[1:] == ["Only the body of a server error differs:", "  suite.Api.a"]

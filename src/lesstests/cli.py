@@ -301,6 +301,10 @@ class CompareCommand:
         print(json.dumps(comparison.counts()), flush=True)
         for difference in comparison.differences:
             print(f"  {difference.test}", flush=True)
+        if comparison.error_bodies:
+            print("Only the body of a server error differs:", flush=True)
+        for difference in comparison.error_bodies:
+            print(f"  {difference.test}", flush=True)
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(comparison.to_dict(), indent=1), encoding="utf-8")

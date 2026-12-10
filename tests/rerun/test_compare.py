@@ -103,9 +103,37 @@ def test_the_comparison_counts_each_part_and_the_tests_only_one_run_has(tmp_path
         _record("c"),
     )
     comparison = RunComparison.of(reference, other, noise)
-    counts = {"tests": 2, "differ": 2, "outcome": 1, "calls": 0, "fields": 1, "missing": 1, "unstable": 1}
+    counts = {
+        "tests": 2,
+        "differ": 2,
+        "outcome": 1,
+        "calls": 0,
+        "fields": 1,
+        "missing": 1,
+        "unstable": 1,
+        "error_bodies": 0,
+    }
     assert comparison.counts() == counts
     assert comparison.differences[0].fields == ["1 $.extra"]
     saved = comparison.to_dict()
     assert saved["missing"] == ["s.Api.c"]
     assert saved["noise"]["fields"] == {"s.Api.a": ["1 $.at"]}
+
+
+def test_a_test_that_differs_only_in_the_body_of_a_server_error_stands_apart(tmp_path: Path) -> None:
+    def runs(folder: str, trace: str, status: int = 500) -> Recording:
+        login = _exchange("/login", body={"ok": True})
+        return _run(
+            tmp_path / folder,
+            _record("a", login, _exchange("/p", 500, {"trace": trace})),
+            _record("b", login, _exchange("/p", 500, {"trace": trace}), _exchange("/q", body={"n": trace})),
+            _record("c", _exchange("/p", status, {"trace": trace})),
+        )
+
+    comparison = RunComparison.of(runs("e", "x"), runs("w", "y", 502), NoiseFields())
+    assert [difference.test for difference in comparison.error_bodies] == ["s.Api.a"]
+    assert [difference.test for difference in comparison.differences] == ["s.Api.b", "s.Api.c"]
+    assert comparison.counts()["differ"] == 2
+    assert comparison.counts()["fields"] == 1
+    assert comparison.counts()["error_bodies"] == 1
+    assert comparison.to_dict()["error_bodies"][0]["fields"] == ["2 $.trace"]
