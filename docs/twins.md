@@ -10,7 +10,7 @@ A twin starts from a request of a kept test that passed in Record. That request 
 
 ## Where the new value comes from
 
-There are three arms. Each one gives a carrier the same number of twins.
+There are three arms. Arm `T` sets the number of twins per carrier. The other two give a carrier at most that number.
 
 | Arm | Sources, in order |
 |---|---|
@@ -20,10 +20,10 @@ There are three arms. Each one gives a carrier the same number of twins.
 
 * A dropped request goes to the carrier of its operation that differs from it in the fewest values. Each value where the two differ gives one twin.
 * Edges and off points come from the API description, as in [Boundary values](boundary.md).
-* Arm `T` sets the number of twins per carrier. `TR` and `TF` take the candidates of a carrier in turn until they reach that number. The kinds of `TF` rotate over the candidates, so each candidate meets each kind.
+* Arm `T` sets the number of twins per carrier. `TR` and `TF` take the candidates of a carrier in turn until they reach that number or have no new value left. The kinds of `TF` rotate over the candidates, so each candidate meets each kind.
 * A twin that would send the carrier's own value, or repeat an earlier twin, is left out.
 * A null can only go in a body. A path value and a body that is one bare value cannot be dropped. In a query or a path a type swap sends `x` for a number and `1` for a text.
 
 ## Caps
 
-`--cap-carrier` limits the twins per carrier (default 4) and `--cap-test` the twins per test (default 12). The caps cut arm `T`. Within a test the twins of an earlier source win, then those of an earlier request. The control arms then follow the counts of `T`, so all three arms send the same number of twins per carrier.
+`--cap-carrier` limits the twins per carrier (default 4) and `--cap-test` the twins per test (default 12). The caps cut arm `T`. Within a test the twins of an earlier source win, then those of an earlier request. The control arms then follow the counts of `T`. So they send at most as many twins per carrier as `T`, and fewer when a carrier has too few values to draw or change.

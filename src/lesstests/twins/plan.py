@@ -431,7 +431,7 @@ class TwinPlanner:
     """Plans every arm from a recording of the full suite, the kept tests and the API description.
 
     Carriers are the requests of kept tests that passed in Record. Arm T sets how many twins each carrier gets, and
-    the control arms get the same number per carrier.
+    the control arms get at most that number per carrier.
     """
 
     SOURCES = ("dropped", "off point", "edge")

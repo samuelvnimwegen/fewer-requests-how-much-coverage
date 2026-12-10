@@ -114,12 +114,13 @@ def test_the_test_cap_keeps_the_earlier_sources(finder: CarrierFinder) -> None:
     assert plan.size == 2
 
 
-def test_control_arms_get_the_same_number_of_twins_per_carrier(finder: CarrierFinder) -> None:
+def test_control_arms_get_at_most_the_twins_of_arm_t_per_carrier(finder: CarrierFinder) -> None:
     planner = TwinPlanner(RECORDS, ["suite.Api.kept"], finder, TwinCap(carrier=3, test=12))
     counts = {
         arm: [twin.position for twin in planner.plan(arm, 4).twins["suite.Api.kept"]] for arm in ("T", "TR", "TF")
     }
     assert counts["T"] == counts["TF"]
+    assert all(counts[arm].count(position) <= counts["T"].count(position) for arm in counts for position in counts["T"])
 
     # The status list holds only two values besides the sent one, so random draws can fill no more twins there.
     assert counts["TR"] == [0, 0, 0, 2, 2]
