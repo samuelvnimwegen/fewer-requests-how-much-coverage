@@ -56,15 +56,30 @@ def test_a_difference_names_the_outcome_the_calls_or_the_changed_fields() -> Non
 def test_noise_of_the_reference_arm_is_left_out_in_every_list_item() -> None:
     base = _record("a", _exchange("/p", body=[{"id": 1, "date": "t1"}, {"id": 2, "date": "t1"}]))
     other = _record("a", _exchange("/p", body=[{"id": 1, "date": "t2"}, {"id": 3, "date": "t3"}]))
-    difference = RunDifference.between(base, other, frozenset({"$[].date"}))
+    difference = RunDifference.between(base, other, frozenset({"1 $[].date"}))
     assert difference.fields == ["1 $[1].id"]
+
+
+def test_noise_in_one_answer_hides_nothing_in_a_later_answer_of_the_test(tmp_path: Path) -> None:
+    def login(session: int) -> Exchange:
+        return _exchange("/login", body={"message": f"session {session}"})
+
+    first = _record("a", login(1), _exchange("/pet/9", body={"message": "ok"}))
+    second = _record("a", login(2), _exchange("/pet/9", body={"message": "ok"}))
+    other = _record("a", login(3), _exchange("/pet/9", body={"message": "gone"}))
+    reference = _run(tmp_path / "e1", first)
+    noise = NoiseFields.between(reference, _run(tmp_path / "e2", second))
+    assert noise.of("s.Api.a") == frozenset({"1 $.message"})
+
+    comparison = RunComparison.of(reference, _run(tmp_path / "w", other), noise)
+    assert [difference.fields for difference in comparison.differences] == [["2 $.message"]]
 
 
 def test_the_comparison_counts_each_part_and_the_tests_only_one_run_has(tmp_path: Path) -> None:
     reference = _run(tmp_path / "e1", _record("a", _exchange("/p", body={"at": 1})), _record("b", _exchange("/b")))
     again = _run(tmp_path / "e2", _record("a", _exchange("/p", body={"at": 2})), _record("b", _exchange("/b", 500)))
     noise = NoiseFields.between(reference, again)
-    assert noise.of("s.Api.a") == frozenset({"$.at"})
+    assert noise.of("s.Api.a") == frozenset({"1 $.at"})
     assert [difference.test for difference in noise.unstable] == ["s.Api.b"]
 
     other = _run(
@@ -78,4 +93,4 @@ def test_the_comparison_counts_each_part_and_the_tests_only_one_run_has(tmp_path
     assert comparison.differences[0].fields == ["1 $.extra"]
     saved = comparison.to_dict()
     assert saved["missing"] == ["s.Api.c"]
-    assert saved["noise"]["fields"] == {"s.Api.a": ["$.at"]}
+    assert saved["noise"]["fields"] == {"s.Api.a": ["1 $.at"]}

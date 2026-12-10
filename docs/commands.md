@@ -71,7 +71,7 @@ Compares two runs of the same tests, such as two `rerun` folders, test by test.
 uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare.json
 ```
 
-A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in every item of a list. A test whose outcome or calls differ between the two noise runs is listed as unstable.
+A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in the same answer of the test and in every item of a list. A field that is noisy in the first answer still counts in the second. A test whose outcome or calls differ between the two noise runs is listed as unstable.
 
 ## select
 

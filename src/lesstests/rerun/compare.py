@@ -115,7 +115,9 @@ class RunDifference:
 
     @classmethod
     def between(cls, first: RecordedTest, second: RecordedTest, ignored: frozenset[str] = frozenset()) -> Self:
-        """Compare one test of two runs. Body paths in `ignored`, without list positions, don't count.
+        """Compare one test of two runs. Fields in `ignored`, like `2 $.tags[].name`, don't count.
+
+        An ignored field names the exchange number and the path without list positions.
 
         Returns:
             The difference, which may be empty.
@@ -129,14 +131,17 @@ class RunDifference:
             return difference
         for number, pair in enumerate(zip(first.exchanges, second.exchanges, strict=True), start=1):
             paths = AnswerFields.changed(*pair)
-            kept = [path for path in paths if AnswerFields.general(path) not in ignored]
+            kept = [path for path in paths if f"{number} {AnswerFields.general(path)}" not in ignored]
             difference.fields += sorted(f"{number} {path}" for path in kept)
         return difference
 
 
 @dataclass(slots=True)
 class NoiseFields:
-    """The body fields that differ between two runs of the reference arm, by test. A comparison leaves them out."""
+    """The body fields that differ between two runs of the reference arm, by test and exchange number.
+
+    A comparison leaves them out in the same exchange only, so noise in a login answer hides nothing in a later answer.
+    """
 
     by_test: dict[str, frozenset[str]] = field(default_factory=dict)
     unstable: list[RunDifference] = field(default_factory=list)
@@ -158,7 +163,9 @@ class NoiseFields:
             difference = RunDifference.between(record, others[record.test])
             if difference.outcomes is not None or difference.calls is not None:
                 noise.unstable.append(difference)
-            paths = {AnswerFields.general(path.split(" ", 1)[1]) for path in difference.fields}
+
+            # A field reads `2 $.tags[0].name`, so the exchange number stays and only the list positions go.
+            paths = {AnswerFields.general(path) for path in difference.fields}
             if paths:
                 noise.by_test[record.test.id] = frozenset(paths)
         return noise
@@ -167,7 +174,7 @@ class NoiseFields:
         """Find the noisy fields of one test.
 
         Returns:
-            The general paths, empty when the test had none.
+            The exchange numbers with their general paths, empty when the test had none.
         """
         return self.by_test.get(test, frozenset())
 
