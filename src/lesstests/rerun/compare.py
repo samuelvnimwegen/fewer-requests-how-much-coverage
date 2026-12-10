@@ -214,7 +214,7 @@ class RunComparison:
         return cls([difference for difference in differences if difference.differs], missing, len(first), noise)
 
     def counts(self) -> dict[str, int]:
-        """Count the tests that differ in each part. One test can count in several.
+        """Count the tests that differ in each part, and the unstable ones of the noise. One test can count in several.
 
         Returns:
             The counts.
@@ -226,6 +226,7 @@ class RunComparison:
             "calls": sum(difference.calls is not None for difference in self.differences),
             "fields": sum(bool(difference.fields) for difference in self.differences),
             "missing": len(self.missing),
+            "unstable": len(self.noise.unstable),
         }
 
     def to_dict(self) -> dict[str, Any]:

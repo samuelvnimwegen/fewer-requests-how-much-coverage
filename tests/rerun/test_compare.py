@@ -89,7 +89,8 @@ def test_the_comparison_counts_each_part_and_the_tests_only_one_run_has(tmp_path
         _record("c"),
     )
     comparison = RunComparison.of(reference, other, noise)
-    assert comparison.counts() == {"tests": 2, "differ": 2, "outcome": 1, "calls": 0, "fields": 1, "missing": 1}
+    counts = {"tests": 2, "differ": 2, "outcome": 1, "calls": 0, "fields": 1, "missing": 1, "unstable": 1}
+    assert comparison.counts() == counts
     assert comparison.differences[0].fields == ["1 $.extra"]
     saved = comparison.to_dict()
     assert saved["missing"] == ["s.Api.c"]
