@@ -11,6 +11,7 @@ from lesstests.rerun import run
 from lesstests.rerun.order import RunOrder
 from lesstests.rerun.run import PolicyRun
 from lesstests.subject.java import JavaTest, Outcome
+from lesstests.subject.subjects import SUBJECTS
 
 
 def _source(folder: Path) -> Recording:
@@ -56,6 +57,7 @@ def test_a_run_keeps_the_order_and_writes_its_resets_and_times(tmp_path: Path, m
     assert recorder.meta["policy"] == "after-writes"
     assert recorder.meta["copy"] == str(source.project_folder)
     assert "code_coverage" not in recorder.meta
+    assert recorder.meta["image"] == SUBJECTS["petstore"].meta()["image"] != "petstore-local:1"
     saved = json.loads((tmp_path / "w" / "run.json").read_text())
     assert saved["resets"] == 1
     assert saved["reset_seconds"] == [{"before": "s.Api.c", "seconds": 2.25}]

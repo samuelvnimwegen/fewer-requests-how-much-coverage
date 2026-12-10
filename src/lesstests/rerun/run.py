@@ -71,7 +71,6 @@ class PolicyRun:
         "project",
         "spec",
         "restcov_base_path",
-        "image",
     )
 
     def __init__(self, recording: Recording, out: Recording, policy: str) -> None:
@@ -105,7 +104,7 @@ class PolicyRun:
         runner = Runners.of(subject, project, self._out.folder / "testng", connection.settings)
         policy = ResetPolicies.make(self._policy, self._recording)
         recorder = Recorder(suite, runner, connection.service, connection.proxy, self._out, policy)
-        facts = {key: meta[key] for key in self.KEPT_FACTS if key in meta}
+        facts = {key: meta[key] for key in self.KEPT_FACTS if key in meta} | subject.meta()
         facts |= {"recording": str(self._recording.folder), "copy": str(copy), "policy": self._policy}
         order.save(self._out.folder / self.ORDER)
         started = time.monotonic()
