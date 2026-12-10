@@ -65,7 +65,7 @@ class Trial:
 
     @property
     def finding(self) -> str:
-        """What the service did with a valid value that its description does not allow, empty for nothing."""
+        """What the service did wrong with a value the description allows, empty for nothing."""
         if self.status is None or self.recorded_status is None or self.verdict in (SAME_VALUE, NOT_APPLIED):
             return ""
         if self.status >= 500 > self.recorded_status:
