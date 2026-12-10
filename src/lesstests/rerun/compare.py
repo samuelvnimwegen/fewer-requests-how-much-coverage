@@ -60,7 +60,7 @@ class AnswerFields:
             if "gzip" in (response.headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
             return dict(cls._leaves(json.loads(data), "$"))
-        except (ValueError, OSError, EOFError, zlib.error):
+        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
             return {"$": data}
 
     @classmethod

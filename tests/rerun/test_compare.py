@@ -47,6 +47,12 @@ def test_answer_fields_unpack_a_gzip_body() -> None:
     assert AnswerFields.of(packed) == {"$.total": "100"}
 
 
+def test_answer_fields_take_a_body_nested_too_deep_whole() -> None:
+    deep = b"[" * 3000 + b"]" * 3000
+    nested = Exchange(_exchange("/p").request, HttpResponse(200, "", Headers(), Body(deep)))
+    assert AnswerFields.of(nested) == {"$": deep}
+
+
 def test_a_difference_names_the_outcome_the_calls_or_the_changed_fields() -> None:
     base = _record("a", _exchange("/p", body={"id": 1, "name": "x"}), _exchange("/q", body=[1, 2]))
     same = RunDifference.between(base, base)
