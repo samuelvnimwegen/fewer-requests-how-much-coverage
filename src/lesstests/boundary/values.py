@@ -146,7 +146,9 @@ class ValueDomain:
             lowest = self.RANDOM_LOWEST if limits.lowest is None else limits.lowest
             highest = max(lowest, self.RANDOM_HIGHEST) if limits.highest is None else limits.highest
             lowest = min(lowest, highest)
-            if self.kind is Kind.INTEGER:
+
+            # A number without any limit is drawn the same way as an integer, from the 32 bit range.
+            if self.kind is Kind.INTEGER or (limits.lowest is None and limits.highest is None):
                 return rng.randint(int(lowest), int(highest))
             return round(rng.uniform(lowest, highest), 6)
         shortest = 1 if limits.shortest is None else limits.shortest

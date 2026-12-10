@@ -31,7 +31,7 @@ It also reads the type (`integer`, `number`, `string` or `boolean`) and whether 
 |---|---|---|
 | Edge | The lowest, the highest, a text of the shortest and of the longest length, each listed value | `0` and `1` for a number, the empty text for a string, `false` and `true` for a boolean |
 | Off point | One below the lowest, one above the highest, a text one character shorter or longer, one value outside the list | `-1` for a number, a text of 1,000 characters for a string, none for a boolean |
-| Random valid value | Inside the limits, or one of the listed values | An integer that fits in 32 bits, or a text of 1 to 20 letters and digits |
+| Random valid value | Inside the limits, or one of the listed values | An integer that fits in 32 bits for an integer or a number, a text of 1 to 20 letters and digits for a string, `false` or `true` for a boolean |
 
 * A text of a given length is the sent text, cut or filled with the letter `a`.
 * The value outside a list is the longest listed text plus an `x`, or one above the highest listed number.

@@ -115,3 +115,18 @@ def test_random_values_without_limits_have_the_type_of_the_value() -> None:
 
         # A lowest above the default highest leaves one valid value.
         assert lower.random(rng) == 2**40
+
+
+def test_a_random_number_without_limits_is_an_integer_of_32_bits() -> None:
+    number = ValueDomain.of(2.5, None)
+    described = ValueDomain.of("7", Limits("number"))
+    assert number is not None and described is not None
+    for seed in range(50):
+        for domain in (number, described):
+            drawn = domain.random(random.Random(seed))
+            assert isinstance(drawn, int)
+            assert -(2**31) <= drawn <= 2**31 - 1
+
+    # One limit is enough to draw a number with decimals again.
+    above = ValueDomain(Kind.NUMBER, Limits("number", lowest=0.5), 2.5)
+    assert isinstance(above.random(random.Random(0)), float)
