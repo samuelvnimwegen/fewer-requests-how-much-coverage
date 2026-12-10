@@ -36,6 +36,7 @@ flowchart LR
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
 | [Output](output.md) | The files a run writes |
+| [Boundary values](boundary.md) | Where the edges of a request value come from |
 
 ## Where the code is
 
@@ -46,6 +47,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `cli.py` | The command line, with one class per command |
 | `http/exchange.py` | One request with its answer |
 | `http/api.py` | The API description, and which operation a request belongs to |
+| `http/limits.py` | The limits the API description gives to a parameter or a body field |
 | `record/proxy.py` | The proxies between the tests and the API |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
@@ -62,6 +64,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
+| `boundary/values.py` | The edges, off points and random valid values of one request value |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks
