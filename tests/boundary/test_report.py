@@ -110,3 +110,27 @@ def test_the_report_measures_the_final_suite_and_every_kept_value(tmp_path: Path
     assert "| path | 3 | 2 | 1 | 1 | 1 | 0 | 1 | 1 |" in text
     assert "| server error on a valid value | POST /pet | body id | fallback | `7` | `1` | 200 | 500 |" in text
     assert "| valid value refused | POST /pet | body name | fallback | `'Rex'` | `''` | 200 | 400 | refused |" in text
+
+
+def test_a_second_report_into_one_folder_does_not_count_the_logs_of_the_first(tmp_path: Path) -> None:
+    recording = make_recording(tmp_path / "rec")
+    lines = {
+        GET_ORDER: "GET /v2/store/order/5 HTTP/1.1",
+        ADD_PET: "POST /v2/pet HTTP/1.1",
+        FAILING: "GET /v2/store/order/1 HTTP/1.1",
+    }
+    per_test = {JavaTest.from_id(test): CoverageSet([_item(line)]) for test, line in lines.items()}
+    suite = SuiteCoverage(per_test, CoverageSet.union(per_test.values()), {})
+
+    def counts(kept: list[str], out: Path) -> dict[str, int]:
+        study = BoundaryStudy(recording, kept, BoundaryOptions(two_way=True))
+        with PlanRuns(RunStore(tmp_path / "store"), FakeSession(recording).open) as runs:
+            result = study.run(runs)
+        return BoundaryReport(study, result).coverage(suite, FakeRestCov(), out)["path"].counts()
+
+    # The first report keeps a test that reaches order 1 with an edge. The second one keeps only the other test.
+    assert counts([GET_ORDER, ADD_PET], tmp_path / "out")["recovered"] == 1
+    again = counts([ADD_PET], tmp_path / "out")
+    assert again == counts([ADD_PET], tmp_path / "fresh")
+    assert again["recovered"] == 0 and again["recovered_any_value"] == 0
+    assert not (tmp_path / "out" / "logs" / "final" / GET_ORDER).exists()

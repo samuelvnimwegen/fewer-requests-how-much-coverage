@@ -1,5 +1,6 @@
 """The report of the Boundary values step: values kept, cost, safety, coverage recovered and findings."""
 
+import shutil
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -84,6 +85,10 @@ class BoundaryReport:
         study = self._study
         final, trials = self._traffic()
         logs = out / "logs"
+
+        # RESTCov reads every folder below the one it gets. Logs of an earlier report here would count for this arm.
+        for stale in (logs, out / "restcov"):
+            shutil.rmtree(stale, ignore_errors=True)
         for test, exchanges in final.items():
             RestCovLogFolder(logs / "final" / test).write(exchanges)
         for number, exchanges in enumerate(trials):
