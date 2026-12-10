@@ -183,6 +183,11 @@ def test_a_plan_survives_its_file_and_names_each_twin_in_the_wire_plan(finder: C
     assert loaded.wire("suite.Api.other").empty
 
 
+def test_a_cap_below_zero_is_refused() -> None:
+    with pytest.raises(ValueError, match="below 0"):
+        TwinCap(4, -1)
+
+
 def test_an_unknown_arm_is_refused(finder: CarrierFinder) -> None:
     with pytest.raises(ValueError, match="Unknown arm"):
         TwinPlanner(RECORDS, ["suite.Api.kept"], finder, TwinCap()).plan("B")

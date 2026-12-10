@@ -360,6 +360,15 @@ class TwinCap:
     carrier: int = 4
     test: int = 12
 
+    def __post_init__(self) -> None:
+        """Refuse a cap below 0, which would cut twins from the end of a test instead.
+
+        Raises:
+            ValueError: When a cap is below 0.
+        """
+        if self.carrier < 0 or self.test < 0:
+            raise ValueError(f"A cap cannot be below 0, got {self.carrier} per carrier and {self.test} per test")
+
 
 @dataclass(slots=True)
 class TwinPlan:
