@@ -146,6 +146,13 @@ def test_generic_changes_rotate_their_kinds_and_fit_the_place() -> None:
     assert GenericTwins.change(body, "negate") is None
 
 
+def test_a_text_number_with_a_leading_zero_is_read_as_a_number() -> None:
+    zip_code = Candidate(STATUS, "02134", None)
+    assert GenericTwins.change(zip_code, "negate") == Change(STATUS, "-2134")
+    assert GenericTwins.change(Candidate(ORDER, "007", None), "swap") == Change(ORDER, "x")
+    assert GenericTwins.change(Candidate(ORDER, "-0.50", None), "negate") == Change(ORDER, "0.5")
+
+
 def test_inside_reads_lists_ranges_and_lengths() -> None:
     assert Candidate(STATUS, "sold", Limits("string", listed=("sold",))).inside("x") is False
     assert Candidate(ORDER, "5", Limits("integer", 1, 10)).inside("11") is False

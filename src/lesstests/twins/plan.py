@@ -314,8 +314,9 @@ class GenericTwins(TwinArm):
         """
         place, value = candidate.place, candidate.value
         number = value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-        if candidate.text and isinstance(value, str) and cls.NUMBER.fullmatch(value):
-            number = json.loads(value)
+        if candidate.text and isinstance(value, str) and (match := cls.NUMBER.fullmatch(value)):
+            # JSON refuses a leading zero, as in the zip code 02134, so the text is read as a Python number.
+            number = float(value) if match.group(1) else int(value)
         if kind == "drop":
             fits = place.location == Place.QUERY or (not candidate.text and isinstance(place.path[-1], str))
             return Change(place, None, remove=True) if fits else None
