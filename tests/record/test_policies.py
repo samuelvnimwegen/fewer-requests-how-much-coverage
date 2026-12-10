@@ -13,8 +13,8 @@ from lesstests.subject.java import JavaTest, JvmRunner, MavenProject, Outcome, R
 A, B, C, D = (JavaTest("s.Api", name) for name in "abcd")
 
 
-def _exchange(method: str, status: int) -> Exchange:
-    return Exchange(HttpRequest(method, "/v2/pet", Headers(), Body()), HttpResponse(status, "", Headers(), Body()))
+def _exchange(method: str, status: int, target: str = "/v2/pet") -> Exchange:
+    return Exchange(HttpRequest(method, target, Headers(), Body()), HttpResponse(status, "", Headers(), Body()))
 
 
 def _resets(policy: AfterWrites | AfterUnsafe | Once, traffic: list[list[Exchange]]) -> list[bool]:
@@ -56,6 +56,19 @@ def test_the_new_policies_name_themselves_and_redo_everything_after_a_stop() -> 
     assert AfterWrites().facts() == {"reset": "after writes"}
     assert AfterUnsafe().redo({A}, [A, B]) == {A}
     assert Once().redo({A, B}, [A, B]) == set()
+
+
+def test_a_named_get_counts_as_a_write_for_both_traffic_policies(tmp_path: Path) -> None:
+    writes = frozenset({ResetPolicies.write("get /reset?all=1")})
+    assert writes == {"GET /reset"}
+    traffic = [[_exchange("GET", 200, "/reset?all=1")], [_exchange("GET", 500, "/reset")], [_exchange("GET", 200)], []]
+    assert _resets(AfterWrites(writes), traffic) == [True, True, False, False]
+    assert _resets(AfterUnsafe(writes), traffic) == [True, True, True, False]
+    assert _resets(AfterWrites(), traffic) == [True, False, False, False]
+    policy = ResetPolicies.make("after-unsafe", Recording(tmp_path), writes)
+    assert policy.facts() == {"reset": "after unsafe", "reset_writes": "GET /reset"}
+    with pytest.raises(ValueError, match="method and a path"):
+        ResetPolicies.write("/reset")
 
 
 def test_the_registry_makes_a_fresh_policy_each_time(tmp_path: Path) -> None:

@@ -73,11 +73,12 @@ class PolicyRun:
         "restcov_base_path",
     )
 
-    def __init__(self, recording: Recording, out: Recording, policy: str) -> None:
-        """Name the recording to run from, the folder of the new run and the policy."""
+    def __init__(self, recording: Recording, out: Recording, policy: str, writes: frozenset[str] = frozenset()) -> None:
+        """Name the recording to run from, the folder of the new run, the policy and the requests that count as writes."""
         self._recording = recording
         self._out = out
         self._policy = policy
+        self._writes = writes
 
     def run(
         self,
@@ -102,7 +103,7 @@ class PolicyRun:
         connection = subject.connect(env)
         suite = subject.toolchain.suite(project, meta["package"], connection.settings)
         runner = Runners.of(subject, project, self._out.folder / "testng", connection.settings)
-        policy = ResetPolicies.make(self._policy, self._recording)
+        policy = ResetPolicies.make(self._policy, self._recording, self._writes)
         recorder = Recorder(suite, runner, connection.service, connection.proxy, self._out, policy)
         facts = {key: meta[key] for key in self.KEPT_FACTS if key in meta} | subject.meta()
         facts |= {"recording": str(self._recording.folder), "copy": str(copy), "policy": self._policy}

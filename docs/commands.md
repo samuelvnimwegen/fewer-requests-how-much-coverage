@@ -50,6 +50,7 @@ uv run lesstests rerun --recording runs/petstore-single --out runs/single-writes
 | `--policy` | When the service is reset, see the table below. The default is `every-test`. |
 | `--order` | A file with one test id per line. Without it, every recorded test runs, sorted by id, which is the order `record` runs a TestNG suite in. A recording doesn't store its order, so for a JUnit suite such as Fineract this is not the order `record` used. |
 | `--seed` | Shuffles the order with this seed |
+| `--write` | A request that changes the data although its method is GET, HEAD or OPTIONS, named as `'GET /reset'`. The path is matched exactly and the query is left out. `after-writes` and `after-unsafe` count it as a request with another method. It may repeat. Without it nothing changes. |
 | `--env-file` | A file of `NAME=value` lines the tests read |
 
 | Policy | The service is reset before a test when |

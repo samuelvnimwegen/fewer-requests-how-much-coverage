@@ -711,10 +711,11 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
 class FakePolicyRun:
     made: list["FakePolicyRun"] = []
 
-    def __init__(self, recording: Recording, out: Recording, policy: str) -> None:
+    def __init__(self, recording: Recording, out: Recording, policy: str, writes: frozenset[str] = frozenset()) -> None:
         self.recording = recording
         self.out = out
         self.policy = policy
+        self.writes = writes
         FakePolicyRun.made.append(self)
 
     def run(self, order: Any, env: dict[str, str], progress: Any = None) -> Any:
@@ -741,6 +742,21 @@ def test_rerun_shuffles_the_recorded_order_with_the_seed(tmp_path: Path, monkeyp
     assert shuffled.order == cli.RunOrder.of(recording).shuffled(2)
     assert plain.policy == "once"
     assert [test.method for test in plain.order.tests] == ["a", "b", "c", "d"]
+
+
+def test_rerun_passes_each_named_write_to_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "PolicyRun", FakePolicyRun)
+    FakePolicyRun.made.clear()
+    recording = _recording(tmp_path / "rec")
+    names = ["--write", "get /reset?all=1", "--write", "GET /refill"]
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "w"), *names])
+    cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "o")])
+
+    named, plain = FakePolicyRun.made
+    assert named.writes == {"GET /reset", "GET /refill"}
+    assert plain.writes == frozenset()
+    with pytest.raises(SystemExit):
+        cli.main(["rerun", "--recording", str(recording.folder), "--out", str(tmp_path / "x"), "--write", "/reset"])
 
 
 def test_rerun_refuses_an_out_folder_inside_the_recording(tmp_path: Path) -> None:

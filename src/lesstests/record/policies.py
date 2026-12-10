@@ -3,6 +3,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from typing import ClassVar, Self
+from urllib.parse import urlsplit
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recording, ResetPolicy
@@ -21,9 +22,10 @@ class AfterTraffic(ABC):
     # A request without a full answer may still have reached the service.
     ERRORS_COUNT: ClassVar[bool] = True
 
-    def __init__(self) -> None:
-        """Start with a service nothing has touched."""
+    def __init__(self, writes: frozenset[str] = frozenset()) -> None:
+        """Start with a service nothing has touched. `writes` names requests like `GET /reset` that count as unsafe."""
         self._changed = False
+        self._writes = writes
 
     @abstractmethod
     def changes(self, exchange: Exchange) -> bool:
@@ -55,7 +57,10 @@ class AfterTraffic(ABC):
         Returns:
             The facts.
         """
-        return {"reset": self.NAME}
+        facts = {"reset": self.NAME}
+        if self._writes:
+            facts["reset_writes"] = ", ".join(sorted(self._writes))
+        return facts
 
     def redo(self, recorded: set[JavaTest], tests: list[JavaTest]) -> set[JavaTest]:
         """Every recorded test when some are still missing, since the traffic of the stopped run is lost.
@@ -73,14 +78,14 @@ class AfterTraffic(ABC):
         """
         return False
 
-    @classmethod
-    def unsafe(cls, exchange: Exchange) -> bool:
-        """Check whether the method may change data by the HTTP rules.
+    def unsafe(self, exchange: Exchange) -> bool:
+        """Check whether the method may change data by the HTTP rules, or the request is one of the named writes.
 
         Returns:
-            True for any method but GET, HEAD and OPTIONS.
+            True for any method but GET, HEAD and OPTIONS, and for a named write.
         """
-        return exchange.request.method.upper() not in cls.SAFE_METHODS
+        method = exchange.request.method.upper()
+        return method not in self.SAFE_METHODS or f"{method} {urlsplit(exchange.request.target).path}" in self._writes
 
 
 class AfterWrites(AfterTraffic):
@@ -140,8 +145,8 @@ class AfterDifference(Once):
         self._outcomes = outcomes
 
     @classmethod
-    def of(cls, recording: Recording) -> Self:
-        """Take the outcomes of a recording.
+    def of(cls, recording: Recording, writes: frozenset[str] = frozenset()) -> Self:
+        """Take the outcomes of a recording. Named writes don't matter here, since no traffic counts.
 
         Returns:
             The policy.
@@ -161,18 +166,20 @@ class AfterDifference(Once):
 class ResetPolicies:
     """The reset policies by the name the command line takes. Each call makes a fresh policy without history."""
 
-    CHOICES: ClassVar[dict[str, Callable[[Recording], ResetPolicy]]] = {
-        "every-test": lambda recording: EveryTest(),
-        "every-class": lambda recording: EveryClass(),
-        "after-writes": lambda recording: AfterWrites(),
-        "after-unsafe": lambda recording: AfterUnsafe(),
-        "once": lambda recording: Once(),
+    CHOICES: ClassVar[dict[str, Callable[[Recording, frozenset[str]], ResetPolicy]]] = {
+        "every-test": lambda recording, writes: EveryTest(),
+        "every-class": lambda recording, writes: EveryClass(),
+        "after-writes": lambda recording, writes: AfterWrites(writes),
+        "after-unsafe": lambda recording, writes: AfterUnsafe(writes),
+        "once": lambda recording, writes: Once(),
         "after-difference": AfterDifference.of,
     }
 
     @classmethod
-    def make(cls, name: str, recording: Recording) -> ResetPolicy:
+    def make(cls, name: str, recording: Recording, writes: frozenset[str] = frozenset()) -> ResetPolicy:
         """Build a fresh policy. Only `after-difference` reads the reference recording.
+
+        Only `after-writes` and `after-unsafe` use `writes`, the requests like `GET /reset` that count as unsafe.
 
         Returns:
             The policy.
@@ -182,4 +189,19 @@ class ResetPolicies:
         """
         if name not in cls.CHOICES:
             raise KeyError(f"No reset policy {name!r}. Known policies: {', '.join(cls.CHOICES)}")
-        return cls.CHOICES[name](recording)
+        return cls.CHOICES[name](recording, writes)
+
+    @staticmethod
+    def write(text: str) -> str:
+        """Read one named write from the command line, like `get /reset`, into the form the policies match.
+
+        Returns:
+            The method in capitals, one space and the path without its query.
+
+        Raises:
+            ValueError: If the text is not a method and a path starting with a slash.
+        """
+        parts = text.split()
+        if len(parts) != 2 or not parts[1].startswith("/"):
+            raise ValueError(f"Name a write as a method and a path, like 'GET /reset', not {text!r}")
+        return f"{parts[0].upper()} {urlsplit(parts[1]).path}"
