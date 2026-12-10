@@ -1,3 +1,4 @@
+import gzip
 import json
 from pathlib import Path
 
@@ -37,6 +38,13 @@ def test_answer_fields_name_every_leaf_and_take_a_body_that_is_not_json_whole() 
     plain = Exchange(_exchange("/p").request, HttpResponse(200, "", Headers(), Body(b"pong")))
     assert AnswerFields.of(plain) == {"$": b"pong"}
     assert AnswerFields.general("$.tags[12].name") == "$.tags[].name"
+
+
+def test_answer_fields_unpack_a_gzip_body() -> None:
+    headers = Headers((("Content-Encoding", "gzip"),))
+    body = Body(gzip.compress(json.dumps({"total": 100}).encode(), mtime=0))
+    packed = Exchange(_exchange("/p").request, HttpResponse(200, "", headers, body))
+    assert AnswerFields.of(packed) == {"$.total": "100"}
 
 
 def test_a_difference_names_the_outcome_the_calls_or_the_changed_fields() -> None:

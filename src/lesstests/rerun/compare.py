@@ -1,7 +1,9 @@
 """Compares two runs of the same tests: outcome, the requests and statuses, and the answer bodies."""
 
+import gzip
 import json
 import re
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Self
@@ -47,15 +49,18 @@ class AnswerFields:
 
     @classmethod
     def of(cls, exchange: Exchange) -> dict[str, Any]:
-        """Read the body of the answer.
+        """Read the body of the answer. The recording keeps a gzip body compressed.
 
         Returns:
             Each leaf value by its path.
         """
-        data = exchange.response.body.data
+        response = exchange.response
+        data = response.body.data
         try:
+            if "gzip" in (response.headers.get("Content-Encoding") or "").lower():
+                data = gzip.decompress(data)
             return dict(cls._leaves(json.loads(data), "$"))
-        except ValueError:
+        except (ValueError, OSError, EOFError, zlib.error):
             return {"$": data}
 
     @classmethod
