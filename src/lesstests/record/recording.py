@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -260,6 +261,18 @@ class ResetPolicy(Protocol):
         """
         ...
 
+    def observe(self, exchanges: list[Exchange], errors: list[str]) -> None:
+        """Take in the traffic the proxy saw, for a policy that resets only after some kinds of requests."""
+        ...
+
+    def again(self, record: RecordedTest) -> bool:
+        """Decide whether a test that just ran gets a reset and a second run, which replaces its record.
+
+        Returns:
+            True for a reset and a second run.
+        """
+        ...
+
 
 class EveryTest:
     """Reset before every test, so each one starts from the same data."""
@@ -287,6 +300,17 @@ class EveryTest:
             No tests.
         """
         return set()
+
+    def observe(self, exchanges: list[Exchange], errors: list[str]) -> None:
+        """Ignore the traffic, since the next test gets a reset anyway."""
+
+    def again(self, record: RecordedTest) -> bool:
+        """Never run a test twice.
+
+        Returns:
+            False.
+        """
+        return False
 
 
 class EveryClass:
@@ -324,6 +348,25 @@ class EveryClass:
         unfinished = {test.class_name for test in tests if test not in recorded}
         return {test for test in recorded if test.class_name in unfinished}
 
+    def observe(self, exchanges: list[Exchange], errors: list[str]) -> None:
+        """Ignore the traffic, since only the class decides."""
+
+    def again(self, record: RecordedTest) -> bool:
+        """Never run a test twice.
+
+        Returns:
+            False.
+        """
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class ResetTime:
+    """One reset of the service, the test it came before and how long it took."""
+
+    before: JavaTest
+    seconds: float
+
 
 class Recorder:
     """The Record step. Runs every test alone, with the proxy writing down each exchange.
@@ -349,6 +392,8 @@ class Recorder:
         self._recording = recording
         self._reset = reset or EveryTest()
         self._code = code or NoServerCoverage()
+        self.resets: list[ResetTime] = []
+        self.repeats: list[RecordedTest] = []
 
     def run(
         self,
@@ -398,13 +443,26 @@ class Recorder:
 
     def _record_one(self, test: JavaTest, reset: bool) -> RecordedTest:
         if reset:
-            self._service.reset()
-            self._code.clear()
+            self._reset_service(test)
+        record = self._run_one(test)
+        if self._reset.again(record):
+            self.repeats.append(record)
+            self._reset_service(test)
+            record = self._run_one(test)
+        return record
 
-        # A late answer from the previous test must not end up in this one.
-        self._proxy.log.take()
+    def _reset_service(self, test: JavaTest) -> None:
+        started = time.monotonic()
+        self._service.reset()
+        self.resets.append(ResetTime(test, time.monotonic() - started))
+        self._code.clear()
+
+    def _run_one(self, test: JavaTest) -> RecordedTest:
+        # A late answer from the previous test must not end up in this one, but the policy still sees it.
+        self._reset.observe(*self._proxy.log.take())
         result = self._runner.run(test)
         exchanges, errors = self._proxy.log.take()
+        self._reset.observe(exchanges, errors)
 
         # The dump comes before the record is saved, so a saved record always has its dump.
         self._code.dump(self._recording.exec_of(test))

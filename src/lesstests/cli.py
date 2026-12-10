@@ -18,7 +18,11 @@ from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
+from lesstests.record.policies import ResetPolicies
 from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.rerun.compare import NoiseFields, RunComparison
+from lesstests.rerun.order import RunOrder
+from lesstests.rerun.run import PolicyRun
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
@@ -221,6 +225,76 @@ class RecordCommand:
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)
+
+
+class RerunCommand:
+    """Runs the tests of a recording again, each alone, in a given order under one reset policy."""
+
+    name = "rerun"
+    help = "run the tests of a recording again in a given order, resetting the service by a policy"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, the new run's folder, the policy and the order."""
+        parser.add_argument("--recording", type=Path, required=True, help="a folder made by `lesstests record`")
+        parser.add_argument("--out", type=Path, required=True, help="a new folder for the run")
+        parser.add_argument("--policy", default="every-test", choices=sorted(ResetPolicies.CHOICES))
+        parser.add_argument("--order", type=Path, help="one test id per line, by default every recorded test by id")
+        parser.add_argument("--seed", type=int, help="shuffle the order with this seed")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the tests and print what the resets cost.
+
+        Raises:
+            SystemExit: If the new run would land inside the recording, or the order names a test it lacks.
+        """
+        recording = Recording(args.recording.resolve())
+        out = Recording(args.out.resolve())
+        if out.folder.is_relative_to(recording.folder):
+            raise SystemExit("Choose an --out folder outside the recording")
+        order = RunOrder.load(args.order) if args.order is not None else RunOrder.of(recording)
+        unknown = [test.id for test in order.tests if not recording.has(test)]
+        if unknown:
+            raise SystemExit(f"The recording has no test {', '.join(unknown)}")
+        if args.seed is not None:
+            order = order.shuffled(args.seed)
+        log = PolicyRun(recording, out, args.policy).run(order, EnvFile.read(args.env_file), Progress.recorded)
+        print(f"{log.policy}: {len(order.tests)} tests, {len(log.resets)} resets, {log.seconds:.1f} s", flush=True)
+
+
+class CompareCommand:
+    """Compares two runs test by test: outcome, requests with their statuses, and answer bodies."""
+
+    name = "compare"
+    help = "compare two runs of the same tests, leaving out the answer fields two reference runs disagree on"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the two runs, the two reference runs and the output file."""
+        parser.add_argument("--base", type=Path, required=True, help="the run to compare against")
+        parser.add_argument("--other", type=Path, required=True, help="the run to compare")
+        parser.add_argument(
+            "--noise", type=Path, nargs=2, metavar=("FIRST", "SECOND"), help="two runs of the base arm in one order"
+        )
+        parser.add_argument("--out", type=Path, help="write the full comparison to this JSON file")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Compare and print the counts.
+
+        Raises:
+            SystemExit: If a folder holds no records, which mostly means a typo in its path.
+        """
+        paths = [args.base, args.other, *(args.noise or ())]
+        empty = [str(path) for path in paths if not any(Recording(path).tests_folder.glob("*.json"))]
+        if empty:
+            raise SystemExit(f"No records in {', '.join(empty)}")
+        noise = NoiseFields.between(*(Recording(path) for path in args.noise)) if args.noise else NoiseFields()
+        comparison = RunComparison.of(Recording(args.base), Recording(args.other), noise)
+        print(json.dumps(comparison.counts()), flush=True)
+        for difference in comparison.differences:
+            print(f"  {difference.test}", flush=True)
+        if args.out is not None:
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            args.out.write_text(json.dumps(comparison.to_dict(), indent=1), encoding="utf-8")
 
 
 class RecordingCommand:
@@ -598,6 +672,8 @@ class FaultRunCommand:
 
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
+    RerunCommand(),
+    CompareCommand(),
     CoverageCommand(),
     SelectCommand(),
     CodeCeilingCommand(),

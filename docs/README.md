@@ -25,6 +25,8 @@ flowchart LR
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
+| Rerun | `lesstests rerun` | Runs the tests again in a chosen order, resetting the service only when a policy says so. | `rerun/`, `record/policies.py` |
+| Compare | `lesstests compare` | Compares two runs test by test. | `rerun/compare.py` |
 
 `record --code-coverage` adds server code coverage with JaCoCo to every step after it.
 
@@ -49,6 +51,10 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/proxy.py` | The proxies between the tests and the API |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
+| `record/policies.py` | The reset policies that look at the traffic since the last reset |
+| `rerun/run.py` | Runs a recording's tests again in an order under a reset policy, and times each reset |
+| `rerun/order.py` | The order of the tests in a run, from the recording, a file or a seeded shuffle |
+| `rerun/compare.py` | Compares two runs test by test |
 | `subject/java.py` | The Java tests, the compiled copy of their project and the JVM that runs them |
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, Google Drive and Fineract |
