@@ -61,6 +61,7 @@ OPENAPI: dict[str, Any] = {
     "openapi": "3.1.0",
     "components": {
         "schemas": {
+            "Status": {"type": "string", "enum": ["booked", "paid"]},
             "Base": {"type": "object", "required": ["id"], "properties": {"id": {"type": "integer", "minimum": 1}}},
             "Booking": {
                 "allOf": [
@@ -80,7 +81,32 @@ OPENAPI: dict[str, Any] = {
                     "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Booking"}}},
                 },
             }
-        }
+        },
+        "/bookings": {
+            "get": {
+                "parameters": [
+                    {
+                        "in": "query",
+                        "name": "status",
+                        "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Status"}},
+                    }
+                ]
+            },
+            "post": {
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "states": {"type": "array", "items": {"$ref": "#/components/schemas/Status"}}
+                                },
+                            }
+                        }
+                    }
+                }
+            },
+        },
     },
 }
 
@@ -102,6 +128,14 @@ def test_a_list_parameter_gives_the_limits_of_its_items() -> None:
     found = ApiLimits(SWAGGER).parameter(_operation("GET", "/pet/findByStatus"), "query", "status")
     assert found == Limits("string", listed=("available", "pending", "sold"), required=True)
     assert found is not None and found.bounded
+
+
+def test_a_list_gives_the_limits_of_items_behind_a_reference() -> None:
+    limits = ApiLimits(OPENAPI)
+    listed = Limits("string", listed=("booked", "paid"))
+    assert limits.parameter(_operation("GET", "/bookings"), "query", "status") == listed
+    assert limits.field(_operation("POST", "/bookings"), ("states",)) == listed
+    assert limits.field(_operation("POST", "/bookings"), ("states", 0)) == listed
 
 
 def test_body_fields_follow_references_objects_and_lists() -> None:

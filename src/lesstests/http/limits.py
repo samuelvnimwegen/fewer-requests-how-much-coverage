@@ -116,6 +116,16 @@ class _Schemas:
             joined.update({key: value for key, value in resolved.items() if key not in ("properties", "required")})
         return {**joined, "properties": properties, "required": required}
 
+    def with_items(self, schema: dict[str, Any]) -> dict[str, Any]:
+        """Resolve the items of a list schema, so `Limits.of` can read them behind a `$ref`.
+
+        Returns:
+            The schema, with its items resolved when it is a list.
+        """
+        if schema.get("type") == "array" and "items" in schema:
+            return {**schema, "items": self.resolve(schema["items"])}
+        return schema
+
     def child(self, schema: dict[str, Any], key: str | int) -> tuple[dict[str, Any], bool]:
         """Step into a member of an object or an item of a list.
 
@@ -156,7 +166,7 @@ class ApiLimits:
             if parameter.get("in") == location and parameter.get("name") == name:
                 # Swagger 2 writes the limits on the parameter itself, OpenAPI 3 in its schema.
                 schema = self._schemas.resolve(parameter["schema"]) if "schema" in parameter else parameter
-                return Limits.of(schema, bool(parameter.get("required")))
+                return Limits.of(self._schemas.with_items(schema), bool(parameter.get("required")))
         return None
 
     def field(self, operation: Operation, path: FieldPath) -> Limits | None:
@@ -170,7 +180,7 @@ class ApiLimits:
             if not schema:
                 return None
             schema, required = self._schemas.child(schema, key)
-        return Limits.of(schema, required) if schema else None
+        return Limits.of(self._schemas.with_items(schema), required) if schema else None
 
     def _operation(self, operation: Operation) -> tuple[dict[str, Any], dict[str, Any]]:
         item = (self._document.get("paths") or {}).get(operation.path)
