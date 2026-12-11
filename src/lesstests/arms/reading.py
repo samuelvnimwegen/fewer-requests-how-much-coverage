@@ -54,18 +54,25 @@ class SystemRules:
 
 @dataclass(frozen=True, slots=True)
 class Count:
-    """How many faults the old suite catches that an arm caught, and how many of them were not measured."""
+    """How many faults the old suite catches that an arm caught, and how many of them were not measured.
+
+    `strict` is a stricter count shown beside it, or None where the scorer gives none.
+    """
 
     caught: int
     unmeasured: int
+    strict: int | None = None
 
     def __str__(self) -> str:
         """Show the count as a table cell.
 
         Returns:
-            The count, with the faults not measured in brackets when there are any.
+            The count, with the faults not measured and the strict count in brackets when there are any.
         """
-        return f"{self.caught} ({self.unmeasured} not measured)" if self.unmeasured else str(self.caught)
+        parts = [f"{self.unmeasured} not measured"] if self.unmeasured else []
+        if self.strict is not None:
+            parts.append(f"strict {self.strict}" + ("" if self.strict == self.caught else ", the counts differ"))
+        return f"{self.caught} ({', '.join(parts)})" if parts else str(self.caught)
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +136,9 @@ class ReadingRule:
         if caught is None:
             return None
         missed = score.missed.get(table.ref.name, frozenset())
-        return Count(len(caught & table.old_caught), len(table.old_caught - caught - missed))
+        strict = score.strict.get(table.ref.name)
+        found = None if strict is None else len(strict & table.old_caught)
+        return Count(len(caught & table.old_caught), len(table.old_caught - caught - missed), found)
 
     def healthy(self, score: ArmScore) -> Verdict:
         """Check that every healthy run the design asks for was measured and passed.
@@ -165,8 +174,10 @@ class ReadingRule:
         """Check the limits, the healthy runs and the false alarms. By Ruling 1 a control skips the limits.
 
         Returns:
-            The verdict.
+            The verdict, pending with the reason when the scorer has no result yet.
         """
+        if score.waiting:
+            return Verdict.pending(score.waiting)
         found = [self.healthy(score), self.quiet(score)]
         if score.kind is not ArmKind.BLIND:
             return Verdict.all(found)

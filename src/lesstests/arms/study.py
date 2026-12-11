@@ -1,5 +1,6 @@
 """A study file that names the kill tables and the outside scores of one system, and builds its table from them."""
 
+import dataclasses
 import json
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ class ArmStudy:
     """Reads a study file. Relative paths in it start at the folder of the file.
 
     The file names the system, its limits, the pool of old tests, the fault sets with their kill tables, the score
-    folders with their format and kind, and optionally the run registry and a `selection.json`.
+    folders with their format, kind and note, and optionally the run registry, a `selection.json` and notes on models.
     """
 
     READERS: dict[str, ScoreReader] = {"fastapi": FastApiScore(), "booker": BookerScore(), "fineract": FineractScore()}
@@ -71,7 +72,10 @@ class ArmStudy:
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
             score = reader.read(self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value)))
-            found.append(registry.label(score) if registry else score)
+            score = registry.label(score) if registry else score
+            if note := entry.get("note"):
+                score = dataclasses.replace(score, note=", ".join(filter(None, (score.note, note))))
+            found.append(score)
         if "selection" in self._raw:
             found += tables.score_selection(self._path(self._raw["selection"]))
         return found
@@ -83,7 +87,7 @@ class ArmStudy:
             The table, ready to write.
 
         Raises:
-            ValueError: If a set marked made here is not one the design of the system names.
+            ValueError: If a set marked made here is not one the design of the system names, or a note names no model.
         """
         system = self._raw["system"]
         rules = SystemRules.of(system, SizeLimits(**self._raw["limits"]) if "limits" in self._raw else None)
@@ -95,4 +99,4 @@ class ArmStudy:
                 f"The design of {system} names no fault set made here called {', '.join(made)}. "
                 "Only the ruled sets decide, so mark it public to show it without deciding."
             )
-        return ArmTable(system, ReadingRule(rules, tables), self.scores(tables))
+        return ArmTable(system, ReadingRule(rules, tables), self.scores(tables), self._raw.get("model_notes", {}))

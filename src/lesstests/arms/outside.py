@@ -79,62 +79,98 @@ class BookerScore:
 class FineractScore:
     """Reads `fineract-summary.json` of the K27 Fineract scorer and the evidence folder it names, on its set `mutants`.
 
-    A catch is a strict catch of the first pass or the second look, the score of K18 Ruling 6. A mutant only the loose
-    rule catches stays unmeasured, since that ruling calls such a verdict undecided. A run not yet scored reads as such.
+    By Ruling 9 of K27 a catch is a loose catch of either pass. The strict catches are kept beside them.
     """
 
     COUNT = re.compile(r"^\s+(methods|cases|lines)\s+(\d+)", re.MULTILINE)
     LONG = re.compile(r"^Line \d+ has (\d+) characters\.$", re.MULTILINE)
 
+    # The scorer writes its summary only when an attempt ends, so a missing summary means the run is not scored yet.
+    WAITING = {None: "run not scored yet", "incomplete": "the scoring attempt ended without a score"}
+
     def read(self, folder: Path, kind: ArmKind) -> ArmScore:
-        """Read one run folder.
+        """Read one run folder. A run whose healthy runs failed keeps its size and health but has no catches.
 
         Returns:
-            The score, named after the folder. It is empty unless the summary says `scored`.
+            The score, named after the folder. It says why it waits when the summary has no result.
 
         Raises:
             ValueError: If the summary is of another run, or its counts differ from its evidence.
         """
         path = folder / "fineract-summary.json"
         summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        if summary.get("state") != "scored":
-            return ArmScore(folder.name, kind, SuiteSize(None), {})
+        if (state := summary.get("state")) not in ("scored", "healthy failed"):
+            waiting = self.WAITING.get(state, f"the scorer says {state}")
+            return ArmScore(folder.name, kind, SuiteSize(None), {}, waiting=waiting)
         if summary["run"] != folder.name:
             raise ValueError(f"{path} is the summary of {summary['run']}")
         evidence = folder / summary["evidence"]
-        caught, loose, missed = self._mutants(evidence)
-        if (len(caught), len(loose)) != (summary["strict"], summary["loose"]):
-            raise ValueError(f"{evidence} holds {len(caught)} strict and {len(loose)} loose catches, unlike {path}")
-        runs = len(list((evidence / "first").glob("healthy-*.jsonl")))
         size = self._size(evidence / "size.txt", summary.get("size_pass"))
-        sets, misses = {"mutants": frozenset(caught)}, {"mutants": frozenset(missed)}
-        return ArmScore(folder.name, kind, size, sets, misses, summary["healthy_passes"], runs)
+        passed, runs = self._healthy(evidence / "first")
+        if passed != summary["healthy_passes"]:
+            raise ValueError(f"{evidence} holds {passed} passed healthy runs, unlike {path}")
+        if state != "scored":
+            return ArmScore(folder.name, kind, size, {}, {}, passed, runs)
+        strict, loose, missed = self._mutants(evidence, summary["denominator"])
+        if (len(strict), len(loose)) != (summary["strict"], summary["loose"]):
+            raise ValueError(f"{evidence} holds {len(strict)} strict and {len(loose)} loose catches, unlike {path}")
+        sets, misses = {"mutants": frozenset(loose)}, {"mutants": frozenset(missed)}
+        return ArmScore(folder.name, kind, size, sets, misses, passed, runs, strict={"mutants": frozenset(strict)})
 
     @staticmethod
-    def _mutants(evidence: Path) -> tuple[set[str], set[str], set[str]]:
-        """Read the first pass and the second look with all tests, as the K18 tally reads them.
+    def _lines(path: Path) -> list[dict]:
+        """Read a JSON lines file of the scorer.
+
+        Returns:
+            The rows, none when the file is missing.
+        """
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        return [json.loads(line) for line in text.splitlines() if line.strip()]
+
+    @classmethod
+    def _healthy(cls, folder: Path) -> tuple[int, int]:
+        """Count the healthy runs as the scorer does: a run passes when it has rows and every test passed.
+
+        Returns:
+            The passed runs and all runs.
+        """
+        runs = [cls._lines(path) for path in folder.glob("healthy-*.jsonl")]
+        return sum(bool(rows) and all(row["verdict"] == "passed" for row in rows) for rows in runs), len(runs)
+
+    @staticmethod
+    def _strict(line: dict) -> bool:
+        """Check the strict reading of K18: a test of the last attempt did not pass and ran the changed place.
+
+        Returns:
+            True when the mutant is a strict catch.
+        """
+        tests = line["attempts"][-1]["tests"] if line["status"] == "valid" and line["attempts"] else []
+        return any(row["verdict"] not in ("passed", "not_run") and row.get("hit") for row in tests)
+
+    @classmethod
+    def _mutants(cls, evidence: Path, denominator: int) -> tuple[set[str], set[str], set[str]]:
+        """Read the first pass and the second look with all tests at the strict misses of the first.
 
         Returns:
             The strict catches, the loose catches and the misses.
+
+        Raises:
+            ValueError: If the first pass does not hold every mutant once, or the second look misses a strict miss.
         """
-        strict: set[str] = set()
-        loose: set[str] = set()
-        last: dict[str, str] = {}
-        for name in ("first", "second"):
-            path = evidence / name / "kills.jsonl"
-            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-            for line in map(json.loads, filter(str.strip, lines)):
-                last[line["id"]] = line["status"]
-                if line["status"] != "valid":
-                    continue
-                tests = line["attempts"][-1]["tests"] if line["attempts"] else []
-                if any(row["verdict"] not in ("passed", "not_run") and row.get("hit") for row in tests):
-                    strict.add(line["id"])
-                if line["killers"]:
-                    loose.add(line["id"])
+        first, second = (cls._lines(evidence / part / "kills.jsonl") for part in ("first", "second"))
+        ids = {line["id"] for line in first}
+        if len(ids) != len(first) or len(ids) != denominator:
+            raise ValueError(f"{evidence}/first holds {len(first)} lines on {len(ids)} mutants, not {denominator}")
+        again = ids - {line["id"] for line in first if cls._strict(line)}
+        if sorted(line["id"] for line in second) != sorted(again):
+            raise ValueError(f"{evidence}/second does not hold the {len(again)} strict misses of the first pass once")
+        lines = first + second
+        strict = {line["id"] for line in lines if cls._strict(line)}
+        loose = {line["id"] for line in lines if line["status"] == "valid" and line["killers"]}
 
         # A mutant that errored, crashed or was invalid in its last run was not measured, so it is no miss.
-        missed = {mutant for mutant, status in last.items() if status in ("valid", "not_reached")} - loose - strict
+        last = {line["id"]: line["status"] for line in lines}
+        missed = {mutant for mutant, status in last.items() if status in ("valid", "not_reached")} - loose
         return strict, loose, missed
 
     @classmethod

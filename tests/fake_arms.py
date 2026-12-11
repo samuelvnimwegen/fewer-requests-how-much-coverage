@@ -88,9 +88,10 @@ def fineract_line(mutant: str, status: str = "valid", hit: bool = True, killed: 
 def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:
     """A run folder of the K27 Fineract scorer with its summary, kit size output and kill tables."""
     evidence = root / name / "score.x1"
+    (evidence / "first").mkdir(parents=True)
     for part, lines in (("first", first), ("second", second)):
         if lines:
-            (evidence / part).mkdir(parents=True)
+            (evidence / part).mkdir(exist_ok=True)
             (evidence / part / "kills.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     for run in (1, 2, 3):
         (evidence / "first" / f"healthy-{run}.jsonl").write_text('{"verdict": "passed"}\n')

@@ -4,7 +4,7 @@ import statistics
 from collections.abc import Sequence
 from itertools import combinations
 
-from lesstests.arms.reading import ReadingRule
+from lesstests.arms.reading import ModelSummary, ReadingRule
 from lesstests.arms.scoring import ArmKind, ArmScore
 
 
@@ -26,11 +26,13 @@ class ArmTable:
         "The spread is highest minus lowest of each model per fault set made here."
     )
 
-    def __init__(self, system: str, rule: ReadingRule, scores: Sequence[ArmScore]) -> None:
-        """Keep the reading rule and every arm, controls and blind runs together.
+    def __init__(
+        self, system: str, rule: ReadingRule, scores: Sequence[ArmScore], model_notes: dict[str, str] | None = None
+    ) -> None:
+        """Keep the reading rule, every arm and a sentence per model to print with each comparison of that model.
 
         Raises:
-            ValueError: If two arms share a name.
+            ValueError: If two arms share a name, or a note names a model no blind run has.
         """
         names = [score.name for score in scores]
         if len(set(names)) != len(names):
@@ -38,6 +40,9 @@ class ArmTable:
         self._system = system
         self._rule = rule
         self._scores = list(scores)
+        self._notes = model_notes or {}
+        if unknown := set(self._notes) - {score.model for score in self.blind}:
+            raise ValueError(f"A model note names no model of a blind run: {', '.join(sorted(unknown))}")
 
     @property
     def blind(self) -> list[ArmScore]:
@@ -79,7 +84,8 @@ class ArmTable:
             cells = [self._safe(score.name), score.kind.value, level, *sizes, healthy, *counts, alarms, *verdicts]
             lines.append("| " + " | ".join(cells) + " |")
         if marked := [f"{self._safe(score.name)} ({score.note})" for score in self._scores if score.note]:
-            lines += ["", f"Marked runs: {', '.join(marked)}. A reader may leave them out. Every count below has them."]
+            leave = "A reader may leave them out, so each model with a marked run is also shown without it."
+            lines += ["", f"Marked runs: {', '.join(marked)}. {leave}"]
         lines += ["", self.RULING, "", *self._picks(picks, seed), "", *self._models(), ""]
         return "\n".join(lines)
 
@@ -127,16 +133,30 @@ class ArmTable:
         if not any(score.model for score in self.blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
         summaries = self._rule.summarise(self.blind)
+        unmarked = {s.model: s for s in self._rule.summarise([score for score in self.blind if not score.note])}
+        marked = {score.model for score in self.blind if score.note}
         for summary in summaries:
-            found = [summary.spread.get(t.ref.name) for t in tables]
-            spread = ["none" if s is None else f"{s[0]}, {s[1]:g}, {s[2]}" for s in found]
-            counts = [summary.runs, summary.valid, summary.keeps, summary.beats, summary.pending]
-            lines.append(f"| {summary.model} | " + " | ".join([*map(str, counts), *spread]) + " |")
-        lines += ["", "## Model against model", "", self.PAIRS, ""]
+            lines.append(self._model_row(summary.model, summary))
+            if summary.model in marked:
+                lines.append(self._model_row(f"{summary.model} without marked runs", unmarked.get(summary.model)))
+        notes = [f"* {model}: {note}" for model, note in self._notes.items()]
+        lines += ["", "## Model against model", "", self.PAIRS, "", *notes, *([""] if notes else [])]
         widths = {s.model: {n: hi - lo for n, (lo, _, hi) in s.spread.items()} for s in summaries}
         for left, right in combinations([s.model for s in summaries], 2):
             verdict = self._rule.compare(*([b for b in self.blind if b.model == m] for m in (left, right)))
             names = [t.ref.name for t in self._rule.deciding]
             spread = ", ".join(f"{n} {widths[left].get(n, '-')} against {widths[right].get(n, '-')}" for n in names)
-            lines.append(f"* {left} against {right}: {verdict} (spread {spread})")
+            said = " ".join(self._notes[model] for model in (left, right) if model in self._notes)
+            lines.append(f"* {left} against {right}: {verdict} (spread {spread})" + (f". {said}" if said else ""))
         return lines
+
+    def _model_row(self, label: str, summary: ModelSummary | None) -> str:
+        """Show the counts of one model, or of none of its runs when `summary` is None.
+
+        Returns:
+            The table line.
+        """
+        found = [summary.spread.get(t.ref.name) if summary else None for t in self._rule.tables.tables]
+        spread = ["none" if s is None else f"{s[0]}, {s[1]:g}, {s[2]}" for s in found]
+        counts = [summary.runs, summary.valid, summary.keeps, summary.beats, summary.pending] if summary else [0] * 5
+        return f"| {label} | " + " | ".join([*map(str, counts), *spread]) + " |"

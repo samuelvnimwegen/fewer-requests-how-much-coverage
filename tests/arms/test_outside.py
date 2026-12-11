@@ -65,8 +65,8 @@ def test_booker_score_skips_stale_records_and_timeouts(tmp_path: Path) -> None:
     assert score.missed == {"mutants": frozenset({"M0047"})}
 
 
-def test_fineract_score_counts_strict_catches_of_both_passes(tmp_path: Path) -> None:
-    """Requirement: Strict catches of the first pass and the second look count, loose only and errors stay unknown."""
+def test_fineract_score_counts_loose_catches_of_both_passes(tmp_path: Path) -> None:
+    """Requirement: By Ruling 9 loose catches of both passes count, strict ones sit beside, errors stay unknown."""
     first = [
         fineract_line("O1"),
         fineract_line("O2", hit=False),
@@ -75,13 +75,14 @@ def test_fineract_score_counts_strict_catches_of_both_passes(tmp_path: Path) -> 
         fineract_line("O5", status="error", killed=False),
         fineract_line("O6", status="not_reached", killed=False),
     ]
-    second = [fineract_line("O3"), *first[3:]]
+    second = [fineract_line("O2", hit=False), fineract_line("O3"), *first[3:]]
     run = fineract_run(tmp_path, "fineract-astra-1", first, second, strict=2, loose=3)
     score = FineractScore().read(run, ArmKind.BLIND)
-    assert score.caught == {"mutants": frozenset({"O1", "O3"})}
+    assert score.caught == {"mutants": frozenset({"O1", "O2", "O3"})}
+    assert score.strict == {"mutants": frozenset({"O1", "O3"})}
     assert score.missed == {"mutants": frozenset({"O4", "O6"})}
     assert score.size == SuiteSize(7, 8, 199, 0, kit_passed=True)
-    assert (score.healthy_passed, score.healthy_runs, score.harmless) == (3, 3, None)
+    assert (score.healthy_passed, score.healthy_runs, score.harmless, score.waiting) == (3, 3, None, None)
 
 
 def test_fineract_size_keeps_long_lines_and_the_kit_verdict(tmp_path: Path) -> None:
@@ -94,9 +95,16 @@ def test_fineract_size_keeps_long_lines_and_the_kit_verdict(tmp_path: Path) -> N
     assert FineractScore().read(run, ArmKind.BLIND).size == SuiteSize(None, kit_passed=False)
 
 
-@pytest.mark.parametrize("summary", [None, {"state": "incomplete"}, {"state": "healthy failed", "healthy_passes": 1}])
-def test_fineract_run_not_scored_is_not_measured(tmp_path: Path, summary: dict | None) -> None:
-    """Requirement: A run with no summary, or a state other than scored, has no size, health or catches."""
+@pytest.mark.parametrize(
+    ("summary", "waiting"),
+    [
+        (None, "run not scored yet"),
+        ({"state": "incomplete"}, "the scoring attempt ended without a score"),
+        ({"state": "odd"}, "the scorer says odd"),
+    ],
+)
+def test_fineract_run_not_scored_says_why(tmp_path: Path, summary: dict | None, waiting: str) -> None:
+    """Requirement: A run with no summary, or with an attempt that ended without a score, says which it is."""
     run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")])
     path = run / "fineract-summary.json"
     if summary is None:
@@ -105,15 +113,34 @@ def test_fineract_run_not_scored_is_not_measured(tmp_path: Path, summary: dict |
         path.write_text(json.dumps({**json.loads(path.read_text()), **summary}))
     score = FineractScore().read(run, ArmKind.BLIND)
     assert (score.size, score.caught, score.missed, score.healthy_runs) == (SuiteSize(None), {}, {}, None)
+    assert score.waiting == waiting
+
+
+def test_fineract_failed_healthy_runs_keep_size_and_health(tmp_path: Path) -> None:
+    """Requirement: A run whose healthy gate failed keeps its size and healthy runs, and has no mutant count."""
+    run = fineract_run(tmp_path, "fineract-sol-2", [], state="healthy failed", healthy_passes=2)
+    (run / "score.x1" / "first" / "healthy-2.jsonl").write_text('{"verdict": "passed"}\n{"verdict": "failed"}\n')
+    score = FineractScore().read(run, ArmKind.BLIND)
+    assert score.size == SuiteSize(7, 8, 199, 0, kit_passed=True)
+    assert (score.healthy_passed, score.healthy_runs, score.caught, score.missed, score.waiting) == (2, 3, {}, {}, None)
 
 
 @pytest.mark.parametrize(
-    ("summary", "message"),
-    [({"run": "fineract-sol-1"}, "is the summary of fineract-sol-1"), ({"strict": 2}, "1 strict and 1 loose catches")],
+    ("first", "summary", "message"),
+    [
+        ([fineract_line("O1")], {"run": "fineract-sol-1"}, "is the summary of fineract-sol-1"),
+        ([fineract_line("O1")], {"strict": 2}, "1 strict and 1 loose catches"),
+        ([fineract_line("O1")], {"healthy_passes": 2}, "holds 3 passed healthy runs"),
+        ([fineract_line("O1")], {"denominator": 2}, "holds 1 lines on 1 mutants, not 2"),
+        ([fineract_line("O1")] * 2, {"denominator": 2}, "holds 2 lines on 1 mutants, not 2"),
+        ([fineract_line("O1", killed=False)], {"strict": 0, "loose": 0}, "does not hold the 1 strict misses"),
+    ],
 )
-def test_fineract_summary_must_match_its_run_and_evidence(tmp_path: Path, summary: dict, message: str) -> None:
-    """Requirement: A summary of another run, or counts the evidence does not hold, fail clearly."""
-    run = fineract_run(tmp_path, "fineract-opus-1", [fineract_line("O1")], **summary)
+def test_fineract_summary_must_match_its_run_and_evidence(
+    tmp_path: Path, first: list[dict], summary: dict, message: str
+) -> None:
+    """Requirement: A foreign summary, counts the evidence does not hold, or a lost log of either pass fail clearly."""
+    run = fineract_run(tmp_path, "fineract-opus-1", first, **summary)
     with pytest.raises(ValueError, match=message):
         FineractScore().read(run, ArmKind.BLIND)
 

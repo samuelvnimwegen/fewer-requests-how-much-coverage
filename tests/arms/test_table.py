@@ -137,5 +137,36 @@ def test_a_marked_run_shows_its_note() -> None:
     text = ArmTable("petstore", rule(), [blind("opus", 1, 9, 4), marked]).markdown(picks=2)
     assert rows(text)["petstore-neon-1"][2] == f"did not, {note}"
     assert rows(text)["petstore-opus-1"][2] == "could not"
-    assert f"Marked runs: petstore-neon-1 ({note}). A reader may leave them out." in text
+    assert f"Marked runs: petstore-neon-1 ({note}). A reader may leave them out" in text
+    assert "Every count below has them" not in text
     assert "Marked runs" not in make_table().markdown(picks=2)
+
+
+def test_a_model_with_marked_runs_is_also_shown_without_them() -> None:
+    """Requirement: By Rulings 7 and 8 the totals of a model are shown with and without its scored marked runs."""
+    runs = [blind("neon", 1, 9, 4, note="collected at the limit"), blind("neon", 2, 6, 2), blind("opus", 1, 9, 4)]
+    text = ArmTable("petstore", rule(), runs).markdown(picks=2)
+    assert "| neon | 2 | 2 | 1 | 1 | 0 | 6, 7.5, 9 | 2, 3, 4 | 0, 0, 0 |" in text
+    assert "| neon without marked runs | 1 | 1 | 0 | 0 | 0 | 6, 6, 6 | 2, 2, 2 | 0, 0, 0 |" in text
+    assert "| opus without marked runs |" not in text
+    alone = ArmTable("petstore", rule(), [blind("neon", 1, 9, 4, note="seen")]).markdown(picks=2)
+    assert "| neon without marked runs | 0 | 0 | 0 | 0 | 0 | none | none | none |" in alone
+
+
+def test_a_model_note_goes_with_every_comparison_of_that_model() -> None:
+    """Requirement: By Ruling 8 a sentence on a model is printed with each comparison that names that model."""
+    runs = [blind("opus", 1, 9, 4), blind("neon", 1, 6, 2), blind("sol", 1, 6, 2)]
+    note = "The runs of opus are not fully independent."
+    text = ArmTable("petstore", rule(), runs, {"opus": note}).markdown(picks=2)
+    pairs = [line for line in text.splitlines() if " against " in line and line.startswith("* ")]
+    assert [line.endswith(note) for line in pairs] == [True, True, False]
+    assert f"* opus: {note}" in text
+    with pytest.raises(ValueError, match="names no model of a blind run: astra"):
+        ArmTable("petstore", rule(), runs, {"astra": note})
+
+
+def test_a_strict_count_is_shown_beside_the_count() -> None:
+    """Requirement: By Ruling 9 the strict count sits beside the count, and the cell says when the two differ."""
+    assert str(Count(29, 0, 29)) == "29 (strict 29)"
+    assert str(Count(29, 1, 28)) == "29 (1 not measured, strict 28, the counts differ)"
+    assert str(Count(29, 1)) == "29 (1 not measured)"

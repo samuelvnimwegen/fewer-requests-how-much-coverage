@@ -38,7 +38,8 @@ class ArmScore:
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
     count the runs and harmless changes that were measured, not the ones the design asks for. `note` marks a run a
-    reader may want to leave out, such as one collected at the limit.
+    reader may want to leave out. `strict` holds a stricter count of catches that is shown and never decides.
+    `waiting` says why the scorer has no result yet.
     """
 
     name: str
@@ -55,6 +56,8 @@ class ArmScore:
     level: BlindLevel | None = None
     limits: SizeLimits | None = None
     note: str | None = None
+    strict: dict[str, frozenset[str]] = field(default_factory=dict)
+    waiting: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

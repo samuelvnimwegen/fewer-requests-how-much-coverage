@@ -141,17 +141,26 @@ def test_a_set_made_here_outside_the_design_is_refused(tmp_path: Path) -> None:
 
 
 def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
-    """Requirement: A Fineract study reads scored runs, waits on runs not scored yet and marks a collected run."""
+    """Requirement: A Fineract study counts loose catches, says why a run waits or failed, and carries its notes."""
     old = [f"Old.t{i}" for i in range(16)]
     rows = [{"id": f"O{i}", "killed_by": [old[i % 4]]} for i in range(31)]
     (tmp_path / "kills.json").write_text(json.dumps(rows))
     (tmp_path / "ruled.txt").write_text("\n".join(f"O{i}" for i in range(1, 31)) + "\n")
     registry = "run_id\tuser\tcodebase\tmodel\trun_number\tlevel\tstart_utc\tunit\tstate\n"
     registry += "fineract-opus-1\tu1\tfineract\topus\t1\tcould not\tx\tx\tcollected\n"
+    registry += "fineract-opus-2\tu2\tfineract\topus\t2\tcould not\tx\tx\tcollected\n"
+    registry += "fineract-sol-1\tu3\tfineract\tsol\t1\tcould not\tx\tx\tcollected\n"
     registry += "fineract-neon-1\tmain\tfineract\tneon\t1\tdid not\tx\t\tcollected-no-done\n"
     (tmp_path / "REGISTRY.tsv").write_text(registry)
-    first = [fineract_line(f"O{i}", killed=i != 30) for i in range(1, 31)]
-    fineract_run(tmp_path / "runs", "fineract-opus-1", first, strict=29, loose=29)
+
+    # O29 fails only a test that never ran the changed place, so the loose count is 29 and the strict count 28.
+    first = [fineract_line(f"O{i}") for i in range(1, 29)]
+    first += [fineract_line("O29", hit=False), fineract_line("O30", killed=False)]
+    second = [fineract_line("O29", hit=False), fineract_line("O30", killed=False)]
+    fineract_run(tmp_path / "runs", "fineract-opus-1", first, second, strict=28, loose=29)
+    fineract_run(tmp_path / "runs", "fineract-opus-2", first, second, strict=28, loose=29)
+    failed = fineract_run(tmp_path / "runs", "fineract-sol-1", [], state="healthy failed", healthy_passes=2)
+    (failed / "score.x1" / "first" / "healthy-1.jsonl").write_text('{"verdict": "failed"}\n')
     (tmp_path / "runs" / "fineract-neon-1").mkdir()
     study = {
         "system": "fineract",
@@ -160,16 +169,29 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
         "fault_sets": [
             {"name": "mutants", "origin": "made here", "made_by": "K18", "kills": "kills.json", "only": "ruled.txt"}
         ],
-        "scores": [{"path": f"runs/fineract-{run}", "format": "fineract"} for run in ("opus-1", "neon-1")],
+        "scores": [
+            {"path": "runs/fineract-opus-1", "format": "fineract"},
+            {"path": "runs/fineract-opus-2", "format": "fineract", "note": "saw a pass line"},
+            {"path": "runs/fineract-sol-1", "format": "fineract"},
+            {"path": "runs/fineract-neon-1", "format": "fineract"},
+        ],
+        "model_notes": {"opus": "The opus runs are not fully independent."},
     }
     (tmp_path / "study.json").write_text(json.dumps(study))
     out = tmp_path / "ARM-TABLE.md"
     main(["arm-table", str(tmp_path / "study.json"), "--out", str(out), "--picks", "3"])
     text = out.read_text()
-    opus = next(line for line in text.splitlines() if line.startswith("| fineract-opus-1 |"))
-    assert opus.split(" | ")[1:8] == ["blind rewrite", "could not", "7", "8", "199", "3 of 3", "29"]
-    assert opus.endswith("| yes | yes | no | no |")
-    neon = next(line for line in text.splitlines() if line.startswith("| fineract-neon-1 |"))
-    assert neon.split(" | ")[2:8] == ["did not, collected at the limit, one pass", "", "", "", "", ""]
-    assert "| pending: size not counted" in neon
-    assert "Marked runs: fineract-neon-1 (collected at the limit, one pass)." in text
+    found = {line.split(" | ")[0][2:]: line for line in text.splitlines() if line.startswith("| fineract-")}
+    cells = found["fineract-opus-1"].split(" | ")
+    assert cells[1:8] == ["blind rewrite", "could not", "7", "8", "199", "3 of 3", "29 (strict 28, the counts differ)"]
+    assert found["fineract-opus-1"].endswith("| yes | yes | no | no |")
+    assert found["fineract-opus-2"].split(" | ")[2] == "could not, saw a pass line"
+    assert found["fineract-sol-1"].split(" | ")[3:8] == ["7", "8", "199", "2 of 3", ""]
+    assert found["fineract-sol-1"].endswith("| no | no | no | no |")
+    neon = found["fineract-neon-1"].split(" | ")
+    assert neon[2:8] == ["did not, collected at the limit, one pass", "", "", "", "", ""]
+    assert neon[-4:] == ["pending: run not scored yet"] * 3 + ["pending: run not scored yet |"]
+    assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
+    assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 |" in text
+    assert "* opus against sol: no clear difference" in text
+    assert text.count("The opus runs are not fully independent.") == 3

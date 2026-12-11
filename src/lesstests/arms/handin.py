@@ -36,8 +36,8 @@ class SuiteSize:
 
     `tests` counts test functions or methods. `cases` counts what runs, so a parameterised test counts once per case.
     `long_lines` counts the lines over 140 characters, the limit of every K27 kit. `longest_line` is the longest line.
-    The line length check uses `longest_line` where it is known. `kit_passed` is the verdict of the kit size script,
-    which also checks rules the counts do not show, such as old test names. False there is a no.
+    The line length check uses `longest_line` where it is known. `kit_passed` is the verdict of the kit size script.
+    It is kept as evidence and decides nothing, since the script also refuses things the size rule does not cover.
     """
 
     tests: int | None
@@ -73,8 +73,6 @@ class SizeLimits:
         parts.append((f"lines over {self.line_length} characters", over, 0))
         if broken := [name for name, value, limit in parts if value is not None and value > limit]:
             return Verdict(False, "over the limit of " + ", ".join(broken))
-        if size.kit_passed is False:
-            return Verdict(False, "the kit size script failed it")
         if unknown := [name for name, value, _ in parts if value is None]:
             return Verdict.pending("size not counted: " + ", ".join(unknown))
         return Verdict(True)

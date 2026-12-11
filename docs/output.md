@@ -59,7 +59,10 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 
 `arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
 
-The Level column holds the level of a blind run. A run collected at the limit after one pass adds that to its level, and a line under the table names every such run.
+The Level column holds the level of a blind run. A marked run, such as one collected at the limit after one pass,
+adds its note to its level, and a line under the table names every such run. The per model table then shows that
+model with all its runs and again without its marked runs. A fault set with a strict count, as on Fineract, shows it
+beside the count in brackets and says when the two counts differ. Only the count decides.
 
 * **Valid**: inside the limits, passes every healthy run the design asks for, and gives at most 2 false alarms where harmless changes exist. By Ruling 1 a control is not held to the limits, and a note under the table says so.
 * **Keeps**: valid, and on every fault set made here catches at least 95 of every 100 faults the old suite catches.
