@@ -158,10 +158,8 @@ class FaultSession:
 
     @classmethod
     @contextmanager
-    def open(
-        cls, plan: FaultPlan, output: Path, env: dict[str, str], extra: tuple[Overlay, ...] = ()
-    ) -> Generator[Self, None, None]:
-        """Start the instrumented client and service. `extra` puts more files into the project, like a new suite.
+    def open(cls, plan: FaultPlan, output: Path, env: dict[str, str]) -> Generator[Self, None, None]:
+        """Start the instrumented client and service.
 
         Yields:
             The session after compilation.
@@ -193,7 +191,7 @@ class FaultSession:
                 wrapper = ".client(lesstests.FaultInterceptor.wrap(getOrCreateHttpClient()))"
                 patched.write_text(source.replace(builder, wrapper))
                 overlays.append(Overlay(patched, target))
-            project = subject.toolchain.project(recording.project_folder, root / "project", (*overlays, *extra))
+            project = subject.toolchain.project(recording.project_folder, root / "project", tuple(overlays))
             project.prepare()
             runner = Runners.of(subject, project, root / "reports", connection.settings)
             with connection.proxy:
@@ -256,19 +254,6 @@ class FaultSession:
             "target": hit.exchange.request.target if hit else None,
             "edits": [asdict(e) for e in hit.edits] if hit and not control else [],
         }
-
-    def healthy(self, test: str) -> bool:
-        """Run one test alone after a reset, with no fault armed.
-
-        Returns:
-            Whether it passed.
-        """
-        token = uuid4().hex
-        self.connection.service.reset()
-        self.connection.settings.properties.update(
-            {"lesstests.execution": token, "lesstests.test": test, "lesstests.evidence": str(self.scratch / token)}
-        )
-        return self.runner.run(JavaTest.from_id(test)).outcome is Outcome.PASSED
 
     def pair(self, family: FaultFamily, test: str, confirm: bool = True) -> dict[str, Any]:
         """Return the paired measurement.

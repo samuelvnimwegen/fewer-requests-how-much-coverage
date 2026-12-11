@@ -55,6 +55,14 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
 
-## Handed in suite scores
+## Arm table
 
-`score-handin` writes one JSON file per handed in suite. It gives the name, the kind (`blind rewrite`), the size, the faults caught per fault set, the healthy runs passed and run, the false alarms where harmless changes exist, the model, the run number, the level and the limits. A pick of old tests that the tool scores from a kill table has the same format, with the facts it cannot know left as `null`. Outside scorers can write the same format so their runs land in the same table.
+`arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
+
+* **Valid**: inside the limits, passes every healthy run the design asks for, and gives at most 2 false alarms where harmless changes exist. By Ruling 1 a control is not held to the limits, and a note under the table says so.
+* **Keeps**: valid, and on every fault set made here catches at least 95 of every 100 faults the old suite catches.
+* **Beats the best pick**: valid, and on every fault set made here catches more than the best pick of old tests at the size limit of the contest.
+
+A verdict reads **pending** with its reason when what was measured cannot decide it, for example when only some healthy runs were measured, when faults were not measured and could still change the answer, or when a kill table is sampled. Missing evidence never reads as yes.
+
+Then come the best and random picks at the size limit, one row per model with its counts and its lowest, middle and highest catches per fault set, and every pair of models with the rule's verdict and the spread of each model.

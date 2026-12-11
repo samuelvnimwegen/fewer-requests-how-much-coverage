@@ -142,46 +142,70 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 
 ## score-handin
 
-Score a suite that was handed in from outside the tool, such as a blind rewrite by a model, on the changed answers of a saved fault plan. The plan must come from a recording of the same system. Only PetStore and Fineract have a runner. Any other system stops with "not supported for this system yet". Without `--live` the command checks the folder and the plan and exits before starting the service.
+Check a suite that was handed in from outside the tool, such as a blind rewrite by a model. The command reads the folder and its manifest and names every problem in one error. It then asks the system for a live runner. No system has one yet, so every system answers "live scoring of a handed in suite is not supported yet". Scores come from an outside scorer and go through `arm-table`.
 
 ```bash
-uv run lesstests score-handin handins/petstore-opus-1 --plan runs/fault-plan.json --fault-set answers --out runs/petstore-opus-1.json --live
+uv run lesstests score-handin handins/booker-opus-1
 ```
-
-| Option | What it does |
-|---|---|
-| `folder` | The handed in folder, with `manifest.json` and the suite in `suite/` |
-| `--plan` | Read a saved fault plan. Its families are the faults the suite is scored on. |
-| `--fault-set` | The name the manifest gives these changed answers. The manifest must allow it. |
-| `--healthy-runs` | Run the whole suite this many times with no fault (default 5) |
-| `--out` | Write the score of the suite to this JSON file |
-| `--live` | Start the service and run the suite |
-| `--env-file` | Read `NAME=value` lines for the tests |
-
-Every test of the suite runs alone after a reset, as `fault-run` runs the old tests. A family counts as caught when one test catches it with a confirmed failure.
 
 The manifest says what the suite is and how it may be scored.
 
 ```json
 {
-  "system": "petstore",
+  "system": "booker",
   "model": "opus",
   "run": 1,
   "level": "could not",
-  "limits": {"tests": 13, "lines": 222, "line_length": 140},
-  "size": {"tests": 12, "lines": 210, "longest_line": 118},
+  "limits": {"tests": 9, "lines": 125, "line_length": 140},
+  "size": {"tests": 8, "cases": 8, "lines": 96, "long_lines": 0},
   "fault_sets": [
-    {"name": "answers", "origin": "made here", "made_by": "lesstests fault-plan, seed 25"},
-    {"name": "benchmark", "origin": "public", "made_by": "the public benchmark"}
-  ],
-  "tests": ["blind.PetTest#create", "..."],
-  "target": "src/test/java/blind"
+    {"name": "mutants", "origin": "made here", "made_by": "K27 Booker sample, seed 27"}
+  ]
 }
 ```
 
 * `level` is `could not` when the maker had no way to read a fault, and `did not` when an auditor read the session and found no fault in it.
-* `size` is what the size script of the kit counted.
+* `limits` may also hold `cases`, for a design that limits the cases as well as the test methods.
+* `size` is what the size script of the kit counted. `tests` counts test functions or methods, `cases` counts what runs, `long_lines` counts lines over the line length limit.
 * `origin` is `made here` for faults made inside this work and `public` for faults of a public benchmark. A public fault set is counted but never decides a verdict.
-* `tests` and `target` are needed for Java systems. The suite folder goes to `target` in the copy of the project.
 
-The reading rule and the result table are in `lesstests.arms.reading` and `lesstests.arms.table`. They read the scores of the blind runs next to Reduce, the random picks, the best possible pick and the other controls, all through the same score.
+## arm-table
+
+Read the scores an outside scorer wrote, read the kill tables of the old tests, apply the reading rule of the K27 design and write one Markdown table.
+
+```bash
+uv run lesstests arm-table runs/booker-study.json --out runs/booker-arms.md
+```
+
+| Option | What it does |
+|---|---|
+| `study` | The study file, described below |
+| `--out` | Write the table to this Markdown file |
+| `--picks` | Random picks of old tests at the size limit (default 1000) |
+| `--seed` | Seed of the random picks (default 27) |
+
+The study file names everything the table needs. Relative paths start at the folder of the study file.
+
+```json
+{
+  "system": "booker",
+  "limits": {"tests": 9, "lines": 125},
+  "pool": ["old test 1", "old test 2"],
+  "registry": "REGISTRY.tsv",
+  "fault_sets": [
+    {"name": "mutants", "origin": "made here", "made_by": "K27 Booker sample", "kills": "faults/table.json", "format": "rows", "only": "faults/sample.json"}
+  ],
+  "scores": [
+    {"path": "scores/booker-control-old33", "format": "booker", "kind": "old suite"},
+    {"path": "scores/booker-opus-1", "format": "booker"}
+  ],
+  "selection": "selection.json"
+}
+```
+
+* `system` is `fastapi`, `booker` or `fineract`. It sets the healthy runs and harmless changes the design asks for: five and ten on FastAPI, five and none on Booker, three and none on Fineract.
+* `pool` lists the old tests that the best pick and the random picks both draw from. Without it the pool is every test that kills a fault. Give it when some old tests kill nothing, or the random picks look better than they are.
+* `fault_sets` gives each set its kill table. `format` is `rows` for a JSON list or JSON lines with `id` and `killed_by` (or `killers`), or `csv` for rows of `fault`, `test` and `killed`. `only` names a file with the faults the design samples: a JSON list, a JSON object with the list under `sample` or `caught`, or text with one id per line. Add `"complete": false` when the kill table tried only some old tests per fault. Such a table cannot decide keeps or beats.
+* `scores` lists score folders. `format` is `fastapi` (the `score.json` and `records.jsonl` of the K27 FastAPI scorer) or `booker` (the `SUMMARY.json` and `mutants/` of the K27 Booker scorer). `fineract` has no reader yet. `kind` is `blind rewrite` (the default), `old suite`, `pasted suite`, `helpers only`, `random pick`, `reduce` or `earlier rewrite, not blind`.
+* `registry` is the run registry of K27. It gives every blind run its model, run number and level.
+* `selection` is a `selection.json` of `select`. Selected becomes Reduce and every baseline draw a random pick. The `groups` that `select --objective tests` writes work too. Its test ids must be in the pool.

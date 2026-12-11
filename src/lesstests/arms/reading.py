@@ -1,48 +1,66 @@
-"""The reading rule of the K27 design: valid, keeps, beats a pick, per model and between models.
-
-Every verdict is True, False or None, and None means a fact it rests on is unknown.
-"""
+"""The reading rule of the K27 design: valid, keeps, beats a pick, per model and between models."""
 
 import statistics
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import ClassVar, Self
 
-from lesstests.arms.handin import SizeLimits
-from lesstests.arms.scoring import ArmScore, KillTable, KillTables
+from lesstests.arms.handin import Origin, SizeLimits
+from lesstests.arms.scoring import ArmKind, ArmScore, KillTable, KillTables
+from lesstests.arms.verdict import Verdict
 
 
-class Tri:
-    """Joins verdicts that may be unknown."""
+@dataclass(frozen=True, slots=True)
+class SystemRules:
+    """What the design asks of every suite on one system: the limits, the healthy runs and the harmless changes."""
 
-    @staticmethod
-    def all(values: Iterable[bool | None]) -> bool | None:
-        """Join like `and`, but with unknown in the middle.
+    limits: SizeLimits
+    healthy_runs: int
+    harmless: int = 0
+    max_false_alarms: int = 2
+    share_percent: int = 95
+
+    # The healthy runs and harmless changes the frozen K27 design gives per system.
+    DESIGN: ClassVar[dict[str, tuple[int, int]]] = {"fastapi": (5, 10), "booker": (5, 0), "fineract": (3, 0)}
+
+    @classmethod
+    def of(cls, system: str, limits: SizeLimits) -> Self:
+        """Take the healthy runs and harmless changes of a system from the design.
 
         Returns:
-            False if any is False, else None if any is None, else True.
-        """
-        found = list(values)
-        if False in found:
-            return False
-        return None if None in found else True
+            The rules.
 
-    @staticmethod
-    def word(value: bool | None) -> str:
-        """Show a verdict in a table.
+        Raises:
+            ValueError: If the design names no such system.
+        """
+        if system not in cls.DESIGN:
+            raise ValueError(f"The design gives no healthy runs for {system}. Known: {', '.join(cls.DESIGN)}")
+        return cls(limits, *cls.DESIGN[system])
+
+
+@dataclass(frozen=True, slots=True)
+class Count:
+    """How many faults the old suite catches that an arm caught, and how many of them were not measured."""
+
+    caught: int
+    unmeasured: int
+
+    def __str__(self) -> str:
+        """Show the count as a table cell.
 
         Returns:
-            `yes`, `no` or `unknown`.
+            The count, with the faults not measured in brackets when there are any.
         """
-        return {True: "yes", False: "no", None: "unknown"}[value]
+        return f"{self.caught} ({self.unmeasured} not measured)" if self.unmeasured else str(self.caught)
 
 
 @dataclass(frozen=True, slots=True)
 class RunReading:
     """The three verdicts of one run."""
 
-    valid: bool | None
-    keeps: bool | None
-    beats: bool | None
+    valid: Verdict
+    keeps: Verdict
+    beats: Verdict
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,71 +72,106 @@ class ModelSummary:
     valid: int
     keeps: int
     beats: int
+    pending: int
     spread: dict[str, tuple[int, float, int]]
 
 
 class ReadingRule:
     """Reads arm scores against the old suite and the best pick. Only fault sets made here decide a verdict.
 
-    Counts are made on the faults the old suite catches, since every fault set of the design is cut to those.
+    Counts are made on the faults the old suite catches, since every fault set of the design is cut to those. The best
+    pick has the size limit of the contest, as the controls of the design and the FastAPI table use.
     """
 
-    def __init__(self, limits: SizeLimits, tables: KillTables, max_false_alarms: int = 2, share: float = 0.95) -> None:
-        """Keep the limits of the system and the kill tables of its fault sets."""
-        self.limits = limits
+    def __init__(self, rules: SystemRules, tables: KillTables) -> None:
+        """Keep the rules of the system and the kill tables of its fault sets."""
+        self.rules = rules
         self.tables = tables
-        self._max_false_alarms = max_false_alarms
-        self._share = share
 
     @property
     def deciding(self) -> tuple[KillTable, ...]:
         """The kill tables of the fault sets made here."""
-        return tuple(table for table in self.tables.tables if table.ref.decides)
+        return tuple(table for table in self.tables.tables if table.ref.origin is Origin.MADE_HERE)
 
-    def count(self, score: ArmScore, table: KillTable) -> int | None:
+    def count(self, score: ArmScore, table: KillTable) -> Count | None:
         """Count the faults of a set the arm caught that the old suite also catches.
 
         Returns:
-            The count, or None when the arm was not scored on the set.
+            The count, or None when the arm was not scored on the set at all.
         """
         caught = score.caught.get(table.ref.name)
-        return None if caught is None else len(caught & table.old_caught)
+        if caught is None:
+            return None
+        missed = score.missed.get(table.ref.name, frozenset())
+        return Count(len(caught & table.old_caught), len(table.old_caught - caught - missed))
 
-    def valid(self, score: ArmScore, waive_limits: bool = False) -> bool | None:
-        """Check the limits, the healthy runs and the false alarms.
+    def healthy(self, score: ArmScore) -> Verdict:
+        """Check that every healthy run the design asks for was measured and passed.
 
         Returns:
             The verdict.
-
-        Raises:
-            ValueError: If the arm was made under other limits than the system's.
         """
-        if score.limits is not None and score.limits != self.limits:
-            raise ValueError(f"{score.name} was made under {score.limits}, the system uses {self.limits}")
-        within = True if waive_limits else self.limits.allows(score.size)
-        healthy = None
-        if score.healthy_runs is not None and score.healthy_passed is not None:
-            healthy = score.healthy_runs > 0 and score.healthy_passed == score.healthy_runs
-        alarms = None if score.harmless is not None and score.false_alarms is None else True
-        if score.false_alarms is not None:
-            alarms = score.false_alarms <= self._max_false_alarms
-        return Tri.all([within, healthy, alarms])
+        need, runs, passed = self.rules.healthy_runs, score.healthy_runs, score.healthy_passed
+        if runs is None or passed is None:
+            return Verdict.pending("healthy runs not measured")
+        if passed < runs:
+            return Verdict(False, f"{runs - passed} healthy runs failed")
+        return Verdict(True) if runs >= need else Verdict.pending(f"only {runs} of {need} healthy runs measured")
 
-    def read(self, score: ArmScore, waive_limits: bool = False) -> RunReading:
-        """Read one run. With no fault set made here, keeps and beats stay unknown.
+    def quiet(self, score: ArmScore) -> Verdict:
+        """Check the false alarms on every harmless change the design asks for.
+
+        Returns:
+            The verdict.
+        """
+        need = self.rules.harmless
+        if need == 0:
+            return Verdict(True)
+        if score.harmless is None or score.false_alarms is None:
+            return Verdict.pending("harmless changes not measured")
+        quiet = score.harmless - score.false_alarms
+        reason = f"only {score.harmless} of {need} harmless changes measured"
+        return Verdict.bound(quiet, quiet + max(0, need - score.harmless), need - self.rules.max_false_alarms, reason)
+
+    def valid(self, score: ArmScore) -> Verdict:
+        """Check the limits, the healthy runs and the false alarms. By Ruling 1 a control skips the limits.
+
+        Returns:
+            The verdict.
+        """
+        found = [self.healthy(score), self.quiet(score)]
+        if score.kind is not ArmKind.BLIND:
+            return Verdict.all(found)
+        if score.limits is not None and score.limits != self.rules.limits:
+            return Verdict(False, f"made under {score.limits}")
+        return Verdict.all([self.rules.limits.allows(score.size), *found])
+
+    def read(self, score: ArmScore) -> RunReading:
+        """Read one run. Keeps and beats are pending without a complete kill table of a set made here.
 
         Returns:
             The three verdicts.
         """
-        valid = self.valid(score, waive_limits)
-        best = self.tables.best_picks(score.size.tests)
-        keeps: list[bool | None] = [valid] if self.deciding else [valid, None]
-        beats = list(keeps)
-        for table in self.deciding:
-            count = self.count(score, table)
-            keeps.append(None if count is None else count >= self._share * len(table.old_caught))
-            beats.append(None if count is None else count > best[table.ref.name])
-        return RunReading(valid, Tri.all(keeps), Tri.all(beats))
+        valid = self.valid(score)
+        none = [(Verdict.pending("no fault set made here"),) * 2]
+        pairs = [self.decide(score, table) for table in self.deciding] or none
+        keeps, beats = zip(*pairs, strict=True)
+        return RunReading(valid, Verdict.all([valid, *keeps]), Verdict.all([valid, *beats]))
+
+    def decide(self, score: ArmScore, table: KillTable) -> tuple[Verdict, ...]:
+        """Decide keeps and beats on one fault set made here.
+
+        Returns:
+            Whether the run keeps 95 of every 100 old catches, and whether it beats the best pick of the size limit.
+        """
+        name, count = table.ref.name, self.count(score, table)
+        if not table.complete or count is None:
+            why = f"kill table of {name} is sampled" if not table.complete else f"not scored on {name}"
+            return Verdict.pending(why), Verdict.pending(why)
+        high, reason = count.caught + count.unmeasured, f"{count.unmeasured} faults of {name} not measured"
+        share = -(-self.rules.share_percent * len(table.old_caught) // 100)
+        best = self.tables.best_picks(self.rules.limits.tests)[name]
+        return Verdict.bound(count.caught, high, share, reason), Verdict.bound(count.caught, high, best + 1, reason)
 
     def summarise(self, scores: Sequence[ArmScore]) -> list[ModelSummary]:
         """Sum up the runs of each model in the order the models first appear.
@@ -129,29 +182,22 @@ class ReadingRule:
         summaries = []
         for model in dict.fromkeys(score.model for score in scores if score.model):
             runs = [score for score in scores if score.model == model]
-            readings = [self.read(run) for run in runs]
+            seen = [self.read(run) for run in runs]
             spread = {}
             for table in self.tables.tables:
-                counts = [count for run in runs if (count := self.count(run, table)) is not None]
+                counts = [count.caught for run in runs if (count := self.count(run, table)) is not None]
                 if counts:
                     spread[table.ref.name] = (min(counts), statistics.median(counts), max(counts))
-            summaries.append(
-                ModelSummary(
-                    model,
-                    len(runs),
-                    sum(r.valid is True for r in readings),
-                    sum(r.keeps is True for r in readings),
-                    sum(r.beats is True for r in readings),
-                    spread,
-                )
-            )
+            valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))
+            pending = sum(None in (r.valid.value, r.keeps.value, r.beats.value) for r in seen)
+            summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread))
         return summaries
 
     def compare(self, left: Sequence[ArmScore], right: Sequence[ArmScore]) -> str:
         """Two models differ when all runs of one are above all runs of the other on every set made here.
 
         Returns:
-            Which model is above, `no clear difference`, or why the rule cannot be read.
+            Which model is above, `no clear difference`, or why the rule cannot be read yet.
         """
         if not left or not right:
             return "not enough scored runs"
@@ -160,9 +206,9 @@ class ReadingRule:
         above = {True: True, False: True}
         for table in self.deciding:
             counts = [[self.count(run, table) for run in runs] for runs in (left, right)]
-            if None in counts[0] or None in counts[1]:
-                return "not every run was scored on " + table.ref.name
-            a, b = ([c for c in side if c is not None] for side in counts)
+            if any(count is None or count.unmeasured for side in counts for count in side):
+                return f"pending: not every run was fully measured on {table.ref.name}"
+            a, b = ([count.caught for count in side if count is not None] for side in counts)
             above[True] &= min(a) > max(b)
             above[False] &= min(b) > max(a)
         if above[True]:

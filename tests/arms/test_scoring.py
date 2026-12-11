@@ -2,40 +2,17 @@ import json
 from pathlib import Path
 
 import pytest
-from fake_arms import ANSWERS, LIMITS, MUTANTS, POOL, blind, handin_folder, tables
+from fake_arms import ANSWERS, DATA, MUTANTS, POOL, tables
 
-from lesstests.arms.handin import BlindLevel, FaultSetRef, HandedInSuite, HandInError
-from lesstests.arms.scoring import ArmKind, ArmScore, KillTable, RewriteScorer, UnsupportedSystemError
-
-
-class FakeRunner:
-    """Catches the faults it is told to and passes the healthy runs it is told to."""
-
-    def __init__(self, catches: set[str], healthy: list[bool], harmless: tuple[str, ...] = ()) -> None:
-        self.harmless = harmless
-        self._catches = catches
-        self._healthy = list(healthy)
-        self.asked: list[str] = []
-
-    def faults(self, ref: FaultSetRef) -> tuple[str, ...]:
-        return {"answers": ("a0", "a1", "a2"), "benchmark": ("b0",)}[ref.name]
-
-    def healthy(self) -> bool:
-        return self._healthy.pop(0)
-
-    def catches(self, fault_set: str, fault: str) -> bool:
-        self.asked.append(fault)
-        return fault in self._catches
-
-    def alarms(self, change: str) -> bool:
-        return change == "loud"
+from lesstests.arms.scoring import ArmKind, KillTable, KillTables, SuiteRunners, UnsupportedSystemError
 
 
 def test_picks_are_scored_from_the_kill_tables() -> None:
-    """Requirement: A pick of old tests catches each fault with a killer in the pick."""
+    """Requirement: A pick of old tests catches each fault with a killer in the pick and misses every other."""
     score = tables().score("reduce-50-0", ArmKind.REDUCE, ["t1", "t3"])
     assert score.size.tests == 2
     assert score.caught["mutants"] == frozenset({"m0", "m1", "m2", "m3", "m4", "m8"})
+    assert score.missed["mutants"] == frozenset({"m5", "m6", "m7", "m9"})
     assert score.caught["answers"] == frozenset({"a0", "a1"})
     assert score.healthy_runs is None
     with pytest.raises(ValueError, match="outside the pool"):
@@ -48,31 +25,60 @@ def test_best_pick_is_exact(size: int, mutants: int, answers: int) -> None:
     assert tables().best_picks(size) == {"mutants": mutants, "answers": answers, "benchmark": min(size, 2)}
 
 
-def test_random_picks_are_seeded() -> None:
-    """Requirement: Random picks repeat under one seed and stay within the old suite."""
+def test_random_picks_are_seeded_and_fit_a_small_pool() -> None:
+    """Requirement: Random picks repeat under one seed, and a size above the pool takes the whole pool."""
     first = tables().random_picks(2, 50, 7)
     assert first == tables().random_picks(2, 50, 7)
     assert len(first["mutants"]) == 50
     assert max(first["mutants"]) <= 8
+    assert tables().random_picks(9, 2, 7)["mutants"] == [9, 9]
 
 
-def test_kill_tables_from_the_tool_and_the_kits(tmp_path: Path) -> None:
-    """Requirement: kills.json of fault-run and the JSONL kill tables of the kits both load."""
-    family = {"operation": "GET /pets", "command": None, "status": 200, "path": [0, "id"], "change": "drop"}
-    kills = tmp_path / "kills.json"
-    kills.write_text(json.dumps({"families": [{"family": family, "caught": ["t1"], "verdict": "client error"}]}))
-    table = KillTable.from_kills(kills, ANSWERS)
-    assert table.killers == {"GET /pets|-|200|0/id|drop": frozenset({"t1"})}
+def test_best_and_random_picks_share_one_pool() -> None:
+    """Requirement: A killer outside the pool is refused, and the default pool is every killer."""
+    table = KillTable(MUTANTS, {"m0": frozenset({"c"})})
+    with pytest.raises(ValueError, match="outside the pool: c"):
+        KillTables((table,), ("a",))
+    assert KillTables.of([table]).pool == ("c",)
+    assert KillTables.of([table], ["a", "c"]).pool == ("a", "c")
+
+
+def test_kill_table_rows_take_every_kit_form(tmp_path: Path) -> None:
+    """Requirement: JSON lines and JSON lists load, with `killed_by` or `killers`, as lists or Python list text."""
     rows = tmp_path / "mutants.jsonl"
-    rows.write_text('{"id": "m1", "killed_by": ["t2"]}\n\n{"id": "m2", "killed_by": []}\n')
-    table = KillTable.from_jsonl(rows, MUTANTS)
+    rows.write_text('{"id": "m1", "killed_by": "[\'t2\']"}\n\n{"id": "m2", "killers": []}\n')
+    table = KillTable.from_rows(rows, MUTANTS)
+    assert table.killers == {"m1": frozenset({"t2"}), "m2": frozenset()}
     assert table.old_caught == frozenset({"m1"})
+    listed = tmp_path / "table.json"
+    listed.write_text(json.dumps([{"id": "m1", "killed_by": ["t1"]}]))
+    assert KillTable.from_rows(listed, MUTANTS, complete=False) == KillTable(MUTANTS, {"m1": frozenset({"t1"})}, False)
+
+
+def test_real_kill_tables_load() -> None:
+    """Requirement: The Booker table, the FastAPI mutant rows and the FastAPI wrong answer CSV of K27 load."""
+    booker = KillTable.from_rows(DATA / "booker-table.json", MUTANTS)
+    assert len(booker.killers) == 4
+    assert len(booker.old_caught) == 3
+    fastapi = KillTable.from_rows(DATA / "fastapi-mutants.jsonl", MUTANTS)
+    assert fastapi.old_caught == frozenset({"M0004", "M0005"})
+    answers = KillTable.from_csv(DATA / "fastapi-wrong-answers.csv", ANSWERS)
+    assert answers.killers == {"K19_0006": frozenset({"tests/api/routes/test_items.py::test_delete_item"})}
+
+
+def test_only_cuts_a_table_to_a_sample() -> None:
+    """Requirement: A table cut to a sample keeps those faults and refuses an id it does not know."""
+    table = tables().tables[0]
+    assert set(table.only(["m0", "m9"]).killers) == {"m0", "m9"}
+    with pytest.raises(ValueError, match="has no fault x"):
+        table.only(["x"])
 
 
 def test_selection_versions_become_arms(tmp_path: Path) -> None:
-    """Requirement: Selected becomes Reduce and every baseline draw a random pick, through the same scoring."""
+    """Requirement: Selected becomes Reduce, a baseline draw a random pick, and close budgets keep their own names."""
     versions = [
-        {"version": "selected", "budget": 0.5, "draw": 0, "tests": ["t1", "t2"]},
+        {"version": "selected", "budget": 0.121, "draw": 0, "tests": ["t1", "t2"]},
+        {"version": "selected", "budget": 0.122, "draw": 0, "tests": ["t1", "t2"]},
         {"version": "random", "budget": 0.5, "draw": 1, "tests": ["t3", "t4"]},
         {"version": "selected", "budget": "cover", "draw": 0, "tests": ["t1"]},
     ]
@@ -80,48 +86,28 @@ def test_selection_versions_become_arms(tmp_path: Path) -> None:
     path.write_text(json.dumps({"versions": versions}))
     scores = tables().score_selection(path)
     assert [(s.name, s.kind) for s in scores] == [
-        ("selected-50-0", ArmKind.REDUCE),
+        ("selected-12.1-0", ArmKind.REDUCE),
+        ("selected-12.2-0", ArmKind.REDUCE),
         ("random-50-1", ArmKind.RANDOM),
         ("selected-cover-0", ArmKind.REDUCE),
     ]
     assert len(scores[0].caught["mutants"]) == 8
 
 
-def test_rewrite_scorer_runs_every_allowed_set(tmp_path: Path) -> None:
-    """Requirement: A handed in suite gets the same kind of score as a pick, with its healthy runs and level."""
-    handin = HandedInSuite.load(handin_folder(tmp_path))
-    runner = FakeRunner({"a0", "a2", "b0"}, [True, True, False])
-    score = RewriteScorer(runner, healthy_runs=3).score(handin)
-    assert score.kind is ArmKind.BLIND
-    assert score.caught == {"answers": frozenset({"a0", "a2"}), "benchmark": frozenset({"b0"})}
-    assert (score.healthy_passed, score.healthy_runs) == (2, 3)
-    assert (score.false_alarms, score.harmless) == (None, None)
-    assert (score.model, score.run, score.level, score.limits) == ("opus", 1, BlindLevel.COULD_NOT, LIMITS)
+def test_cover_groups_become_arms(tmp_path: Path) -> None:
+    """Requirement: The `groups` of `select --objective tests` read as the old suite and Reduce."""
+    groups = {"Original": {"name": "Original", "tests": list(POOL)}, "Select": {"name": "Select", "tests": ["t1"]}}
+    path = tmp_path / "selection.json"
+    path.write_text(json.dumps({"groups": groups}))
+    scores = tables().score_selection(path)
+    assert [(s.name, s.kind, s.size.tests) for s in scores] == [
+        ("Original", ArmKind.OLD_SUITE, 4),
+        ("Select", ArmKind.REDUCE, 1),
+    ]
 
 
-def test_rewrite_scorer_counts_alarms_and_only_named_sets(tmp_path: Path) -> None:
-    """Requirement: Harmless changes count as false alarms and `only` limits the sets to allowed ones."""
-    handin = HandedInSuite.load(handin_folder(tmp_path))
-    runner = FakeRunner(set(), [True], ("loud", "quiet"))
-    score = RewriteScorer(runner, healthy_runs=1).score(handin, ["answers"])
-    assert set(score.caught) == {"answers"}
-    assert (score.false_alarms, score.harmless) == (1, 2)
-    with pytest.raises(HandInError, match="may not be scored on mutants"):
-        RewriteScorer(runner, 1).score(handin, ["mutants"])
-
-
-@pytest.mark.parametrize("system", ["fastapi", "booker", "google-drive"])
-def test_other_systems_are_not_supported_yet(tmp_path: Path, system: str) -> None:
-    """Requirement: A system without a runner fails before anything runs."""
-    handin = HandedInSuite.load(handin_folder(tmp_path, system=system))
-    runner = FakeRunner(set(), [])
-    with pytest.raises(UnsupportedSystemError, match=f"{system}: not supported for this system yet"):
-        RewriteScorer(runner).score(handin)
-
-
-def test_score_round_trips_through_json() -> None:
-    """Requirement: A saved score, also one an outside scorer wrote, reads back the same."""
-    score = blind("sol", 2, 9, 4, false_alarms=1, harmless=10)
-    assert ArmScore.from_dict(json.loads(json.dumps(score.to_dict()))) == score
-    pick = tables().score("random-50-1", ArmKind.RANDOM, list(POOL[:2]))
-    assert ArmScore.from_dict(json.loads(json.dumps(pick.to_dict()))) == pick
+@pytest.mark.parametrize("system", ["fastapi", "booker", "fineract", "petstore"])
+def test_no_system_has_a_live_runner_yet(system: str) -> None:
+    """Requirement: Every system answers that live scoring is not supported yet."""
+    with pytest.raises(UnsupportedSystemError, match=f"{system}: live scoring of a handed in suite is not supported"):
+        SuiteRunners.of(system)

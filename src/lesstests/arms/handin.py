@@ -6,6 +6,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Self
 
+from lesstests.arms.verdict import Verdict
+
 
 class HandInError(ValueError):
     """A handed in suite is missing, or its manifest is wrong."""
@@ -30,33 +32,41 @@ class Origin(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class SuiteSize:
-    """The size of a suite as the size script of its kit counted it. Unknown parts are None."""
+    """The size of a suite as the size script of its kit counted it. Unknown parts are None.
 
-    tests: int
+    `tests` counts test functions or methods. `cases` counts what runs, so a parameterised test counts once per case.
+    `long_lines` counts the lines over the line length limit.
+    """
+
+    tests: int | None
+    cases: int | None = None
     lines: int | None = None
-    longest_line: int | None = None
+    long_lines: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class SizeLimits:
-    """The limits a rewritten suite was made under."""
+    """The limits a rewritten suite was made under. `cases` is None where the design sets no case limit."""
 
     tests: int
     lines: int
+    cases: int | None = None
     line_length: int = 140
 
-    def allows(self, size: SuiteSize) -> bool | None:
+    def allows(self, size: SuiteSize) -> Verdict:
         """Check a size against the limits.
 
         Returns:
-            False when a known part breaks a limit, None when a part is unknown, else True.
+            No when a known part breaks a limit, pending when a part is unknown, else yes.
         """
-        if size.tests > self.tests or any(
-            known is not None and known > limit
-            for known, limit in ((size.lines, self.lines), (size.longest_line, self.line_length))
-        ):
-            return False
-        return None if size.lines is None or size.longest_line is None else True
+        parts = [("tests", size.tests, self.tests), ("lines", size.lines, self.lines)]
+        parts += [("cases", size.cases, self.cases)] if self.cases is not None else []
+        parts.append((f"lines over {self.line_length} characters", size.long_lines, 0))
+        if broken := [name for name, value, limit in parts if value is not None and value > limit]:
+            return Verdict(False, "over the limit of " + ", ".join(broken))
+        if unknown := [name for name, value, _ in parts if value is None]:
+            return Verdict.pending("size not counted: " + ", ".join(unknown))
+        return Verdict(True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,19 +77,12 @@ class FaultSetRef:
     origin: Origin
     made_by: str
 
-    @property
-    def decides(self) -> bool:
-        """Whether this set may decide a verdict."""
-        return self.origin is Origin.MADE_HERE
-
 
 class _Fields:
     """Reads the fields of one JSON object and collects every problem instead of stopping at the first."""
 
     def __init__(self, raw: Any, where: str, problems: list[str]) -> None:
-        self._raw = raw if isinstance(raw, dict) else {}
-        self._where = where
-        self.problems = problems
+        self._raw, self._where, self.problems = raw if isinstance(raw, dict) else {}, where, problems
         if not isinstance(raw, dict):
             problems.append(f"{where} must be a JSON object")
 
@@ -98,7 +101,7 @@ class _Fields:
 
     def choice[E: StrEnum](self, key: str, kind: type[E]) -> E | None:
         value = self._raw.get(key)
-        if value not in {item.value for item in kind}:
+        if not isinstance(value, str) or value not in {item.value for item in kind}:
             options = " or ".join(repr(item.value) for item in kind)
             self.problems.append(f"{self._where}.{key} must be {options}, got {value!r}")
             return None
@@ -110,11 +113,7 @@ class _Fields:
 
 @dataclass(frozen=True, slots=True)
 class Manifest:
-    """What a handed in suite is and how it may be scored.
-
-    `tests` lists the test ids a Java runner needs, like `pets.PetTest#create`. `target` is the folder of the project
-    copy the suite goes into, like `src/test/java/blind`.
-    """
+    """What a handed in suite is and how it may be scored."""
 
     system: str
     model: str
@@ -123,8 +122,6 @@ class Manifest:
     limits: SizeLimits
     size: SuiteSize
     fault_sets: tuple[FaultSetRef, ...]
-    tests: tuple[str, ...] = ()
-    target: str | None = None
 
     @classmethod
     def from_dict(cls, raw: Any) -> Self:
@@ -139,46 +136,21 @@ class Manifest:
         problems: list[str] = []
         fields = _Fields(raw, "manifest", problems)
         limits, size = fields.child("limits"), fields.child("size")
-        made = (
-            limits.get("tests", int),
-            limits.get("lines", int),
-            limits.get("line_length", int, optional=True) or 140,
-            size.get("tests", int),
-            size.get("lines", int, optional=True),
-            size.get("longest_line", int, optional=True),
-        )
-        sets = fields.get("fault_sets", list) or []
-        refs = []
-        for index, item in enumerate(sets):
+        length = limits.get("line_length", int, optional=True)
+        bounds = (limits.get("tests", int), limits.get("lines", int), limits.get("cases", int, optional=True))
+        counts = [size.get(key, int, optional=key != "tests") for key in ("tests", "cases", "lines", "long_lines")]
+        refs: list[tuple[Any, ...]] = []
+        for index, item in enumerate(fields.get("fault_sets", list) or []):
             entry = _Fields(item, f"manifest.fault_sets[{index}]", problems)
             refs.append((entry.get("name", str), entry.choice("origin", Origin), entry.get("made_by", str)))
-        names = [ref[0] for ref in refs]
-        if len(set(names)) != len(names):
+        if len({ref[0] for ref in refs}) != len(refs):
             problems.append("manifest.fault_sets names must be unique")
-        tests = fields.get("tests", list, optional=True) or []
-        if not all(isinstance(test, str) for test in tests):
-            problems.append("manifest.tests must hold test ids as text")
-        found: tuple[Any, ...] = (
-            fields.get("system", str),
-            fields.get("model", str),
-            fields.get("run", int),
-            fields.choice("level", BlindLevel),
-            fields.get("target", str, optional=True),
-        )
-        if problems:
+        found = (fields.get("system", str), fields.get("model", str), fields.get("run", int))
+        level = fields.choice("level", BlindLevel)
+        if problems or level is None:
             raise HandInError("The manifest is not valid:\n* " + "\n* ".join(problems))
-        system, model, run, level, target = found
-        return cls(
-            system,
-            model,
-            run,
-            level,
-            SizeLimits(*made[:3]),
-            SuiteSize(*made[3:]),
-            tuple(FaultSetRef(*ref) for ref in refs),
-            tuple(tests),
-            target,
-        )
+        made = SizeLimits(*bounds, 140 if length is None else length)
+        return cls(*found, level, made, SuiteSize(*counts), tuple(FaultSetRef(*ref) for ref in refs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,9 +159,6 @@ class HandedInSuite:
 
     folder: Path
     manifest: Manifest
-
-    MANIFEST = "manifest.json"
-    SUITE = "suite"
 
     @classmethod
     def load(cls, folder: Path) -> Self:
@@ -201,26 +170,13 @@ class HandedInSuite:
         Raises:
             HandInError: If the folder, the manifest or the suite is missing, or the manifest is wrong.
         """
-        path = folder / cls.MANIFEST
+        path = folder / "manifest.json"
         if not path.is_file():
-            raise HandInError(f"No {cls.MANIFEST} in {folder}")
-        if not (folder / cls.SUITE).is_dir():
-            raise HandInError(f"No {cls.SUITE}/ folder in {folder}")
+            raise HandInError(f"No manifest.json in {folder}")
+        if not (folder / "suite").is_dir():
+            raise HandInError(f"No suite/ folder in {folder}")
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as error:
             raise HandInError(f"{path} is not JSON: {error}") from error
-        manifest = Manifest.from_dict(raw)
-        if manifest.tests and len(manifest.tests) != manifest.size.tests:
-            raise HandInError(f"The manifest lists {len(manifest.tests)} tests but counts {manifest.size.tests}")
-        return cls(folder, manifest)
-
-    @property
-    def suite(self) -> Path:
-        """The folder that holds the suite."""
-        return self.folder / self.SUITE
-
-    @property
-    def name(self) -> str:
-        """Name the run like `petstore-opus-2`."""
-        return f"{self.manifest.system}-{self.manifest.model}-{self.manifest.run}"
+        return cls(folder, Manifest.from_dict(raw))
