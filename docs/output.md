@@ -54,3 +54,7 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## Handed in suite scores
+
+`score-handin` writes one JSON file per handed in suite. It gives the name, the kind (`blind rewrite`), the size, the faults caught per fault set, the healthy runs passed and run, the false alarms where harmless changes exist, the model, the run number, the level and the limits. A pick of old tests that the tool scores from a kill table has the same format, with the facts it cannot know left as `null`. Outside scorers can write the same format so their runs land in the same table.

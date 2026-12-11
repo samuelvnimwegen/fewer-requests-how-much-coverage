@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.arms.handin import HandedInSuite
+from lesstests.arms.proxy_runner import ProxyAnswersRunner
+from lesstests.arms.scoring import RewriteScorer
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
@@ -596,6 +599,42 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class ScoreHandInCommand:
+    """Score a suite handed in from outside, such as a blind rewrite, on the changed answers of a fault plan."""
+
+    name = "score-handin"
+    help = "score a handed in suite on the changed answers of a fault plan"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the handed in folder, the plan, the fault set name and the score file."""
+        parser.add_argument("folder", type=Path, help="handed in folder with manifest.json and suite/")
+        parser.add_argument("--plan", type=Path, required=True, help="saved fault plan JSON file")
+        parser.add_argument("--fault-set", required=True, help="the manifest's name for the plan's changed answers")
+        parser.add_argument("--healthy-runs", type=int, default=5, help="healthy runs of the whole suite")
+        parser.add_argument("--out", type=Path, required=True, help="score JSON file to write")
+        parser.add_argument("--live", action="store_true", help="start the service and run the suite")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Check the hand in before connecting to the service.
+
+        Raises:
+            SystemExit: If the plan is for another system or the run lacks explicit consent.
+        """
+        handin = HandedInSuite.load(args.folder)
+        RewriteScorer.check(handin.manifest.system)
+        plan = FaultPlan.load(args.plan)
+        if (subject := Recording(Path(plan.recording)).meta()["subject"]) != handin.manifest.system:
+            raise SystemExit(f"The plan is for {subject}, the suite for {handin.manifest.system}")
+        overlay = ProxyAnswersRunner.overlay(handin)
+        if not args.live:
+            raise SystemExit("Pass --live to start this scoring run")
+        with FaultSession.open(plan, args.out.resolve().parent, EnvFile.read(args.env_file), (overlay,)) as session:
+            runner = ProxyAnswersRunner(session, plan, handin.manifest.tests, args.fault_set)
+            score = RewriteScorer(runner, args.healthy_runs).score(handin, [args.fault_set])
+        args.out.write_text(json.dumps(score.to_dict(), indent=1), encoding="utf-8")
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +646,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    ScoreHandInCommand(),
 )
 
 

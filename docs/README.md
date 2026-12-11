@@ -62,6 +62,11 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
+| `arms/handin.py` | A suite handed in from outside the tool, such as a blind rewrite, and its manifest |
+| `arms/scoring.py` | One score for every arm, the kill tables, the best and random picks, and the runner seam |
+| `arms/proxy_runner.py` | Runs a handed in Java suite under the changed answers on PetStore or Fineract |
+| `arms/reading.py` | The reading rule: valid, keeps, beats a pick, per model and between models |
+| `arms/table.py` | The table with the blind rewrite rows next to the other arms |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks

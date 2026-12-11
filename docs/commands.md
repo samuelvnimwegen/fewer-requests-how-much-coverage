@@ -139,3 +139,49 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## score-handin
+
+Score a suite that was handed in from outside the tool, such as a blind rewrite by a model, on the changed answers of a saved fault plan. The plan must come from a recording of the same system. Only PetStore and Fineract have a runner. Any other system stops with "not supported for this system yet". Without `--live` the command checks the folder and the plan and exits before starting the service.
+
+```bash
+uv run lesstests score-handin handins/petstore-opus-1 --plan runs/fault-plan.json --fault-set answers --out runs/petstore-opus-1.json --live
+```
+
+| Option | What it does |
+|---|---|
+| `folder` | The handed in folder, with `manifest.json` and the suite in `suite/` |
+| `--plan` | Read a saved fault plan. Its families are the faults the suite is scored on. |
+| `--fault-set` | The name the manifest gives these changed answers. The manifest must allow it. |
+| `--healthy-runs` | Run the whole suite this many times with no fault (default 5) |
+| `--out` | Write the score of the suite to this JSON file |
+| `--live` | Start the service and run the suite |
+| `--env-file` | Read `NAME=value` lines for the tests |
+
+Every test of the suite runs alone after a reset, as `fault-run` runs the old tests. A family counts as caught when one test catches it with a confirmed failure.
+
+The manifest says what the suite is and how it may be scored.
+
+```json
+{
+  "system": "petstore",
+  "model": "opus",
+  "run": 1,
+  "level": "could not",
+  "limits": {"tests": 13, "lines": 222, "line_length": 140},
+  "size": {"tests": 12, "lines": 210, "longest_line": 118},
+  "fault_sets": [
+    {"name": "answers", "origin": "made here", "made_by": "lesstests fault-plan, seed 25"},
+    {"name": "benchmark", "origin": "public", "made_by": "the public benchmark"}
+  ],
+  "tests": ["blind.PetTest#create", "..."],
+  "target": "src/test/java/blind"
+}
+```
+
+* `level` is `could not` when the maker had no way to read a fault, and `did not` when an auditor read the session and found no fault in it.
+* `size` is what the size script of the kit counted.
+* `origin` is `made here` for faults made inside this work and `public` for faults of a public benchmark. A public fault set is counted but never decides a verdict.
+* `tests` and `target` are needed for Java systems. The suite folder goes to `target` in the copy of the project.
+
+The reading rule and the result table are in `lesstests.arms.reading` and `lesstests.arms.table`. They read the scores of the blind runs next to Reduce, the random picks, the best possible pick and the other controls, all through the same score.
