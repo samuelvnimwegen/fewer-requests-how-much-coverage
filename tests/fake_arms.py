@@ -78,11 +78,18 @@ def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> A
     return ArmScore(**values)
 
 
-def fineract_line(mutant: str, status: str = "valid", hit: bool = True, killed: bool = True) -> dict[str, Any]:
-    """One line of a K18 kill table. A killed mutant fails one test, and `hit` says if that test ran the place."""
+def fineract_line(
+    mutant: str, status: str = "valid", hit: bool = True, killed: bool = True, earlier_hit: bool | None = None
+) -> dict[str, Any]:
+    """One line of a K18 kill table. A killed mutant fails one test, and `hit` says if that test ran the place.
+
+    `earlier_hit` adds a first attempt whose failing test did or did not run the place.
+    """
     tests = [{"test": "Small.t1", "verdict": "failed" if killed else "passed", "hit": hit}]
+    failed = {"test": "Small.t1", "verdict": "failed", "hit": earlier_hit}
+    earlier = [] if earlier_hit is None else [{"tests": [failed]}]
     killers = ["Small.t1"] if killed and status == "valid" else []
-    return {"id": mutant, "status": status, "attempts": [{"tests": tests}], "killers": killers}
+    return {"id": mutant, "status": status, "attempts": [*earlier, {"tests": tests}], "killers": killers}
 
 
 def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:

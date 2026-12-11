@@ -104,10 +104,18 @@ FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 
         ({"system": "petstore"}, "names no system petstore"),
         ({"limits": {"tests": 9, "lines": 125, "cases": 10}}, "differ from the kit limits"),
         ({"limits": {"tests": 9, "lines": 125}}, "differ from the kit limits"),
+        (
+            {"scores": [{"path": "data/booker/booker-opus-1", "format": "booker", "saw": "maybe"}]},
+            "An audit answer is yes or no, not 'maybe'",
+        ),
+        (
+            {"scores": [{"path": "data/booker/booker-opus-1", "format": "booker", "inside_kit": True}]},
+            "An audit answer is yes or no, not True",
+        ),
     ],
 )
 def test_study_refuses_what_it_cannot_read(tmp_path: Path, changes: dict, message: str) -> None:
-    """Requirement: Unknown, unread or foreign score formats, unknown systems and waived kit limits fail clearly."""
+    """Requirement: Unknown or foreign score formats, unknown systems, waived limits and odd audit answers fail."""
     with pytest.raises(ValueError, match=message):
         ArmStudy(booker_study(tmp_path, **changes)).table()
 
@@ -170,7 +178,13 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
             {"name": "mutants", "origin": "made here", "made_by": "K18", "kills": "kills.json", "only": "ruled.txt"}
         ],
         "scores": [
-            {"path": "runs/fineract-opus-1", "format": "fineract"},
+            {
+                "path": "runs/fineract-opus-1",
+                "format": "fineract",
+                "saw": "no",
+                "inside_kit": "yes",
+                "inside_note": "x|y",
+            },
             {"path": "runs/fineract-opus-2", "format": "fineract", "note": "saw a pass line"},
             {"path": "runs/fineract-sol-1", "format": "fineract"},
             {"path": "runs/fineract-neon-1", "format": "fineract"},
@@ -183,15 +197,16 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     text = out.read_text()
     found = {line.split(" | ")[0][2:]: line for line in text.splitlines() if line.startswith("| fineract-")}
     cells = found["fineract-opus-1"].split(" | ")
-    assert cells[1:8] == ["blind rewrite", "could not", "7", "8", "199", "3 of 3", "29 (strict 28, the counts differ)"]
+    assert cells[1:6] == ["blind rewrite", "could not", "no", "yes, x\\|y", "7"]
+    assert cells[6:10] == ["8", "199", "3 of 3", "29 (strict 28, the counts differ)"]
     assert found["fineract-opus-1"].endswith("| yes | yes | no | no |")
     assert found["fineract-opus-2"].split(" | ")[2] == "could not, saw a pass line"
-    assert found["fineract-sol-1"].split(" | ")[3:8] == ["7", "8", "199", "2 of 3", ""]
+    assert found["fineract-sol-1"].split(" | ")[3:10] == ["not audited", "not audited", "7", "8", "199", "2 of 3", ""]
     assert found["fineract-sol-1"].endswith("| no | no | no | no |")
     neon = found["fineract-neon-1"].split(" | ")
-    assert neon[2:8] == ["did not, collected at the limit, one pass", "", "", "", "", ""]
+    assert neon[2:10] == ["did not, collected at the limit, one pass", "not audited", "not audited", "", "", "", "", ""]
     assert neon[-4:] == ["pending: run not scored yet"] * 3 + ["pending: run not scored yet |"]
     assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
     assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 |" in text
     assert "* opus against sol: no clear difference" in text
-    assert text.count("The opus runs are not fully independent.") == 3
+    assert text.count("The opus runs are not fully independent.") == 4

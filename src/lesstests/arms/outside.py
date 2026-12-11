@@ -4,6 +4,7 @@ import csv
 import dataclasses
 import json
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol, Self
 
@@ -14,8 +15,8 @@ from lesstests.arms.scoring import ArmKind, ArmScore
 class ScoreReader(Protocol):
     """Reads the score folder of one suite into an arm score."""
 
-    def read(self, folder: Path, kind: ArmKind) -> ArmScore:
-        """Read one score folder.
+    def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
+        """Read one score folder. `faults` holds the fault ids of each set the study names.
 
         Returns:
             The score, named after the folder.
@@ -26,7 +27,7 @@ class ScoreReader(Protocol):
 class FastApiScore:
     """Reads `score.json` and `records.jsonl` of the K27 FastAPI scorer. Records say which fault was measured."""
 
-    def read(self, folder: Path, kind: ArmKind) -> ArmScore:
+    def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one score folder.
 
         Returns:
@@ -55,7 +56,7 @@ class FastApiScore:
 class BookerScore:
     """Reads `SUMMARY.json` and the records in `mutants/` of the K27 Booker scorer, on its one set `mutants`."""
 
-    def read(self, folder: Path, kind: ArmKind) -> ArmScore:
+    def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one score folder.
 
         Returns:
@@ -77,10 +78,7 @@ class BookerScore:
 
 
 class FineractScore:
-    """Reads `fineract-summary.json` of the K27 Fineract scorer and the evidence folder it names, on its set `mutants`.
-
-    By Ruling 9 of K27 a catch is a loose catch of either pass. The strict catches are kept beside them.
-    """
+    """Reads a K27 Fineract run on its set `mutants`. By Ruling 9 a catch is a loose catch of either pass."""
 
     COUNT = re.compile(r"^\s+(methods|cases|lines)\s+(\d+)", re.MULTILINE)
     LONG = re.compile(r"^Line \d+ has (\d+) characters\.$", re.MULTILINE)
@@ -88,15 +86,20 @@ class FineractScore:
     # The scorer writes its summary only when an attempt ends, so a missing summary means the run is not scored yet.
     WAITING = {None: "run not scored yet", "incomplete": "the scoring attempt ended without a score"}
 
-    def read(self, folder: Path, kind: ArmKind) -> ArmScore:
+    # The K18 scorer runs all three healthy runs before it can report that they failed.
+    HEALTHY = 3
+
+    def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one run folder. A run whose healthy runs failed keeps its size and health but has no catches.
 
         Returns:
             The score, named after the folder. It says why it waits when the summary has no result.
 
         Raises:
-            ValueError: If the summary is of another run, or its counts differ from its evidence.
+            ValueError: If the study names no set `mutants`, or the summary differs from the run or its evidence.
         """
+        if (ruled := (faults or {}).get("mutants")) is None:
+            raise ValueError(f"{folder}: a Fineract score needs the fault set mutants in the study")
         path = folder / "fineract-summary.json"
         summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if (state := summary.get("state")) not in ("scored", "healthy failed"):
@@ -106,16 +109,19 @@ class FineractScore:
             raise ValueError(f"{path} is the summary of {summary['run']}")
         evidence = folder / summary["evidence"]
         size = self._size(evidence / "size.txt", summary.get("size_pass"))
-        passed, runs = self._healthy(evidence / "first")
-        if passed != summary["healthy_passes"]:
-            raise ValueError(f"{evidence} holds {passed} passed healthy runs, unlike {path}")
+        passed = self._healthy(evidence / "first")
+        if passed != summary["healthy_passes"] or (passed == self.HEALTHY) != (state == "scored"):
+            raise ValueError(f"{evidence} holds {passed} passed healthy runs, unlike {path} that says {state}")
         if state != "scored":
-            return ArmScore(folder.name, kind, size, {}, {}, passed, runs)
-        strict, loose, missed = self._mutants(evidence, summary["denominator"])
+            return ArmScore(folder.name, kind, size, {}, {}, passed, self.HEALTHY)
+        if summary["denominator"] != len(ruled):
+            raise ValueError(f"{path} counts {summary['denominator']} mutants, the study rules {len(ruled)}")
+        strict, loose, missed = self._mutants(evidence, ruled)
         if (len(strict), len(loose)) != (summary["strict"], summary["loose"]):
             raise ValueError(f"{evidence} holds {len(strict)} strict and {len(loose)} loose catches, unlike {path}")
         sets, misses = {"mutants": frozenset(loose)}, {"mutants": frozenset(missed)}
-        return ArmScore(folder.name, kind, size, sets, misses, passed, runs, strict={"mutants": frozenset(strict)})
+        strict_sets = {"mutants": frozenset(strict)}
+        return ArmScore(folder.name, kind, size, sets, misses, passed, self.HEALTHY, strict=strict_sets)
 
     @staticmethod
     def _lines(path: Path) -> list[dict]:
@@ -128,14 +134,20 @@ class FineractScore:
         return [json.loads(line) for line in text.splitlines() if line.strip()]
 
     @classmethod
-    def _healthy(cls, folder: Path) -> tuple[int, int]:
+    def _healthy(cls, folder: Path) -> int:
         """Count the healthy runs as the scorer does: a run passes when it has rows and every test passed.
 
         Returns:
-            The passed runs and all runs.
+            The passed runs.
+
+        Raises:
+            ValueError: If a log of the three healthy runs is missing.
         """
-        runs = [cls._lines(path) for path in folder.glob("healthy-*.jsonl")]
-        return sum(bool(rows) and all(row["verdict"] == "passed" for row in rows) for rows in runs), len(runs)
+        paths = [folder / f"healthy-{run}.jsonl" for run in range(1, cls.HEALTHY + 1)]
+        if lost := [path.name for path in paths if not path.is_file()]:
+            raise ValueError(f"{folder} lacks the healthy logs {', '.join(lost)}")
+        runs = [cls._lines(path) for path in paths]
+        return sum(bool(rows) and all(row["verdict"] == "passed" for row in rows) for rows in runs)
 
     @staticmethod
     def _strict(line: dict) -> bool:
@@ -148,19 +160,19 @@ class FineractScore:
         return any(row["verdict"] not in ("passed", "not_run") and row.get("hit") for row in tests)
 
     @classmethod
-    def _mutants(cls, evidence: Path, denominator: int) -> tuple[set[str], set[str], set[str]]:
+    def _mutants(cls, evidence: Path, ruled: frozenset[str]) -> tuple[set[str], set[str], set[str]]:
         """Read the first pass and the second look with all tests at the strict misses of the first.
 
         Returns:
             The strict catches, the loose catches and the misses.
 
         Raises:
-            ValueError: If the first pass does not hold every mutant once, or the second look misses a strict miss.
+            ValueError: If the first pass does not hold each ruled mutant once, or the second look misses a strict miss.
         """
         first, second = (cls._lines(evidence / part / "kills.jsonl") for part in ("first", "second"))
         ids = {line["id"] for line in first}
-        if len(ids) != len(first) or len(ids) != denominator:
-            raise ValueError(f"{evidence}/first holds {len(first)} lines on {len(ids)} mutants, not {denominator}")
+        if len(ids) != len(first) or ids != ruled:
+            raise ValueError(f"{evidence}/first holds {len(first)} lines on {len(ids)} mutants, not the ruled list")
         again = ids - {line["id"] for line in first if cls._strict(line)}
         if sorted(line["id"] for line in second) != sorted(again):
             raise ValueError(f"{evidence}/second does not hold the {len(again)} strict misses of the first pass once")

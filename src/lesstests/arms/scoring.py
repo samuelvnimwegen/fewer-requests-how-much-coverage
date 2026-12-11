@@ -33,13 +33,41 @@ class UnsupportedSystemError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class AuditAnswer:
+    """The yes or no of a session audit on one run, with its note."""
+
+    yes: bool
+    note: str | None = None
+
+    @classmethod
+    def parse(cls, value: object, note: object = None) -> Self:
+        """Read the answer a study file gives.
+
+        Returns:
+            The answer.
+
+        Raises:
+            ValueError: If the value is not `yes` or `no`.
+        """
+        if value not in ("yes", "no"):
+            raise ValueError(f"An audit answer is yes or no, not {value!r}")
+        return cls(value == "yes", None if note is None else str(note))
+
+    def __str__(self) -> str:
+        """Show the answer as a table cell.
+
+        Returns:
+            Yes or no, then the note.
+        """
+        return ", ".join(part for part in ("yes" if self.yes else "no", self.note) if part)
+
+
+@dataclass(frozen=True, slots=True)
 class ArmScore:
     """What one arm caught and missed on each fault set, and the facts its validity rests on.
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
-    count the runs and harmless changes that were measured, not the ones the design asks for. `note` marks a run a
-    reader may want to leave out. `strict` holds a stricter count of catches that is shown and never decides.
-    `waiting` says why the scorer has no result yet.
+    count what was measured. `note` and a `saw` of yes mark a run a reader may leave out. `strict` never decides.
     """
 
     name: str
@@ -58,6 +86,14 @@ class ArmScore:
     note: str | None = None
     strict: dict[str, frozenset[str]] = field(default_factory=dict)
     waiting: str | None = None
+    saw: AuditAnswer | None = None
+    inside_kit: AuditAnswer | None = None
+
+    @property
+    def marks(self) -> list[str]:
+        """Why a reader may leave the run out. An empty list means the run is not marked."""
+        seen = "saw faults, scores or earlier results" if self.saw and self.saw.yes else None
+        return [mark for mark in (self.note, seen) if mark]
 
 
 @dataclass(frozen=True, slots=True)

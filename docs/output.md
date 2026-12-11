@@ -61,8 +61,13 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 
 The Level column holds the level of a blind run. A marked run, such as one collected at the limit after one pass,
 adds its note to its level, and a line under the table names every such run. The per model table then shows that
-model with all its runs and again without its marked runs. A fault set with a strict count, as on Fineract, shows it
-beside the count in brackets and says when the two counts differ. Only the count decides.
+model with all its runs and again without its marked runs. The comparisons of two models use all runs. A fault set
+with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts
+differ. Only the loose count decides.
+
+When the study gives session audits, two columns follow the level: "Saw faults, scores or earlier results" and
+"Stayed inside the kit". Each reads yes or no with its note, or `not audited`. Blind means the first reads no.
+A run that saw something counts as marked.
 
 * **Valid**: inside the limits, passes every healthy run the design asks for, and gives at most 2 false alarms where harmless changes exist. By Ruling 1 a control is not held to the limits, and a note under the table says so.
 * **Keeps**: valid, and on every fault set made here catches at least 95 of every 100 faults the old suite catches.

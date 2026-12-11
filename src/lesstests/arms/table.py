@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from lesstests.arms.reading import ModelSummary, ReadingRule
-from lesstests.arms.scoring import ArmKind, ArmScore
+from lesstests.arms.scoring import ArmKind, ArmScore, AuditAnswer
 
 
 class ArmTable:
@@ -24,6 +24,11 @@ class ArmTable:
     PAIRS = (
         "Two models differ when every run of one is above every run of the other on every fault set made here. "
         "The spread is highest minus lowest of each model per fault set made here."
+    )
+
+    AUDITS = (
+        "Blind means that a run saw no faults, scores or earlier results (Ruling 2 of K27). Whether it stayed inside "
+        "the kit is reported as found. A blind run whose session no audit has read yet says not audited."
     )
 
     def __init__(
@@ -63,7 +68,9 @@ class ArmTable:
         tables = self._rule.tables.tables
         limits, size = self._rule.rules.limits, self._rule.rules.limits.tests
         cases = f", {limits.cases} cases" if limits.cases is not None else ""
-        head = ["Arm", "Kind", "Level", "Tests", "Cases", "Lines", "Healthy"]
+        audited = any(score.saw or score.inside_kit for score in self._scores)
+        audits = ["Saw faults, scores or earlier results", "Stayed inside the kit"] if audited else []
+        head = ["Arm", "Kind", "Level", *audits, "Tests", "Cases", "Lines", "Healthy"]
         head += [f"{t.ref.name} of {len(t.old_caught)} ({t.ref.origin.value})" for t in tables]
         head += ["False alarms", "Valid", "Keeps", "Beats a pick of its size", f"Beats the pick of {size}"]
         intro = (
@@ -71,7 +78,7 @@ class ArmTable:
             "Counts are faults the old suite also catches. Only fault sets made here decide a verdict. "
             "Pending means a fact the verdict needs was not measured."
         )
-        rule = "|---|---|---|" + "---:|" * 3 + "---|" + "---:|" * (len(tables) + 1) + "---|" * 4
+        rule = "|---|---|---|" + "---|" * len(audits) + "---:|" * 3 + "---|" + "---:|" * (len(tables) + 1) + "---|" * 4
         lines = [f"# Arms on {self._system}", "", intro, "", "| " + " | ".join(head) + " |", rule]
         for score in self._scores:
             reading = self._rule.read(score)
@@ -81,11 +88,13 @@ class ArmTable:
             level = ", ".join(part for part in (score.level.value if score.level else "", score.note) if part)
             sizes = [self._cell(value) for value in (score.size.tests, score.size.cases, score.size.lines)]
             verdicts = [verdict.word for verdict in (reading.valid, reading.keeps, reading.beats, reading.beats_limit)]
-            cells = [self._safe(score.name), score.kind.value, level, *sizes, healthy, *counts, alarms, *verdicts]
-            lines.append("| " + " | ".join(cells) + " |")
-        if marked := [f"{self._safe(score.name)} ({score.note})" for score in self._scores if score.note]:
+            answers = [self._answer(score, answer) for answer in (score.saw, score.inside_kit)] if audited else []
+            cells = [self._safe(score.name), score.kind.value, self._safe(level), *answers, *sizes, healthy, *counts]
+            lines.append("| " + " | ".join([*cells, alarms, *verdicts]) + " |")
+        if marked := [f"{score.name} ({', '.join(score.marks)})" for score in self._scores if score.marks]:
             leave = "A reader may leave them out, so each model with a marked run is also shown without it."
-            lines += ["", f"Marked runs: {', '.join(marked)}. {leave}"]
+            lines += ["", self._safe(f"Marked runs: {', '.join(marked)}. {leave}")]
+        lines += ["", self.AUDITS] if audited else []
         lines += ["", self.RULING, "", *self._picks(picks, seed), "", *self._models(), ""]
         return "\n".join(lines)
 
@@ -95,7 +104,18 @@ class ArmTable:
 
     @staticmethod
     def _safe(label: str) -> str:
-        return label.replace("|", "\\|")
+        return " ".join(label.replace("|", "\\|").splitlines())
+
+    @classmethod
+    def _answer(cls, score: ArmScore, answer: AuditAnswer | None) -> str:
+        """Show one audit answer of a run.
+
+        Returns:
+            The cell. A blind run without the answer reads not audited.
+        """
+        if answer is None:
+            return "not audited" if score.kind is ArmKind.BLIND else ""
+        return cls._safe(str(answer))
 
     def _picks(self, draws: int, seed: int) -> list[str]:
         """Show the best pick and the random picks at the size limit of the contest.
@@ -133,20 +153,22 @@ class ArmTable:
         if not any(score.model for score in self.blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
         summaries = self._rule.summarise(self.blind)
-        unmarked = {s.model: s for s in self._rule.summarise([score for score in self.blind if not score.note])}
-        marked = {score.model for score in self.blind if score.note}
+        unmarked = {s.model: s for s in self._rule.summarise([score for score in self.blind if not score.marks])}
+        marked = {score.model for score in self.blind if score.marks}
         for summary in summaries:
             lines.append(self._model_row(summary.model, summary))
             if summary.model in marked:
                 lines.append(self._model_row(f"{summary.model} without marked runs", unmarked.get(summary.model)))
         notes = [f"* {model}: {note}" for model, note in self._notes.items()]
-        lines += ["", "## Model against model", "", self.PAIRS, "", *notes, *([""] if notes else [])]
+        leave = " The pairs use all runs, marked runs too. The rows without marked runs give the totals without them."
+        pairs = self.PAIRS + (leave if marked else "")
+        lines += ["", "## Model against model", "", pairs, "", *notes, *([""] if notes else [])]
         widths = {s.model: {n: hi - lo for n, (lo, _, hi) in s.spread.items()} for s in summaries}
         for left, right in combinations([s.model for s in summaries], 2):
             verdict = self._rule.compare(*([b for b in self.blind if b.model == m] for m in (left, right)))
             names = [t.ref.name for t in self._rule.deciding]
             spread = ", ".join(f"{n} {widths[left].get(n, '-')} against {widths[right].get(n, '-')}" for n in names)
-            said = " ".join(self._notes[model] for model in (left, right) if model in self._notes)
+            said = " ".join(self._notes.values())
             lines.append(f"* {left} against {right}: {verdict} (spread {spread})" + (f". {said}" if said else ""))
         return lines
 

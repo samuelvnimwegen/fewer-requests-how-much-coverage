@@ -8,7 +8,7 @@ from typing import Any
 from lesstests.arms.handin import FaultSetRef, Origin, SizeLimits
 from lesstests.arms.outside import BookerScore, FastApiScore, FineractScore, Registry, ScoreReader
 from lesstests.arms.reading import ReadingRule, SystemRules
-from lesstests.arms.scoring import ArmKind, ArmScore, KillTable, KillTables
+from lesstests.arms.scoring import ArmKind, ArmScore, AuditAnswer, KillTable, KillTables
 from lesstests.arms.table import ArmTable
 
 
@@ -20,6 +20,9 @@ class ArmStudy:
     """
 
     READERS: dict[str, ScoreReader] = {"fastapi": FastApiScore(), "booker": BookerScore(), "fineract": FineractScore()}
+
+    # By Ruling 2 of K27 a session audit answers two questions per run, each with a note.
+    AUDITS = {"saw": "saw_note", "inside_kit": "inside_note"}
 
     def __init__(self, path: Path) -> None:
         """Read the study file."""
@@ -62,19 +65,24 @@ class ArmStudy:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a score names an unknown format or the format of another system.
+            ValueError: If a format is unknown or of another system, or an audit answer is not yes or no.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
+        faults = {table.ref.name: frozenset(table.killers) for table in tables.tables}
         found = []
         for entry in self._raw.get("scores", []):
             if (reader := self.READERS.get(entry["format"])) is None:
                 raise ValueError(f"Unknown score format {entry['format']}. Known: {', '.join(self.READERS)}")
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
-            score = reader.read(self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value)))
+            score = reader.read(self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value)), faults)
             score = registry.label(score) if registry else score
             if note := entry.get("note"):
                 score = dataclasses.replace(score, note=", ".join(filter(None, (score.note, note))))
+            audits = {
+                key: AuditAnswer.parse(entry[key], entry.get(note)) for key, note in self.AUDITS.items() if key in entry
+            }
+            score = dataclasses.replace(score, **audits)
             found.append(score)
         if "selection" in self._raw:
             found += tables.score_selection(self._path(self._raw["selection"]))
