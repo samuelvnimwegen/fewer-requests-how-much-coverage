@@ -1,0 +1,4 @@
+{"id": "M0003", "killed_by": []}
+{"id": "M0004", "killed_by": ["tests/api/routes/test_items.py::test_read_items"]}
+{"id": "M0005", "killed_by": ["tests/api/routes/test_items.py::test_read_items"]}
+{"id": "M0006", "killed_by": []}

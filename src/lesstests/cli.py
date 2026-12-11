@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.arms.handin import HandedInSuite
+from lesstests.arms.scoring import SuiteRunners
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
@@ -596,6 +598,22 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class ScoreHandInCommand:
+    """Check a suite handed in from outside, such as a blind rewrite, before it is scored live."""
+
+    name = "score-handin"
+    help = "check a handed in suite and score it live where a runner exists"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the handed in folder."""
+        parser.add_argument("folder", type=Path, help="handed in folder with manifest.json and suite/")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Load the hand in, then ask its system for a live runner. No system has one yet."""
+        handin = HandedInSuite.load(args.folder)
+        SuiteRunners.of(handin.manifest.system)
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -607,6 +625,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    ScoreHandInCommand(),
 )
 
 

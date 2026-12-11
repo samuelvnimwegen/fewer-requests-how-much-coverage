@@ -1,0 +1,42 @@
+[
+ {
+  "id": "M0046",
+  "killed_by": [
+   "restful-booker - GET /booking > responds with all booking ids when GET /booking #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by firstname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by lastname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin and checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for name, checkin and checkout date #1"
+  ]
+ },
+ {
+  "id": "M0047",
+  "killed_by": [
+   "restful-booker - GET /booking > responds with all booking ids when GET /booking #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by firstname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by lastname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin and checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for name, checkin and checkout date #1"
+  ]
+ },
+ {
+  "id": "M0050",
+  "killed_by": [
+   "restful-booker - GET /booking > responds with all booking ids when GET /booking #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by firstname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching by lastname date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for checkin and checkout date #1",
+   "restful-booker - GET /booking > responds with a subset of booking ids when searching for name, checkin and checkout date #1"
+  ]
+ },
+ {
+  "id": "M0000",
+  "killed_by": []
+ }
+]

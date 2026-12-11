@@ -139,3 +139,32 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## score-handin
+
+Check a suite that was handed in from outside the tool, such as a blind rewrite by a model. The command reads the folder and its manifest and names every problem in one error. It then asks the system for a live runner. No system has one yet, so every system answers "live scoring of a handed in suite is not supported yet". Until then, scores come from an outside scorer.
+
+```bash
+uv run lesstests score-handin handins/booker-opus-1
+```
+
+The manifest says what the suite is and how it may be scored.
+
+```json
+{
+  "system": "booker",
+  "model": "opus",
+  "run": 1,
+  "level": "could not",
+  "limits": {"tests": 9, "lines": 125, "line_length": 140},
+  "size": {"tests": 8, "cases": 8, "lines": 96, "long_lines": 0},
+  "fault_sets": [
+    {"name": "mutants", "origin": "made here", "made_by": "K27 Booker sample, seed 27"}
+  ]
+}
+```
+
+* `level` is `could not` when the maker had no way to read a fault, and `did not` when an auditor read the session and found no fault in it.
+* `limits` may also hold `cases`, for a design that limits the cases as well as the test methods.
+* `size` is what the size script of the kit counted. `tests` counts test functions or methods, `cases` counts what runs, `long_lines` counts lines over 140 characters, and `longest_line` is the longest line. Where `longest_line` is known, the line length check uses it.
+* `origin` is `made here` for faults made inside this work and `public` for faults of a public benchmark. A public fault set is counted but never decides a verdict.

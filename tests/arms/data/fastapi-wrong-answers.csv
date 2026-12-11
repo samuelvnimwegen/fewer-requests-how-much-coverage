@@ -1,0 +1,7 @@
+fault,kind,test,verdict,killed
+K19_0006,field gone,tests/api/routes/test_items.py::test_create_item,passed,False
+K19_0006,field gone,tests/api/routes/test_items.py::test_delete_item,failed,True
+K19_0006,field gone,tests/api/routes/test_items.py::test_delete_item_not_enough_permissions,passed,False
+K19_0006,field gone,tests/api/routes/test_items.py::test_delete_item_not_found,passed,False
+K19_0006,field gone,tests/api/routes/test_items.py::test_read_item,passed,False
+K19_0006,field gone,tests/api/routes/test_items.py::test_read_item_not_enough_permissions,passed,False
