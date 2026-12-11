@@ -190,6 +190,8 @@ class KillTables:
     def score(self, name: str, kind: ArmKind, tests: Sequence[str]) -> ArmScore:
         """Score a pick of old tests. Old tests passed when recorded, so their healthy runs stay unknown.
 
+        On a sampled kill table only the catches are known, so the pick misses nothing for sure.
+
         Returns:
             The score of the pick.
 
@@ -200,7 +202,7 @@ class KillTables:
             shown = ", ".join(sorted(unknown)[:3])
             raise ValueError(f"{name} picks tests outside the pool: {shown}. Give the full pool of old tests.")
         caught = {t.ref.name: t.caught(tests) for t in self.tables}
-        missed = {t.ref.name: frozenset(t.killers) - caught[t.ref.name] for t in self.tables}
+        missed = {t.ref.name: frozenset(t.killers) - caught[t.ref.name] for t in self.tables if t.complete}
         return ArmScore(name, kind, SuiteSize(len(tests)), caught, missed)
 
     def score_selection(self, path: Path) -> list[ArmScore]:

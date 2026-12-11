@@ -117,3 +117,18 @@ def test_score_handin_says_live_scoring_is_not_supported(tmp_path: Path) -> None
     """Requirement: score-handin checks the folder, then every system answers that live scoring is not supported."""
     with pytest.raises(UnsupportedSystemError, match="petstore: live scoring of a handed in suite is not supported"):
         main(["score-handin", str(handin_folder(tmp_path))])
+
+
+@pytest.mark.parametrize(
+    ("line_length", "size", "allowed"),
+    [
+        (120, SuiteSize(1, 1, 20, 0), Verdict.pending("size not counted: lines over 120 characters")),
+        (120, SuiteSize(1, 1, 20, 0, 130), Verdict(False, "over the limit of lines over 120 characters")),
+        (160, SuiteSize(1, 1, 20, 1), Verdict.pending("size not counted: lines over 160 characters")),
+        (160, SuiteSize(1, 1, 20, 1, 145), Verdict(True)),
+        (140, SuiteSize(1, 1, 20, 0), Verdict(True)),
+    ],
+)
+def test_a_count_over_140_decides_only_a_limit_of_140(line_length: int, size: SuiteSize, allowed: Verdict) -> None:
+    """Requirement: The kits count lines over 140, so another limit needs the longest line or stays pending."""
+    assert SizeLimits(1, 50, line_length=line_length).allows(size) == allowed

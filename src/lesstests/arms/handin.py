@@ -64,8 +64,10 @@ class SizeLimits:
         parts = [("tests", size.tests, self.tests), ("lines", size.lines, self.lines)]
         parts += [("cases", size.cases, self.cases)] if self.cases is not None else []
 
-        # Over zero means at least one line is too long, whether the kit gave the longest line or a count.
-        over = size.long_lines if size.longest_line is None else max(0, size.longest_line - self.line_length)
+        # Over zero means at least one line is too long. The kits count lines over 140 only, so a count decides no
+        # other limit, while a known longest line decides any.
+        over = size.long_lines if self.line_length == 140 else None
+        over = over if size.longest_line is None else max(0, size.longest_line - self.line_length)
         parts.append((f"lines over {self.line_length} characters", over, 0))
         if broken := [name for name, value, limit in parts if value is not None and value > limit]:
             return Verdict(False, "over the limit of " + ", ".join(broken))

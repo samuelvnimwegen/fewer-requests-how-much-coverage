@@ -126,3 +126,11 @@ def test_repeated_ids_and_names_are_refused(tmp_path: Path) -> None:
         KillTables((table, table), ("a",))
     with pytest.raises(ValueError, match="Give the full pool of old tests"):
         KillTables((table,), ("b",))
+
+
+def test_a_pick_on_a_sampled_table_misses_nothing_for_sure() -> None:
+    """Requirement: An untried test C on a sampled table leaves x and y unknown, not missed."""
+    table = KillTable(MUTANTS, {"x": frozenset({"A"}), "y": frozenset({"B"})}, complete=False)
+    score = KillTables((table,), ("A", "B", "C")).score("pick-c", ArmKind.RANDOM, ["C"])
+    assert score.caught == {"mutants": frozenset()}
+    assert score.missed == {}
