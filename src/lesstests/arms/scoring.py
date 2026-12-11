@@ -33,11 +33,33 @@ class UnsupportedSystemError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class AuditAnswer:
+    """The yes or no of a session audit on one run, with its note."""
+
+    yes: bool
+    note: str | None = None
+
+    @classmethod
+    def parse(cls, value: object, note: object = None) -> Self:
+        """Read the answer a study file gives.
+
+        Returns:
+            The answer.
+
+        Raises:
+            ValueError: If the value is not `yes` or `no`.
+        """
+        if value not in ("yes", "no"):
+            raise ValueError(f"An audit answer is yes or no, not {value!r}")
+        return cls(value == "yes", None if note is None else str(note))
+
+
+@dataclass(frozen=True, slots=True)
 class ArmScore:
     """What one arm caught and missed on each fault set, and the facts its validity rests on.
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
-    count the runs and harmless changes that were measured, not the ones the design asks for.
+    count what was measured. `note` and a `saw` of yes mark a run, `strict` never decides, `void` never counts.
     """
 
     name: str
@@ -53,6 +75,29 @@ class ArmScore:
     run: int | None = None
     level: BlindLevel | None = None
     limits: SizeLimits | None = None
+    note: str | None = None
+    strict: dict[str, frozenset[str]] = field(default_factory=dict)
+    waiting: str | None = None
+    saw: AuditAnswer | None = None
+    inside_kit: AuditAnswer | None = None
+    strict_unknown: dict[str, frozenset[str]] = field(default_factory=dict)
+    void: str | None = None
+
+    def __post_init__(self) -> None:
+        """Keep one spelling per model, so `Sol` and `sol` are one model."""
+        # The class is frozen, so the lower case spelling has to go in past its own setter.
+        if self.model is not None:
+            object.__setattr__(self, "model", self.model.lower())
+
+    @property
+    def marks(self) -> list[str]:
+        """Why a reader may leave the run out.
+
+        Returns:
+            The marks. An empty list means the run is not marked, as for every void attempt.
+        """
+        seen = "saw faults, scores or earlier results" if self.saw and self.saw.yes else None
+        return [] if self.void else [mark for mark in (self.note, seen) if mark]
 
 
 @dataclass(frozen=True, slots=True)

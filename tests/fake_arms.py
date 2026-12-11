@@ -1,6 +1,7 @@
 """Small made up hand ins, kill tables and scores shared by the arm tests."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,11 @@ def handin_folder(root: Path, **changes: Any) -> Path:
 
 
 def tables(public: bool = True, complete: bool = True) -> KillTables:
-    """Ten mutants and four answers. t1 and t2 together catch the most, the old suite catches all but one mutant."""
+    """Ten mutants and four answers. t1 and t2 together catch the most, the old suite catches all but one mutant.
+
+    Returns:
+        The kill tables.
+    """
     mutants = {f"m{i}": frozenset({"t1"}) for i in range(5)}
     mutants |= {f"m{i}": frozenset({"t2"}) for i in range(5, 8)}
     mutants |= {"m8": frozenset({"t3", "t4"}), "m9": frozenset()}
@@ -53,7 +58,11 @@ def tables(public: bool = True, complete: bool = True) -> KillTables:
 
 
 def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> ArmScore:
-    """A valid blind run that catches the first `mutants` and `answers` faults of each set and misses the rest."""
+    """A valid blind run that catches the first `mutants` and `answers` faults of each set and misses the rest.
+
+    Returns:
+        The score.
+    """
     caught = {
         "mutants": frozenset(f"m{i}" for i in range(mutants)),
         "answers": frozenset(f"a{i}" for i in range(answers)),
@@ -75,3 +84,43 @@ def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> A
     }
     values.update(changes)
     return ArmScore(**values)
+
+
+def fineract_line(
+    mutant: str, status: str = "valid", hit: bool = True, killed: bool = True, earlier_hit: bool | None = None
+) -> dict[str, Any]:
+    """One line of a K18 kill table. A killed mutant fails one test, and `hit` says if that test ran the place.
+
+    `earlier_hit` adds a first attempt whose failing test did or did not run the place.
+
+    Returns:
+        The line.
+    """
+    tests = [{"test": "Small.t1", "verdict": "failed" if killed else "passed", "hit": hit}]
+    failed = {"test": "Small.t1", "verdict": "failed", "hit": earlier_hit}
+    earlier = [] if earlier_hit is None else [{"tests": [failed]}]
+    killers = ["Small.t1"] if killed and status == "valid" else []
+    return {"id": mutant, "status": status, "attempts": [*earlier, {"tests": tests}], "killers": killers}
+
+
+def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:
+    """A run folder of the K27 Fineract scorer with its summary and its copy, kit size output and kill tables.
+
+    Returns:
+        The run folder.
+    """
+    evidence = root / name / "score.x1"
+    (evidence / "first").mkdir(parents=True)
+    for part, lines in (("first", first), ("second", second)):
+        if lines:
+            (evidence / part).mkdir(exist_ok=True)
+            (evidence / part / "kills.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    for run in (1, 2, 3):
+        (evidence / "first" / f"healthy-{run}.jsonl").write_text('{"verdict": "passed"}\n')
+    size = "New class: Small\n  methods 7\n  cases   8\n  lines   199  (Small.java 199)\n"
+    (evidence / "size.txt").write_text(size + "Limits are 8 test methods, 8 cases and 242 counted lines.\n")
+    raw = {"run": name, "evidence": "score.x1", "state": "scored", "healthy_passes": 3, "size_pass": True}
+    raw |= {"first_strict": 1, "first_loose": 1, "strict": 1, "loose": 1, "denominator": len(first)} | summary
+    (root / name / "fineract-summary.json").write_text(json.dumps(raw))
+    (evidence / "summary.json").write_text(json.dumps(raw))
+    return root / name

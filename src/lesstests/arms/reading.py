@@ -54,18 +54,28 @@ class SystemRules:
 
 @dataclass(frozen=True, slots=True)
 class Count:
-    """How many faults the old suite catches that an arm caught, and how many of them were not measured."""
+    """How many faults the old suite catches that an arm caught, and how many of them were not measured.
+
+    `strict` is a stricter count shown beside it, or None where the scorer gives none. `strict_unmeasured` counts the
+    faults whose strict result is not known.
+    """
 
     caught: int
     unmeasured: int
+    strict: int | None = None
+    strict_unmeasured: int = 0
 
     def __str__(self) -> str:
         """Show the count as a table cell.
 
         Returns:
-            The count, with the faults not measured in brackets when there are any.
+            The count, with the faults not measured and the strict count in brackets when there are any.
         """
-        return f"{self.caught} ({self.unmeasured} not measured)" if self.unmeasured else str(self.caught)
+        parts = [f"{self.unmeasured} not measured"] if self.unmeasured else []
+        if self.strict is not None:
+            vague = f" with {self.strict_unmeasured} not measured" if self.strict_unmeasured else ""
+            parts.append(f"strict {self.strict}{vague}" + ("" if self.strict == self.caught else ", the counts differ"))
+        return f"{self.caught} ({', '.join(parts)})" if parts else str(self.caught)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,8 +89,61 @@ class RunReading:
 
 
 @dataclass(frozen=True, slots=True)
+class Spread:
+    """The lowest, middle and highest count of some runs on one fault set, and how many runs gave a count.
+
+    `partial` runs have faults not measured, so their counts are only the catches seen.
+    """
+
+    low: int
+    middle: float
+    high: int
+    runs: int
+    partial: int = 0
+
+    @classmethod
+    def of(cls, counts: Sequence[int], partial: int = 0) -> Self | None:
+        """Take the range of some counts, `partial` of them from runs with faults not measured.
+
+        Returns:
+            The range, or None without counts.
+        """
+        return cls(min(counts), statistics.median(counts), max(counts), len(counts), partial) if counts else None
+
+    def covering(self, runs: int, fewer_than: int) -> str:
+        """Show the range with the runs it covers when they are fewer than `fewer_than`, out of `runs`.
+
+        Returns:
+            The range and what it covers. A range with a run not fully measured is a lower bound, marked `at least`.
+        """
+        over = f" over {self.runs} of {runs} runs" if self.runs < fewer_than else ""
+        partial = f", {self.partial} of these {self.runs} runs not fully measured" if self.partial else ""
+        return ("at least " if self.partial else "") + f"{self}{over}{partial}"
+
+    @property
+    def width(self) -> int:
+        """Highest minus lowest.
+
+        Returns:
+            The width.
+        """
+        return self.high - self.low
+
+    def __str__(self) -> str:
+        """Show the three counts.
+
+        Returns:
+            Lowest, middle and highest.
+        """
+        return f"{self.low}, {self.middle:g}, {self.high}"
+
+
+@dataclass(frozen=True, slots=True)
 class ModelSummary:
-    """What the runs of one model did on one system. `spread` holds the lowest, middle and highest count per set."""
+    """What the runs of one model did on one system. `spread` holds the range of the runs with a count per set.
+
+    `strict` holds the same for the runs with a strict count.
+    """
 
     model: str
     runs: int
@@ -88,7 +151,8 @@ class ModelSummary:
     keeps: int
     beats: int
     pending: int
-    spread: dict[str, tuple[int, float, int]]
+    spread: dict[str, Spread]
+    strict: dict[str, Spread] = field(default_factory=dict)
 
 
 class ReadingRule:
@@ -128,8 +192,13 @@ class ReadingRule:
         caught = score.caught.get(table.ref.name)
         if caught is None:
             return None
-        missed = score.missed.get(table.ref.name, frozenset())
-        return Count(len(caught & table.old_caught), len(table.old_caught - caught - missed))
+        unknown = table.old_caught - caught - score.missed.get(table.ref.name, frozenset())
+        if (strict := score.strict.get(table.ref.name)) is None:
+            return Count(len(caught & table.old_caught), len(unknown))
+
+        # A fault the loose count could not measure has no strict result either.
+        vague = (unknown | score.strict_unknown.get(table.ref.name, frozenset())) & table.old_caught - strict
+        return Count(len(caught & table.old_caught), len(unknown), len(strict & table.old_caught), len(vague))
 
     def healthy(self, score: ArmScore) -> Verdict:
         """Check that every healthy run the design asks for was measured and passed.
@@ -165,8 +234,10 @@ class ReadingRule:
         """Check the limits, the healthy runs and the false alarms. By Ruling 1 a control skips the limits.
 
         Returns:
-            The verdict.
+            The verdict, pending with the reason when the scorer has no result yet.
         """
+        if score.waiting:
+            return Verdict.pending(score.waiting)
         found = [self.healthy(score), self.quiet(score)]
         if score.kind is not ArmKind.BLIND:
             return Verdict.all(found)
@@ -226,14 +297,18 @@ class ReadingRule:
         for model in dict.fromkeys(score.model for score in scores if score.model):
             runs = [score for score in scores if score.model == model]
             seen = [self.read(run) for run in runs]
-            spread = {}
+            spread, strict = {}, {}
             for table in self.tables.tables:
-                counts = [count.caught for run in runs if (count := self.count(run, table)) is not None]
-                if counts:
-                    spread[table.ref.name] = (min(counts), statistics.median(counts), max(counts))
+                counts = [count for run in runs if (count := self.count(run, table)) is not None]
+                partial = [count for count in counts if count.unmeasured]
+                if found := Spread.of([count.caught for count in counts], len(partial)):
+                    spread[table.ref.name] = found
+                stricter = sum(count.strict_unmeasured > 0 for count in counts)
+                if found := Spread.of([count.strict for count in counts if count.strict is not None], stricter):
+                    strict[table.ref.name] = found
             valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))
             pending = sum(None in (r.valid.value, r.keeps.value, r.beats.value) for r in seen)
-            summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread))
+            summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread, strict))
         return summaries
 
     def compare(self, left: Sequence[ArmScore], right: Sequence[ArmScore]) -> str:
@@ -257,3 +332,13 @@ class ReadingRule:
         if above[True]:
             return f"differ: {left[0].model} above"
         return f"differ: {right[0].model} above" if above[False] else "no clear difference"
+
+    @staticmethod
+    def pending_reason(verdict: str) -> str | None:
+        """Take the reason out of a comparison that waits for evidence.
+
+        Returns:
+            The reason, or None when the comparison decided.
+        """
+        head = "no clear difference (pending: "
+        return verdict.removeprefix(head).removesuffix(")") if verdict.startswith(head) else None
