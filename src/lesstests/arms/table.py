@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from itertools import combinations
 
 from lesstests.arms.reading import ModelSummary, ReadingRule, RunReading
-from lesstests.arms.scoring import ArmKind, ArmScore, AuditAnswer
+from lesstests.arms.scoring import ArmKind, ArmScore, AuditAnswer, KillTable
 
 
 class ArmTable:
@@ -28,18 +28,29 @@ class ArmTable:
     MODELS = (
         "Runs counts every run of the model, scored or not. A range gives the lowest, middle and highest count of the "
         "runs with a count on that fault set, and says how many runs that is when it is fewer. The strict range does "
-        "the same when fewer runs have a strict count."
+        "the same when fewer runs have a strict count. A range with a run that was not fully measured gives only the "
+        "catches seen, so it reads at least and says how many such runs it holds."
     )
 
     PAIRS = (
         "Two models differ when every run of one is above every run of the other on every fault set made here. "
-        "The spread is highest minus lowest of each model per fault set made here. It is not known yet until every "
-        "run of the model has a count on that set."
+        "The spread is highest minus lowest of each model per fault set made here. It is known only when every run "
+        "of the model was fully measured on that set and its kill table is not sampled."
     )
 
     AUDITS = (
         "Blind means that a run saw no faults, scores or earlier results (Ruling 2 of K27). Whether it stayed inside "
         "the kit is reported as found. A blind run whose session no audit has read yet says not audited."
+    )
+
+    LEVEL = (
+        "Level is what was set up for the run: could not means a separate Unix user, did not means only the session "
+        "record shows it."
+    )
+
+    STRICT = (
+        "A loose count takes a fault when a test failed or errored while it was on. The strict count also asks that "
+        "the failing test ran the changed place (Ruling 9 of K27)."
     )
 
     LEAVE = "A reader may leave a marked blind run out, so each model with one is also shown without it."
@@ -84,7 +95,9 @@ class ArmTable:
         audited = any(score.saw or score.inside_kit for score in self._scores)
         audits = ["Saw faults, scores or earlier results", "Stayed inside the kit"] if audited else []
         head = ["Arm", "Kind", "Level", *audits, "Tests", "Cases", "Lines", "Healthy"]
-        head += [f"{t.ref.name} of {len(t.old_caught)} ({t.ref.origin.value})" for t in tables]
+
+        # A sampled kill table may miss old catches, so its set and every count on it are lower bounds.
+        head += [f"{t.ref.name} of {self._bound(t)}{len(t.old_caught)} ({t.ref.origin.value})" for t in tables]
         head += ["False alarms", "Valid", "Keeps", "Beats a pick of its size", f"Beats the pick of {size}"]
         intro = (
             f"Limits: {limits.tests} tests{cases}, {limits.lines} lines, no line over {limits.line_length} characters. "
@@ -103,11 +116,13 @@ class ArmTable:
             sizes = [self._cell(value) for value in (score.size.tests, score.size.cases, score.size.lines)]
             verdicts = self._verdicts(reading)
 
-            # Without audit columns `audits` is empty, so the run gets no audit cells.
             found = zip(audits, (score.saw, score.inside_kit), strict=False)
             answers = [self._answer(score, column, answer, notes) for column, answer in found]
             cells = [self._safe(score.name), score.kind.value, self._safe(level), *answers, *sizes, healthy, *counts]
             lines.append("| " + " | ".join([*cells, alarms, *verdicts]) + " |")
+        audit = " The two audit columns say what the audit of the session found." if audited else ""
+        lines += ["", self.LEVEL + audit] if audited or any(score.level for score in self._scores) else []
+        lines += ["", self.STRICT] if any(score.strict for score in self._scores) else []
         if marked := [score for score in self._scores if score.marks]:
             named = ", ".join(f"{score.name} ({', '.join(score.marks)})" for score in marked)
             filtered = any(score.kind is ArmKind.BLIND and score.model for score in marked)
@@ -121,6 +136,10 @@ class ArmTable:
     @staticmethod
     def _cell(value: object) -> str:
         return "" if value is None else str(value)
+
+    @staticmethod
+    def _bound(table: KillTable) -> str:
+        return "" if table.complete else "at least "
 
     @staticmethod
     def _safe(label: str) -> str:
@@ -171,7 +190,7 @@ class ArmTable:
         for table in self._rule.tables.tables:
             counts = randoms.get(table.ref.name, [])
             middle = statistics.quantiles(counts, n=4, method="inclusive") if len(counts) > 1 else counts * 3
-            bound = "" if table.complete else "at least "
+            bound = self._bound(table)
             spread = bound + ", ".join(f"{value:g}" for value in [min(counts), *middle, max(counts)]) if counts else ""
             lines.append(f"| {size} | {self._safe(table.ref.name)} | {bound}{best[table.ref.name]} | {spread} |")
         return lines
@@ -183,7 +202,8 @@ class ArmTable:
             The table lines.
         """
         tables = self._rule.tables.tables
-        head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *(t.ref.name for t in tables)]
+        sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
+        head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
         lines = ["## Per model", "", self.MODELS, "", "| " + " | ".join(head) + " |", rule]
         if not any(score.model for score in self.blind):
@@ -201,9 +221,10 @@ class ArmTable:
         for left, right in combinations(summaries, 2):
             verdict = self._rule.compare(*([b for b in self.blind if b.model == s.model] for s in (left, right)))
             pairs.append((left, right, verdict, self._rule.pending_reason(verdict)))
-        reasons = {reason for *_, reason in pairs}
+        reasons = {reason for *_, reason in pairs if reason is not None}
         shared = reasons.pop() if len(reasons) == 1 else None
-        lines += [f"Every pair is pending: {shared}.", ""] if shared else []
+        every = "Every pair is pending" if all(reason for *_, reason in pairs) else "Every pending pair waits for this"
+        lines += [f"{every}: {shared}.", ""] if shared else []
         said = " ".join(self._notes.values())
         said = f". {said}" if said else ""
         for left, right, verdict, reason in pairs:
@@ -212,13 +233,15 @@ class ArmTable:
         return lines
 
     def _spreads(self, left: ModelSummary, right: ModelSummary) -> str:
-        """Show the spread of two models on every fault set made here, once every run of a model has a count.
+        """Show the spread of two models on every fault set made here, once every run of a model is fully measured.
 
         Returns:
             The text in brackets after a pair.
         """
         names = [t.ref.name for t in self._rule.deciding]
-        known = [{n: str(s.width) for n, s in m.spread.items() if s.runs == m.runs} for m in (left, right)]
+        exact = {t.ref.name for t in self._rule.deciding if t.complete}
+        sides = [{n: s for n, s in m.spread.items() if s.runs == m.runs and not s.partial} for m in (left, right)]
+        known = [{n: str(s.width) for n, s in side.items() if n in exact} for side in sides]
         if not any(n in side for n in names for side in known):
             return "spread not known yet"
         a, b = ({n: side.get(n, "not known yet") for n in names} for side in known)
@@ -240,11 +263,8 @@ class ArmTable:
         """Show the range of one fault set, with the strict range beside it (Ruling 9).
 
         Returns:
-            The cell. A range over fewer runs than the model has says how many.
+            The cell. A range over fewer runs than the model has, or with a run not fully measured, says how many.
         """
         spread, strict = summary.spread[name], summary.strict.get(name)
-        shown = str(spread) + (f" over {spread.runs} of {summary.runs} runs" if spread.runs < summary.runs else "")
-        if strict is None:
-            return shown
-        fewer = f" over {strict.runs} of {summary.runs} runs" if strict.runs < spread.runs else ""
-        return f"{shown} (strict {strict}{fewer})"
+        shown = spread.covering(summary.runs, summary.runs)
+        return shown if strict is None else f"{shown} (strict {strict.covering(summary.runs, spread.runs)})"

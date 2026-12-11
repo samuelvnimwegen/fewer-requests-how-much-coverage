@@ -219,14 +219,15 @@ The study file names everything the table needs. Relative paths start at the fol
   stays a catch when the second look of that mutant misses it or ends in an error. The strict count, where that
   test also ran the changed place, is shown beside it, and the cell says when the two differ. A mutant whose last
   run ended in an error, a crash or an invalid mutant and that no pass caught stays not measured.
-  The reader checks the summary against its run and its evidence: it names this run, its state is `scored`,
-  `healthy failed` or `incomplete`, it names an evidence folder of the run, and the copy the scorer keeps in that
-  folder is the same. Every field it reads must be there with the right type. It checks the evidence against the
-  summary and the study: every kill line has the fields and a status the engine writes, the first pass holds each
-  mutant of the ruled list of the study once, the second look holds each strict miss of the first pass once, all
-  three healthy logs and `size.txt` are there and the healthy logs agree with the state, and the strict and loose
-  counts of the first pass and the final counts match, as do the passed healthy runs. Any difference stops with an
-  error. A study without the fault set `mutants` stops too.
+  The checks depend on the state of the summary, and every field a check reads must be there with the right type.
+  Every summary must name this run, have the state `scored`, `healthy failed` or `incomplete`, name an evidence
+  folder of the run, and match the copy the scorer keeps in that folder. An `incomplete` attempt needs nothing more,
+  so it may lack the size and the healthy logs. A `healthy failed` run also needs `size.txt` and all three healthy
+  logs, which must agree with the state and the passed healthy runs of the summary. It has no kill table. Only a
+  `scored` run is checked further: its mutants match the ruled list of the study, every kill line has the fields and
+  a status the engine writes, the first pass holds each ruled mutant once, the second look holds each strict miss of
+  the first pass once, and the strict and loose counts of the first pass and the final counts match the summary.
+  Any difference stops with an error. A study without the fault set `mutants` stops too.
   The size is what the kit size script printed in `size.txt`. The verdict of that script is kept as evidence and
   decides nothing, since it also refuses things the size rule does not cover. The limits are judged on the counts.
   A run whose healthy runs failed keeps its size and healthy runs, has no mutant count and reads not valid.

@@ -308,5 +308,40 @@ def test_a_pair_gives_a_spread_only_when_every_run_has_a_count() -> None:
     assert f"* opus against neon: pending ({spread})" in text
     mixed = ArmTable("petstore", rule(), [*runs, blind("sol", 1, 3, 1)]).markdown(picks=2)
     assert "Every pair is pending" not in mixed
-    assert f"* opus against neon: pending: not every run was fully measured on mutants ({spread})" in mixed
+    assert "Every pending pair waits for this: not every run was fully measured on mutants." in mixed
+    assert mixed.count("fully measured on mutants") == 1
+    assert f"* opus against neon: pending ({spread})" in mixed
     assert "* neon against sol: differ: neon above (spread mutants 0 against 0, answers 0 against 0)" in mixed
+
+
+def test_a_run_not_fully_measured_makes_its_model_range_a_lower_bound_and_hides_its_spread() -> None:
+    """Requirement: A model with a run not fully measured reads at least and has no known spread in a pair."""
+    whole = blind("opus", 1, 8, 4, strict=strict(8))
+    partial = blind("opus", 2, 8, 4, strict=strict(8), missed={"mutants": frozenset({"m9"})})
+    runs = [whole, partial, blind("neon", 1, 6, 2), blind("neon", 2, 6, 2)]
+    text = ArmTable("petstore", rule(public=False), runs).markdown(picks=2)
+    assert rows(text)["petstore-opus-2"][7] == "8 (1 not measured, strict 8)"
+    lower = "at least 8, 8, 8, 1 of these 2 runs not fully measured"
+    assert f"| opus | 2 | 2 | 0 | 0 | 1 | {lower} (strict {lower}) | 4, 4, 4 |" in text
+    assert "| neon | 2 | 2 | 0 | 0 | 0 | 6, 6, 6 | 2, 2, 2 |" in text
+    assert "* opus against neon: pending (spread mutants not known yet against 0, answers 0 against 0)" in text
+
+
+def test_a_sampled_kill_table_reads_at_least_in_both_headings_and_has_no_spread() -> None:
+    """Requirement: A sampled kill table may miss old catches, so its headings say at least and no spread is known."""
+    text = ArmTable("petstore", rule(public=False, complete=False), make_table().blind).markdown(picks=2)
+    assert "| answers of at least 4 (made here) |" in text
+    assert "| Pending | mutants | answers (sampled, at least) |" in text
+    assert "(spread mutants 0 against 0, answers not known yet against not known yet)" in text
+
+
+def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> None:
+    """Requirement: The level line follows the last row, names the audit columns when there are any, and strict too."""
+    lines = make_table().markdown(picks=2).splitlines()
+    last = max(index for index, line in enumerate(lines) if line.startswith("| petstore-"))
+    assert lines[last + 2] == ArmTable.LEVEL
+    assert ArmTable.STRICT not in lines
+    seen = blind("opus", 1, 9, 4, saw=AuditAnswer(False), strict=strict(8))
+    lines = ArmTable("petstore", rule(), [seen]).markdown(picks=2).splitlines()
+    audit = f"{ArmTable.LEVEL} The two audit columns say what the audit of the session found."
+    assert lines[lines.index(audit) + 2] == ArmTable.STRICT

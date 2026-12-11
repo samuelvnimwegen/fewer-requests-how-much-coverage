@@ -87,21 +87,35 @@ class RunReading:
 
 @dataclass(frozen=True, slots=True)
 class Spread:
-    """The lowest, middle and highest count of some runs on one fault set, and how many runs gave a count."""
+    """The lowest, middle and highest count of some runs on one fault set, and how many runs gave a count.
+
+    `partial` runs have faults not measured, so their counts are only the catches seen.
+    """
 
     low: int
     middle: float
     high: int
     runs: int
+    partial: int = 0
 
     @classmethod
-    def of(cls, counts: Sequence[int]) -> Self | None:
-        """Take the range of some counts.
+    def of(cls, counts: Sequence[int], partial: int = 0) -> Self | None:
+        """Take the range of some counts, `partial` of them from runs with faults not measured.
 
         Returns:
             The range, or None without counts.
         """
-        return cls(min(counts), statistics.median(counts), max(counts), len(counts)) if counts else None
+        return cls(min(counts), statistics.median(counts), max(counts), len(counts), partial) if counts else None
+
+    def covering(self, runs: int, fewer_than: int) -> str:
+        """Show the range with the runs it covers when they are fewer than `fewer_than`, out of `runs`.
+
+        Returns:
+            The range and what it covers. A range with a run not fully measured is a lower bound, marked `at least`.
+        """
+        over = f" over {self.runs} of {runs} runs" if self.runs < fewer_than else ""
+        partial = f", {self.partial} of these {self.runs} runs not fully measured" if self.partial else ""
+        return ("at least " if self.partial else "") + f"{self}{over}{partial}"
 
     @property
     def width(self) -> int:
@@ -280,9 +294,11 @@ class ReadingRule:
             spread, strict = {}, {}
             for table in self.tables.tables:
                 counts = [count for run in runs if (count := self.count(run, table)) is not None]
-                if found := Spread.of([count.caught for count in counts]):
+                partial = [count for count in counts if count.unmeasured]
+                if found := Spread.of([count.caught for count in counts], len(partial)):
                     spread[table.ref.name] = found
-                if found := Spread.of([count.strict for count in counts if count.strict is not None]):
+                stricter = sum(count.strict is not None for count in partial)
+                if found := Spread.of([count.strict for count in counts if count.strict is not None], stricter):
                     strict[table.ref.name] = found
             valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))
             pending = sum(None in (r.valid.value, r.keeps.value, r.beats.value) for r in seen)
