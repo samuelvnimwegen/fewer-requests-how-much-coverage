@@ -87,7 +87,10 @@ class RunReading:
 
 @dataclass(frozen=True, slots=True)
 class ModelSummary:
-    """What the runs of one model did on one system. `spread` holds the lowest, middle and highest count per set."""
+    """What the runs of one model did on one system. `spread` holds the lowest, middle and highest count per set.
+
+    `strict` holds the same for the strict counts, on a set where every scored run has one.
+    """
 
     model: str
     runs: int
@@ -96,6 +99,7 @@ class ModelSummary:
     beats: int
     pending: int
     spread: dict[str, tuple[int, float, int]]
+    strict: dict[str, tuple[int, float, int]] = field(default_factory=dict)
 
 
 class ReadingRule:
@@ -237,15 +241,27 @@ class ReadingRule:
         for model in dict.fromkeys(score.model for score in scores if score.model):
             runs = [score for score in scores if score.model == model]
             seen = [self.read(run) for run in runs]
-            spread = {}
+            spread, strict = {}, {}
             for table in self.tables.tables:
-                counts = [count.caught for run in runs if (count := self.count(run, table)) is not None]
+                counts = [count for run in runs if (count := self.count(run, table)) is not None]
+                stricts = [count.strict for count in counts if count.strict is not None]
                 if counts:
-                    spread[table.ref.name] = (min(counts), statistics.median(counts), max(counts))
+                    spread[table.ref.name] = self._range([count.caught for count in counts])
+                if counts and len(stricts) == len(counts):
+                    strict[table.ref.name] = self._range(stricts)
             valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))
             pending = sum(None in (r.valid.value, r.keeps.value, r.beats.value) for r in seen)
-            summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread))
+            summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread, strict))
         return summaries
+
+    @staticmethod
+    def _range(counts: Sequence[int]) -> tuple[int, float, int]:
+        """Take the lowest, middle and highest of some counts.
+
+        Returns:
+            The three values.
+        """
+        return min(counts), statistics.median(counts), max(counts)
 
     def compare(self, left: Sequence[ArmScore], right: Sequence[ArmScore]) -> str:
         """Two models differ when all runs of one are above all runs of the other on every set made here.

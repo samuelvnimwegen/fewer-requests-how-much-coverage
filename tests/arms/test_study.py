@@ -197,7 +197,8 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     text = out.read_text()
     found = {line.split(" | ")[0][2:]: line for line in text.splitlines() if line.startswith("| fineract-")}
     cells = found["fineract-opus-1"].split(" | ")
-    assert cells[1:6] == ["blind rewrite", "could not", "no", "yes, x\\|y", "7"]
+    assert cells[1:6] == ["blind rewrite", "could not", "no", "yes (note 1)", "7"]
+    assert "1. fineract-opus-1, stayed inside the kit: x\\|y" in text
     assert cells[6:10] == ["8", "199", "3 of 3", "29 (strict 28, the counts differ)"]
     assert found["fineract-opus-1"].endswith("| yes | yes | no | no |")
     assert found["fineract-opus-2"].split(" | ")[2] == "could not, saw a pass line"
@@ -205,8 +206,9 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     assert found["fineract-sol-1"].endswith("| no | no | no | no |")
     neon = found["fineract-neon-1"].split(" | ")
     assert neon[2:10] == ["did not, collected at the limit, one pass", "not audited", "not audited", "", "", "", "", ""]
-    assert neon[-4:] == ["pending: run not scored yet"] * 3 + ["pending: run not scored yet |"]
+    assert neon[-4:] == ["pending: run not scored yet", "pending", "pending", "pending |"]
     assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
-    assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 |" in text
+    assert "| opus | 2 | 2 | 2 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text
+    assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text
     assert "* opus against sol: no clear difference" in text
-    assert text.count("The opus runs are not fully independent.") == 4
+    assert text.count("The opus runs are not fully independent.") == 3

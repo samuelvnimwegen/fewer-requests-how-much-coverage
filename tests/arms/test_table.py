@@ -137,7 +137,7 @@ def test_a_marked_run_shows_its_note() -> None:
     text = ArmTable("petstore", rule(), [blind("opus", 1, 9, 4), marked]).markdown(picks=2)
     assert rows(text)["petstore-neon-1"][2] == f"did not, {note}"
     assert rows(text)["petstore-opus-1"][2] == "could not"
-    assert f"Marked runs: petstore-neon-1 ({note}). A reader may leave them out" in text
+    assert f"Marked runs: petstore-neon-1 ({note}). {ArmTable.LEAVE}" in text
     assert "Every count below has them" not in text
     assert "Marked runs" not in make_table().markdown(picks=2)
 
@@ -154,14 +154,14 @@ def test_a_model_with_marked_runs_is_also_shown_without_them() -> None:
 
 
 def test_a_model_note_goes_with_every_comparison() -> None:
-    """Requirement: By Ruling 8 a sentence on a model is printed once and with every pair, also pairs without it."""
+    """Requirement: By Ruling 8 a sentence on a model follows every pair, also pairs without it, and only there."""
     runs = [blind("opus", 1, 9, 4), blind("neon", 1, 6, 2), blind("sol", 1, 6, 2)]
     note = "The runs of opus are not fully independent."
     text = ArmTable("petstore", rule(), runs, {"opus": note}).markdown(picks=2)
     pairs = [line for line in text.splitlines() if " against " in line and line.startswith("* ")]
     assert [line.endswith(f". {note}") for line in pairs] == [True, True, True]
     assert pairs[2].startswith("* neon against sol:")
-    assert text.count(f"* opus: {note}") == 1
+    assert text.count(note) == 3
     with pytest.raises(ValueError, match="names no model of a blind run: astra"):
         ArmTable("petstore", rule(), runs, {"astra": note})
 
@@ -183,12 +183,13 @@ def test_audit_answers_get_their_own_columns() -> None:
     header = next(line for line in text.splitlines() if line.startswith("| Arm |"))
     assert "| Level | Saw faults, scores or earlier results | Stayed inside the kit | Tests |" in header
     found = rows(text)
-    assert found["petstore-opus-1"][3:6] == ["yes, a pass line \\| of another run no code", "not audited", "2"]
+    assert found["petstore-opus-1"][3:6] == ["yes (note 1)", "not audited", "2"]
     assert found["petstore-opus-2"][3:5] == ["no", "not audited"]
     assert found["petstore-neon-1"][3:5] == ["not audited", "not audited"]
     assert found["old suite"][3:5] == ["", ""]
     assert len(found["petstore-opus-1"]) == len(header.split(" | "))
     assert "Blind means that a run saw no faults, scores or earlier results" in text
+    assert "1. petstore-opus-1, saw faults, scores or earlier results: a pass line \\| of another run no code" in text
     assert "Marked runs: petstore-opus-1 (saw faults, scores or earlier results)." in text
     assert "| opus without marked runs | 1 |" in text
     assert "Saw faults" not in make_table().markdown(picks=2)
@@ -210,3 +211,53 @@ def test_pairs_use_the_marked_runs_too() -> None:
     alone = ArmTable("petstore", rule(), [runs[0], runs[2]]).markdown(picks=2)
     assert "* neon against opus: differ: neon above (spread mutants 0 against 0, answers 0 against 0)" in alone
     assert "The pairs use all runs" not in alone
+
+
+def test_audit_notes_are_numbered_in_the_order_of_the_rows() -> None:
+    """Requirement: A cell holds only the answer and a reference, and the notes follow the table once in row order."""
+    runs = [
+        blind("opus", 1, 9, 4, saw=AuditAnswer(False, "only its own runs"), inside_kit=AuditAnswer(False, "a bridge")),
+        blind("opus", 2, 9, 4, saw=AuditAnswer(False), inside_kit=AuditAnswer(True, "own processes")),
+    ]
+    text = ArmTable("petstore", rule(), runs).markdown(picks=2)
+    assert rows(text)["petstore-opus-1"][3:5] == ["no (note 1)", "no (note 2)"]
+    assert rows(text)["petstore-opus-2"][3:5] == ["no", "yes (note 3)"]
+    notes = [line for line in text.splitlines() if line[:3] in ("1. ", "2. ", "3. ")]
+    assert notes == [
+        "1. petstore-opus-1, saw faults, scores or earlier results: only its own runs",
+        "2. petstore-opus-1, stayed inside the kit: a bridge",
+        "3. petstore-opus-2, stayed inside the kit: own processes",
+    ]
+    assert text.count("own processes") == 1
+
+
+def test_a_reason_all_verdicts_wait_for_is_given_once() -> None:
+    """Requirement: A row whose four verdicts wait for the same reason names it in the first cell only."""
+    waiting = blind("opus", 1, 9, 4, waiting="run not scored yet")
+    text = ArmTable("petstore", rule(), [waiting]).markdown(picks=2)
+    assert rows(text)["petstore-opus-1"][-4:] == ["pending: run not scored yet", "pending", "pending", "pending |"]
+    assert rows(make_table().markdown(picks=2))["petstore-opus-1"][-4:] == ["yes", "yes", "yes", "yes |"]
+
+
+def test_a_noted_control_does_not_promise_a_row_without_it() -> None:
+    """Requirement: Only a marked blind run with a model gets a model row without it. A noted control keeps its note."""
+    old = tables().score("old suite", ArmKind.OLD_SUITE, ["t1", "t2", "t3", "t4"])
+    text = ArmTable("petstore", rule(), [replace(old, note="control provenance"), blind("opus", 1, 9, 4)]).markdown()
+    assert rows(text)["old suite"][2] == "control provenance"
+    assert "\nMarked runs: old suite (control provenance).\n" in text
+    assert ArmTable.LEAVE not in text
+    assert "without marked runs" not in text
+    assert "The pairs use all runs" not in text
+    nameless = ArmTable("petstore", rule(), [replace(blind("opus", 1, 9, 4), model=None, note="collected")]).markdown()
+    assert "\nMarked runs: petstore-opus-1 (collected).\n" in nameless
+    assert ArmTable.LEAVE not in nameless
+    assert "The pairs use all runs" not in nameless
+
+
+def test_a_model_row_shows_the_strict_range_beside_the_loose_range() -> None:
+    """Requirement: By Ruling 9 every model row gives the strict range beside the loose range it is read on."""
+    strict = {"mutants": frozenset(f"m{i}" for i in range(8))}
+    runs = [blind("neon", 1, 9, 4, strict=strict), blind("neon", 2, 9, 4, strict=strict, note="collected")]
+    text = ArmTable("petstore", rule(), runs).markdown(picks=2)
+    assert "| neon | 2 | 2 | 2 | 2 | 0 | 9, 9, 9 (strict 8, 8, 8) | 4, 4, 4 | 0, 0, 0 |" in text
+    assert "| neon without marked runs | 1 | 1 | 1 | 1 | 0 | 9, 9, 9 (strict 8, 8, 8) | 4, 4, 4 |" in text
