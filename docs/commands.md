@@ -215,7 +215,8 @@ The study file names everything the table needs. Relative paths start at the fol
   `pasted suite`, `helpers only`, `random pick`, `reduce` or `earlier rewrite, not blind`.
   The fields of every score entry are checked when the study is read, before anything is built. A score entry knows
   `path`, `format`, `kind`, `model`, `run`, `void`, `note`, `saw`, `saw_note`, `inside_kit` and `inside_note`. Each
-  of them except `run` is text with more than spaces in it. `run` is a whole number above zero. No field may be null,
+  of them except `run` is text with more than spaces in it. `format`, `kind`, `saw` and `inside_kit` must also be one
+  of the values named here, and an audit answer is `yes` or `no`. `run` is a whole number above zero. No field may be null,
   and an audit note needs its answer. Any other field, or a value that breaks these rules, stops with an error that
   names the entry and the field.
   `fineract` reads one run folder of the K27 Fineract scorer: its `fineract-summary.json` and the evidence folder
@@ -259,7 +260,8 @@ The study file names everything the table needs. Relative paths start at the fol
   `run`, and its level stays blank. When the registry has the run it wins, and an entry that gives another model or
   run stops with an error. In a study with a registry, or with a `model` in any entry, a blind run with a model from
   neither, or a blank one in the registry, stops with an error that names it, so no listed run drops out of the
-  totals. A study with neither shows its
+  totals. Once the registry has labelled the runs, a model with spaces around it stops with an error, and so do two
+  blind runs that are not void with the same model and run number. Both errors name the runs. A study with neither shows its
   blind runs and their verdicts without a model, and its model part says so. A scored run that is not in the
   registry stops with an error. A run whose registry state is `collected-no-done` was collected at the limit after
   one pass (Ruling 7 of K27). Its level cell says so, and a line under the table names it. The per model table

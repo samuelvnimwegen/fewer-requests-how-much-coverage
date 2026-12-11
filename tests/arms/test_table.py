@@ -103,6 +103,14 @@ def test_a_small_pool_and_missing_models_are_explained() -> None:
     text = ArmTable("petstore", rules, [replace(blind("x", 1, 0, 0), model=None)]).markdown(picks=1)
     assert "The pool holds only 4 old tests" in text
     assert "No blind run has a model" in text
+    assert alone_paragraph(text, "No blind run has a model")
+
+
+def alone_paragraph(text: str, start: str) -> bool:
+    """Tell whether the line that begins with `start` is a paragraph of its own and the model table has no grid."""
+    lines = text.splitlines()
+    at = next(i for i, line in enumerate(lines) if line.startswith(start))
+    return lines[at - 1] == "" and lines[at + 1] == "" and not any(line.startswith("| Model |") for line in lines)
 
 
 def sampled(pool: tuple[str, ...], killers: dict[str, frozenset[str]], complete: bool) -> ReadingRule:
@@ -356,6 +364,7 @@ def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> N
     strict_line = lines[lines.index(legend) + 2]
     assert "A loose count takes a fault when a test failed or errored while it was on." in strict_line
     assert "a failed or errored test reached the changed place" in strict_line
+    assert strict_line.endswith("Only the loose count decides a verdict.")
     assert "Blind means" not in text
 
 
@@ -418,4 +427,5 @@ def test_a_void_attempt_is_never_marked_and_a_roster_of_void_attempts_says_none_
     assert "1. petstore-neon-3, saw faults, scores or earlier results: y" in text
     alone = ArmTable("petstore", rule(), [void]).markdown(picks=2)
     assert "Every blind run is void, so no blind run counts." in alone
+    assert alone_paragraph(alone, "Every blind run is void")
     assert "Marked runs" not in alone and "Give the study a registry" not in alone

@@ -76,9 +76,9 @@ Two short lines under the table explain it. The first says that Kind names the a
 says how it was set up, and that the audit columns say what the audit of the session found. Could not means the
 maker ran as its own Unix user, set up to keep it away from the files of the study. When the table has audit columns
 the line adds that how well that held for a run is in those columns and their notes. Did not means it ran as the
-main user. So a blind run with yes under Saw was set up blind and did see something. A blank level means the run has
-no registry row yet. The first line is there when a run has a level or an audit answer, or a blind run has no level.
-The second, only on a system with a strict count, says what the loose and the strict count are.
+main user. So a blind run with yes under Saw was set up blind and did see something. A blank level means the study
+gives no registry level for that blind run. The first line is there when a run has a level or an audit answer, or a blind run has no level.
+The second, only on a system with a strict count, says what the loose and the strict count are and that only the loose count decides.
 
 In the per model table Runs counts every run of the model, scored or not. When the study has a void attempt, the
 first sentence says that Runs leaves void runs out, and the next says why. When every blind run is void, the model

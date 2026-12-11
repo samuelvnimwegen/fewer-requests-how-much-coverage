@@ -63,11 +63,11 @@ class ArmTable:
 
     VOID = "A void run has no score and is left out of the model rows, the Runs count and every pair."
 
-    UNLISTED = "A blind run with a blank level has no registry row yet."
+    UNLISTED = "A blank level means the study gives no registry level for that blind run."
 
     STRICT = (
         "A loose count takes a fault when a test failed or errored while it was on. The strict count also asks that "
-        "a failed or errored test reached the changed place (Ruling 9 of K27)."
+        "a failed or errored test reached the changed place (Ruling 9 of K27). Only the loose count decides a verdict."
     )
 
     LEAVE = "A reader may leave a marked blind run out, so each model with one is also shown without it."
@@ -236,11 +236,13 @@ class ArmTable:
         sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
         head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
-        lines = ["## Per model", "", intro, "", "| " + " | ".join(head) + " |", rule]
+        lines = ["## Per model", "", intro, ""]
         if self.blind and not blind:
             lines.append("Every blind run is void, so no blind run counts.")
         elif not any(score.model for score in blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
+        else:
+            lines += ["| " + " | ".join(head) + " |", rule]
         for summary in summaries:
             lines.append(self._model_row(summary.model, summary))
             if summary.model in marked:

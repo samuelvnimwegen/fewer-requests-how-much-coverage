@@ -101,18 +101,21 @@ FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
-        ({"scores": [{"path": "data/booker/booker-opus-1", "format": "pdf"}]}, "Unknown score format pdf"),
+        (
+            {"scores": [{"path": "data/booker/booker-opus-1", "format": "pdf"}]},
+            "field format: must be one of fastapi, booker, fineract, not 'pdf'",
+        ),
         (FINERACT, "booker-opus-1 is a booker score, the study is of fineract"),
         ({"system": "petstore"}, "names no system petstore"),
         ({"limits": {"tests": 9, "lines": 125, "cases": 10}}, "differ from the kit limits"),
         ({"limits": {"tests": 9, "lines": 125}}, "differ from the kit limits"),
         (
             {"scores": [{"path": "data/booker/booker-opus-1", "format": "booker", "saw": "maybe"}]},
-            "An audit answer is yes or no, not 'maybe'",
+            "Score entry booker-opus-1, field saw: must be one of yes, no, not 'maybe'",
         ),
         (
             {"scores": [{"path": "data/booker/booker-opus-1", "format": "booker", "inside_kit": True}]},
-            "field inside_kit: must be text with more than spaces, not True",
+            "field inside_kit: must be one of yes, no, not True",
         ),
     ],
 )
@@ -250,7 +253,7 @@ def test_a_planned_run_without_a_registry_row_counts_with_the_model_the_study_gi
     assert "| sol | 2 | 1 | 1 | 0 | 1 | 30, 30, 30 over 1 of 2 runs (strict 30, 30, 30) |" in text
     assert "* opus against fable: no clear difference" in text
     assert "* opus against sol: pending" in text and "* fable against sol: pending" in text
-    assert "A blind run with a blank level has no registry row yet." in text
+    assert "A blank level means the study gives no registry level for that blind run." in text
     with pytest.raises(ValueError, match="fineract-sol-3 has no model in the registry or the study"):
         ArmStudy(fineract_study(tmp_path / "b", [{"path": "runs/fineract-sol-3", "format": "fineract"}], [])).table()
 
@@ -279,6 +282,8 @@ def test_a_planned_run_without_a_registry_row_counts_with_the_model_the_study_gi
         ("run", 0, "field run: must be a whole number above zero, not 0"),
         ("modle", "sol", "field modle: is not a field of a score entry, not 'sol'"),
         ("saw_note", "z", "field saw_note: needs the answer saw"),
+        ("saw", "maybe", "field saw: must be one of yes, no, not 'maybe'"),
+        ("kind", "blind rewrite ", "field kind: must be one of blind rewrite, reduce, random pick, old suite"),
     ],
 )
 def test_a_score_entry_is_checked_before_anything_is_built(
@@ -292,6 +297,31 @@ def test_a_score_entry_is_checked_before_anything_is_built(
     (tmp_path / "s" / "kills.json").unlink()
     with pytest.raises(ValueError, match=re.escape(f"Score entry fineract-sol-3, {problem}")):
         ArmStudy(study).table()
+
+
+def test_a_model_with_spaces_around_it_is_refused_wherever_it_comes_from(tmp_path: Path) -> None:
+    """Requirement: A model is one string, so "sol " cannot become a second Sol row or a pair of Sol with itself."""
+    planned = {"path": "runs/fineract-sol-3", "format": "fineract", "model": "sol ", "run": 3}
+    with pytest.raises(ValueError, match=re.escape("fineract-sol-3: the model 'sol ' has spaces around it")):
+        ArmStudy(fineract_study(tmp_path / "a", [planned], ["opus-1", "sol-1", "sol-2"])).table()
+    study = fineract_study(tmp_path / "b", [], ["opus-1", "sol-1"])
+    registry = tmp_path / "b" / "REGISTRY.tsv"
+    registry.write_text(registry.read_text().replace("\tsol\t", "\t sol\t"))
+    with pytest.raises(ValueError, match=re.escape("fineract-sol-1: the model ' sol' has spaces around it")):
+        ArmStudy(study).table()
+
+
+def test_two_counted_runs_cannot_share_a_model_and_run_number(tmp_path: Path) -> None:
+    """Requirement: A planned folder cannot count again as a run the registry already names."""
+    again = {"path": "runs/fineract-sol-9", "format": "fineract", "model": "sol", "run": 1}
+    with pytest.raises(ValueError, match="fineract-sol-1 and fineract-sol-9 are both run 1 of sol"):
+        ArmStudy(fineract_study(tmp_path / "a", [again], ["opus-1", "sol-1"])).table()
+
+    # A planned run without a number and a void attempt of the same run still count as before.
+    planned = {"path": "runs/fineract-sol-9", "format": "fineract", "model": "sol"}
+    void = {"path": "runs/fineract-sol-8", "format": "fineract", "model": "sol", "run": 1, "void": "bridge broken"}
+    text = ArmStudy(fineract_study(tmp_path / "b", [planned, void], ["opus-1", "sol-1"])).table().markdown(picks=1)
+    assert "| sol | 2 | 1 | 1 | 0 | 1 |" in text
 
 
 def test_a_study_without_a_registry_shows_its_runs_without_a_model(tmp_path: Path) -> None:

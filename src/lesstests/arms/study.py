@@ -26,6 +26,8 @@ class ArmStudy:
 
     TEXT = ("path", "format", "kind", "model", "void", "note", *AUDITS, *AUDITS.values())
 
+    CHOICES = {"format": tuple(READERS), "kind": tuple(ArmKind), **dict.fromkeys(AUDITS, ("yes", "no"))}
+
     def __init__(self, path: Path) -> None:
         """Read the study file."""
         self._raw: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -39,12 +41,14 @@ class ArmStudy:
 
         Raises:
             ValueError: If a field is unknown or null, a text field is blank, `run` is not a whole number above zero,
-                or an audit note comes without its answer.
+                a format, kind or audit answer is not a known value, or an audit note comes without its answer.
         """
         run = Path(str(entry.get("path", ""))).name
         for key, value in entry.items():
             if key == "run":
                 problem = "" if type(value) is int and value > 0 else "must be a whole number above zero"
+            elif key in cls.CHOICES:
+                problem = "" if value in cls.CHOICES[key] else f"must be one of {', '.join(cls.CHOICES[key])}"
             elif key in cls.TEXT:
                 problem = "" if isinstance(value, str) and value.strip() else "must be text with more than spaces"
             else:
@@ -91,9 +95,9 @@ class ArmStudy:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a format is unknown or of another system, an audit answer is not yes or no, a scored run is
-                missing from the registry or disagrees with it, a void run has a published score, or a blind run has
-                no model while the study has a registry or gives some models.
+            ValueError: If a format is of another system, a scored run is missing from the registry or disagrees with
+                it, a void run has a published score, a blind run has no model while the study has a registry or gives
+                some models, a model has spaces around it, or two blind runs that are not void share model and run.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
         faults = {table.ref.name: frozenset(table.killers) for table in tables.tables}
@@ -103,8 +107,7 @@ class ArmStudy:
         labelled = registry is not None or any("model" in entry for entry in entries)
         found = []
         for entry in entries:
-            if (reader := self.READERS.get(entry["format"])) is None:
-                raise ValueError(f"Unknown score format {entry['format']}. Known: {', '.join(self.READERS)}")
+            reader = self.READERS[entry["format"]]
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
             folder, kind = self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value))
@@ -117,9 +120,28 @@ class ArmStudy:
             }
             score = dataclasses.replace(score, **audits)
             found.append(score)
+        self._distinct(found)
         if "selection" in self._raw:
             found += tables.score_selection(self._path(self._raw["selection"]))
         return found
+
+    @staticmethod
+    def _distinct(scores: list[ArmScore]) -> None:
+        """Check the labelled blind runs, so one model is one string and one run number is one run.
+
+        Raises:
+            ValueError: If a model has spaces around it, or two blind runs that are not void share model and run.
+        """
+        seen: dict[tuple[str, int], str] = {}
+        for score in scores:
+            if score.kind is not ArmKind.BLIND or not score.model:
+                continue
+            if score.model != score.model.strip():
+                raise ValueError(f"{score.name}: the model {score.model!r} has spaces around it")
+            if score.void or score.run is None:
+                continue
+            if (first := seen.setdefault((score.model, score.run), score.name)) != score.name:
+                raise ValueError(f"{first} and {score.name} are both run {score.run} of {score.model}")
 
     def _void(self, entry: dict[str, Any], reader: ScoreReader, kind: ArmKind) -> ArmScore:
         """Make the row of a void attempt, which has no score and never counts.
