@@ -36,6 +36,7 @@ flowchart LR
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
 | [Output](output.md) | The files a run writes |
+| [Results: the blind rewrite arm](results/README.md) | Blind rewrites by five models against picks of old tests, on three applications |
 
 ## Where the code is
 
