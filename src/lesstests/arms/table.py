@@ -47,15 +47,20 @@ class ArmTable:
     )
 
     LEVEL = (
-        "Kind names the arm a run was set up as. Level says how it was set up. Could not means the run had its own "
-        "Unix user, so it could not reach faults, scores or earlier results. Did not means it was only told not to "
-        "look, so only its session record can check that it did not."
+        "Kind names the arm a run was set up as. Level says how it was set up. Could not means the maker ran as its "
+        "own Unix user, which was set up without access to the folders of the experiment. Did not means it ran as the "
+        "main user, so only its session record shows what it read."
     )
 
     AUDITS = (
-        "The two audit columns say what the audit of the session found (Ruling 2 of K27). So a run of the blind arm "
-        "with yes under Saw was set up blind and did see something. Not audited means nobody has read its session yet."
+        "What a run in fact saw is in the two audit columns, which give what the audit of its session found (Ruling 2 "
+        "of K27). So a run of the blind arm with yes under Saw was set up blind and did see something. Not reported "
+        "means the study file gives no answer for that column."
     )
+
+    VOID = "A void run has no score and is left out of the model rows, the Runs count and every pair."
+
+    UNLISTED = "A blind run with a blank level has no registry row yet."
 
     STRICT = (
         "A loose count takes a fault when a test failed or errored while it was on. The strict count also asks that "
@@ -121,17 +126,21 @@ class ArmTable:
             healthy = "" if score.healthy_runs is None else f"{score.healthy_passed} of {score.healthy_runs}"
             counts = [self._cell(self._rule.count(score, table)) for table in tables]
             alarms = "" if score.harmless is None else f"{self._cell(score.false_alarms)} of {score.harmless}"
-            level = ", ".join(part for part in (score.level.value if score.level else "", score.note) if part)
+            void = f"void, {score.void}" if score.void else ""
+            level = ", ".join(part for part in (score.level.value if score.level else "", score.note, void) if part)
             sizes = [self._cell(value) for value in (score.size.tests, score.size.cases, score.size.lines)]
-            verdicts = self._verdicts(reading)
+            verdicts = ["void"] * 4 if score.void else self._verdicts(reading)
 
             found = zip(audits, (score.saw, score.inside_kit), strict=False)
             answers = [self._answer(score, column, answer, notes) for column, answer in found]
             cells = [self._safe(score.name), score.kind.value, self._safe(level), *answers, *sizes, healthy, *counts]
             lines.append("| " + " | ".join([*cells, alarms, *verdicts]) + " |")
         audit = f" {self.AUDITS}" if audited else ""
-        lines += ["", self.LEVEL + audit] if audited or any(score.level for score in self._scores) else []
+        unlisted = f" {self.UNLISTED}" if any(score.level is None for score in self.blind) else ""
+        lines += ["", self.LEVEL + unlisted + audit] if audited or any(score.level for score in self._scores) else []
         lines += ["", self.STRICT] if any(score.strict for score in self._scores) else []
+        if void := [f"{score.name} ({score.void})" for score in self._scores if score.void]:
+            lines += ["", self._safe(f"Void runs: {', '.join(void)}.") + f" {self.VOID}"]
         if marked := [score for score in self._scores if score.marks]:
             named = ", ".join(f"{score.name} ({', '.join(score.marks)})" for score in marked)
             filtered = any(score.kind is ArmKind.BLIND and score.model for score in marked)
@@ -158,10 +167,10 @@ class ArmTable:
         """Show one audit answer of a run, and add its note to `notes` so the cell only points to it.
 
         Returns:
-            The cell. A blind run without the answer reads not audited, a control without it stays blank.
+            The cell. A blind run without the answer reads not reported, a control without it stays blank.
         """
         if answer is None:
-            return "not audited" if score.kind is ArmKind.BLIND else ""
+            return "not reported" if score.kind is ArmKind.BLIND else ""
         word = "yes" if answer.yes else "no"
         if not answer.note:
             return word
@@ -209,20 +218,21 @@ class ArmTable:
         Returns:
             The table lines.
         """
-        tables = self._rule.tables.tables
-        summaries = self._rule.summarise(self.blind)
-        unmarked = {s.model: s for s in self._rule.summarise([score for score in self.blind if not score.marks])}
-        marked = {score.model for score in self.blind if score.marks and score.model}
+        tables, blind = self._rule.tables.tables, [score for score in self.blind if not score.void]
+        summaries = self._rule.summarise(blind)
+        unmarked = {s.model: s for s in self._rule.summarise([score for score in blind if not score.marks])}
+        marked = {score.model for score in blind if score.marks and score.model}
 
         # The sentences on strict and partial ranges are shown only where such a range is.
         ranges = [r for s in [*summaries, *unmarked.values()] for r in (*s.spread.values(), *s.strict.values())]
         strict = [self.MODELS_STRICT] if any(s.strict for s in summaries) else []
-        intro = " ".join([self.MODELS, *strict, *([self.MODELS_PARTIAL] if any(r.partial for r in ranges) else [])])
+        void, partial = [self.VOID] if len(blind) < len(self.blind) else [], any(r.partial for r in ranges)
+        intro = " ".join([self.MODELS, *void, *strict, *([self.MODELS_PARTIAL] if partial else [])])
         sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
         head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
         lines = ["## Per model", "", intro, "", "| " + " | ".join(head) + " |", rule]
-        if not any(score.model for score in self.blind):
+        if not any(score.model for score in blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
         for summary in summaries:
             lines.append(self._model_row(summary.model, summary))
@@ -230,10 +240,11 @@ class ArmTable:
                 lines.append(self._model_row(f"{summary.model} without marked runs", unmarked.get(summary.model)))
         pairs = []
         for left, right in combinations(summaries, 2):
-            verdict = self._rule.compare(*([b for b in self.blind if b.model == s.model] for s in (left, right)))
+            verdict = self._rule.compare(*([b for b in blind if b.model == s.model] for s in (left, right)))
             pairs.append((left, right, verdict, self._rule.pending_reason(verdict), self._spreads(left, right)))
         known = f" {self.PAIRS_KNOWN}" if any("not known yet" in pair[4] for pair in pairs) else ""
-        leave = " The pairs use all runs, marked runs too. The rows without marked runs give the totals without them."
+        leave = " The pairs use all runs" + (" but the void ones" if void else "") + ", marked runs too."
+        leave += " The rows without marked runs give the totals without them."
         lines += ["", "## Model against model", "", self.PAIRS + known + (leave if marked else ""), ""]
         reasons = {pair[3] for pair in pairs if pair[3] is not None}
         shared = reasons.pop() if len(reasons) == 1 else None

@@ -240,18 +240,22 @@ The study file names everything the table needs. Relative paths start at the fol
   The reader reads the 30 mutants only. When the null cases of the K26 guard pass, the scorer also writes guard
   results, and the reader ignores them. Read the guard before the table reports verdicts once that set counts.
   `note` marks a run a reader may want to leave out. It is shown like the note of the registry below.
+  `void` gives the reason an attempt never counts, as for an attempt whose test bridge was broken (Ruling 11 of K27).
+  Its row keeps the reason and reads `void` in all four verdicts. It is left out of the model rows and every pair.
+  A void entry whose folder holds a published score stops with an error, so a scored run cannot be hidden.
   `saw` and `inside_kit` give the two answers of a session audit (Ruling 2 of K27): whether the run saw faults,
   scores or earlier results, and whether it stayed inside the kit. Each is `yes` or `no`, with an optional
   `saw_note` or `inside_note`. Any other value stops with an error. When one entry has either answer, the table
-  shows both as columns, a blind run without the answer reads `not audited`, and a run with `saw` `yes` counts as
+  shows both as columns, a blind run without the answer reads `not reported`, and a run with `saw` `yes` counts as
   marked. A cell points to its note, and the notes follow the table. Without answers the table has no such columns.
-* `registry` is the run registry of K27. It gives every blind run its model, run number and level. Without it the
-  blind runs have no model, and the table says so instead of counting them per model. A run that waits for its
-  score may not be in the registry yet. It keeps its reason and has no model. A scored run that is not in the
-  registry stops with an error. A run whose registry state is
+* `registry` is the run registry of K27. It gives every blind run its model, run number and level. A run that
+  waits for its score or is void may not be in the registry yet. Its score entry then gives `model` and `run`, and
+  its level stays blank. When the registry has the run it wins, and an entry that gives another model or run stops
+  with an error. A blind run with a model from neither stops with an error that names it, so no listed run drops
+  out of the totals. A scored run that is not in the registry stops with an error. A run whose registry state is
   `collected-no-done` was collected at the limit after one pass (Ruling 7 of K27). Its level cell says so, and a
   line under the table names it. The per model table shows each model with a marked run twice: with all its runs
-  and without its marked runs. The comparisons of two models always use all runs, marked runs too.
+  and without its marked runs. The comparisons of two models use all runs but void ones, marked runs too.
 * `model_notes` gives a sentence per model, such as that its runs are not fully independent (Ruling 8 of K27).
   The sentence is printed after every pair, also the pairs that do not name the model, so a quoted pair keeps it.
   A note on a model no blind run has stops with an error.

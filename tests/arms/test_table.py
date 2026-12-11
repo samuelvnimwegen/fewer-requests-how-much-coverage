@@ -188,9 +188,9 @@ def test_audit_answers_get_their_own_columns() -> None:
     header = next(line for line in text.splitlines() if line.startswith("| Arm |"))
     assert "| Level | Saw faults, scores or earlier results | Stayed inside the kit | Tests |" in header
     found = rows(text)
-    assert found["petstore-opus-1"][3:6] == ["yes (note 1)", "not audited", "2"]
-    assert found["petstore-opus-2"][3:5] == ["no", "not audited"]
-    assert found["petstore-neon-1"][3:5] == ["not audited", "not audited"]
+    assert found["petstore-opus-1"][3:6] == ["yes (note 1)", "not reported", "2"]
+    assert found["petstore-opus-2"][3:5] == ["no", "not reported"]
+    assert found["petstore-neon-1"][3:5] == ["not reported", "not reported"]
     assert found["old suite"][3:5] == ["", ""]
     assert len(found["petstore-opus-1"]) == len(header.split(" | "))
     assert "Blind means" not in text
@@ -348,12 +348,13 @@ def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> N
     text = ArmTable("petstore", rule(), [seen, blind("opus", 2, 9, 4)]).markdown(picks=2)
     lines = text.splitlines()
     assert rows(text)["petstore-opus-1"][1:4] == ["blind rewrite", "could not", "yes"]
-    assert rows(text)["petstore-opus-2"][3:5] == ["not audited", "not audited"]
+    assert rows(text)["petstore-opus-2"][3:5] == ["not reported", "not reported"]
     legend = next(line for line in lines if line.startswith("Kind names"))
-    assert "only its session record can check that it did not" in legend
     assert "a run of the blind arm with yes under Saw was set up blind and did see something" in legend
-    assert "Not audited means nobody has read its session yet." in legend
-    assert "a failed or errored test reached the changed place" in lines[lines.index(legend) + 2]
+    assert "Not reported means the study file gives no answer for that column." in legend
+    strict_line = lines[lines.index(legend) + 2]
+    assert "A loose count takes a fault when a test failed or errored while it was on." in strict_line
+    assert "a failed or errored test reached the changed place" in strict_line
     assert "Blind means" not in text
 
 
@@ -368,3 +369,36 @@ def test_a_strict_result_left_unknown_by_a_final_error_qualifies_only_the_strict
     lower = "strict at least 8, 8.5, 9, 1 of these 2 runs not fully measured"
     assert f"| opus | 2 | 2 | 2 | 2 | 0 | 9, 9, 9 ({lower}) | 4, 4, 4 |" in text
     assert "* opus against neon: differ: opus above (spread mutants 0 against 0, answers 0 against 0)" in text
+
+
+def test_the_level_legend_says_how_a_run_was_set_up_not_what_it_reached() -> None:
+    """Requirement: Could not names the setup only, since a run set up so can still see something."""
+    seen = blind("fable", 2, 9, 4, saw=AuditAnswer(True, "the pass line of another run"))
+    text = ArmTable("petstore", rule(), [seen, blind("neon", 1, 9, 4, level=BlindLevel.DID_NOT)]).markdown(picks=2)
+    assert rows(text)["petstore-fable-2"][2:4] == ["could not", "yes (note 1)"]
+    legend = next(line for line in text.splitlines() if line.startswith("Kind names"))
+    assert "own Unix user, which was set up without access to the folders of the experiment." in legend
+    assert "Did not means it ran as the main user, so only its session record shows what it read." in legend
+    assert "What a run in fact saw is in the two audit columns" in legend
+    assert "could not reach" not in legend and "it did not" not in legend
+    assert ArmTable.UNLISTED not in text and "void" not in text
+
+
+def test_a_void_attempt_keeps_its_row_and_never_counts() -> None:
+    """Requirement: By Ruling 11 a void attempt shows its reason and is left out of totals and pairs."""
+    nothing = {"size": SuiteSize(None), "caught": {}, "missed": {}, "healthy_passed": None, "healthy_runs": None}
+    neon = [
+        blind("neon", 1, 9, 4, note="collected at the limit, one pass"),
+        blind("neon", 2, 9, 4, note="collected at the limit, one pass"),
+        blind("neon", 3, 0, 0, level=BlindLevel.DID_NOT, void="the bridge was broken", **nothing),
+        blind("neon", 4, 9, 4),
+    ]
+    text = ArmTable("petstore", rule(), [*neon, blind("opus", 1, 9, 4)]).markdown(picks=2)
+    cells = rows(text)["petstore-neon-3"]
+    assert cells[2] == "did not, void, the bridge was broken"
+    assert cells[3:7] == ["", "", "", ""] and cells[-4:] == ["void", "void", "void", "void |"]
+    assert f"Void runs: petstore-neon-3 (the bridge was broken). {ArmTable.VOID}" in text
+    assert "| neon | 3 | 3 | 3 | 3 | 0 | 9, 9, 9 | 4, 4, 4 | 0, 0, 0 |" in text
+    assert "| neon without marked runs | 1 | 1 | 1 | 1 | 0 |" in text
+    assert "* neon against opus: no clear difference (spread mutants 0 against 0" in text
+    assert "The pairs use all runs but the void ones, marked runs too." in text

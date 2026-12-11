@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from lesstests.arms.handin import FaultSetRef, Origin, SizeLimits
+from lesstests.arms.handin import FaultSetRef, Origin, SizeLimits, SuiteSize
 from lesstests.arms.outside import BookerScore, FastApiScore, FineractScore, Registry, ScoreReader
 from lesstests.arms.reading import ReadingRule, SystemRules
 from lesstests.arms.scoring import ArmKind, ArmScore, AuditAnswer, KillTable, KillTables
@@ -17,6 +17,7 @@ class ArmStudy:
 
     The file names the system, its limits, the pool of old tests, the fault sets with their kill tables, the score
     folders with their format, kind and note, and optionally the run registry, a `selection.json` and notes on models.
+    A score entry may give the `model` and `run` of a run the registry lacks, or why its attempt is `void`.
     """
 
     READERS: dict[str, ScoreReader] = {"fastapi": FastApiScore(), "booker": BookerScore(), "fineract": FineractScore()}
@@ -65,7 +66,8 @@ class ArmStudy:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a format is unknown or of another system, or an audit answer is not yes or no.
+            ValueError: If a format is unknown or of another system, an audit answer is not yes or no, or a blind run
+                has no model.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
         faults = {table.ref.name: frozenset(table.killers) for table in tables.tables}
@@ -75,8 +77,9 @@ class ArmStudy:
                 raise ValueError(f"Unknown score format {entry['format']}. Known: {', '.join(self.READERS)}")
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
-            score = reader.read(self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value)), faults)
-            score = registry.label(score) if registry else score
+            folder, kind = self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value))
+            score = self._void(entry, reader, kind) if "void" in entry else reader.read(folder, kind, faults)
+            score = self._named(entry, registry.label(score) if registry else score)
             if note := entry.get("note"):
                 score = dataclasses.replace(score, note=", ".join(filter(None, (score.note, note))))
             audits = {
@@ -87,6 +90,38 @@ class ArmStudy:
         if "selection" in self._raw:
             found += tables.score_selection(self._path(self._raw["selection"]))
         return found
+
+    def _void(self, entry: dict[str, Any], reader: ScoreReader, kind: ArmKind) -> ArmScore:
+        """Make the row of a void attempt, which has no score and never counts.
+
+        Returns:
+            The score with its reason and nothing measured.
+
+        Raises:
+            ValueError: If the run has a published score, so a scored run cannot be hidden this way.
+        """
+        folder = self._path(entry["path"])
+        if (folder / reader.PUBLISHED).is_file():
+            raise ValueError(f"{folder.name} is void in the study but has a published score {reader.PUBLISHED}")
+        return ArmScore(folder.name, kind, SuiteSize(None), {}, void=str(entry["void"]))
+
+    @staticmethod
+    def _named(entry: dict[str, Any], score: ArmScore) -> ArmScore:
+        """Take the model and run number a score entry gives. The registry wins and must agree.
+
+        Returns:
+            The labelled score.
+
+        Raises:
+            ValueError: If the entry and the registry differ, or a blind run has a model from neither.
+        """
+        named = {key: entry[key] for key in ("model", "run") if key in entry}
+        if differ := [key for key, value in named.items() if getattr(score, key) not in (None, value)]:
+            raise ValueError(f"{score.name}: the study and the registry give another {' and '.join(differ)}")
+        score = dataclasses.replace(score, **named)
+        if score.kind is ArmKind.BLIND and score.model is None:
+            raise ValueError(f"{score.name} has no registry row and no model in the study")
+        return score
 
     def table(self) -> ArmTable:
         """Build the table of the system.

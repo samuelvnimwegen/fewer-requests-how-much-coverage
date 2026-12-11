@@ -138,7 +138,7 @@ def test_a_set_made_here_outside_the_design_is_refused(tmp_path: Path) -> None:
     first = KillTables.of([KillTable.from_rows(rows, next(refs)), KillTable.from_csv(csv, next(refs))]).pool[0]
     (tmp_path / "data" / "guard.json").write_text(json.dumps([{"id": "g1", "killed_by": [first]}]))
     guard = {"name": "guard", "kills": "data/guard.json", **made}
-    score = {"path": "data/fastapi/standin-scorer-1", "format": "fastapi"}
+    score = {"path": "data/fastapi/standin-scorer-1", "format": "fastapi", "model": "opus"}
     study = tmp_path / "study.json"
     study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, guard], "scores": [score]}))
     with pytest.raises(ValueError, match="names no fault set made here called guard"):
@@ -189,7 +189,7 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
             {"path": "runs/fineract-opus-2", "format": "fineract", "note": "saw a pass line"},
             {"path": "runs/fineract-sol-1", "format": "fineract"},
             {"path": "runs/fineract-neon-1", "format": "fineract"},
-            {"path": "runs/fineract-sol-3", "format": "fineract"},
+            {"path": "runs/fineract-sol-3", "format": "fineract", "model": "sol", "run": 3},
         ],
         "model_notes": {"opus": "The opus runs are not fully independent."},
     }
@@ -204,10 +204,11 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     assert cells[6:10] == ["8", "199", "3 of 3", "29 (strict 28, the counts differ)"]
     assert found["fineract-opus-1"].endswith("| yes | yes | no | no |")
     assert found["fineract-opus-2"].split(" | ")[2] == "could not, saw a pass line"
-    assert found["fineract-sol-1"].split(" | ")[3:10] == ["not audited", "not audited", "7", "8", "199", "2 of 3", ""]
+    assert found["fineract-sol-1"].split(" | ")[3:10] == ["not reported", "not reported", "7", "8", "199", "2 of 3", ""]
     assert found["fineract-sol-1"].endswith("| no | no | no | no |")
     neon = found["fineract-neon-1"].split(" | ")
-    assert neon[2:10] == ["did not, collected at the limit, one pass", "not audited", "not audited", "", "", "", "", ""]
+    unknown = ["not reported", "not reported", "", "", "", "", ""]
+    assert neon[2:10] == ["did not, collected at the limit, one pass", *unknown]
     assert neon[-4:] == ["pending: run not scored yet", "pending", "pending", "pending |"]
     assert found["fineract-sol-3"].endswith("| pending: run not scored yet | pending | pending | pending |")
     assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
@@ -217,3 +218,51 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     assert "* opus against sol: pending (spread mutants 0 against not known yet)" in text
     assert "* sol against neon: pending (spread not known yet)" in text
     assert text.count("The opus runs are not fully independent.") == 3
+
+
+def fineract_study(tmp_path: Path, scores: list[dict], models: list[str]) -> Path:
+    """A Fineract study of 30 ruled mutants with a registry row for each of `models`, like `sol-1`."""
+    old = [f"Old.t{i}" for i in range(4)]
+    tmp_path.mkdir()
+    (tmp_path / "kills.json").write_text(json.dumps([{"id": f"O{i}", "killed_by": [old[i % 4]]} for i in range(31)]))
+    (tmp_path / "ruled.txt").write_text("\n".join(f"O{i}" for i in range(1, 31)))
+    registry = "run_id\tuser\tcodebase\tmodel\trun_number\tlevel\tstart_utc\tunit\tstate\n"
+    for name in models:
+        model, run = name.split("-")
+        registry += f"fineract-{name}\tu\tfineract\t{model}\t{run}\tcould not\tx\tx\tcollected\n"
+    (tmp_path / "REGISTRY.tsv").write_text(registry)
+    for name in models:
+        lines = [fineract_line(f"O{i}") for i in range(1, 31)]
+        fineract_run(tmp_path / "runs", f"fineract-{name}", lines, first_strict=30, first_loose=30, strict=30, loose=30)
+    sets = [{"name": "mutants", "origin": "made here", "made_by": "K18", "kills": "kills.json", "only": "ruled.txt"}]
+    entries = [{"path": f"runs/fineract-{name}", "format": "fineract"} for name in models]
+    study = {"system": "fineract", "pool": old, "registry": "REGISTRY.tsv", "fault_sets": sets}
+    (tmp_path / "study.json").write_text(json.dumps({**study, "scores": entries + scores}))
+    return tmp_path / "study.json"
+
+
+def test_a_planned_run_without_a_registry_row_counts_with_the_model_the_study_gives(tmp_path: Path) -> None:
+    """Requirement: A listed run that waits for its registry row keeps its model, so its totals and pairs wait too."""
+    planned = {"path": "runs/fineract-sol-3", "format": "fineract", "model": "sol", "run": 3}
+    text = ArmStudy(fineract_study(tmp_path / "a", [planned], ["opus-1", "fable-1", "sol-1"])).table().markdown(picks=1)
+    assert "| sol | 2 | 1 | 1 | 0 | 1 | 30, 30, 30 over 1 of 2 runs (strict 30, 30, 30) |" in text
+    assert "* opus against fable: no clear difference" in text
+    assert "* opus against sol: pending" in text and "* fable against sol: pending" in text
+    assert "A blind run with a blank level has no registry row yet." in text
+    with pytest.raises(ValueError, match="fineract-sol-3 has no registry row and no model in the study"):
+        ArmStudy(fineract_study(tmp_path / "b", [{"path": "runs/fineract-sol-3", "format": "fineract"}], [])).table()
+
+    # The registry has sol-1 as run 1, so a second entry that calls it run 2 stops before the names are compared.
+    other = {"path": "runs/fineract-sol-1", "format": "fineract", "model": "sol", "run": 2}
+    with pytest.raises(ValueError, match="fineract-sol-1: the study and the registry give another run"):
+        ArmStudy(fineract_study(tmp_path / "c", [other], ["sol-1"])).table()
+
+
+def test_a_void_attempt_with_a_published_score_is_refused(tmp_path: Path) -> None:
+    """Requirement: A void entry cannot hide a run that has a published summary."""
+    void = {"path": "runs/fineract-sol-2", "format": "fineract", "void": "bridge broken", "model": "sol", "run": 2}
+    study = fineract_study(tmp_path / "a", [void], [])
+    assert "fineract-sol-2 (bridge broken)" in ArmStudy(study).table().markdown(picks=1)
+    fineract_run(tmp_path / "a" / "runs", "fineract-sol-2", [fineract_line(f"O{i}") for i in range(1, 31)])
+    with pytest.raises(ValueError, match="fineract-sol-2 is void in the study but has a published score"):
+        ArmStudy(study).table()

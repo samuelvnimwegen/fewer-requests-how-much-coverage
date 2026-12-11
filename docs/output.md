@@ -65,13 +65,18 @@ The Level column holds the level of a blind run. A note on an arm, such as a run
 pass, follows its level, and a line under the table names every marked arm. A run that saw something is marked too.
 Its answer and the reference to its note are in the Saw column, and the note itself is under the table. The per model
 table shows a model with a marked blind run twice: with all its runs and again without its marked runs. A noted
-control never enters a model row, so it gets no such row. The comparisons of two models use all runs. A fault set
+control never enters a model row, so it gets no such row. The comparisons of two models use all runs but void ones.
+A void attempt keeps its row with its reason after its level, blank numbers and `void` in all four verdicts. A line
+under the table names it, and it is left out of the model rows, the Runs count and every pair. A fault set
 with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts differ.
 A strict count with faults whose strict result is not known says how many, as in `strict 29 with 1 not measured`.
 The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
 Two short lines under the table explain it. The first says that Kind names the arm a run was set up as, that Level
-says how it was set up, and that the audit columns say what the audit of the session found. So a blind run with yes
-under Saw was set up blind and did see something. The second, only on a system with a strict count, says what the
+says how it was set up, and that the audit columns say what the audit of the session found. Could not means the
+maker ran as its own Unix user, which was set up without access to the folders of the experiment. Did not means it
+ran as the main user. The line says nothing about what a run could reach, since only the audit shows what it saw. So
+a blind run with yes under Saw was set up blind and did see something. A blank level means the run has no registry
+row yet. The second, only on a system with a strict count, says what the
 loose and the strict count are.
 
 In the per model table Runs counts every run of the model, scored or not. A range covers the runs with a count on
@@ -85,7 +90,7 @@ waits for evidence reads pending with its reason. When every pending pair waits 
 pairs gives it once, also when other pairs decided.
 
 When the study gives session audits, two columns follow the level: "Saw faults, scores or earlier results" and
-"Stayed inside the kit". A cell reads yes, no or `not audited`, with a reference such as "(note 3)" when the run
+"Stayed inside the kit". A cell reads yes, no or `not reported`, with a reference such as "(note 3)" when the run
 has a note for that column. The notes follow the table once as a numbered list in the order of the rows. Each starts
 with the run and the column. A control without an answer has a blank cell. Kind stays `blind rewrite` for every run
 of the blind arm, also when its audit says yes under Saw.

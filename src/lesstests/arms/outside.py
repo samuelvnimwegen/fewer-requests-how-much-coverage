@@ -6,14 +6,16 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Protocol, Self
+from typing import ClassVar, Protocol, Self
 
 from lesstests.arms.handin import BlindLevel, SuiteSize
 from lesstests.arms.scoring import ArmKind, ArmScore
 
 
 class ScoreReader(Protocol):
-    """Reads the score folder of one suite into an arm score."""
+    """Reads the score folder of one suite into an arm score. `PUBLISHED` names the file a scored run has."""
+
+    PUBLISHED: ClassVar[str]
 
     def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one score folder. `faults` holds the fault ids of each set the study names.
@@ -26,6 +28,8 @@ class ScoreReader(Protocol):
 
 class FastApiScore:
     """Reads `score.json` and `records.jsonl` of the K27 FastAPI scorer. Records say which fault was measured."""
+
+    PUBLISHED: ClassVar[str] = "score.json"
 
     def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one score folder.
@@ -55,6 +59,8 @@ class FastApiScore:
 
 class BookerScore:
     """Reads `SUMMARY.json` and the records in `mutants/` of the K27 Booker scorer, on its one set `mutants`."""
+
+    PUBLISHED: ClassVar[str] = "SUMMARY.json"
 
     def read(self, folder: Path, kind: ArmKind, faults: Mapping[str, frozenset[str]] | None = None) -> ArmScore:
         """Read one score folder.
@@ -102,6 +108,7 @@ class FineractScore:
 
     COUNT = re.compile(r"^\s+(methods|cases|lines)\s+(\d+)", re.MULTILINE)
     LONG = re.compile(r"^Line \d+ has (\d+) characters\.$", re.MULTILINE)
+    PUBLISHED: ClassVar[str] = "fineract-summary.json"
 
     # The scorer writes its summary only when an attempt ends, so only a missing summary means the run is not scored
     # yet. It writes no state but these three.
@@ -126,7 +133,7 @@ class FineractScore:
         """
         if (ruled := (faults or {}).get("mutants")) is None:
             raise ValueError(f"{folder}: a Fineract score needs the fault set mutants in the study")
-        path = folder / "fineract-summary.json"
+        path = folder / self.PUBLISHED
         if not path.is_file():
             return ArmScore(folder.name, kind, SuiteSize(None), {}, waiting=self.MISSING)
         summary = self._summary(path, folder)
@@ -369,12 +376,12 @@ class Registry:
             The labelled score.
 
         Raises:
-            ValueError: If a scored blind run is not in the registry. A run that waits for its score may not be yet.
+            ValueError: If a scored blind run is not in the registry. A waiting or void run may not be yet.
         """
         if score.kind is not ArmKind.BLIND:
             return score
         if (row := self._rows.get(score.name)) is None:
-            if score.waiting:
+            if score.waiting or score.void:
                 return score
             raise ValueError(f"{score.name} is not in the registry")
         level = BlindLevel(row["level"])
