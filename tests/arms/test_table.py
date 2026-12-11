@@ -402,3 +402,4 @@ def test_a_void_attempt_keeps_its_row_and_never_counts() -> None:
     assert "| neon without marked runs | 1 | 1 | 1 | 1 | 0 |" in text
     assert "* neon against opus: no clear difference (spread mutants 0 against 0" in text
     assert "The pairs use all runs but the void ones, marked runs too." in text
+    assert f"when it is fewer. {ArmTable.VOID}" in text

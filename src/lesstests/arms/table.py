@@ -227,7 +227,7 @@ class ArmTable:
         ranges = [r for s in [*summaries, *unmarked.values()] for r in (*s.spread.values(), *s.strict.values())]
         strict = [self.MODELS_STRICT] if any(s.strict for s in summaries) else []
         void, partial = [self.VOID] if len(blind) < len(self.blind) else [], any(r.partial for r in ranges)
-        intro = " ".join([self.MODELS, *void, *strict, *([self.MODELS_PARTIAL] if partial else [])])
+        intro = " ".join([self.MODELS, *strict, *([self.MODELS_PARTIAL] if partial else []), *void])
         sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
         head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
