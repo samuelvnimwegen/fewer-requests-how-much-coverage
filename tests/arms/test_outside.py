@@ -3,7 +3,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from fake_arms import DATA
+from fake_arms import DATA, fineract_line, fineract_run
 
 from lesstests.arms.handin import BlindLevel, SuiteSize
 from lesstests.arms.outside import BookerScore, FastApiScore, FineractScore, Registry
@@ -65,10 +65,57 @@ def test_booker_score_skips_stale_records_and_timeouts(tmp_path: Path) -> None:
     assert score.missed == {"mutants": frozenset({"M0047"})}
 
 
-def test_fineract_has_no_reader_yet(tmp_path: Path) -> None:
-    """Requirement: Fineract scores are refused with a clear message."""
-    with pytest.raises(ValueError, match="no reader yet for Fineract scores"):
-        FineractScore().read(tmp_path, ArmKind.BLIND)
+def test_fineract_score_counts_strict_catches_of_both_passes(tmp_path: Path) -> None:
+    """Requirement: Strict catches of the first pass and the second look count, loose only and errors stay unknown."""
+    first = [
+        fineract_line("O1"),
+        fineract_line("O2", hit=False),
+        fineract_line("O3", killed=False),
+        fineract_line("O4", killed=False),
+        fineract_line("O5", status="error", killed=False),
+        fineract_line("O6", status="not_reached", killed=False),
+    ]
+    second = [fineract_line("O3"), *first[3:]]
+    run = fineract_run(tmp_path, "fineract-astra-1", first, second, strict=2, loose=3)
+    score = FineractScore().read(run, ArmKind.BLIND)
+    assert score.caught == {"mutants": frozenset({"O1", "O3"})}
+    assert score.missed == {"mutants": frozenset({"O4", "O6"})}
+    assert score.size == SuiteSize(7, 8, 199, 0, kit_passed=True)
+    assert (score.healthy_passed, score.healthy_runs, score.harmless) == (3, 3, None)
+
+
+def test_fineract_size_keeps_long_lines_and_the_kit_verdict(tmp_path: Path) -> None:
+    """Requirement: Long lines and a failed kit size check come from what the kit size script printed."""
+    run = fineract_run(tmp_path, "fineract-opus-1", [fineract_line("O1")], size_pass=False)
+    size = run / "score.x1" / "size.txt"
+    size.write_text(size.read_text() + "Line 9 has 151 characters.\nLine 12 has 145 characters.\n")
+    assert FineractScore().read(run, ArmKind.BLIND).size == SuiteSize(7, 8, 199, 2, 151, kit_passed=False)
+    size.write_text("Place only LoanDisbursementDetailsSmallTest.java in the suite folder.\n")
+    assert FineractScore().read(run, ArmKind.BLIND).size == SuiteSize(None, kit_passed=False)
+
+
+@pytest.mark.parametrize("summary", [None, {"state": "incomplete"}, {"state": "healthy failed", "healthy_passes": 1}])
+def test_fineract_run_not_scored_is_not_measured(tmp_path: Path, summary: dict | None) -> None:
+    """Requirement: A run with no summary, or a state other than scored, has no size, health or catches."""
+    run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")])
+    path = run / "fineract-summary.json"
+    if summary is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps({**json.loads(path.read_text()), **summary}))
+    score = FineractScore().read(run, ArmKind.BLIND)
+    assert (score.size, score.caught, score.missed, score.healthy_runs) == (SuiteSize(None), {}, {}, None)
+
+
+@pytest.mark.parametrize(
+    ("summary", "message"),
+    [({"run": "fineract-sol-1"}, "is the summary of fineract-sol-1"), ({"strict": 2}, "1 strict and 1 loose catches")],
+)
+def test_fineract_summary_must_match_its_run_and_evidence(tmp_path: Path, summary: dict, message: str) -> None:
+    """Requirement: A summary of another run, or counts the evidence does not hold, fail clearly."""
+    run = fineract_run(tmp_path, "fineract-opus-1", [fineract_line("O1")], **summary)
+    with pytest.raises(ValueError, match=message):
+        FineractScore().read(run, ArmKind.BLIND)
 
 
 def test_registry_labels_blind_runs(tmp_path: Path) -> None:
@@ -82,3 +129,16 @@ def test_registry_labels_blind_runs(tmp_path: Path) -> None:
     unknown = shutil.copytree(DATA / "booker" / "booker-opus-1", tmp_path / "booker-sol-1")
     with pytest.raises(ValueError, match="booker-sol-1 is not in the registry"):
         registry.label(BookerScore().read(unknown, ArmKind.BLIND))
+
+
+def test_registry_marks_a_run_collected_at_the_limit(tmp_path: Path) -> None:
+    """Requirement: By Ruling 7 a run the registry calls collected-no-done carries a note."""
+    rows = (DATA / "REGISTRY.tsv").read_text()
+    row = "fineract-neon-1\tmain\tfineract\tneon\t1\tdid not\t2026-12-11T11:08:54+00:00\t\tcollected-no-done\n"
+    (tmp_path / "REGISTRY.tsv").write_text(rows + row)
+    registry = Registry.load(tmp_path / "REGISTRY.tsv")
+    run = fineract_run(tmp_path, "fineract-neon-1", [fineract_line("O1")])
+    labelled = registry.label(FineractScore().read(run, ArmKind.BLIND))
+    assert (labelled.level, labelled.note) == (BlindLevel.DID_NOT, "collected at the limit, one pass")
+    booker = registry.label(BookerScore().read(DATA / "booker" / "booker-opus-1", ArmKind.BLIND))
+    assert booker.note is None

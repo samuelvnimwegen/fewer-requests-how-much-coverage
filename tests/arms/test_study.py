@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_arms import DATA
+from fake_arms import DATA, fineract_line, fineract_run
 
 from lesstests.arms.handin import FaultSetRef, Origin
 from lesstests.arms.scoring import ArmKind, KillTable, KillTables
@@ -100,7 +100,6 @@ FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 
     ("changes", "message"),
     [
         ({"scores": [{"path": "data/booker/booker-opus-1", "format": "pdf"}]}, "Unknown score format pdf"),
-        ({**FINERACT, "scores": [{"path": "f", "format": "fineract"}]}, "no reader yet for Fineract"),
         (FINERACT, "booker-opus-1 is a booker score, the study is of fineract"),
         ({"system": "petstore"}, "names no system petstore"),
         ({"limits": {"tests": 9, "lines": 125, "cases": 10}}, "differ from the kit limits"),
@@ -139,3 +138,38 @@ def test_a_set_made_here_outside_the_design_is_refused(tmp_path: Path) -> None:
     public = {**guard, "origin": "public"}
     study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, public], "scores": [score]}))
     assert "guard of 1 (public)" in ArmStudy(study).table().markdown(picks=0)
+
+
+def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
+    """Requirement: A Fineract study reads scored runs, waits on runs not scored yet and marks a collected run."""
+    old = [f"Old.t{i}" for i in range(16)]
+    rows = [{"id": f"O{i}", "killed_by": [old[i % 4]]} for i in range(31)]
+    (tmp_path / "kills.json").write_text(json.dumps(rows))
+    (tmp_path / "ruled.txt").write_text("\n".join(f"O{i}" for i in range(1, 31)) + "\n")
+    registry = "run_id\tuser\tcodebase\tmodel\trun_number\tlevel\tstart_utc\tunit\tstate\n"
+    registry += "fineract-opus-1\tu1\tfineract\topus\t1\tcould not\tx\tx\tcollected\n"
+    registry += "fineract-neon-1\tmain\tfineract\tneon\t1\tdid not\tx\t\tcollected-no-done\n"
+    (tmp_path / "REGISTRY.tsv").write_text(registry)
+    first = [fineract_line(f"O{i}", killed=i != 30) for i in range(1, 31)]
+    fineract_run(tmp_path / "runs", "fineract-opus-1", first, strict=29, loose=29)
+    (tmp_path / "runs" / "fineract-neon-1").mkdir()
+    study = {
+        "system": "fineract",
+        "pool": old,
+        "registry": "REGISTRY.tsv",
+        "fault_sets": [
+            {"name": "mutants", "origin": "made here", "made_by": "K18", "kills": "kills.json", "only": "ruled.txt"}
+        ],
+        "scores": [{"path": f"runs/fineract-{run}", "format": "fineract"} for run in ("opus-1", "neon-1")],
+    }
+    (tmp_path / "study.json").write_text(json.dumps(study))
+    out = tmp_path / "ARM-TABLE.md"
+    main(["arm-table", str(tmp_path / "study.json"), "--out", str(out), "--picks", "3"])
+    text = out.read_text()
+    opus = next(line for line in text.splitlines() if line.startswith("| fineract-opus-1 |"))
+    assert opus.split(" | ")[1:8] == ["blind rewrite", "could not", "7", "8", "199", "3 of 3", "29"]
+    assert opus.endswith("| yes | yes | no | no |")
+    neon = next(line for line in text.splitlines() if line.startswith("| fineract-neon-1 |"))
+    assert neon.split(" | ")[2:8] == ["did not, collected at the limit, one pass", "", "", "", "", ""]
+    assert "| pending: size not counted" in neon
+    assert "Marked runs: fineract-neon-1 (collected at the limit, one pass)." in text

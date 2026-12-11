@@ -1,6 +1,7 @@
 """Small made up hand ins, kill tables and scores shared by the arm tests."""
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -75,3 +76,27 @@ def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> A
     }
     values.update(changes)
     return ArmScore(**values)
+
+
+def fineract_line(mutant: str, status: str = "valid", hit: bool = True, killed: bool = True) -> dict[str, Any]:
+    """One line of a K18 kill table. A killed mutant fails one test, and `hit` says if that test ran the place."""
+    tests = [{"test": "Small.t1", "verdict": "failed" if killed else "passed", "hit": hit}]
+    killers = ["Small.t1"] if killed and status == "valid" else []
+    return {"id": mutant, "status": status, "attempts": [{"tests": tests}], "killers": killers}
+
+
+def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:
+    """A run folder of the K27 Fineract scorer with its summary, kit size output and kill tables."""
+    evidence = root / name / "score.x1"
+    for part, lines in (("first", first), ("second", second)):
+        if lines:
+            (evidence / part).mkdir(parents=True)
+            (evidence / part / "kills.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    for run in (1, 2, 3):
+        (evidence / "first" / f"healthy-{run}.jsonl").write_text('{"verdict": "passed"}\n')
+    size = "New class: Small\n  methods 7\n  cases   8\n  lines   199  (Small.java 199)\n"
+    (evidence / "size.txt").write_text(size + "Limits are 8 test methods, 8 cases and 242 counted lines.\n")
+    raw = {"run": name, "evidence": "score.x1", "state": "scored", "healthy_passes": 3, "size_pass": True}
+    raw |= {"strict": 1, "loose": 1, "denominator": len(first)} | summary
+    (root / name / "fineract-summary.json").write_text(json.dumps(raw))
+    return root / name

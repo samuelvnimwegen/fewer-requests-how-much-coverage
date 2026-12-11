@@ -59,6 +59,8 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 
 `arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
 
+The Level column holds the level of a blind run. A run collected at the limit after one pass adds that to its level, and a line under the table names every such run.
+
 * **Valid**: inside the limits, passes every healthy run the design asks for, and gives at most 2 false alarms where harmless changes exist. By Ruling 1 a control is not held to the limits, and a note under the table says so.
 * **Keeps**: valid, and on every fault set made here catches at least 95 of every 100 faults the old suite catches.
 * **Beats a pick of its size**: valid, and on every fault set made here catches more than the best pick of as many old tests as the run has test functions (Ruling 3). A tie is a no. A control larger than the limit is compared with a pick of its own size, so the old suite can never beat a pick.

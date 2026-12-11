@@ -128,3 +128,14 @@ def test_random_quartiles_stay_inside_the_observed_range() -> None:
 def test_ruling_four_is_named_under_the_table() -> None:
     """Requirement: The table says the K24 guard list is not a fault set of K27."""
     assert "By Ruling 4 the K24 guard list is not a fault set of K27" in make_table().markdown(picks=0)
+
+
+def test_a_marked_run_shows_its_note() -> None:
+    """Requirement: A run collected at the limit says so in its level cell and in a line under the table."""
+    note = "collected at the limit, one pass"
+    marked = blind("neon", 1, 9, 4, level=BlindLevel.DID_NOT, note=note)
+    text = ArmTable("petstore", rule(), [blind("opus", 1, 9, 4), marked]).markdown(picks=2)
+    assert rows(text)["petstore-neon-1"][2] == f"did not, {note}"
+    assert rows(text)["petstore-opus-1"][2] == "could not"
+    assert f"Marked runs: petstore-neon-1 ({note}). A reader may leave them out." in text
+    assert "Marked runs" not in make_table().markdown(picks=2)

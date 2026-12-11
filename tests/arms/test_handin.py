@@ -99,6 +99,9 @@ def test_load_reports_a_broken_folder(tmp_path: Path, setup, message: str) -> No
         (SuiteSize(2, 2, 10, None, 145), Verdict(False, "over the limit of lines over 140 characters")),
         (SuiteSize(2, 2, 10, 0, 145), Verdict(False, "over the limit of lines over 140 characters")),
         (SuiteSize(2, 2, 10, None, 88), Verdict(True)),
+        (SuiteSize(2, 2, 10, 0, kit_passed=False), Verdict(False, "the kit size script failed it")),
+        (SuiteSize(3, 2, 10, 0, kit_passed=False), Verdict(False, "over the limit of tests")),
+        (SuiteSize(2, None, 10, 0, kit_passed=False), Verdict(False, "the kit size script failed it")),
     ],
 )
 def test_limits(size: SuiteSize, allowed: Verdict) -> None:

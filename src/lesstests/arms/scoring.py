@@ -37,7 +37,8 @@ class ArmScore:
     """What one arm caught and missed on each fault set, and the facts its validity rests on.
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
-    count the runs and harmless changes that were measured, not the ones the design asks for.
+    count the runs and harmless changes that were measured, not the ones the design asks for. `note` marks a run a
+    reader may want to leave out, such as one collected at the limit.
     """
 
     name: str
@@ -53,6 +54,7 @@ class ArmScore:
     run: int | None = None
     level: BlindLevel | None = None
     limits: SizeLimits | None = None
+    note: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

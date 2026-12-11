@@ -77,19 +77,94 @@ class BookerScore:
 
 
 class FineractScore:
-    """Stands in for the reader of the K27 Fineract scores, which do not exist yet."""
+    """Reads `fineract-summary.json` of the K27 Fineract scorer and the evidence folder it names, on its set `mutants`.
+
+    A catch is a strict catch of the first pass or the second look, the score of K18 Ruling 6. A mutant only the loose
+    rule catches stays unmeasured, since that ruling calls such a verdict undecided. A run not yet scored reads as such.
+    """
+
+    COUNT = re.compile(r"^\s+(methods|cases|lines)\s+(\d+)", re.MULTILINE)
+    LONG = re.compile(r"^Line \d+ has (\d+) characters\.$", re.MULTILINE)
 
     def read(self, folder: Path, kind: ArmKind) -> ArmScore:
-        """Refuse, since there is no format to read yet.
+        """Read one run folder.
+
+        Returns:
+            The score, named after the folder. It is empty unless the summary says `scored`.
 
         Raises:
-            ValueError: Always.
+            ValueError: If the summary is of another run, or its counts differ from its evidence.
         """
-        raise ValueError(f"{folder}: no reader yet for Fineract scores")
+        path = folder / "fineract-summary.json"
+        summary = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        if summary.get("state") != "scored":
+            return ArmScore(folder.name, kind, SuiteSize(None), {})
+        if summary["run"] != folder.name:
+            raise ValueError(f"{path} is the summary of {summary['run']}")
+        evidence = folder / summary["evidence"]
+        caught, loose, missed = self._mutants(evidence)
+        if (len(caught), len(loose)) != (summary["strict"], summary["loose"]):
+            raise ValueError(f"{evidence} holds {len(caught)} strict and {len(loose)} loose catches, unlike {path}")
+        runs = len(list((evidence / "first").glob("healthy-*.jsonl")))
+        size = self._size(evidence / "size.txt", summary.get("size_pass"))
+        sets, misses = {"mutants": frozenset(caught)}, {"mutants": frozenset(missed)}
+        return ArmScore(folder.name, kind, size, sets, misses, summary["healthy_passes"], runs)
+
+    @staticmethod
+    def _mutants(evidence: Path) -> tuple[set[str], set[str], set[str]]:
+        """Read the first pass and the second look with all tests, as the K18 tally reads them.
+
+        Returns:
+            The strict catches, the loose catches and the misses.
+        """
+        strict: set[str] = set()
+        loose: set[str] = set()
+        last: dict[str, str] = {}
+        for name in ("first", "second"):
+            path = evidence / name / "kills.jsonl"
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            for line in map(json.loads, filter(str.strip, lines)):
+                last[line["id"]] = line["status"]
+                if line["status"] != "valid":
+                    continue
+                tests = line["attempts"][-1]["tests"] if line["attempts"] else []
+                if any(row["verdict"] not in ("passed", "not_run") and row.get("hit") for row in tests):
+                    strict.add(line["id"])
+                if line["killers"]:
+                    loose.add(line["id"])
+
+        # A mutant that errored, crashed or was invalid in its last run was not measured, so it is no miss.
+        missed = {mutant for mutant, status in last.items() if status in ("valid", "not_reached")} - loose - strict
+        return strict, loose, missed
+
+    @classmethod
+    def _size(cls, path: Path, passed: bool | None) -> SuiteSize:
+        """Read what the kit size script printed for the run.
+
+        Returns:
+            The size. A part the script did not print is unknown.
+        """
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        counts = {name: int(value) for name, value in cls.COUNT.findall(text)}
+        long = [int(width) for width in cls.LONG.findall(text)]
+
+        # The script prints the limits line only after it checked every line, so long lines are known only then.
+        known = "Limits are" in text
+        return SuiteSize(
+            counts.get("methods"),
+            counts.get("cases"),
+            counts.get("lines"),
+            len(long) if known else None,
+            max(long) if long else None,
+            passed,
+        )
 
 
 class Registry:
-    """The run registry of K27, a TSV file with the model, run number and level of every blind run."""
+    """The run registry of K27, a TSV file with the model, run number, level and state of every blind run."""
+
+    # By Ruling 7 of K27 the director collected this suite at the limit after one pass. A reader may leave it out.
+    NOTES = {"collected-no-done": "collected at the limit, one pass"}
 
     def __init__(self, rows: dict[str, dict[str, str]]) -> None:
         """Keep the rows by run id."""
@@ -106,7 +181,7 @@ class Registry:
             return cls({row["run_id"]: row for row in csv.DictReader(stream, delimiter="\t")})
 
     def label(self, score: ArmScore) -> ArmScore:
-        """Add the model, run number and level of a blind run. Other arms come back unchanged.
+        """Add the model, run number, level and any note of a blind run. Other arms come back unchanged.
 
         Returns:
             The labelled score.
@@ -119,4 +194,5 @@ class Registry:
         if (row := self._rows.get(score.name)) is None:
             raise ValueError(f"{score.name} is not in the registry")
         level = BlindLevel(row["level"])
-        return dataclasses.replace(score, model=row["model"], run=int(row["run_number"]), level=level)
+        note = self.NOTES.get(row.get("state", ""))
+        return dataclasses.replace(score, model=row["model"], run=int(row["run_number"]), level=level, note=note)

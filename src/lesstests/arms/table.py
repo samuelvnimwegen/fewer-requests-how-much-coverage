@@ -73,11 +73,13 @@ class ArmTable:
             healthy = "" if score.healthy_runs is None else f"{score.healthy_passed} of {score.healthy_runs}"
             counts = [self._cell(self._rule.count(score, table)) for table in tables]
             alarms = "" if score.harmless is None else f"{self._cell(score.false_alarms)} of {score.harmless}"
-            level = score.level.value if score.level else ""
+            level = ", ".join(part for part in (score.level.value if score.level else "", score.note) if part)
             sizes = [self._cell(value) for value in (score.size.tests, score.size.cases, score.size.lines)]
             verdicts = [verdict.word for verdict in (reading.valid, reading.keeps, reading.beats, reading.beats_limit)]
             cells = [self._safe(score.name), score.kind.value, level, *sizes, healthy, *counts, alarms, *verdicts]
             lines.append("| " + " | ".join(cells) + " |")
+        if marked := [f"{self._safe(score.name)} ({score.note})" for score in self._scores if score.note]:
+            lines += ["", f"Marked runs: {', '.join(marked)}. A reader may leave them out. Every count below has them."]
         lines += ["", self.RULING, "", *self._picks(picks, seed), "", *self._models(), ""]
         return "\n".join(lines)
 
