@@ -35,13 +35,15 @@ class SuiteSize:
     """The size of a suite as the size script of its kit counted it. Unknown parts are None.
 
     `tests` counts test functions or methods. `cases` counts what runs, so a parameterised test counts once per case.
-    `long_lines` counts the lines over the line length limit.
+    `long_lines` counts the lines over 140 characters, the limit of every K27 kit. `longest_line` is the longest line.
+    The line length check uses `longest_line` where it is known.
     """
 
     tests: int | None
     cases: int | None = None
     lines: int | None = None
     long_lines: int | None = None
+    longest_line: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +63,10 @@ class SizeLimits:
         """
         parts = [("tests", size.tests, self.tests), ("lines", size.lines, self.lines)]
         parts += [("cases", size.cases, self.cases)] if self.cases is not None else []
-        parts.append((f"lines over {self.line_length} characters", size.long_lines, 0))
+
+        # Over zero means at least one line is too long, whether the kit gave the longest line or a count.
+        over = size.long_lines if size.longest_line is None else max(0, size.longest_line - self.line_length)
+        parts.append((f"lines over {self.line_length} characters", over, 0))
         if broken := [name for name, value, limit in parts if value is not None and value > limit]:
             return Verdict(False, "over the limit of " + ", ".join(broken))
         if unknown := [name for name, value, _ in parts if value is None]:
@@ -138,7 +143,8 @@ class Manifest:
         limits, size = fields.child("limits"), fields.child("size")
         length = limits.get("line_length", int, optional=True)
         bounds = (limits.get("tests", int), limits.get("lines", int), limits.get("cases", int, optional=True))
-        counts = [size.get(key, int, optional=key != "tests") for key in ("tests", "cases", "lines", "long_lines")]
+        keys = ("tests", "cases", "lines", "long_lines", "longest_line")
+        counts = [size.get(key, int, optional=key != "tests") for key in keys]
         refs: list[tuple[Any, ...]] = []
         for index, item in enumerate(fields.get("fault_sets", list) or []):
             entry = _Fields(item, f"manifest.fault_sets[{index}]", problems)

@@ -111,3 +111,18 @@ def test_no_system_has_a_live_runner_yet(system: str) -> None:
     """Requirement: Every system answers that live scoring is not supported yet."""
     with pytest.raises(UnsupportedSystemError, match=f"{system}: live scoring of a handed in suite is not supported"):
         SuiteRunners.of(system)
+
+
+def test_repeated_ids_and_names_are_refused(tmp_path: Path) -> None:
+    """Requirement: A repeated fault id, pool test or set name fails instead of silently replacing a row."""
+    rows = tmp_path / "rows.jsonl"
+    rows.write_text('{"id": "m1", "killed_by": []}\n{"id": "m1", "killed_by": ["t1"]}\n')
+    with pytest.raises(ValueError, match="repeats a fault id"):
+        KillTable.from_rows(rows, MUTANTS)
+    table = KillTable(MUTANTS, {"m0": frozenset({"a"})})
+    with pytest.raises(ValueError, match="repeats a test or two fault sets share a name"):
+        KillTables((table,), ("a", "a"))
+    with pytest.raises(ValueError, match="repeats a test or two fault sets share a name"):
+        KillTables((table, table), ("a",))
+    with pytest.raises(ValueError, match="Give the full pool of old tests"):
+        KillTables((table,), ("b",))

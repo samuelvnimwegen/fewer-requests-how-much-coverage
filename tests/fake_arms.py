@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any
 
 from lesstests.arms.handin import BlindLevel, FaultSetRef, Origin, SizeLimits, SuiteSize
-from lesstests.arms.reading import ReadingRule, SystemRules
 from lesstests.arms.scoring import ArmKind, ArmScore, KillTable, KillTables
 
 DATA = Path(__file__).parent / "arms" / "data"
@@ -51,10 +50,6 @@ def tables(public: bool = True, complete: bool = True) -> KillTables:
     if public:
         found.append(KillTable(PUBLIC, {"b0": frozenset({"t1"}), "b1": frozenset({"t2"})}))
     return KillTables(tuple(found), POOL)
-
-
-def rule(public: bool = True, complete: bool = True, healthy_runs: int = 5, harmless: int = 0) -> ReadingRule:
-    return ReadingRule(SystemRules(LIMITS, healthy_runs, harmless), tables(public, complete))
 
 
 def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> ArmScore:

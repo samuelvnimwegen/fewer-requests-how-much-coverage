@@ -10,7 +10,6 @@ from typing import Any, Protocol
 
 from lesstests.arms.handin import HandedInSuite
 from lesstests.arms.scoring import SuiteRunners
-from lesstests.arms.study import ArmStudy
 from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
@@ -615,26 +614,6 @@ class ScoreHandInCommand:
         SuiteRunners.of(handin.manifest.system)
 
 
-class ArmTableCommand:
-    """Read outside scores and kill tables, apply the reading rule and write the comparison table."""
-
-    name = "arm-table"
-    help = "write the table of the blind rewrite runs next to the other arms"
-
-    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Choose the study file, the output and the random picks."""
-        parser.add_argument("study", type=Path, help="study JSON file naming the kill tables and the scores")
-        parser.add_argument("--out", type=Path, required=True, help="Markdown file to write")
-        parser.add_argument("--picks", type=int, default=1000, help="random picks of old tests")
-        parser.add_argument("--seed", type=int, default=27, help="seed of the random picks")
-
-    def run(self, args: argparse.Namespace) -> None:
-        """Build the table and write it."""
-        text = ArmStudy(args.study).table().markdown(args.picks, args.seed)
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
-
-
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
@@ -647,7 +626,6 @@ COMMANDS: tuple[Command, ...] = (
     FaultPlanCommand(),
     FaultRunCommand(),
     ScoreHandInCommand(),
-    ArmTableCommand(),
 )
 
 

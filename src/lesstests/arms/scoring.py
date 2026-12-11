@@ -72,10 +72,15 @@ class KillTable:
 
         Returns:
             The kill table.
+
+        Raises:
+            ValueError: If a fault id repeats.
         """
         text = path.read_text(encoding="utf-8")
         rows = json.loads(text) if text.lstrip().startswith("[") else [json.loads(x) for x in text.splitlines() if x]
         killers = {row["id"]: row["killed_by"] if "killed_by" in row else row["killers"] for row in rows}
+        if len(killers) != len(rows):
+            raise ValueError(f"{path} repeats a fault id")
 
         # The FastAPI kit wrote some lists as Python text, like "['tests/a.py::test_b']".
         found = {fault: frozenset(ast.literal_eval(k) if isinstance(k, str) else k) for fault, k in killers.items()}
@@ -163,11 +168,14 @@ class KillTables:
         """Refuse a killer outside the pool, so the best pick can never use a test a random pick cannot draw.
 
         Raises:
-            ValueError: If a kill table names a test outside the pool.
+            ValueError: If a kill table names a test outside the pool, a test repeats, or two sets share a name.
         """
         killers = {test for table in self.tables for tests in table.killers.values() for test in tests}
         if outside := killers - set(self.pool):
-            raise ValueError(f"Kill tables name tests outside the pool: {', '.join(sorted(outside)[:3])}")
+            shown = ", ".join(sorted(outside)[:3])
+            raise ValueError(f"Kill tables name tests outside the pool: {shown}. Give the full pool of old tests.")
+        if len(set(self.pool)) != len(self.pool) or len({t.ref.name for t in self.tables}) != len(self.tables):
+            raise ValueError("The pool repeats a test or two fault sets share a name")
 
     @classmethod
     def of(cls, tables: Sequence[KillTable], pool: Sequence[str] = ()) -> Self:
@@ -189,7 +197,8 @@ class KillTables:
             ValueError: If the pick holds a test outside the pool.
         """
         if unknown := set(tests) - set(self.pool):
-            raise ValueError(f"{name} picks tests outside the pool: {', '.join(sorted(unknown))}")
+            shown = ", ".join(sorted(unknown)[:3])
+            raise ValueError(f"{name} picks tests outside the pool: {shown}. Give the full pool of old tests.")
         caught = {t.ref.name: t.caught(tests) for t in self.tables}
         missed = {t.ref.name: frozenset(t.killers) - caught[t.ref.name] for t in self.tables}
         return ArmScore(name, kind, SuiteSize(len(tests)), caught, missed)

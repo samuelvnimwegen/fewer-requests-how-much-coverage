@@ -4,7 +4,9 @@ import pytest
 from fake_arms import handin_folder, manifest
 
 from lesstests.arms.handin import BlindLevel, HandedInSuite, HandInError, Manifest, Origin, SizeLimits, SuiteSize
+from lesstests.arms.scoring import UnsupportedSystemError
 from lesstests.arms.verdict import Verdict
+from lesstests.cli import main
 
 
 def test_load_reads_every_field(tmp_path: Path) -> None:
@@ -64,7 +66,8 @@ def test_manifest_rejects_twin_fault_sets() -> None:
 def test_optional_fields_default() -> None:
     """Requirement: Cases, lines and long lines may be missing, and the line length defaults to 140."""
     found = Manifest.from_dict(manifest(size={"tests": 3}))
-    assert found.size == SuiteSize(3, None, None, None)
+    assert found.size == SuiteSize(3, None, None, None, None)
+    assert Manifest.from_dict(manifest(size={"tests": 3, "longest_line": 120})).size.longest_line == 120
     assert found.limits.line_length == 140
 
 
@@ -93,10 +96,13 @@ def test_load_reports_a_broken_folder(tmp_path: Path, setup, message: str) -> No
         (SuiteSize(2, 2, 10, 1), Verdict(False, "over the limit of lines over 140 characters")),
         (SuiteSize(2), Verdict.pending("size not counted: lines, lines over 140 characters")),
         (SuiteSize(None, 2, 10, 0), Verdict.pending("size not counted: tests")),
+        (SuiteSize(2, 2, 10, None, 145), Verdict(False, "over the limit of lines over 140 characters")),
+        (SuiteSize(2, 2, 10, 0, 145), Verdict(False, "over the limit of lines over 140 characters")),
+        (SuiteSize(2, 2, 10, None, 88), Verdict(True)),
     ],
 )
 def test_limits(size: SuiteSize, allowed: Verdict) -> None:
-    """Requirement: A known breach fails, an unknown size is pending, cases count only under a case limit."""
+    """Requirement: A known breach fails, an unknown size is pending, and a known longest line beats a count."""
     assert SizeLimits(2, 50).allows(size) == allowed
 
 
@@ -105,3 +111,9 @@ def test_case_limit_is_separate_from_tests() -> None:
     limits = SizeLimits(8, 242, cases=8)
     assert limits.allows(SuiteSize(8, 9, 200, 0)) == Verdict(False, "over the limit of cases")
     assert limits.allows(SuiteSize(8, None, 200, 0)) == Verdict.pending("size not counted: cases")
+
+
+def test_score_handin_says_live_scoring_is_not_supported(tmp_path: Path) -> None:
+    """Requirement: score-handin checks the folder, then every system answers that live scoring is not supported."""
+    with pytest.raises(UnsupportedSystemError, match="petstore: live scoring of a handed in suite is not supported"):
+        main(["score-handin", str(handin_folder(tmp_path))])

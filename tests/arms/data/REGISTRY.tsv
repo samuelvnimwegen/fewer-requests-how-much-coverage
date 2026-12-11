@@ -1,4 +1,0 @@
-run_id	user	codebase	model	run_number	level	start_utc	unit	state
-fastapi-opus-901	k27u01	fastapi	opus	901	could not	2026-12-11T08:43:46.181708+00:00	k27-fastapi-opus-901	launch-failed
-fastapi-neon-1	main	fastapi	neon	1	did not	2026-12-11T08:53:30.021250+00:00		collected
-booker-opus-1	k27u21	booker	opus	1	could not	2026-12-11T09:19:16.588407+00:00	k27-booker-opus-1	collected
