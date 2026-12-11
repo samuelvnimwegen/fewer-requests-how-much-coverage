@@ -81,8 +81,18 @@ class ArmStudy:
 
         Returns:
             The table, ready to write.
+
+        Raises:
+            ValueError: If a set marked made here is not one the design of the system names.
         """
         system = self._raw["system"]
         rules = SystemRules.of(system, SizeLimits(**self._raw["limits"]) if "limits" in self._raw else None)
         tables = KillTables.of([self._table(raw) for raw in self._raw["fault_sets"]], self._raw.get("pool", ()))
+        made = [t.ref.name for t in tables.tables if t.ref.origin == Origin.MADE_HERE]
+        made = [name for name in made if name not in rules.required]
+        if made:
+            raise ValueError(
+                f"The design of {system} names no fault set made here called {', '.join(made)}. "
+                "Only the ruled sets decide, so mark it public to show it without deciding."
+            )
         return ArmTable(system, ReadingRule(rules, tables), self.scores(tables))

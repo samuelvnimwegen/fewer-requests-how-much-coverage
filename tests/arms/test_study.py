@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 from fake_arms import DATA
 
-from lesstests.arms.scoring import ArmKind
+from lesstests.arms.handin import FaultSetRef, Origin
+from lesstests.arms.scoring import ArmKind, KillTable, KillTables
 from lesstests.arms.study import ArmStudy
 from lesstests.cli import main
 
@@ -117,3 +118,24 @@ def test_study_refuses_an_unknown_kill_table_format(tmp_path: Path) -> None:
     sets = [{"name": "m", "origin": "made here", "made_by": "x", "kills": "data/booker-table.json", "format": "xml"}]
     with pytest.raises(ValueError, match="Unknown kill table format xml"):
         ArmStudy(booker_study(tmp_path, fault_sets=sets)).table()
+
+
+def test_a_set_made_here_outside_the_design_is_refused(tmp_path: Path) -> None:
+    """Requirement: The reviewer's guard table with fault g1 is refused as made here and shown as public."""
+    shutil.copytree(DATA, tmp_path / "data")
+    made = {"origin": "made here", "made_by": "K27"}
+    mutants = {"name": "mutants", "kills": "data/fastapi-mutants.jsonl", **made}
+    answers = {"name": "wrong_answers", "kills": "data/fastapi-wrong-answers.csv", "format": "csv", **made}
+    refs = (FaultSetRef(name, Origin.MADE_HERE, "K27") for name in ("mutants", "wrong_answers"))
+    rows, csv = DATA / "fastapi-mutants.jsonl", DATA / "fastapi-wrong-answers.csv"
+    first = KillTables.of([KillTable.from_rows(rows, next(refs)), KillTable.from_csv(csv, next(refs))]).pool[0]
+    (tmp_path / "data" / "guard.json").write_text(json.dumps([{"id": "g1", "killed_by": [first]}]))
+    guard = {"name": "guard", "kills": "data/guard.json", **made}
+    score = {"path": "data/fastapi/standin-scorer-1", "format": "fastapi"}
+    study = tmp_path / "study.json"
+    study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, guard], "scores": [score]}))
+    with pytest.raises(ValueError, match="names no fault set made here called guard"):
+        ArmStudy(study).table()
+    public = {**guard, "origin": "public"}
+    study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, public], "scores": [score]}))
+    assert "guard of 1 (public)" in ArmStudy(study).table().markdown(picks=0)

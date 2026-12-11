@@ -15,9 +15,10 @@ class ArmTable:
         "Ruling 1 of K27: a control is not in the contest, so it is valid when it passes all healthy runs and gives "
         "at most 2 false alarms. Its size is shown and is not part of its verdict. A blind run must stay inside the "
         "limits. By Ruling 3 a run beats a pick when it catches more than the best pick of as many old tests as it "
-        "has test functions. A tie is a no. The pick at the size limit is shown next to it as the harder bar. "
-        "By Ruling 4 the K24 guard list is not a fault set of K27, so on FastAPI only the 100 mutants and the 76 "
-        "wrong answers decide."
+        "has test functions. A tie is a no. The verdict is the one at the run's own size. The pick at the size limit "
+        "is shown next to it. For a suite at or below the limit that bar is at least as hard. For a larger control "
+        "it can be easier. By Ruling 4 the K24 guard list is not a fault set of K27, so on FastAPI only the 100 "
+        "mutants and the 76 wrong answers decide. A study that marks any other set as made here is refused."
     )
 
     PAIRS = (
@@ -95,7 +96,8 @@ class ArmTable:
             The table lines.
         """
         size, pool = self._rule.rules.limits.tests, len(self._rule.tables.pool)
-        intro = f"The harder bar at the size limit. Random picks: {draws} seeded draws, lowest, quartiles and highest."
+        intro = "The bar at the size limit, at least as hard for a suite at or below the limit."
+        intro += f" Random picks: {draws} seeded draws, lowest, quartiles and highest."
         intro += f" The pool holds only {pool} old tests, so every pick takes all of them." if pool < size else ""
         intro += " A sampled kill table gives a lower bound, marked `at least`."
         head = "| Tests | Fault set | Best possible pick | Random picks |\n|---:|---|---:|---|"

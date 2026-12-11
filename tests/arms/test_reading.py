@@ -31,7 +31,7 @@ def test_keeps_and_beats(mutants: int, answers: int, expected: tuple[Verdict, ..
 
 
 def test_ruling_three_uses_the_run_size() -> None:
-    """Requirement: A one test run beats the best one test pick, the limit pick is the harder bar, a tie is a no."""
+    """Requirement: A one test run beats the best one test pick, the limit pick is no easier, a tie is a no."""
     small = blind("opus", 1, 6, 3, size=SuiteSize(1, 1, 40, 0))
     assert rule().read(small) == reading(YES, NO, YES, NO)
     tie = blind("opus", 1, 5, 2, size=SuiteSize(1, 1, 40, 0))

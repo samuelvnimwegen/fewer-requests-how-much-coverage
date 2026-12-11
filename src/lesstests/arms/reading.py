@@ -175,7 +175,7 @@ class ReadingRule:
         return Verdict.all([self.rules.limits.allows(score.size), *found])
 
     def read(self, score: ArmScore) -> RunReading:
-        """Read one run. By Ruling 3 a run beats a pick of its own size, and the pick at the limit is the harder bar.
+        """Read one run. By Ruling 3 the verdict is the one against the best pick of the run's own size.
 
         Returns:
             The verdicts.
