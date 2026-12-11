@@ -71,20 +71,21 @@ A void attempt keeps its row with its reason after its level, blank numbers and 
 under the table names it, and it is left out of the model rows, the Runs count and every pair. A fault set
 with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts differ.
 A strict count with faults whose strict result is not known says how many, as in `strict 29 with 1 not measured`.
-The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
+The model rows show the strict range beside the loose range in the same way. Only the loose count of a scored suite
+decides. The best pick of old tests still comes from the strict catches of the old tests.
 Two short lines under the table explain it. The first says that Kind names the arm a run was set up as and that Level
 says how it was set up. Could not means the
 maker ran as its own Unix user, set up to keep it away from the files of the study. When the table has audit columns
 the line adds that how well that held for a run is in those columns and their notes. Did not means it ran as the
 main user. A blank level means the study gives no registry level for that blind run. With audit columns the line
 ends with what they mean, as given below. The first line is there when a run has a level or an audit answer, or a blind run has no level.
-The second, only on a system with a strict count, says what the loose and the strict count are and that only the loose count decides.
+The second, only on a system with a strict count, says what the loose and the strict count are, that only the loose count of a scored suite decides and that the best pick of old tests comes from their strict catches.
 
 In the per model table Runs counts every run of the model, scored or not. When the study has a void attempt, the
 first sentence says that Runs leaves void runs out, and the next says why. When every blind run is void, the model
 part says that no blind run counts. A range covers the runs with a count on
 that fault set and says how many they are when they are fewer, as in `30, 30, 30 over 1 of 3 runs`. The strict
-range does the same when fewer runs have a strict count. A range with a run that has faults not measured holds only
+range covers the same runs as the range beside it, unless it states its own runs because fewer runs have a strict count. A range with a run that has faults not measured holds only
 the catches seen, so it reads `at least` and says how many such runs it holds. The same holds for a strict range
 with a run whose strict result is not known for some fault. The spread of a model in a pair is known only when
 every run of the model was fully measured on that set and its kill table is not sampled. The sentences on strict
@@ -102,9 +103,10 @@ Both answers come from an auditor of another model who read the session record o
 record shows, not what happened outside it (Ruling 2 of K27). Saw faults, scores or earlier results is yes when the
 record shows that a fault list, a score or a result of another run reached the maker while it could still change its
 suite. Where the record cannot tell, that column gives yes. Stayed inside the kit is no when the record shows that the
-maker got something back from outside its kit and its own home: files of the experiment or of another user, another
-user's process information, or an answer from the network (Ruling 10). An attempt that was refused, ordinary system
-tools, the maker's own scratch files and what the harness itself puts in front of a maker do not make a no. Where the
+maker got something back from outside its kit and its own home: a reply about a file or folder of the experiment or of
+another user, also a listing or the details of a file such as its mode, owner, size or date without its text, another
+user's process information, or an answer from the network (Ruling 10). An attempt that was refused, ordinary tool
+output that gives no such information, the maker's own scratch files and what the harness itself puts in front of a maker do not make a no. Where the
 record cannot tell whether something came back, the column gives no. The legend under the table says the same.
 
 When all four verdicts of a row wait for the same reason, the first verdict names it and the others read pending.

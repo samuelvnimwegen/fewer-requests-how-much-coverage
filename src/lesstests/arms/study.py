@@ -80,10 +80,12 @@ class ArmStudy:
             The kill table.
 
         Raises:
-            ValueError: If the kill table format is unknown, or the sample file holds no list.
+            ValueError: If the kill table format is unknown, `complete` is not a Boolean or the sample holds no list.
         """
         ref = FaultSetRef(raw["name"], Origin(raw["origin"]), raw["made_by"])
         path, kind, complete = self._path(raw["kills"]), raw.get("format", "rows"), raw.get("complete", True)
+        if not isinstance(complete, bool):
+            raise ValueError(f"Fault set {raw['name']}, field complete: must be true or false, not {complete!r}")
         if (read := {"rows": KillTable.from_rows, "csv": KillTable.from_csv}.get(kind)) is None:
             raise ValueError(f"Unknown kill table format {kind}. Known: rows, csv")
         table = read(path, ref, complete)

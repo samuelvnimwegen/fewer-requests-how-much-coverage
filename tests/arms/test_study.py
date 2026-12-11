@@ -129,6 +129,14 @@ def test_study_refuses_what_it_cannot_read(tmp_path: Path, changes: dict, messag
         ArmStudy(booker_study(tmp_path, **changes)).table()
 
 
+def test_the_complete_flag_of_a_kill_table_must_be_a_boolean(tmp_path: Path) -> None:
+    """Requirement: A kill table marked complete with the text false is refused, not read as complete."""
+    table = {"name": "mutants", "origin": "made here", "made_by": "x", "kills": "data/booker-table.json"}
+    sets = [{**table, "complete": "false"}]
+    with pytest.raises(ValueError, match="Fault set mutants, field complete: must be true or false, not 'false'"):
+        ArmStudy(booker_study(tmp_path, fault_sets=sets)).table()
+
+
 def test_study_refuses_an_unknown_kill_table_format(tmp_path: Path) -> None:
     """Requirement: A kill table in an unknown format fails clearly."""
     sets = [{"name": "m", "origin": "made here", "made_by": "x", "kills": "data/booker-table.json", "format": "xml"}]

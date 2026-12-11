@@ -370,10 +370,13 @@ def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> N
     legend = next(line for line in lines if line.startswith("Kind names"))
     assert "Saw faults, scores or earlier results is yes when the record shows" in legend
     assert "Not reported means the study file gives no answer for that column." in legend
+    assert "also a listing or the details of a file such as its mode, owner, size or date without its text" in legend
+    assert "ordinary tool output that gives no such information" in legend
     strict_line = lines[lines.index(legend) + 2]
     assert "A loose count takes a fault when a test failed or errored while it was on." in strict_line
     assert "a failed or errored test reached the changed place" in strict_line
-    assert strict_line.endswith("Only the loose count decides a verdict.")
+    assert "Only the loose count of a scored suite decides a verdict." in strict_line
+    assert strict_line.endswith("The best pick of old tests still comes from the strict catches of the old tests.")
     assert "Blind means" not in text
 
 
@@ -402,7 +405,7 @@ def test_the_level_legend_says_how_a_run_was_set_up_not_what_it_reached() -> Non
     assert "Did not means it ran as the main user, so only its session record shows what it read." in legend
     assert "in fact" not in text and "say what the record shows, not what happened outside it" in legend
     assert "is no when the record shows that the maker got something back from outside its kit" in legend
-    assert "An attempt that was refused, ordinary system tools, the maker's own scratch files and what" in legend
+    assert "An attempt that was refused, ordinary tool output that gives no such information, the maker's own" in legend
     assert "cannot tell whether something came back, the column gives no." in legend
     assert "a fault list, a score or a result of another run reached the maker while it could still change" in legend
     with pytest.raises(ValueError, match="Two model notes name one model"):

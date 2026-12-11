@@ -30,7 +30,10 @@ class ArmTable:
         "many runs that is when it is fewer."
     )
 
-    MODELS_STRICT = "The strict range does the same when fewer runs have a strict count."
+    MODELS_STRICT = (
+        "The strict range covers the same runs as the range beside it, unless it states its own runs because fewer "
+        "runs have a strict count."
+    )
 
     MODELS_PARTIAL = (
         "A range with a run that was not fully measured gives only the catches seen, so it reads at least and says how "
@@ -61,9 +64,11 @@ class ArmTable:
         "results is yes when the record shows that a fault list, a score or a result of another run reached the maker "
         "while it could still change its suite. Where the record cannot tell, that column gives yes. Stayed inside "
         "the kit is no when the record shows that the maker got something back from outside its kit and its own "
-        "home: files of the experiment or of another user, another user's process information, or an answer from "
-        "the network (Ruling 10). An attempt that was refused, ordinary system tools, the maker's own scratch files "
-        "and what the harness itself puts in front of a maker do not make a no. Where the record cannot tell whether "
+        "home: a reply about a file or folder of the experiment or of another user, also a listing or the details of "
+        "a file such as its mode, owner, size or date without its text, another user's process information, or an "
+        "answer from the network (Ruling 10). An attempt that was refused, ordinary tool output that gives no such "
+        "information, the maker's own scratch files and what the harness itself puts in front of a maker do not make "
+        "a no. Where the record cannot tell whether "
         "something came back, the column gives no. Not reported means the study file gives no answer for that column."
     )
 
@@ -73,7 +78,8 @@ class ArmTable:
 
     STRICT = (
         "A loose count takes a fault when a test failed or errored while it was on. The strict count also asks that "
-        "a failed or errored test reached the changed place (Ruling 9 of K27). Only the loose count decides a verdict."
+        "a failed or errored test reached the changed place (Ruling 9 of K27). Only the loose count of a scored suite "
+        "decides a verdict. The best pick of old tests still comes from the strict catches of the old tests."
     )
 
     LEAVE = "A reader may leave a marked blind run out, so each model with one is also shown without it."
@@ -168,10 +174,20 @@ class ArmTable:
 
     @staticmethod
     def _bound(table: KillTable) -> str:
+        """Mark a count of a sampled kill table as a lower bound.
+
+        Returns:
+            The words at least for a sampled table, else nothing.
+        """
         return "" if table.complete else "at least "
 
     @staticmethod
     def _safe(label: str) -> str:
+        """Make a label fit in one cell of a Markdown table.
+
+        Returns:
+            The label on one line with each bar escaped.
+        """
         return " ".join(label.replace("|", "\\|").splitlines())
 
     @classmethod

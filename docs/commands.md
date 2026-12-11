@@ -203,7 +203,7 @@ The study file names everything the table needs. Relative paths start at the fol
 }
 ```
 
-* `system` is `fastapi`, `booker` or `fineract`, the systems of the K27 design. Any other name stops with an error. It sets the healthy runs and harmless changes the design asks for: five and ten on FastAPI, five and none on Booker, three and none on Fineract. It also sets the fault sets made here that must be in the study with their number of old catches: `mutants` 100 and `wrong_answers` 76 on FastAPI, `mutants` 100 on Booker, `mutants` 30 on Fineract. A missing or short set leaves keeps and beats pending. Fineract is the exception: its reader needs `mutants`, so a Fineract study without that set stops with an error once an entry is read by that reader. A study whose only entries are void attempts reads no score, so it needs no such set.
+* `system` is `fastapi`, `booker` or `fineract`, the systems of the K27 design. Any other name stops with an error. It sets the healthy runs and harmless changes the design asks for: five and ten on FastAPI, five and none on Booker, three and none on Fineract. It also sets the fault sets made here that must be in the study with their number of old catches: `mutants` 100 and `wrong_answers` 76 on FastAPI, `mutants` 100 on Booker, `mutants` 30 on Fineract. On Fineract a scored entry needs the same ruled ids in `mutants` as its evidence holds, or it stops with an error, and a study without `mutants` stops with an error once an entry is read by that reader. Fewer old catches within that list leave keeps and beats pending. On the other systems a missing or short set leaves keeps and beats pending. A study whose only entries are void attempts reads no score, so it needs no such set.
 * `limits` may be left out. The kit limits of the system then apply: 13 test functions, 13 cases and 222 lines on FastAPI, 9, 9 and 125 on Booker, 8, 8 and 242 on Fineract, with lines of at most 140 characters everywhere. On Booker the tests that run count as cases. A study whose `limits` differ from the kit limits stops with an error, so it cannot waive them.
 * The FastAPI design has exactly two fault sets made here. By Ruling 4 the K24 guard list is not one of them. A study that marks a set as made here which the design of its system does not name stops with an error. Mark such a set `public`: it is shown and never decides.
 * `pool` lists the old tests that the best pick and the random picks both draw from. Without it the pool is every test that kills a fault. Give it when some old tests kill nothing, or the random picks look better than they are.
@@ -225,8 +225,9 @@ The study file names everything the table needs. Relative paths start at the fol
   an audit note needs its answer, and an entry without `path` or `format` stops with an error. Any other field, or a value that breaks these rules, stops with an error that
   names the entry and the field.
   `fineract` reads one run folder of the K27 Fineract scorer: its `fineract-summary.json` and the evidence folder
-  that summary names. By Ruling 9 of K27 a catch is the loose count of the frozen design: a test failed or errored
-  while the mutant was on, in the first pass or in the second look with all tests. A loose catch of the first pass
+  that summary names. By Ruling 9 of K27 a catch is the loose count of the frozen design, and only the loose count
+  of a scored suite decides. The best pick of old tests still comes from the strict catches of the old tests. A catch
+  means a test failed or errored while the mutant was on, in the first pass or in the second look with all tests. A loose catch of the first pass
   stays a catch when the second look of that mutant misses it or ends in an error. The strict count, where that
   test also ran the changed place, is shown beside it, and the cell says when the two differ. A mutant whose last
   run ended in an error, a crash or an invalid mutant and that no pass caught stays not measured. The strict count
