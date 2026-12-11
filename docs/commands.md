@@ -219,14 +219,18 @@ The study file names everything the table needs. Relative paths start at the fol
   stays a catch when the second look of that mutant misses it or ends in an error. The strict count, where that
   test also ran the changed place, is shown beside it, and the cell says when the two differ. A mutant whose last
   run ended in an error, a crash or an invalid mutant and that no pass caught stays not measured.
-  The reader checks the evidence against the summary and the study: the first pass holds each mutant of the ruled
-  list of the study once, the second look holds each strict miss of the first pass once, all three healthy logs are
-  there and agree with the state, and the counts of catches and passed healthy runs match. Any difference stops
-  with an error. A study without the fault set `mutants` stops too.
+  The reader checks the summary against its run and its evidence: it names this run, its state is `scored`,
+  `healthy failed` or `incomplete`, it names an evidence folder of the run, and the copy the scorer keeps in that
+  folder is the same. Every field it reads must be there with the right type. It checks the evidence against the
+  summary and the study: every kill line has the fields and a status the engine writes, the first pass holds each
+  mutant of the ruled list of the study once, the second look holds each strict miss of the first pass once, all
+  three healthy logs and `size.txt` are there and the healthy logs agree with the state, and the strict and loose
+  counts of the first pass and the final counts match, as do the passed healthy runs. Any difference stops with an
+  error. A study without the fault set `mutants` stops too.
   The size is what the kit size script printed in `size.txt`. The verdict of that script is kept as evidence and
   decides nothing, since it also refuses things the size rule does not cover. The limits are judged on the counts.
   A run whose healthy runs failed keeps its size and healthy runs, has no mutant count and reads not valid.
-  A run with no summary reads `pending: run not scored yet`. An attempt that ended without a score reads
+  Only a run with no summary reads `pending: run not scored yet`. An attempt that ended without a score reads
   `pending: the scoring attempt ended without a score`. The table shows the latest summary. While a run is scored
   again the scorer keeps the earlier summary until the new one replaces it.
   The reader reads the 30 mutants only. When the null cases of the K26 guard pass, the scorer also writes guard

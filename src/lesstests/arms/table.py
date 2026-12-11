@@ -17,13 +17,24 @@ class ArmTable:
         "limits. By Ruling 3 a run beats a pick when it catches more than the best pick of as many old tests as it "
         "has test functions. A tie is a no. The verdict is the one at the run's own size. The pick at the size limit "
         "is shown next to it. For a suite at or below the limit that bar is at least as hard. For a larger control "
-        "it can be easier. By Ruling 4 the K24 guard list is not a fault set of K27, so on FastAPI only the 100 "
-        "mutants and the 76 wrong answers decide. A study that marks any other set as made here is refused."
+        "it can be easier."
+    )
+
+    FASTAPI = (
+        "By Ruling 4 the K24 guard list is not a fault set of K27, so on FastAPI only the 100 mutants and the 76 wrong "
+        "answers decide. A study that marks any other set as made here is refused."
+    )
+
+    MODELS = (
+        "Runs counts every run of the model, scored or not. A range gives the lowest, middle and highest count of the "
+        "runs with a count on that fault set, and says how many runs that is when it is fewer. The strict range does "
+        "the same when fewer runs have a strict count."
     )
 
     PAIRS = (
         "Two models differ when every run of one is above every run of the other on every fault set made here. "
-        "The spread is highest minus lowest of each model per fault set made here."
+        "The spread is highest minus lowest of each model per fault set made here. It is not known yet until every "
+        "run of the model has a count on that set."
     )
 
     AUDITS = (
@@ -103,7 +114,8 @@ class ArmTable:
             lines += ["", self._safe(f"Marked runs: {named}.") + (f" {self.LEAVE}" if filtered else "")]
         lines += ["", self.AUDITS] if audited else []
         lines += ["", "Audit notes:", "", *notes] if notes else []
-        lines += ["", self.RULING, "", *self._picks(picks, seed), "", *self._models(), ""]
+        ruling = self.RULING + (f" {self.FASTAPI}" if self._system == "fastapi" else "")
+        lines += ["", ruling, "", *self._picks(picks, seed), "", *self._models(), ""]
         return "\n".join(lines)
 
     @staticmethod
@@ -173,7 +185,7 @@ class ArmTable:
         tables = self._rule.tables.tables
         head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *(t.ref.name for t in tables)]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
-        lines = ["## Per model", "", "| " + " | ".join(head) + " |", rule]
+        lines = ["## Per model", "", self.MODELS, "", "| " + " | ".join(head) + " |", rule]
         if not any(score.model for score in self.blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
         summaries = self._rule.summarise(self.blind)
@@ -184,16 +196,33 @@ class ArmTable:
             if summary.model in marked:
                 lines.append(self._model_row(f"{summary.model} without marked runs", unmarked.get(summary.model)))
         leave = " The pairs use all runs, marked runs too. The rows without marked runs give the totals without them."
-        pairs = self.PAIRS + (leave if marked else "")
-        lines += ["", "## Model against model", "", pairs, ""]
-        widths = {s.model: {n: hi - lo for n, (lo, _, hi) in s.spread.items()} for s in summaries}
-        for left, right in combinations([s.model for s in summaries], 2):
-            verdict = self._rule.compare(*([b for b in self.blind if b.model == m] for m in (left, right)))
-            names = [t.ref.name for t in self._rule.deciding]
-            spread = ", ".join(f"{n} {widths[left].get(n, '-')} against {widths[right].get(n, '-')}" for n in names)
-            said = " ".join(self._notes.values())
-            lines.append(f"* {left} against {right}: {verdict} (spread {spread})" + (f". {said}" if said else ""))
+        lines += ["", "## Model against model", "", self.PAIRS + (leave if marked else ""), ""]
+        pairs = []
+        for left, right in combinations(summaries, 2):
+            verdict = self._rule.compare(*([b for b in self.blind if b.model == s.model] for s in (left, right)))
+            pairs.append((left, right, verdict, self._rule.pending_reason(verdict)))
+        reasons = {reason for *_, reason in pairs}
+        shared = reasons.pop() if len(reasons) == 1 else None
+        lines += [f"Every pair is pending: {shared}.", ""] if shared else []
+        said = " ".join(self._notes.values())
+        said = f". {said}" if said else ""
+        for left, right, verdict, reason in pairs:
+            shown = verdict if reason is None else "pending" if shared else f"pending: {reason}"
+            lines.append(f"* {left.model} against {right.model}: {shown} ({self._spreads(left, right)}){said}")
         return lines
+
+    def _spreads(self, left: ModelSummary, right: ModelSummary) -> str:
+        """Show the spread of two models on every fault set made here, once every run of a model has a count.
+
+        Returns:
+            The text in brackets after a pair.
+        """
+        names = [t.ref.name for t in self._rule.deciding]
+        known = [{n: str(s.width) for n, s in m.spread.items() if s.runs == m.runs} for m in (left, right)]
+        if not any(n in side for n in names for side in known):
+            return "spread not known yet"
+        a, b = ({n: side.get(n, "not known yet") for n in names} for side in known)
+        return "spread " + ", ".join(f"{n} {a[n]} against {b[n]}" for n in names)
 
     def _model_row(self, label: str, summary: ModelSummary | None) -> str:
         """Show the counts of one model, or of none of its runs when `summary` is None.
@@ -208,12 +237,14 @@ class ArmTable:
 
     @staticmethod
     def _range(summary: ModelSummary, name: str) -> str:
-        """Show the lowest, middle and highest count of one fault set, with the strict range beside it (Ruling 9).
+        """Show the range of one fault set, with the strict range beside it (Ruling 9).
 
         Returns:
-            The cell.
+            The cell. A range over fewer runs than the model has says how many.
         """
-        low, middle, high = summary.spread[name]
-        strict = summary.strict.get(name)
-        shown = f"{low}, {middle:g}, {high}"
-        return shown if strict is None else f"{shown} (strict {strict[0]}, {strict[1]:g}, {strict[2]})"
+        spread, strict = summary.spread[name], summary.strict.get(name)
+        shown = str(spread) + (f" over {spread.runs} of {summary.runs} runs" if spread.runs < summary.runs else "")
+        if strict is None:
+            return shown
+        fewer = f" over {strict.runs} of {summary.runs} runs" if strict.runs < spread.runs else ""
+        return f"{shown} (strict {strict}{fewer})"

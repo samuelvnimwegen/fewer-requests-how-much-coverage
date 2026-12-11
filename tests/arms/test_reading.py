@@ -5,7 +5,7 @@ from fake_arms import LIMITS, blind, tables
 from fake_reading import rule
 
 from lesstests.arms.handin import SizeLimits, SuiteSize
-from lesstests.arms.reading import Count, ReadingRule, RunReading, SystemRules
+from lesstests.arms.reading import Count, ReadingRule, RunReading, Spread, SystemRules
 from lesstests.arms.scoring import ArmKind
 from lesstests.arms.verdict import Verdict
 
@@ -172,8 +172,8 @@ def test_summary_per_model() -> None:
     runs = [blind("opus", 1, 9, 4), blind("opus", 2, 6, 2, healthy_passed=3), blind("sol", 1, 8, 3, healthy_runs=None)]
     opus, sol = rule().summarise(runs)
     assert (opus.model, opus.runs, opus.valid, opus.keeps, opus.beats, opus.pending) == ("opus", 2, 1, 1, 1, 0)
-    assert opus.spread["mutants"] == (6, 7.5, 9)
-    assert opus.spread["benchmark"] == (0, 0, 0)
+    assert opus.spread["mutants"] == Spread(6, 7.5, 9, 2)
+    assert opus.spread["benchmark"] == Spread(0, 0, 0, 2)
     assert (sol.runs, sol.valid, sol.keeps, sol.pending) == (1, 0, 0, 1)
 
 

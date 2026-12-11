@@ -5,9 +5,10 @@ from fake_arms import LIMITS, blind, tables
 from fake_reading import rule
 
 from lesstests.arms.handin import BlindLevel, FaultSetRef, Origin, SizeLimits, SuiteSize
-from lesstests.arms.reading import Count, ReadingRule, SystemRules
+from lesstests.arms.reading import Count, ReadingRule, RunReading, SystemRules
 from lesstests.arms.scoring import ArmKind, AuditAnswer, KillTable, KillTables
 from lesstests.arms.table import ArmTable
+from lesstests.arms.verdict import Verdict
 
 
 def make_table() -> ArmTable:
@@ -125,9 +126,12 @@ def test_random_quartiles_stay_inside_the_observed_range() -> None:
     assert "| 1 | mutants | 1 | 0, 0.25, 0.5, 0.75, 1 |" in text
 
 
-def test_ruling_four_is_named_under_the_table() -> None:
-    """Requirement: The table says the K24 guard list is not a fault set of K27."""
-    assert "By Ruling 4 the K24 guard list is not a fault set of K27" in make_table().markdown(picks=0)
+def test_ruling_four_is_named_under_the_fastapi_table_only() -> None:
+    """Requirement: Only the FastAPI table says the K24 guard list is not a fault set of K27."""
+    fastapi = ArmTable("fastapi", rule(), [blind("opus", 1, 9, 4)]).markdown(picks=0)
+    assert f"{ArmTable.RULING} {ArmTable.FASTAPI}" in fastapi
+    assert ArmTable.RULING in make_table().markdown(picks=0)
+    assert "Ruling 4" not in make_table().markdown(picks=0)
 
 
 def test_a_marked_run_shows_its_note() -> None:
@@ -215,20 +219,26 @@ def test_pairs_use_the_marked_runs_too() -> None:
 
 def test_audit_notes_are_numbered_in_the_order_of_the_rows() -> None:
     """Requirement: A cell holds only the answer and a reference, and the notes follow the table once in row order."""
+    old = tables().score("old suite", ArmKind.OLD_SUITE, ["t1", "t2", "t3", "t4"])
     runs = [
         blind("opus", 1, 9, 4, saw=AuditAnswer(False, "only its own runs"), inside_kit=AuditAnswer(False, "a bridge")),
+        replace(old, note="control provenance"),
         blind("opus", 2, 9, 4, saw=AuditAnswer(False), inside_kit=AuditAnswer(True, "own processes")),
     ]
     text = ArmTable("petstore", rule(), runs).markdown(picks=2)
     assert rows(text)["petstore-opus-1"][3:5] == ["no (note 1)", "no (note 2)"]
+    assert rows(text)["old suite"][2:5] == ["control provenance", "", ""]
     assert rows(text)["petstore-opus-2"][3:5] == ["no", "yes (note 3)"]
-    notes = [line for line in text.splitlines() if line[:3] in ("1. ", "2. ", "3. ")]
+    lines = text.splitlines()
+    notes = [line for line in lines if line[:3] in ("1. ", "2. ", "3. ")]
     assert notes == [
         "1. petstore-opus-1, saw faults, scores or earlier results: only its own runs",
         "2. petstore-opus-1, stayed inside the kit: a bridge",
         "3. petstore-opus-2, stayed inside the kit: own processes",
     ]
     assert text.count("own processes") == 1
+    last_row = next(line for line in lines if line.startswith("| petstore-opus-2"))
+    assert lines.index("Audit notes:") > lines.index(last_row)
 
 
 def test_a_reason_all_verdicts_wait_for_is_given_once() -> None:
@@ -237,6 +247,18 @@ def test_a_reason_all_verdicts_wait_for_is_given_once() -> None:
     text = ArmTable("petstore", rule(), [waiting]).markdown(picks=2)
     assert rows(text)["petstore-opus-1"][-4:] == ["pending: run not scored yet", "pending", "pending", "pending |"]
     assert rows(make_table().markdown(picks=2))["petstore-opus-1"][-4:] == ["yes", "yes", "yes", "yes |"]
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        [Verdict.pending("a"), Verdict.pending("b"), Verdict.pending("c"), Verdict.pending("d")],
+        [Verdict(True), Verdict.pending("a"), Verdict(False), Verdict.pending("a")],
+    ],
+)
+def test_different_or_partly_pending_reasons_are_all_kept(found: list[Verdict]) -> None:
+    """Requirement: Only four verdicts that wait for one reason are shortened. Other rows keep every reason."""
+    assert ArmTable._verdicts(RunReading(*found)) == [verdict.word for verdict in found]
 
 
 def test_a_noted_control_does_not_promise_a_row_without_it() -> None:
@@ -254,10 +276,37 @@ def test_a_noted_control_does_not_promise_a_row_without_it() -> None:
     assert "The pairs use all runs" not in nameless
 
 
+def strict(count: int) -> dict[str, frozenset[str]]:
+    return {"mutants": frozenset(f"m{i}" for i in range(count))}
+
+
 def test_a_model_row_shows_the_strict_range_beside_the_loose_range() -> None:
     """Requirement: By Ruling 9 every model row gives the strict range beside the loose range it is read on."""
-    strict = {"mutants": frozenset(f"m{i}" for i in range(8))}
-    runs = [blind("neon", 1, 9, 4, strict=strict), blind("neon", 2, 9, 4, strict=strict, note="collected")]
+    unscored = blind("neon", 3, 0, 0, caught={}, missed={}, waiting="run not scored yet")
+    runs = [blind("neon", 1, 9, 4, strict=strict(8)), blind("neon", 2, 6, 2, strict=strict(5), note="x"), unscored]
     text = ArmTable("petstore", rule(), runs).markdown(picks=2)
-    assert "| neon | 2 | 2 | 2 | 2 | 0 | 9, 9, 9 (strict 8, 8, 8) | 4, 4, 4 | 0, 0, 0 |" in text
-    assert "| neon without marked runs | 1 | 1 | 1 | 1 | 0 | 9, 9, 9 (strict 8, 8, 8) | 4, 4, 4 |" in text
+    mutants, answers = "6, 7.5, 9 over 2 of 3 runs (strict 5, 6.5, 8)", "2, 3, 4 over 2 of 3 runs"
+    assert f"| neon | 3 | 2 | 1 | 1 | 1 | {mutants} | {answers} |" in text
+    assert "| neon without marked runs | 2 | 1 | 1 | 1 | 1 | 9, 9, 9 over 1 of 2 runs (strict 8, 8, 8) |" in text
+    assert ArmTable.MODELS in text
+
+
+def test_a_scored_run_without_a_strict_count_keeps_the_strict_range_of_the_others() -> None:
+    """Requirement: A scored run without a strict count narrows only the strict range, and the cell says so."""
+    runs = [blind("neon", 1, 9, 4, strict=strict(8)), blind("neon", 2, 6, 2)]
+    text = ArmTable("petstore", rule(), runs).markdown(picks=2)
+    assert "| neon | 2 | 2 | 1 | 1 | 0 | 6, 7.5, 9 (strict 8, 8, 8 over 1 of 2 runs) | 2, 3, 4 |" in text
+
+
+def test_a_pair_gives_a_spread_only_when_every_run_has_a_count() -> None:
+    """Requirement: A model with an unscored run has no known spread, and a reason all pairs share is given once."""
+    unscored = blind("opus", 2, 0, 0, caught={}, missed={}, waiting="run not scored yet")
+    runs = [blind("opus", 1, 9, 4), unscored, blind("neon", 1, 6, 2)]
+    text = ArmTable("petstore", rule(), runs).markdown(picks=2)
+    assert "Every pair is pending: not every run was fully measured on mutants." in text
+    spread = "spread mutants not known yet against 0, answers not known yet against 0"
+    assert f"* opus against neon: pending ({spread})" in text
+    mixed = ArmTable("petstore", rule(), [*runs, blind("sol", 1, 3, 1)]).markdown(picks=2)
+    assert "Every pair is pending" not in mixed
+    assert f"* opus against neon: pending: not every run was fully measured on mutants ({spread})" in mixed
+    assert "* neon against sol: differ: neon above (spread mutants 0 against 0, answers 0 against 0)" in mixed

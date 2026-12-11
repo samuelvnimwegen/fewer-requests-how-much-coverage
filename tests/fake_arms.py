@@ -93,7 +93,7 @@ def fineract_line(
 
 
 def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:
-    """A run folder of the K27 Fineract scorer with its summary, kit size output and kill tables."""
+    """A run folder of the K27 Fineract scorer with its summary and its copy, kit size output and kill tables."""
     evidence = root / name / "score.x1"
     (evidence / "first").mkdir(parents=True)
     for part, lines in (("first", first), ("second", second)):
@@ -105,6 +105,7 @@ def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[
     size = "New class: Small\n  methods 7\n  cases   8\n  lines   199  (Small.java 199)\n"
     (evidence / "size.txt").write_text(size + "Limits are 8 test methods, 8 cases and 242 counted lines.\n")
     raw = {"run": name, "evidence": "score.x1", "state": "scored", "healthy_passes": 3, "size_pass": True}
-    raw |= {"strict": 1, "loose": 1, "denominator": len(first)} | summary
+    raw |= {"first_strict": 1, "first_loose": 1, "strict": 1, "loose": 1, "denominator": len(first)} | summary
     (root / name / "fineract-summary.json").write_text(json.dumps(raw))
+    (evidence / "summary.json").write_text(json.dumps(raw))
     return root / name

@@ -60,12 +60,18 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 `arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
 
 The Level column holds the level of a blind run. A note on an arm, such as a run collected at the limit after one
-pass, follows its level, and a line under the table names every marked arm. A run that saw something is marked too,
-and its note stays in the Saw column. The per model table shows a model with a marked blind run twice: with all its
-runs and again without its marked runs. A noted control never enters a model row, so it gets no such row. The
-comparisons of two models use all runs. A fault set with a strict count, as on Fineract, shows it beside the loose
-count in brackets and says when the two counts differ. The model rows show the strict range beside the loose range
-in the same way. Only the loose count decides.
+pass, follows its level, and a line under the table names every marked arm. A run that saw something is marked too.
+Its answer and the reference to its note are in the Saw column, and the note itself is under the table. The per model
+table shows a model with a marked blind run twice: with all its runs and again without its marked runs. A noted
+control never enters a model row, so it gets no such row. The comparisons of two models use all runs. A fault set
+with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts differ.
+The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
+
+In the per model table Runs counts every run of the model, scored or not. A range covers the runs with a count on
+that fault set and says how many they are when they are fewer, as in `30, 30, 30 over 1 of 3 runs`. The strict
+range does the same when fewer runs have a strict count. The spread of a model in a pair is not known yet until
+every run of the model has a count. A pair that waits for evidence reads pending with its reason. When every pair
+waits for the same reason, a line above the pairs gives it once.
 
 When the study gives session audits, two columns follow the level: "Saw faults, scores or earlier results" and
 "Stayed inside the kit". A cell reads yes, no or `not audited`, with a reference such as "(note 3)" when the run
@@ -79,6 +85,12 @@ When all four verdicts of a row wait for the same reason, the first verdict name
 * **Beats a pick of its size**: valid, and on every fault set made here catches more than the best pick of as many old tests as the run has test functions (Ruling 3). A tie is a no. A control larger than the limit is compared with a pick of its own size, so the old suite can never beat a pick.
 * **Beats the pick of the limit**: the same check against the best pick at the size limit, shown next to it. For a suite at or below the limit this bar is at least as hard. For a control larger than the limit it can be easier, as for the old Booker suite of 33 tests, which reads no at its own size and yes at the limit of 9. The verdict that counts is the one at the suite's own size.
 
-A verdict reads **pending** with its reason when what was measured cannot decide it. That happens when only some healthy runs were measured, when the number of harmless changes measured is not the number the design has, when faults were not measured and could still change the answer, when a kill table that decides the verdict is sampled, or when a fault set the design requires is missing from the study or holds fewer old catches than the design gives. More than 2 false alarms is a no even before every harmless change is measured. Missing evidence never reads as yes. The note under the table also names Ruling 4: the K24 guard list is not a fault set of K27, so on FastAPI only the mutants and the wrong answers decide.
+A verdict reads **pending** with its reason when what was measured cannot decide it, unless the row gives a shared
+reason once as above. That happens when only some healthy runs were measured, when the number of harmless changes
+measured is not the number the design has, when faults were not measured and could still change the answer, when a kill
+table that decides the verdict is sampled, or when a fault set the design requires is missing from the study or holds
+fewer old catches than the design gives. More than 2 false alarms is a no even before every harmless change is measured.
+Missing evidence never reads as yes. On FastAPI the note under the table also names Ruling 4: the K24 guard list is not
+a fault set of K27, so only the mutants and the wrong answers decide.
 
 Then come the best and random picks at the size limit, both marked `at least` for a sampled kill table, with the random quartiles taken inside the range the draws found, one row per model with its counts and its lowest, middle and highest catches per fault set, and every pair of models with the rule's verdict and the spread of each model.

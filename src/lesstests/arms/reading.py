@@ -86,10 +86,46 @@ class RunReading:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelSummary:
-    """What the runs of one model did on one system. `spread` holds the lowest, middle and highest count per set.
+class Spread:
+    """The lowest, middle and highest count of some runs on one fault set, and how many runs gave a count."""
 
-    `strict` holds the same for the strict counts, on a set where every scored run has one.
+    low: int
+    middle: float
+    high: int
+    runs: int
+
+    @classmethod
+    def of(cls, counts: Sequence[int]) -> Self | None:
+        """Take the range of some counts.
+
+        Returns:
+            The range, or None without counts.
+        """
+        return cls(min(counts), statistics.median(counts), max(counts), len(counts)) if counts else None
+
+    @property
+    def width(self) -> int:
+        """Highest minus lowest.
+
+        Returns:
+            The width.
+        """
+        return self.high - self.low
+
+    def __str__(self) -> str:
+        """Show the three counts.
+
+        Returns:
+            Lowest, middle and highest.
+        """
+        return f"{self.low}, {self.middle:g}, {self.high}"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelSummary:
+    """What the runs of one model did on one system. `spread` holds the range of the runs with a count per set.
+
+    `strict` holds the same for the runs with a strict count.
     """
 
     model: str
@@ -98,8 +134,8 @@ class ModelSummary:
     keeps: int
     beats: int
     pending: int
-    spread: dict[str, tuple[int, float, int]]
-    strict: dict[str, tuple[int, float, int]] = field(default_factory=dict)
+    spread: dict[str, Spread]
+    strict: dict[str, Spread] = field(default_factory=dict)
 
 
 class ReadingRule:
@@ -244,24 +280,14 @@ class ReadingRule:
             spread, strict = {}, {}
             for table in self.tables.tables:
                 counts = [count for run in runs if (count := self.count(run, table)) is not None]
-                stricts = [count.strict for count in counts if count.strict is not None]
-                if counts:
-                    spread[table.ref.name] = self._range([count.caught for count in counts])
-                if counts and len(stricts) == len(counts):
-                    strict[table.ref.name] = self._range(stricts)
+                if found := Spread.of([count.caught for count in counts]):
+                    spread[table.ref.name] = found
+                if found := Spread.of([count.strict for count in counts if count.strict is not None]):
+                    strict[table.ref.name] = found
             valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))
             pending = sum(None in (r.valid.value, r.keeps.value, r.beats.value) for r in seen)
             summaries.append(ModelSummary(model, len(runs), valid, keeps, beats, pending, spread, strict))
         return summaries
-
-    @staticmethod
-    def _range(counts: Sequence[int]) -> tuple[int, float, int]:
-        """Take the lowest, middle and highest of some counts.
-
-        Returns:
-            The three values.
-        """
-        return min(counts), statistics.median(counts), max(counts)
 
     def compare(self, left: Sequence[ArmScore], right: Sequence[ArmScore]) -> str:
         """Two models differ when all runs of one are above all runs of the other on every set made here.
@@ -284,3 +310,13 @@ class ReadingRule:
         if above[True]:
             return f"differ: {left[0].model} above"
         return f"differ: {right[0].model} above" if above[False] else "no clear difference"
+
+    @staticmethod
+    def pending_reason(verdict: str) -> str | None:
+        """Take the reason out of a comparison that waits for evidence.
+
+        Returns:
+            The reason, or None when the comparison decided.
+        """
+        head = "no clear difference (pending: "
+        return verdict.removeprefix(head).removesuffix(")") if verdict.startswith(head) else None

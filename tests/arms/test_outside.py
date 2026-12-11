@@ -94,7 +94,7 @@ def test_fineract_score_counts_loose_catches_of_both_passes(tmp_path: Path) -> N
         fineract_line("O8", earlier_hit=False),
         fineract_line("O9", killed=False),
     ]
-    run = fineract_run(tmp_path, "fineract-astra-1", first, second, strict=2, loose=6)
+    run = fineract_run(tmp_path, "fineract-astra-1", first, second, first_strict=1, first_loose=5, strict=2, loose=6)
     score = read_fineract(run, *(f"O{i}" for i in range(1, 10)))
     assert score.caught == {"mutants": frozenset({"O1", "O2", "O3", "O4", "O8", "O9"})}
     assert score.strict == {"mutants": frozenset({"O1", "O8"})}
@@ -114,24 +114,90 @@ def test_fineract_size_keeps_long_lines_and_the_kit_verdict(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    ("summary", "waiting"),
-    [
-        (None, "run not scored yet"),
-        ({"state": "incomplete"}, "the scoring attempt ended without a score"),
-        ({"state": "odd"}, "the scorer says odd"),
-    ],
+    ("summary", "waiting"), [(None, FineractScore.MISSING), ({"state": "incomplete"}, FineractScore.INCOMPLETE)]
 )
 def test_fineract_run_not_scored_says_why(tmp_path: Path, summary: dict | None, waiting: str) -> None:
-    """Requirement: A run with no summary, or with an attempt that ended without a score, says which it is."""
-    run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")])
-    path = run / "fineract-summary.json"
+    """Requirement: Only a run without a summary waits for a score. An attempt that ended without one says so."""
+    run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")], **(summary or {}))
     if summary is None:
-        path.unlink()
-    else:
-        path.write_text(json.dumps({**json.loads(path.read_text()), **summary}))
+        (run / "fineract-summary.json").unlink()
     score = read_fineract(run)
     assert (score.size, score.caught, score.missed, score.healthy_runs) == (SuiteSize(None), {}, {}, None)
     assert score.waiting == waiting
+
+
+def edit_summary(folder: Path, copy: bool, drop: str, changes: dict) -> None:
+    """Change the published summary of a run, and its copy in the evidence folder unless `copy` is False."""
+    for path in [folder / "fineract-summary.json", *([folder / "score.x1" / "summary.json"] if copy else [])]:
+        summary = {name: value for name, value in json.loads(path.read_text()).items() if name != drop}
+        path.write_text(json.dumps(summary | changes))
+
+
+@pytest.mark.parametrize(
+    ("drop", "changes", "copy", "message"),
+    [
+        ("state", {}, True, "has the state None, not one of incomplete, healthy failed, scored"),
+        ("", {"state": "odd"}, True, "has the state 'odd'"),
+        ("", {"state": "incomplete", "run": "fineract-astra-1"}, True, "is the summary of 'fineract-astra-1', not of"),
+        ("", {"state": "incomplete"}, False, "score.x1/summary.json is not the same as"),
+        ("", {"evidence": "../fineract-astra-1/score.x1"}, True, "names '../fineract-astra-1/score.x1', which is no"),
+        ("evidence", {}, True, "names None, which is no evidence folder of the run"),
+        ("", {"healthy_passes": "3"}, True, "has no int healthy_passes, it has '3'"),
+        ("", {"size_pass": None}, True, "has no bool size_pass"),
+        ("", {"strict": True}, True, "has no int strict, it has True"),
+        ("first_loose", {}, True, "has no int first_loose"),
+        ("", {"first_loose": 2}, True, "holds 1 first strict, 1 first loose, 1 strict, 1 loose catches, unlike"),
+    ],
+)
+def test_fineract_summary_fields_must_be_known(
+    tmp_path: Path, drop: str, changes: dict, copy: bool, message: str
+) -> None:
+    """Requirement: A summary without a known state, of another run, or with a field missing or odd stops the read."""
+    run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")])
+    edit_summary(run, copy, drop, changes)
+    with pytest.raises(ValueError, match=message):
+        read_fineract(run)
+
+
+@pytest.mark.parametrize(("text", "message"), [("{", "is not JSON"), ("[1]", "is the summary of \\[1\\], not of")])
+def test_fineract_summary_must_be_a_json_object(tmp_path: Path, text: str, message: str) -> None:
+    """Requirement: A summary that is not JSON or not an object stops the read with its path."""
+    run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")])
+    (run / "fineract-summary.json").write_text(text)
+    with pytest.raises(ValueError, match=message):
+        read_fineract(run)
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ({**fineract_line("O1"), "status": "odd"}, "a kill line the K5 engine does not write"),
+        ({**fineract_line("O1"), "killers": "Small.t1"}, "a kill line the K5 engine does not write"),
+        ({**fineract_line("O1"), "attempts": [{"tests": [{"verdict": "failed"}]}]}, "the K5 engine does not write"),
+        ({**fineract_line("O1"), "attempts": [{}]}, "a kill line the K5 engine does not write"),
+        ({key: value for key, value in fineract_line("O1").items() if key != "id"}, "the K5 engine does not write"),
+        ("not a line", "has a line that is not JSON"),
+        ([1], "has a line that is not a JSON object"),
+    ],
+)
+def test_fineract_kill_lines_must_have_the_engine_shape(tmp_path: Path, line: object, message: str) -> None:
+    """Requirement: A kill line with an unknown status or a field missing or of the wrong type stops the read."""
+    run = fineract_run(tmp_path, "fineract-opus-1", [fineract_line("O1")])
+    text = line if isinstance(line, str) else json.dumps(line)
+    (run / "score.x1" / "first" / "kills.jsonl").write_text(text + "\n")
+    with pytest.raises(ValueError, match=message):
+        read_fineract(run)
+
+
+def test_fineract_needs_its_size_output_and_healthy_verdicts(tmp_path: Path) -> None:
+    """Requirement: A lost size output or a healthy row without a verdict stops the read, not reads as unknown."""
+    run = fineract_run(tmp_path, "fineract-opus-1", [fineract_line("O1")])
+    (run / "score.x1" / "first" / "healthy-2.jsonl").write_text('{"verdict": 1}\n')
+    with pytest.raises(ValueError, match="has a healthy row without a verdict"):
+        read_fineract(run)
+    (run / "score.x1" / "size.txt").unlink()
+    with pytest.raises(ValueError, match="size.txt is missing"):
+        read_fineract(run)
 
 
 def failed_healthy_run(root: Path) -> Path:
@@ -160,8 +226,8 @@ def test_fineract_needs_every_healthy_log(tmp_path: Path, log: str) -> None:
 @pytest.mark.parametrize(
     ("first", "summary", "message"),
     [
-        ([fineract_line("O1")], {"run": "fineract-sol-1"}, "is the summary of fineract-sol-1"),
-        ([fineract_line("O1")], {"strict": 2}, "1 strict and 1 loose catches"),
+        ([fineract_line("O1")], {"run": "fineract-sol-1"}, "summary of 'fineract-sol-1', not of fineract-opus-1"),
+        ([fineract_line("O1")], {"strict": 2}, "1 first strict, 1 first loose, 1 strict, 1 loose catches"),
         ([fineract_line("O1")], {"healthy_passes": 2}, "holds 3 passed healthy runs"),
         ([fineract_line("O1")], {"denominator": 2}, "counts 2 mutants, the study rules 1"),
         ([fineract_line("O1")] * 2, {"denominator": 1}, "holds 2 lines on 1 mutants, not the ruled list"),

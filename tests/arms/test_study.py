@@ -165,8 +165,9 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     first = [fineract_line(f"O{i}") for i in range(1, 29)]
     first += [fineract_line("O29", hit=False), fineract_line("O30", killed=False)]
     second = [fineract_line("O29", hit=False), fineract_line("O30", killed=False)]
-    fineract_run(tmp_path / "runs", "fineract-opus-1", first, second, strict=28, loose=29)
-    fineract_run(tmp_path / "runs", "fineract-opus-2", first, second, strict=28, loose=29)
+    counts = {"first_strict": 28, "first_loose": 29, "strict": 28, "loose": 29}
+    fineract_run(tmp_path / "runs", "fineract-opus-1", first, second, **counts)
+    fineract_run(tmp_path / "runs", "fineract-opus-2", first, second, **counts)
     failed = fineract_run(tmp_path / "runs", "fineract-sol-1", [], state="healthy failed", healthy_passes=2)
     (failed / "score.x1" / "first" / "healthy-1.jsonl").write_text('{"verdict": "failed"}\n')
     (tmp_path / "runs" / "fineract-neon-1").mkdir()
@@ -210,5 +211,7 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
     assert "| opus | 2 | 2 | 2 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text
     assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text
-    assert "* opus against sol: no clear difference" in text
+    assert "Every pair is pending: not every run was fully measured on mutants." in text
+    assert "* opus against sol: pending (spread mutants 0 against not known yet)" in text
+    assert "* sol against neon: pending (spread not known yet)" in text
     assert text.count("The opus runs are not fully independent.") == 3

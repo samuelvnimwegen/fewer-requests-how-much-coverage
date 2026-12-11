@@ -53,14 +53,6 @@ class AuditAnswer:
             raise ValueError(f"An audit answer is yes or no, not {value!r}")
         return cls(value == "yes", None if note is None else str(note))
 
-    def __str__(self) -> str:
-        """Show the answer as a table cell.
-
-        Returns:
-            Yes or no, then the note.
-        """
-        return ", ".join(part for part in ("yes" if self.yes else "no", self.note) if part)
-
 
 @dataclass(frozen=True, slots=True)
 class ArmScore:
@@ -91,7 +83,11 @@ class ArmScore:
 
     @property
     def marks(self) -> list[str]:
-        """Why a reader may leave the run out. An empty list means the run is not marked."""
+        """Why a reader may leave the run out.
+
+        Returns:
+            The marks. An empty list means the run is not marked.
+        """
         seen = "saw faults, scores or earlier results" if self.saw and self.saw.yes else None
         return [mark for mark in (self.note, seen) if mark]
 
