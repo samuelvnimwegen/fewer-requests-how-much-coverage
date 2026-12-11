@@ -203,7 +203,7 @@ The study file names everything the table needs. Relative paths start at the fol
 }
 ```
 
-* `system` is `fastapi`, `booker` or `fineract`, the systems of the K27 design. Any other name stops with an error. It sets the healthy runs and harmless changes the design asks for: five and ten on FastAPI, five and none on Booker, three and none on Fineract. It also sets the fault sets made here that must be in the study with their number of old catches: `mutants` 100 and `wrong_answers` 76 on FastAPI, `mutants` 100 on Booker, `mutants` 30 on Fineract. A missing or short set leaves keeps and beats pending. Fineract is the exception: its reader needs `mutants`, so a Fineract study without that set stops with an error.
+* `system` is `fastapi`, `booker` or `fineract`, the systems of the K27 design. Any other name stops with an error. It sets the healthy runs and harmless changes the design asks for: five and ten on FastAPI, five and none on Booker, three and none on Fineract. It also sets the fault sets made here that must be in the study with their number of old catches: `mutants` 100 and `wrong_answers` 76 on FastAPI, `mutants` 100 on Booker, `mutants` 30 on Fineract. A missing or short set leaves keeps and beats pending. Fineract is the exception: its reader needs `mutants`, so a Fineract study without that set stops with an error once an entry is read by that reader. A study whose only entries are void attempts reads no score, so it needs no such set.
 * `limits` may be left out. The kit limits of the system then apply: 13 test functions, 13 cases and 222 lines on FastAPI, 9, 9 and 125 on Booker, 8, 8 and 242 on Fineract, with lines of at most 140 characters everywhere. On Booker the tests that run count as cases. A study whose `limits` differ from the kit limits stops with an error, so it cannot waive them.
 * The FastAPI design has exactly two fault sets made here. By Ruling 4 the K24 guard list is not one of them. A study that marks a set as made here which the design of its system does not name stops with an error. Mark such a set `public`: it is shown and never decides.
 * `pool` lists the old tests that the best pick and the random picks both draw from. Without it the pool is every test that kills a fault. Give it when some old tests kill nothing, or the random picks look better than they are.
@@ -211,7 +211,10 @@ The study file names everything the table needs. Relative paths start at the fol
 * `scores` lists score folders. `path` and `format` are required. `format` is `fastapi` (the `score.json` and
   `records.jsonl` of the K27 FastAPI scorer), `booker` (the `SUMMARY.json` and `mutants/` of the K27 Booker scorer)
   or `fineract` (a run folder of the K27 Fineract scorer, described below). Two entries whose paths lead to one
-  folder, also through a link, stop with an error. A Booker catch by a container
+  folder, also through a link, stop with an error. The folder named in `path` must have the name of the folder it
+  leads to, so a link under another name stops with an error, and the registry is looked up by that one name. A
+  published score that names its run, as the `run` of a Booker or Fineract summary and the `name` of a FastAPI score
+  do, must name the folder, or the study stops with an error. A Booker catch by a container
   timeout alone, with no failed test and no error, stays not measured. A score whose `format` is not the `system` of
   the study stops with an error before it is read. `kind` is `blind rewrite` (the default), `old suite`,
   `pasted suite`, `helpers only`, `random pick`, `reduce` or `earlier rewrite, not blind`.
@@ -252,18 +255,23 @@ The study file names everything the table needs. Relative paths start at the fol
   Its row keeps the reason and reads `void` in all four verdicts. It is left out of the model rows and every pair.
   A void attempt is never a marked run, whatever note or audit answer it has.
   A void entry whose folder holds a published score stops with an error, so a scored run cannot be hidden.
+  Only the format `fineract` takes `void`, because only there the run folder is the score folder. A `void` on a
+  `booker` or `fastapi` entry stops with an error that says a void attempt is not supported for that format.
   `saw` and `inside_kit` give the two answers of a session audit (Ruling 2 of K27): whether the run saw faults,
   scores or earlier results, and whether it stayed inside the kit. Each is `yes` or `no`, with an optional
   `saw_note` or `inside_note`. Any other value stops with an error. When one entry has either answer, the table
   shows both as columns, a blind run without the answer reads `not reported`, and a run with `saw` `yes` counts as
   marked. A cell points to its note, and the notes follow the table. Without answers the table has no such columns.
 * `registry` is the run registry of K27. It is the one source of who a run is. When the folder name of a score entry
-  is a run in it, the run is a blind rewrite and its model, run number and level come from its row. The entry may
+  is a run in it, the run is a blind rewrite of the codebase its row gives. A row of another codebase than the
+  `system` of the study stops with an error that names the entry. Otherwise the run is a blind rewrite and its model, run number and level come from its row. The entry may
   repeat `kind`, `model` and `run`, and a value that differs stops with an error that names the entry and the field.
   So a registered run cannot be listed as a control. When the registry has the run but its folder is missing, the
   study stops with an error that gives the path, also for a void entry. A run that waits for its score or is void
   may not be in the registry yet. Only then does its score entry give `model` and maybe `run`, and its level stays
-  blank. Such a planned run whose folder does not exist yet reads `pending: run not scored yet`. Models are compared
+  blank. Only the Fineract reader shows a run without a score as pending: such a planned run whose folder does not
+  exist yet reads `pending: run not scored yet`. A `booker` or `fastapi` entry whose folder or score file is missing
+  stops with an error that names the entry and the path, registered or not. Models are compared
   without regard to case and shown in lower case, so `Sol` and `sol` are one model. In a study with a registry, or with a `model` in any entry, a blind run with a model from
   neither, or a blank one in the registry, stops with an error that names it, so no listed run drops out of the
   totals. Once the registry has labelled the runs, a model with spaces around it stops with an error, and so do two

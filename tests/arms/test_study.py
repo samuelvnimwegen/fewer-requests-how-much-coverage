@@ -314,12 +314,50 @@ def test_two_entries_cannot_point_at_one_folder(tmp_path: Path) -> None:
     """Requirement: A link to a listed folder cannot count its score a second time."""
     study = booker_study(tmp_path)
     raw = json.loads(study.read_text())
-    (tmp_path / "data" / "alias").symlink_to(tmp_path / "data" / "booker" / "booker-opus-1")
+    (tmp_path / "data" / "alias").mkdir()
+    (tmp_path / "data" / "alias" / "booker-opus-1").symlink_to(tmp_path / "data" / "booker" / "booker-opus-1")
     raw["scores"][0]["model"] = "opus"
-    raw["scores"] += [{"path": "data/alias", "format": "booker", "model": "opus"}]
+    raw["scores"] += [{"path": "data/alias/booker-opus-1", "format": "booker", "model": "opus"}]
     del raw["registry"]
     study.write_text(json.dumps(raw))
-    with pytest.raises(ValueError, match="Score entries data/booker/booker-opus-1 and data/alias point at the same"):
+    with pytest.raises(ValueError, match="entries data/booker/booker-opus-1 and data/alias/booker-opus-1 point at the"):
+        ArmStudy(study).table()
+
+
+def test_a_folder_must_be_reached_under_its_own_name(tmp_path: Path) -> None:
+    """Requirement: A link under another name cannot turn a registered blind score into a control."""
+    study = booker_study(tmp_path)
+    raw = json.loads(study.read_text())
+    (tmp_path / "data" / "pasted-suite").symlink_to(tmp_path / "data" / "booker" / "booker-opus-1")
+    raw["scores"] = [{"path": "data/pasted-suite", "format": "booker", "kind": "pasted suite"}]
+    study.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="Score entry data/pasted-suite leads to booker-opus-1, so it needs that name"):
+        ArmStudy(study).table()
+
+
+def test_a_run_of_another_codebase_cannot_stand_for_a_fineract_run(tmp_path: Path) -> None:
+    """Requirement: A path to a registered run of another system stops with the entry, so it never reads as pending."""
+    study = fineract_study(tmp_path / "a", [{"path": "runs/booker-opus-1", "format": "fineract"}], ["sol-1"])
+    registry = tmp_path / "a" / "REGISTRY.tsv"
+    registry.write_text(registry.read_text() + "booker-opus-1\tu\tbooker\topus\t1\tcould not\tx\tx\tcollected\n")
+    (tmp_path / "a" / "runs" / "booker-opus-1").mkdir()
+    with pytest.raises(ValueError, match="booker-opus-1: the registry has a booker run, the study is of fineract"):
+        ArmStudy(study).table()
+
+
+def test_a_booker_score_cannot_be_void_or_missing(tmp_path: Path) -> None:
+    """Requirement: Only a Fineract run folder is its score folder, so Booker refuses a void and names a lost score."""
+    study = booker_study(tmp_path)
+    raw = json.loads(study.read_text())
+    raw["scores"][0]["void"] = "bridge broken"
+    study.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="booker-opus-1, field void: a void attempt is not supported for booker"):
+        ArmStudy(study)
+    planned = {"path": "data/booker/booker-astra-4", "format": "booker", "model": "astra", "run": 4}
+    raw["scores"] = [{"path": "data/booker/booker-opus-1", "format": "booker"}, planned]
+    study.write_text(json.dumps(raw))
+    missing = tmp_path / "data" / "booker" / "booker-astra-4" / "SUMMARY.json"
+    with pytest.raises(ValueError, match=re.escape(f"Score entry booker-astra-4: {missing} is missing")):
         ArmStudy(study).table()
 
 

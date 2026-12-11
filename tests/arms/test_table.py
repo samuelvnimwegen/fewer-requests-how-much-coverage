@@ -291,6 +291,11 @@ def test_a_noted_control_does_not_promise_a_row_without_it() -> None:
 
 
 def strict(count: int) -> dict[str, frozenset[str]]:
+    """Make a strict count of `count` mutants.
+
+    Returns:
+        The catches of the set `mutants`.
+    """
     return {"mutants": frozenset(f"m{i}" for i in range(count))}
 
 
@@ -396,7 +401,9 @@ def test_the_level_legend_says_how_a_run_was_set_up_not_what_it_reached() -> Non
     assert "folders of the experiment" not in text
     assert "Did not means it ran as the main user, so only its session record shows what it read." in legend
     assert "in fact" not in text and "say what the record shows, not what happened outside it" in legend
-    assert "where ordinary system tools and its own files count as inside (Ruling 10)" in legend
+    assert "is no when the record shows that the maker got something back from outside its kit" in legend
+    assert "An attempt that was refused, ordinary system tools, the maker's own scratch files and what" in legend
+    assert "cannot tell whether something came back, the column gives no." in legend
     assert "a fault list, a score or a result of another run reached the maker while it could still change" in legend
     with pytest.raises(ValueError, match="Two model notes name one model"):
         ArmTable("petstore", rule(), [seen], {"Fable": "a", "fable": "b"})

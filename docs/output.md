@@ -101,9 +101,11 @@ of the blind arm, also when its audit says yes under Saw.
 Both answers come from an auditor of another model who read the session record of the run, so they say what the
 record shows, not what happened outside it (Ruling 2 of K27). Saw faults, scores or earlier results is yes when the
 record shows that a fault list, a score or a result of another run reached the maker while it could still change its
-suite. Stayed inside the kit is yes when everything the maker read and ran was in its own folder and its own home,
-where ordinary system tools and its own files count as inside (Ruling 10). Where the record cannot tell, the column
-gives the stricter answer. The legend under the table says the same.
+suite. Where the record cannot tell, that column gives yes. Stayed inside the kit is no when the record shows that the
+maker got something back from outside its kit and its own home: files of the experiment or of another user, another
+user's process information, or an answer from the network (Ruling 10). An attempt that was refused, ordinary system
+tools, the maker's own scratch files and what the harness itself puts in front of a maker do not make a no. Where the
+record cannot tell whether something came back, the column gives no. The legend under the table says the same.
 
 When all four verdicts of a row wait for the same reason, the first verdict names it and the others read pending.
 
@@ -116,7 +118,9 @@ A verdict reads **pending** with its reason when what was measured cannot decide
 reason once as above. That happens when only some healthy runs were measured, when the number of harmless changes
 measured is not the number the design has, when faults were not measured and could still change the answer, when a kill
 table that decides the verdict is sampled, or when a fault set the design requires is missing from the study or holds
-fewer old catches than the design gives. More than 2 false alarms is a no even before every harmless change is measured.
+fewer old catches than the design gives. A Fineract study without the set `mutants` stops with an error as soon as it
+has an entry its reader reads. Only the Fineract reader shows a run without a score as pending. A Booker or FastAPI
+entry whose score is missing stops with an error that names the entry and the path. More than 2 false alarms is a no even before every harmless change is measured.
 Missing evidence never reads as yes. On FastAPI the note under the table also names Ruling 4: the K24 guard list is not
 a fault set of K27, so only the mutants and the wrong answers decide.
 

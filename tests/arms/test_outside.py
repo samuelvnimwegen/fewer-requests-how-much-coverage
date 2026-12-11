@@ -33,7 +33,7 @@ def test_fastapi_score_without_size_or_harmless_changes(tmp_path: Path) -> None:
     folder = tmp_path / "fastapi-opus-1"
     folder.mkdir()
     sets = {"healthy": {"caught": 1, "measured": 3, "total": 5}}
-    (folder / "score.json").write_text(json.dumps({"size": None, "sets": sets}))
+    (folder / "score.json").write_text(json.dumps({"name": "fastapi-opus-1", "size": None, "sets": sets}))
     (folder / "records.jsonl").write_text('{"set": "healthy", "key": "000_none", "measured": true, "caught": true}\n')
     score = FastApiScore().read(folder, ArmKind.BLIND)
     assert score.size == SuiteSize(None)
@@ -63,6 +63,16 @@ def test_booker_score_skips_stale_records_and_timeouts(tmp_path: Path) -> None:
     score = BookerScore().read(folder, ArmKind.BLIND)
     assert score.caught == {"mutants": frozenset({"M0046"})}
     assert score.missed == {"mutants": frozenset({"M0047"})}
+
+
+def test_a_score_must_name_its_own_folder(tmp_path: Path) -> None:
+    """Requirement: A score copied or linked under another folder name is refused, so it cannot pose as another run."""
+    shutil.copytree(DATA / "booker" / "booker-opus-1", tmp_path / "booker-astra-1")
+    with pytest.raises(ValueError, match="SUMMARY.json is the summary of 'booker-opus-1', not booker-astra-1"):
+        BookerScore().read(tmp_path / "booker-astra-1", ArmKind.BLIND)
+    shutil.copytree(DATA / "fastapi" / "standin-scorer-1", tmp_path / "fastapi-opus-1")
+    with pytest.raises(ValueError, match="score.json is the score of 'standin-scorer-1', not of fastapi-opus-1"):
+        FastApiScore().read(tmp_path / "fastapi-opus-1", ArmKind.BLIND)
 
 
 def read_fineract(run: Path, *ids: str) -> ArmScore:
@@ -288,8 +298,10 @@ def test_registry_finds_blind_runs_and_checks_what_an_entry_repeats() -> None:
     """Requirement: The real registry gives a run its model, run number and level, and an entry may only repeat them."""
     registry = Registry.load(DATA / "REGISTRY.tsv")
     score = BookerScore().read(DATA / "booker" / "booker-opus-1", ArmKind.BLIND)
-    found = registry.find("booker-opus-1")
-    assert found is not None and registry.find("booker-sol-1") is None
+    found = registry.find("booker-opus-1", "booker")
+    assert found is not None and registry.find("booker-sol-1", "booker") is None
+    with pytest.raises(ValueError, match="booker-opus-1: the registry has a booker run, the study is of fineract"):
+        registry.find("booker-opus-1", "fineract")
     labelled = found.label(score)
     assert (labelled.model, labelled.run, labelled.level) == ("opus", 1, BlindLevel.COULD_NOT)
     found.check({"path": "x", "kind": "blind rewrite", "model": "OPUS", "run": 1})
@@ -305,8 +317,8 @@ def test_registry_marks_a_run_collected_at_the_limit(tmp_path: Path) -> None:
     (tmp_path / "REGISTRY.tsv").write_text(rows + row)
     registry = Registry.load(tmp_path / "REGISTRY.tsv")
     run = fineract_run(tmp_path, "fineract-neon-1", [fineract_line("O1")])
-    found = registry.find("fineract-neon-1")
+    found = registry.find("fineract-neon-1", "fineract")
     assert found is not None
     labelled = found.label(read_fineract(run))
     assert (labelled.level, labelled.note) == (BlindLevel.DID_NOT, "collected at the limit, one pass")
-    assert getattr(registry.find("booker-opus-1"), "note", "missing") is None
+    assert getattr(registry.find("booker-opus-1", "booker"), "note", "missing") is None

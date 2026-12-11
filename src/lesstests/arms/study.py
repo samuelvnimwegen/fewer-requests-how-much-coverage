@@ -26,6 +26,10 @@ class ArmStudy:
 
     REQUIRED = ("path", "format")
 
+    # Only the Fineract scorer writes its score into the run folder itself. Only there does a folder without a score
+    # mean a run that waits or a void attempt. Elsewhere the score sits in a folder of its own and must be there.
+    RUN_FOLDERS = ("fineract",)
+
     TEXT = ("path", "format", "kind", "model", "void", "note", *AUDITS, *AUDITS.values())
 
     CHOICES = {"format": tuple(READERS), "kind": tuple(ArmKind), **dict.fromkeys(AUDITS, ("yes", "no"))}
@@ -43,7 +47,8 @@ class ArmStudy:
 
         Raises:
             ValueError: If `path` or `format` is missing, a field is unknown or null, a text field is blank, `run` is
-                not a whole number above zero, a choice is not a known value, or an audit note lacks its answer.
+                not a whole number above zero, a choice is not a known value, an audit note lacks its answer, or
+                a void attempt has a format whose score is not in its run folder.
         """
         run = Path(str(entry.get("path", ""))).name
         if lost := [key for key in cls.REQUIRED if key not in entry]:
@@ -62,6 +67,8 @@ class ArmStudy:
         for answer, note in cls.AUDITS.items():
             if note in entry and answer not in entry:
                 raise ValueError(f"Score entry {run}, field {note}: needs the answer {answer}")
+        if "void" in entry and entry["format"] not in cls.RUN_FOLDERS:
+            raise ValueError(f"Score entry {run}, field void: a void attempt is not supported for {entry['format']}")
 
     def _path(self, value: str) -> Path:
         return self._folder / value
@@ -99,8 +106,9 @@ class ArmStudy:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a format is of another system, two entries point at one folder, or a run is not who the
-                registry says it is. Also when a blind run has no model in a labelled study, or two runs share a run.
+            ValueError: If a format is of another system, a path leads to a folder of another name, two entries point
+                at one folder, or a run is not who the registry says it is. Also when a blind run has no model in a
+                labelled study, or two runs share a run.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
         faults = {table.ref.name: frozenset(table.killers) for table in tables.tables}
@@ -113,7 +121,9 @@ class ArmStudy:
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
             folder = self._path(entry["path"])
-            if (resolved := folder.resolve()) in folders:
+            if (resolved := folder.resolve()).name != folder.name:
+                raise ValueError(f"Score entry {entry['path']} leads to {resolved.name}, so it needs that name")
+            if resolved in folders:
                 raise ValueError(f"Score entries {folders[resolved]} and {entry['path']} point at the same folder")
             folders[resolved] = entry["path"]
             score = self._who(entry, folder, registry, faults)
@@ -139,14 +149,16 @@ class ArmStudy:
             The score with its model, run and level. The entry gives them only when the registry has no row.
 
         Raises:
-            ValueError: If the entry differs from its registry row, a registered folder is missing, or a scored blind
-                run is not in the registry.
+            ValueError: If the entry differs from its registry row, a registered folder or a needed score is missing,
+                or a scored blind run is not in the registry.
         """
         reader = self.READERS[entry["format"]]
-        if registered := registry.find(folder.name) if registry else None:
+        if registered := registry.find(folder.name, self._raw["system"]) if registry else None:
             registered.check(entry)
             if not folder.is_dir():
                 raise ValueError(f"Score entry {folder.name}: the registry has the run, but {folder} is missing")
+        if entry["format"] not in self.RUN_FOLDERS and not (folder / reader.PUBLISHED).is_file():
+            raise ValueError(f"Score entry {folder.name}: {folder / reader.PUBLISHED} is missing")
         kind = ArmKind(entry.get("kind", ArmKind.BLIND.value))
         score = self._void(entry, reader, kind) if "void" in entry else reader.read(folder, kind, faults)
         if registered:

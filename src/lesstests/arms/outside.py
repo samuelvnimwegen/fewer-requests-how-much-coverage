@@ -36,8 +36,13 @@ class FastApiScore:
 
         Returns:
             The score, named after the folder.
+
+        Raises:
+            ValueError: If the score names another run.
         """
         score = json.loads((folder / "score.json").read_text(encoding="utf-8"))
+        if score.get("name") != folder.name:
+            raise ValueError(f"{folder / 'score.json'} is the score of {score.get('name')!r}, not of {folder.name}")
         size = score.get("size") or {}
         found = SuiteSize(size.get("methods"), size.get("cases"), size.get("lines"), longest_line=size.get("longest"))
         caught: dict[str, set[str]] = {}
@@ -67,8 +72,13 @@ class BookerScore:
 
         Returns:
             The score, named after the folder.
+
+        Raises:
+            ValueError: If the summary names another run.
         """
         summary = json.loads((folder / "SUMMARY.json").read_text(encoding="utf-8"))
+        if summary.get("run") != folder.name:
+            raise ValueError(f"{folder / 'SUMMARY.json'} is the summary of {summary.get('run')!r}, not {folder.name}")
         size = summary["size"]
         records = [json.loads(path.read_text(encoding="utf-8")) for path in (folder / "mutants").glob("*.json")]
 
@@ -400,13 +410,18 @@ class Registry:
         with path.open(encoding="utf-8", newline="") as stream:
             return cls({row["run_id"]: row for row in csv.DictReader(stream, delimiter="\t")})
 
-    def find(self, name: str) -> RegisteredRun | None:
-        """Look up one run by the name of its folder.
+    def find(self, name: str, system: str) -> RegisteredRun | None:
+        """Look up one run of `system` by the name of its folder.
 
         Returns:
             The run, or None when the registry has no row for it.
+
+        Raises:
+            ValueError: If the registry has the run on another codebase.
         """
         if (row := self._rows.get(name)) is None:
             return None
+        if row["codebase"] != system:
+            raise ValueError(f"Score entry {name}: the registry has a {row['codebase']} run, the study is of {system}")
         note = self.NOTES.get(row.get("state", ""))
         return RegisteredRun(name, row["model"], int(row["run_number"]), BlindLevel(row["level"]), note)
