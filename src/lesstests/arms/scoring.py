@@ -83,6 +83,12 @@ class ArmScore:
     strict_unknown: dict[str, frozenset[str]] = field(default_factory=dict)
     void: str | None = None
 
+    def __post_init__(self) -> None:
+        """Keep one spelling per model, so `Sol` and `sol` are one model."""
+        # The class is frozen, so the lower case spelling has to go in past its own setter.
+        if self.model is not None:
+            object.__setattr__(self, "model", self.model.lower())
+
     @property
     def marks(self) -> list[str]:
         """Why a reader may leave the run out.

@@ -107,7 +107,11 @@ def test_a_small_pool_and_missing_models_are_explained() -> None:
 
 
 def alone_paragraph(text: str, start: str) -> bool:
-    """Tell whether the line that begins with `start` is a paragraph of its own and the model table has no grid."""
+    """Tell whether the line that begins with `start` is a paragraph of its own and the model table has no grid.
+
+    Returns:
+        True when it is.
+    """
     lines = text.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith(start))
     return lines[at - 1] == "" and lines[at + 1] == "" and not any(line.startswith("| Model |") for line in lines)
@@ -359,7 +363,7 @@ def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> N
     assert rows(text)["petstore-opus-1"][1:4] == ["blind rewrite", "could not", "yes"]
     assert rows(text)["petstore-opus-2"][3:5] == ["not reported", "not reported"]
     legend = next(line for line in lines if line.startswith("Kind names"))
-    assert "a run of the blind arm with yes under Saw was set up blind and did see something" in legend
+    assert "Saw faults, scores or earlier results is yes when the record shows" in legend
     assert "Not reported means the study file gives no answer for that column." in legend
     strict_line = lines[lines.index(legend) + 2]
     assert "A loose count takes a fault when a test failed or errored while it was on." in strict_line
@@ -391,7 +395,11 @@ def test_the_level_legend_says_how_a_run_was_set_up_not_what_it_reached() -> Non
     assert could + "the audit columns and their notes. Did not means" in legend
     assert "folders of the experiment" not in text
     assert "Did not means it ran as the main user, so only its session record shows what it read." in legend
-    assert "What a run in fact saw is in the two audit columns" in legend
+    assert "in fact" not in text and "say what the record shows, not what happened outside it" in legend
+    assert "where ordinary system tools and its own files count as inside (Ruling 10)" in legend
+    assert "a fault list, a score or a result of another run reached the maker while it could still change" in legend
+    with pytest.raises(ValueError, match="Two model notes name one model"):
+        ArmTable("petstore", rule(), [seen], {"Fable": "a", "fable": "b"})
     assert "could not reach" not in legend and "it did not" not in legend
     assert ArmTable.UNLISTED not in text and "void" not in text
 

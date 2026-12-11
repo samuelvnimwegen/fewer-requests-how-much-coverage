@@ -349,6 +349,37 @@ class FineractScore:
         )
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class RegisteredRun:
+    """Who one blind run is by the registry. Where a row exists, it is the one source of model, run and level."""
+
+    name: str
+    model: str
+    run: int
+    level: BlindLevel
+    note: str | None = None
+
+    def check(self, entry: Mapping[str, object]) -> None:
+        """Check what a score entry repeats of this run. Models compare without regard to case.
+
+        Raises:
+            ValueError: If the entry gives another kind, model or run than the registry.
+        """
+        known = {"kind": ArmKind.BLIND.value, "model": self.model.lower(), "run": self.run}
+        for key, value in known.items():
+            given = entry.get(key, value)
+            if (given.lower() if key == "model" and isinstance(given, str) else given) != value:
+                raise ValueError(f"Score entry {self.name}, field {key}: the registry gives {value!r}, not {given!r}")
+
+    def label(self, score: ArmScore) -> ArmScore:
+        """Give a score of this run the model, run number, level and note of the registry.
+
+        Returns:
+            The labelled score.
+        """
+        return dataclasses.replace(score, model=self.model, run=self.run, level=self.level, note=self.note)
+
+
 class Registry:
     """The run registry of K27, a TSV file with the model, run number, level and state of every blind run."""
 
@@ -369,21 +400,13 @@ class Registry:
         with path.open(encoding="utf-8", newline="") as stream:
             return cls({row["run_id"]: row for row in csv.DictReader(stream, delimiter="\t")})
 
-    def label(self, score: ArmScore) -> ArmScore:
-        """Add the model, run number, level and any note of a blind run. Other arms come back unchanged.
+    def find(self, name: str) -> RegisteredRun | None:
+        """Look up one run by the name of its folder.
 
         Returns:
-            The labelled score.
-
-        Raises:
-            ValueError: If a scored blind run is not in the registry. A waiting or void run may not be yet.
+            The run, or None when the registry has no row for it.
         """
-        if score.kind is not ArmKind.BLIND:
-            return score
-        if (row := self._rows.get(score.name)) is None:
-            if score.waiting or score.void:
-                return score
-            raise ValueError(f"{score.name} is not in the registry")
-        level = BlindLevel(row["level"])
+        if (row := self._rows.get(name)) is None:
+            return None
         note = self.NOTES.get(row.get("state", ""))
-        return dataclasses.replace(score, model=row["model"], run=int(row["run_number"]), level=level, note=note)
+        return RegisteredRun(name, row["model"], int(row["run_number"]), BlindLevel(row["level"]), note)

@@ -15,7 +15,11 @@ from lesstests.cli import main
 
 
 def booker_study(tmp_path: Path, **changes: Any) -> Path:
-    """A study of the real Booker files, with the mutant table cut to a sample file."""
+    """A study of the real Booker files, with the mutant table cut to a sample file.
+
+    Returns:
+        The path of the study file.
+    """
     shutil.copytree(DATA, tmp_path / "data")
     (tmp_path / "data" / "sample.json").write_text(json.dumps({"seed": 27, "sample": ["M0046", "M0047", "M0050"]}))
     raw: dict[str, Any] = {
@@ -226,7 +230,11 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
 
 
 def fineract_study(tmp_path: Path, scores: list[dict], models: list[str]) -> Path:
-    """A Fineract study of 30 ruled mutants with a registry row for each of `models`, like `sol-1`."""
+    """A Fineract study of 30 ruled mutants with a registry row for each of `models`, like `sol-1`.
+
+    Returns:
+        The path of the study file.
+    """
     old = [f"Old.t{i}" for i in range(4)]
     tmp_path.mkdir()
     (tmp_path / "kills.json").write_text(json.dumps([{"id": f"O{i}", "killed_by": [old[i % 4]]} for i in range(31)]))
@@ -264,13 +272,63 @@ def test_a_planned_run_without_a_registry_row_counts_with_the_model_the_study_gi
     with pytest.raises(ValueError, match="fineract-sol-1 has no model in the registry or the study"):
         ArmStudy(blank).table()
 
-    # The registry has sol-1 as run 1, so a second entry that calls it run 2 stops before the names are compared.
-    other = {"path": "runs/fineract-sol-1", "format": "fineract", "model": "sol", "run": 2}
-    with pytest.raises(ValueError, match="fineract-sol-1: the study and the registry give another run"):
-        ArmStudy(fineract_study(tmp_path / "c", [other], ["sol-1"])).table()
-    other = {"path": "runs/fineract-sol-1", "format": "fineract", "model": "opus"}
-    with pytest.raises(ValueError, match="fineract-sol-1: the study and the registry give another model"):
-        ArmStudy(fineract_study(tmp_path / "d", [other], ["sol-1"])).table()
+
+def registered(tmp_path: Path, **changes: Any) -> Path:
+    """A Fineract study of sol-1 and opus-1 whose sol-1 entry carries `changes`.
+
+    Returns:
+        The path of the study file.
+    """
+    study = fineract_study(tmp_path, [], ["sol-1", "opus-1"])
+    raw = json.loads(study.read_text())
+    raw["scores"][0] |= changes
+    study.write_text(json.dumps(raw))
+    return study
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "known"),
+    [("run", 2, "1"), ("model", "opus", "'sol'"), ("kind", "pasted suite", "'blind rewrite'")],
+)
+def test_the_registry_is_the_one_source_of_who_a_run_is(tmp_path: Path, field: str, value: Any, known: str) -> None:
+    """Requirement: An entry may repeat the model, run and kind of its registry row, and a value that differs stops."""
+    problem = f"Score entry fineract-sol-1, field {field}: the registry gives {known}"
+    with pytest.raises(ValueError, match=re.escape(problem)):
+        ArmStudy(registered(tmp_path / "a", **{field: value})).table()
+
+    # The registry spells the model in lower case, so another case is the same model.
+    same = registered(tmp_path / "b", kind="blind rewrite", model="SOL", run=1)
+    assert "| sol | 1 | 1 | 1 | 0 | 0 |" in ArmStudy(same).table().markdown(picks=1)
+
+
+def test_a_registered_run_whose_folder_is_missing_stops_the_study(tmp_path: Path) -> None:
+    """Requirement: A wrong path to a registered run is no planned run and no void run, and the error gives the path."""
+    for changes in ({}, {"void": "bridge broken"}):
+        study = registered(tmp_path / str(len(changes)), path="lost/fineract-sol-1", **changes)
+        missing = tmp_path / str(len(changes)) / "lost" / "fineract-sol-1"
+        with pytest.raises(ValueError, match=re.escape(f"the registry has the run, but {missing} is missing")):
+            ArmStudy(study).table()
+
+
+def test_two_entries_cannot_point_at_one_folder(tmp_path: Path) -> None:
+    """Requirement: A link to a listed folder cannot count its score a second time."""
+    study = booker_study(tmp_path)
+    raw = json.loads(study.read_text())
+    (tmp_path / "data" / "alias").symlink_to(tmp_path / "data" / "booker" / "booker-opus-1")
+    raw["scores"][0]["model"] = "opus"
+    raw["scores"] += [{"path": "data/alias", "format": "booker", "model": "opus"}]
+    del raw["registry"]
+    study.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match="Score entries data/booker/booker-opus-1 and data/alias point at the same"):
+        ArmStudy(study).table()
+
+
+@pytest.mark.parametrize("field", ["path", "format"])
+def test_a_score_entry_without_path_or_format_is_refused(tmp_path: Path, field: str) -> None:
+    """Requirement: Path and format are required, so a missing one stops with its name and not a bare key error."""
+    entry = {key: value for key, value in {"path": "runs/fineract-sol-1", "format": "fineract"}.items() if key != field}
+    with pytest.raises(ValueError, match=f"needs the field {field}"):
+        ArmStudy(fineract_study(tmp_path / "a", [entry], []))
 
 
 @pytest.mark.parametrize(
@@ -344,3 +402,17 @@ def test_a_void_attempt_with_a_published_score_is_refused(tmp_path: Path) -> Non
     fineract_run(tmp_path / "a" / "runs", "fineract-sol-2", [fineract_line(f"O{i}") for i in range(1, 31)])
     with pytest.raises(ValueError, match="fineract-sol-2 is void in the study but has a published score"):
         ArmStudy(study).table()
+
+
+def test_a_model_is_one_model_in_any_case(tmp_path: Path) -> None:
+    """Requirement: A planned `Sol` joins the registered sol runs, its note and its run number check, in lower case."""
+    planned = {"path": "runs/fineract-sol-3", "format": "fineract", "model": "Sol", "run": 3}
+    study = fineract_study(tmp_path / "a", [planned], ["opus-1", "sol-1", "sol-2"])
+    raw = json.loads(study.read_text())
+    study.write_text(json.dumps(raw | {"model_notes": {"Sol": "Not fully\n\nindependent."}}))
+    text = ArmStudy(study).table().markdown(picks=1)
+    assert "| sol | 3 | 2 | 2 | 0 | 1 |" in text and "| Sol |" not in text and "against Sol" not in text
+    assert "* opus against sol: pending (spread mutants 0 against not known yet). Not fully independent." in text
+    again = {"path": "runs/fineract-sol-9", "format": "fineract", "model": "SOL", "run": 1}
+    with pytest.raises(ValueError, match="fineract-sol-1 and fineract-sol-9 are both run 1 of sol"):
+        ArmStudy(fineract_study(tmp_path / "b", [again], ["sol-1"])).table()

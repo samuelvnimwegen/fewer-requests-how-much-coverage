@@ -72,12 +72,12 @@ under the table names it, and it is left out of the model rows, the Runs count a
 with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts differ.
 A strict count with faults whose strict result is not known says how many, as in `strict 29 with 1 not measured`.
 The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
-Two short lines under the table explain it. The first says that Kind names the arm a run was set up as, that Level
-says how it was set up, and that the audit columns say what the audit of the session found. Could not means the
+Two short lines under the table explain it. The first says that Kind names the arm a run was set up as and that Level
+says how it was set up. Could not means the
 maker ran as its own Unix user, set up to keep it away from the files of the study. When the table has audit columns
 the line adds that how well that held for a run is in those columns and their notes. Did not means it ran as the
-main user. So a blind run with yes under Saw was set up blind and did see something. A blank level means the study
-gives no registry level for that blind run. The first line is there when a run has a level or an audit answer, or a blind run has no level.
+main user. A blank level means the study gives no registry level for that blind run. With audit columns the line
+ends with what they mean, as given below. The first line is there when a run has a level or an audit answer, or a blind run has no level.
 The second, only on a system with a strict count, says what the loose and the strict count are and that only the loose count decides.
 
 In the per model table Runs counts every run of the model, scored or not. When the study has a void attempt, the
@@ -97,6 +97,13 @@ When the study gives session audits, two columns follow the level: "Saw faults, 
 has a note for that column. The notes follow the table once as a numbered list in the order of the rows. Each starts
 with the run and the column. A control without an answer has a blank cell. Kind stays `blind rewrite` for every run
 of the blind arm, also when its audit says yes under Saw.
+
+Both answers come from an auditor of another model who read the session record of the run, so they say what the
+record shows, not what happened outside it (Ruling 2 of K27). Saw faults, scores or earlier results is yes when the
+record shows that a fault list, a score or a result of another run reached the maker while it could still change its
+suite. Stayed inside the kit is yes when everything the maker read and ran was in its own folder and its own home,
+where ordinary system tools and its own files count as inside (Ruling 10). Where the record cannot tell, the column
+gives the stricter answer. The legend under the table says the same.
 
 When all four verdicts of a row wait for the same reason, the first verdict names it and the others read pending.
 

@@ -66,7 +66,11 @@ def test_booker_score_skips_stale_records_and_timeouts(tmp_path: Path) -> None:
 
 
 def read_fineract(run: Path, *ids: str) -> ArmScore:
-    """Read a Fineract run against a study that rules `ids`, or only O1."""
+    """Read a Fineract run against a study that rules `ids`, or only O1.
+
+    Returns:
+        The score.
+    """
     return FineractScore().read(run, ArmKind.BLIND, {"mutants": frozenset(ids or ("O1",))})
 
 
@@ -206,7 +210,11 @@ def test_fineract_needs_its_size_output_and_healthy_verdicts(tmp_path: Path) -> 
 
 
 def failed_healthy_run(root: Path) -> Path:
-    """A run whose second healthy run failed, so the scorer stopped before the mutants."""
+    """A run whose second healthy run failed, so the scorer stopped before the mutants.
+
+    Returns:
+        The run folder.
+    """
     run = fineract_run(root, "fineract-sol-2", [], state="healthy failed", healthy_passes=2)
     (run / "score.x1" / "first" / "healthy-2.jsonl").write_text('{"verdict": "passed"}\n{"verdict": "failed"}\n')
     return run
@@ -276,19 +284,18 @@ def test_fineract_healthy_logs_must_agree_with_the_state(tmp_path: Path, state: 
         read_fineract(run)
 
 
-def test_registry_labels_blind_runs(tmp_path: Path) -> None:
-    """Requirement: The real registry gives a blind run its model, run number and level, and leaves controls alone."""
+def test_registry_finds_blind_runs_and_checks_what_an_entry_repeats() -> None:
+    """Requirement: The real registry gives a run its model, run number and level, and an entry may only repeat them."""
     registry = Registry.load(DATA / "REGISTRY.tsv")
     score = BookerScore().read(DATA / "booker" / "booker-opus-1", ArmKind.BLIND)
-    labelled = registry.label(score)
+    found = registry.find("booker-opus-1")
+    assert found is not None and registry.find("booker-sol-1") is None
+    labelled = found.label(score)
     assert (labelled.model, labelled.run, labelled.level) == ("opus", 1, BlindLevel.COULD_NOT)
-    control = BookerScore().read(DATA / "booker" / "booker-opus-1", ArmKind.OLD_SUITE)
-    assert registry.label(control) == control
-    unknown = shutil.copytree(DATA / "booker" / "booker-opus-1", tmp_path / "booker-sol-1")
-    with pytest.raises(ValueError, match="booker-sol-1 is not in the registry"):
-        registry.label(BookerScore().read(unknown, ArmKind.BLIND))
-    waiting = read_fineract(tmp_path / "fineract-sol-3")
-    assert registry.label(waiting) == waiting
+    found.check({"path": "x", "kind": "blind rewrite", "model": "OPUS", "run": 1})
+    for field, value, known in (("kind", "pasted suite", "blind rewrite"), ("model", "sol", "opus"), ("run", 2, 1)):
+        with pytest.raises(ValueError, match=f"booker-opus-1, field {field}: the registry gives {known!r}, not"):
+            found.check({field: value})
 
 
 def test_registry_marks_a_run_collected_at_the_limit(tmp_path: Path) -> None:
@@ -298,7 +305,8 @@ def test_registry_marks_a_run_collected_at_the_limit(tmp_path: Path) -> None:
     (tmp_path / "REGISTRY.tsv").write_text(rows + row)
     registry = Registry.load(tmp_path / "REGISTRY.tsv")
     run = fineract_run(tmp_path, "fineract-neon-1", [fineract_line("O1")])
-    labelled = registry.label(read_fineract(run))
+    found = registry.find("fineract-neon-1")
+    assert found is not None
+    labelled = found.label(read_fineract(run))
     assert (labelled.level, labelled.note) == (BlindLevel.DID_NOT, "collected at the limit, one pass")
-    booker = registry.label(BookerScore().read(DATA / "booker" / "booker-opus-1", ArmKind.BLIND))
-    assert booker.note is None
+    assert getattr(registry.find("booker-opus-1"), "note", "missing") is None

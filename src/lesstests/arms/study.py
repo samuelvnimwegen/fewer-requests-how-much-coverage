@@ -24,6 +24,8 @@ class ArmStudy:
     # By Ruling 2 of K27 a session audit answers two questions per run, each with a note.
     AUDITS = {"saw": "saw_note", "inside_kit": "inside_note"}
 
+    REQUIRED = ("path", "format")
+
     TEXT = ("path", "format", "kind", "model", "void", "note", *AUDITS, *AUDITS.values())
 
     CHOICES = {"format": tuple(READERS), "kind": tuple(ArmKind), **dict.fromkeys(AUDITS, ("yes", "no"))}
@@ -40,10 +42,12 @@ class ArmStudy:
         """Check the fields a person writes into one score entry, before anything is built.
 
         Raises:
-            ValueError: If a field is unknown or null, a text field is blank, `run` is not a whole number above zero,
-                a format, kind or audit answer is not a known value, or an audit note comes without its answer.
+            ValueError: If `path` or `format` is missing, a field is unknown or null, a text field is blank, `run` is
+                not a whole number above zero, a choice is not a known value, or an audit note lacks its answer.
         """
         run = Path(str(entry.get("path", ""))).name
+        if lost := [key for key in cls.REQUIRED if key not in entry]:
+            raise ValueError(f"Score entry {run or entry}: needs the field {' and '.join(lost)}")
         for key, value in entry.items():
             if key == "run":
                 problem = "" if type(value) is int and value > 0 else "must be a whole number above zero"
@@ -89,15 +93,14 @@ class ArmStudy:
         return table.only(ids)
 
     def scores(self, tables: KillTables) -> list[ArmScore]:
-        """Read every score folder, label the blind runs from the registry and score the selection.
+        """Read every score folder, label each run and score the selection.
 
         Returns:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a format is of another system, a scored run is missing from the registry or disagrees with
-                it, a void run has a published score, a blind run has no model while the study has a registry or gives
-                some models, a model has spaces around it, or two blind runs that are not void share model and run.
+            ValueError: If a format is of another system, two entries point at one folder, or a run is not who the
+                registry says it is. Also when a blind run has no model in a labelled study, or two runs share a run.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
         faults = {table.ref.name: frozenset(table.killers) for table in tables.tables}
@@ -105,25 +108,52 @@ class ArmStudy:
 
         # A study without a registry and without models shows its runs unlabelled, as before models were checked.
         labelled = registry is not None or any("model" in entry for entry in entries)
-        found = []
+        found, folders = [], {}
         for entry in entries:
-            reader = self.READERS[entry["format"]]
             if entry["format"] != self._raw["system"]:
                 raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
-            folder, kind = self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value))
-            score = self._void(entry, reader, kind) if "void" in entry else reader.read(folder, kind, faults)
-            score = self._named(entry, registry.label(score) if registry else score, labelled)
+            folder = self._path(entry["path"])
+            if (resolved := folder.resolve()) in folders:
+                raise ValueError(f"Score entries {folders[resolved]} and {entry['path']} point at the same folder")
+            folders[resolved] = entry["path"]
+            score = self._who(entry, folder, registry, faults)
+            if labelled and score.kind is ArmKind.BLIND and not (score.model or "").strip():
+                raise ValueError(f"{score.name} has no model in the registry or the study")
             if note := entry.get("note"):
                 score = dataclasses.replace(score, note=", ".join(filter(None, (score.note, note))))
             audits = {
                 key: AuditAnswer.parse(entry[key], entry.get(note)) for key, note in self.AUDITS.items() if key in entry
             }
-            score = dataclasses.replace(score, **audits)
-            found.append(score)
+            found.append(dataclasses.replace(score, **audits))
         self._distinct(found)
         if "selection" in self._raw:
             found += tables.score_selection(self._path(self._raw["selection"]))
         return found
+
+    def _who(
+        self, entry: dict[str, Any], folder: Path, registry: Registry | None, faults: dict[str, frozenset[str]]
+    ) -> ArmScore:
+        """Read one score folder and label it. A registry row is the one source of who a run is.
+
+        Returns:
+            The score with its model, run and level. The entry gives them only when the registry has no row.
+
+        Raises:
+            ValueError: If the entry differs from its registry row, a registered folder is missing, or a scored blind
+                run is not in the registry.
+        """
+        reader = self.READERS[entry["format"]]
+        if registered := registry.find(folder.name) if registry else None:
+            registered.check(entry)
+            if not folder.is_dir():
+                raise ValueError(f"Score entry {folder.name}: the registry has the run, but {folder} is missing")
+        kind = ArmKind(entry.get("kind", ArmKind.BLIND.value))
+        score = self._void(entry, reader, kind) if "void" in entry else reader.read(folder, kind, faults)
+        if registered:
+            return registered.label(score)
+        if registry and kind is ArmKind.BLIND and not (score.waiting or score.void):
+            raise ValueError(f"{score.name} is not in the registry")
+        return dataclasses.replace(score, **{key: entry[key] for key in ("model", "run") if key in entry})
 
     @staticmethod
     def _distinct(scores: list[ArmScore]) -> None:
@@ -156,24 +186,6 @@ class ArmStudy:
         if (folder / reader.PUBLISHED).is_file():
             raise ValueError(f"{folder.name} is void in the study but has a published score {reader.PUBLISHED}")
         return ArmScore(folder.name, kind, SuiteSize(None), {}, void=entry["void"])
-
-    @staticmethod
-    def _named(entry: dict[str, Any], score: ArmScore, labelled: bool) -> ArmScore:
-        """Take the model and run number a score entry gives. The registry wins and must agree.
-
-        Returns:
-            The labelled score.
-
-        Raises:
-            ValueError: If the entry and the registry differ, or a blind run of a `labelled` study has no model.
-        """
-        named = {key: entry[key] for key in ("model", "run") if key in entry}
-        if differ := [key for key, value in named.items() if getattr(score, key) not in (None, value)]:
-            raise ValueError(f"{score.name}: the study and the registry give another {' and '.join(differ)}")
-        score = dataclasses.replace(score, **named)
-        if labelled and score.kind is ArmKind.BLIND and not (score.model or "").strip():
-            raise ValueError(f"{score.name} has no model in the registry or the study")
-        return score
 
     def table(self) -> ArmTable:
         """Build the table of the system.

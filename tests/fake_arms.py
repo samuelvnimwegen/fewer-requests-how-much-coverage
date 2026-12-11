@@ -42,7 +42,11 @@ def handin_folder(root: Path, **changes: Any) -> Path:
 
 
 def tables(public: bool = True, complete: bool = True) -> KillTables:
-    """Ten mutants and four answers. t1 and t2 together catch the most, the old suite catches all but one mutant."""
+    """Ten mutants and four answers. t1 and t2 together catch the most, the old suite catches all but one mutant.
+
+    Returns:
+        The kill tables.
+    """
     mutants = {f"m{i}": frozenset({"t1"}) for i in range(5)}
     mutants |= {f"m{i}": frozenset({"t2"}) for i in range(5, 8)}
     mutants |= {"m8": frozenset({"t3", "t4"}), "m9": frozenset()}
@@ -54,7 +58,11 @@ def tables(public: bool = True, complete: bool = True) -> KillTables:
 
 
 def blind(model: str, run: int, mutants: int, answers: int, **changes: Any) -> ArmScore:
-    """A valid blind run that catches the first `mutants` and `answers` faults of each set and misses the rest."""
+    """A valid blind run that catches the first `mutants` and `answers` faults of each set and misses the rest.
+
+    Returns:
+        The score.
+    """
     caught = {
         "mutants": frozenset(f"m{i}" for i in range(mutants)),
         "answers": frozenset(f"a{i}" for i in range(answers)),
@@ -84,6 +92,9 @@ def fineract_line(
     """One line of a K18 kill table. A killed mutant fails one test, and `hit` says if that test ran the place.
 
     `earlier_hit` adds a first attempt whose failing test did or did not run the place.
+
+    Returns:
+        The line.
     """
     tests = [{"test": "Small.t1", "verdict": "failed" if killed else "passed", "hit": hit}]
     failed = {"test": "Small.t1", "verdict": "failed", "hit": earlier_hit}
@@ -93,7 +104,11 @@ def fineract_line(
 
 
 def fineract_run(root: Path, name: str, first: Sequence[dict], second: Sequence[dict] = (), **summary: Any) -> Path:
-    """A run folder of the K27 Fineract scorer with its summary and its copy, kit size output and kill tables."""
+    """A run folder of the K27 Fineract scorer with its summary and its copy, kit size output and kill tables.
+
+    Returns:
+        The run folder.
+    """
     evidence = root / name / "score.x1"
     (evidence / "first").mkdir(parents=True)
     for part, lines in (("first", first), ("second", second)):

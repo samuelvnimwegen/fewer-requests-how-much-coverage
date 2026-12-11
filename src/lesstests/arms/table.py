@@ -56,9 +56,13 @@ class ArmTable:
     DID_NOT = "Did not means it ran as the main user, so only its session record shows what it read."
 
     AUDITS = (
-        "What a run in fact saw is in the two audit columns, which give what the audit of its session found (Ruling 2 "
-        "of K27). So a run of the blind arm with yes under Saw was set up blind and did see something. Not reported "
-        "means the study file gives no answer for that column."
+        "The two audit columns give what an auditor of another model read in the session record of the run (Ruling 2 "
+        "of K27). So they say what the record shows, not what happened outside it. Saw faults, scores or earlier "
+        "results is yes when the record shows that a fault list, a score or a result of another run reached the maker "
+        "while it could still change its suite. Stayed inside the kit is yes when everything the maker read and ran "
+        "was in its own folder and its own home, where ordinary system tools and its own files count as inside "
+        "(Ruling 10). Where the record cannot tell, the column gives the stricter answer. Not reported means the "
+        "study file gives no answer for that column."
     )
 
     VOID = "A void run has no score and is left out of the model rows, the Runs count and every pair."
@@ -78,7 +82,7 @@ class ArmTable:
         """Keep the reading rule, every arm and a sentence per model to print after every comparison of two models.
 
         Raises:
-            ValueError: If two arms share a name, or a note names a model no blind run has.
+            ValueError: If two arms share a name, or a note names a model no blind run has or one another note names.
         """
         names = [score.name for score in scores]
         if len(set(names)) != len(names):
@@ -86,7 +90,9 @@ class ArmTable:
         self._system = system
         self._rule = rule
         self._scores = list(scores)
-        self._notes = model_notes or {}
+        self._notes = {model.lower(): note for model, note in (model_notes or {}).items()}
+        if len(self._notes) != len(model_notes or {}):
+            raise ValueError("Two model notes name one model in another case")
         if unknown := set(self._notes) - {score.model for score in self.blind}:
             raise ValueError(f"A model note names no model of a blind run: {', '.join(sorted(unknown))}")
 
@@ -259,7 +265,7 @@ class ArmTable:
         shared = reasons.pop() if len(reasons) == 1 else None
         every = "Every pair is pending" if all(pair[3] for pair in pairs) else "Every pending pair waits for this"
         lines += [f"{every}: {shared}.", ""] if shared else []
-        said = " ".join(self._notes.values())
+        said = self._safe(" ".join(" ".join(self._notes.values()).split()))
         said = f". {said}" if said else ""
         for left, right, verdict, reason, spread in pairs:
             shown = verdict if reason is None else "pending" if shared else f"pending: {reason}"
