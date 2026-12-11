@@ -99,6 +99,9 @@ def test_fineract_score_counts_loose_catches_of_both_passes(tmp_path: Path) -> N
     assert score.caught == {"mutants": frozenset({"O1", "O2", "O3", "O4", "O8", "O9"})}
     assert score.strict == {"mutants": frozenset({"O1", "O8"})}
     assert score.missed == {"mutants": frozenset({"O5", "O7"})}
+
+    # O2 is a loose catch whose strict retry ended in an error, so only its strict result is not known.
+    assert score.strict_unknown == {"mutants": frozenset({"O2", "O6"})}
     assert score.size == SuiteSize(7, 8, 199, 0, kit_passed=True)
     assert (score.healthy_passed, score.healthy_runs, score.harmless, score.waiting) == (3, 3, None, None)
 
@@ -119,6 +122,8 @@ def test_fineract_size_keeps_long_lines_and_the_kit_verdict(tmp_path: Path) -> N
 def test_fineract_run_not_scored_says_why(tmp_path: Path, summary: dict | None, waiting: str) -> None:
     """Requirement: Only a run without a summary waits for a score. An attempt that ended without one says so."""
     run = fineract_run(tmp_path, "fineract-sol-2", [fineract_line("O1")], **(summary or {}))
+    shutil.rmtree(run / "score.x1" / "first")
+    (run / "score.x1" / "size.txt").unlink()
     if summary is None:
         (run / "fineract-summary.json").unlink()
     score = read_fineract(run)
@@ -282,6 +287,8 @@ def test_registry_labels_blind_runs(tmp_path: Path) -> None:
     unknown = shutil.copytree(DATA / "booker" / "booker-opus-1", tmp_path / "booker-sol-1")
     with pytest.raises(ValueError, match="booker-sol-1 is not in the registry"):
         registry.label(BookerScore().read(unknown, ArmKind.BLIND))
+    waiting = read_fineract(tmp_path / "fineract-sol-3")
+    assert registry.label(waiting) == waiting
 
 
 def test_registry_marks_a_run_collected_at_the_limit(tmp_path: Path) -> None:

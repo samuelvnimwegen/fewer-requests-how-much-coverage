@@ -27,30 +27,39 @@ class ArmTable:
 
     MODELS = (
         "Runs counts every run of the model, scored or not. A range gives the lowest, middle and highest count of the "
-        "runs with a count on that fault set, and says how many runs that is when it is fewer. The strict range does "
-        "the same when fewer runs have a strict count. A range with a run that was not fully measured gives only the "
-        "catches seen, so it reads at least and says how many such runs it holds."
+        "runs with a count on that fault set, and says how many runs that is when it is fewer."
+    )
+
+    MODELS_STRICT = "The strict range does the same when fewer runs have a strict count."
+
+    MODELS_PARTIAL = (
+        "A range with a run that was not fully measured gives only the catches seen, so it reads at least and says how "
+        "many such runs it holds."
     )
 
     PAIRS = (
         "Two models differ when every run of one is above every run of the other on every fault set made here. "
-        "The spread is highest minus lowest of each model per fault set made here. It is known only when every run "
-        "of the model was fully measured on that set and its kill table is not sampled."
+        "The spread is highest minus lowest of each model per fault set made here."
     )
 
-    AUDITS = (
-        "Blind means that a run saw no faults, scores or earlier results (Ruling 2 of K27). Whether it stayed inside "
-        "the kit is reported as found. A blind run whose session no audit has read yet says not audited."
+    PAIRS_KNOWN = (
+        "It is known only when every run of the model was fully measured on that set and its kill table is not sampled."
     )
 
     LEVEL = (
-        "Level is what was set up for the run: could not means a separate Unix user, did not means only the session "
-        "record shows it."
+        "Kind names the arm a run was set up as. Level says how it was set up. Could not means the run had its own "
+        "Unix user, so it could not reach faults, scores or earlier results. Did not means it was only told not to "
+        "look, so only its session record can check that it did not."
+    )
+
+    AUDITS = (
+        "The two audit columns say what the audit of the session found (Ruling 2 of K27). So a run of the blind arm "
+        "with yes under Saw was set up blind and did see something. Not audited means nobody has read its session yet."
     )
 
     STRICT = (
         "A loose count takes a fault when a test failed or errored while it was on. The strict count also asks that "
-        "the failing test ran the changed place (Ruling 9 of K27)."
+        "a failed or errored test reached the changed place (Ruling 9 of K27)."
     )
 
     LEAVE = "A reader may leave a marked blind run out, so each model with one is also shown without it."
@@ -120,14 +129,13 @@ class ArmTable:
             answers = [self._answer(score, column, answer, notes) for column, answer in found]
             cells = [self._safe(score.name), score.kind.value, self._safe(level), *answers, *sizes, healthy, *counts]
             lines.append("| " + " | ".join([*cells, alarms, *verdicts]) + " |")
-        audit = " The two audit columns say what the audit of the session found." if audited else ""
+        audit = f" {self.AUDITS}" if audited else ""
         lines += ["", self.LEVEL + audit] if audited or any(score.level for score in self._scores) else []
         lines += ["", self.STRICT] if any(score.strict for score in self._scores) else []
         if marked := [score for score in self._scores if score.marks]:
             named = ", ".join(f"{score.name} ({', '.join(score.marks)})" for score in marked)
             filtered = any(score.kind is ArmKind.BLIND and score.model for score in marked)
             lines += ["", self._safe(f"Marked runs: {named}.") + (f" {self.LEAVE}" if filtered else "")]
-        lines += ["", self.AUDITS] if audited else []
         lines += ["", "Audit notes:", "", *notes] if notes else []
         ruling = self.RULING + (f" {self.FASTAPI}" if self._system == "fastapi" else "")
         lines += ["", ruling, "", *self._picks(picks, seed), "", *self._models(), ""]
@@ -202,34 +210,40 @@ class ArmTable:
             The table lines.
         """
         tables = self._rule.tables.tables
-        sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
-        head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
-        rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
-        lines = ["## Per model", "", self.MODELS, "", "| " + " | ".join(head) + " |", rule]
-        if not any(score.model for score in self.blind):
-            lines.append("No blind run has a model. Give the study a registry to label them.")
         summaries = self._rule.summarise(self.blind)
         unmarked = {s.model: s for s in self._rule.summarise([score for score in self.blind if not score.marks])}
         marked = {score.model for score in self.blind if score.marks and score.model}
+
+        # The sentences on strict and partial ranges are shown only where such a range is.
+        ranges = [r for s in [*summaries, *unmarked.values()] for r in (*s.spread.values(), *s.strict.values())]
+        strict = [self.MODELS_STRICT] if any(s.strict for s in summaries) else []
+        intro = " ".join([self.MODELS, *strict, *([self.MODELS_PARTIAL] if any(r.partial for r in ranges) else [])])
+        sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
+        head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
+        rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
+        lines = ["## Per model", "", intro, "", "| " + " | ".join(head) + " |", rule]
+        if not any(score.model for score in self.blind):
+            lines.append("No blind run has a model. Give the study a registry to label them.")
         for summary in summaries:
             lines.append(self._model_row(summary.model, summary))
             if summary.model in marked:
                 lines.append(self._model_row(f"{summary.model} without marked runs", unmarked.get(summary.model)))
-        leave = " The pairs use all runs, marked runs too. The rows without marked runs give the totals without them."
-        lines += ["", "## Model against model", "", self.PAIRS + (leave if marked else ""), ""]
         pairs = []
         for left, right in combinations(summaries, 2):
             verdict = self._rule.compare(*([b for b in self.blind if b.model == s.model] for s in (left, right)))
-            pairs.append((left, right, verdict, self._rule.pending_reason(verdict)))
-        reasons = {reason for *_, reason in pairs if reason is not None}
+            pairs.append((left, right, verdict, self._rule.pending_reason(verdict), self._spreads(left, right)))
+        known = f" {self.PAIRS_KNOWN}" if any("not known yet" in pair[4] for pair in pairs) else ""
+        leave = " The pairs use all runs, marked runs too. The rows without marked runs give the totals without them."
+        lines += ["", "## Model against model", "", self.PAIRS + known + (leave if marked else ""), ""]
+        reasons = {pair[3] for pair in pairs if pair[3] is not None}
         shared = reasons.pop() if len(reasons) == 1 else None
-        every = "Every pair is pending" if all(reason for *_, reason in pairs) else "Every pending pair waits for this"
+        every = "Every pair is pending" if all(pair[3] for pair in pairs) else "Every pending pair waits for this"
         lines += [f"{every}: {shared}.", ""] if shared else []
         said = " ".join(self._notes.values())
         said = f". {said}" if said else ""
-        for left, right, verdict, reason in pairs:
+        for left, right, verdict, reason, spread in pairs:
             shown = verdict if reason is None else "pending" if shared else f"pending: {reason}"
-            lines.append(f"* {left.model} against {right.model}: {shown} ({self._spreads(left, right)}){said}")
+            lines.append(f"* {left.model} against {right.model}: {shown} ({spread}){said}")
         return lines
 
     def _spreads(self, left: ModelSummary, right: ModelSummary) -> str:

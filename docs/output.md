@@ -57,7 +57,9 @@ A pair marked **not applied** had no usable healthy control or no confirmed deli
 
 ## Arm table
 
-`arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
+`arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the
+blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured
+in brackets. The last four columns read the design's rule.
 
 The Level column holds the level of a blind run. A note on an arm, such as a run collected at the limit after one
 pass, follows its level, and a line under the table names every marked arm. A run that saw something is marked too.
@@ -65,23 +67,28 @@ Its answer and the reference to its note are in the Saw column, and the note its
 table shows a model with a marked blind run twice: with all its runs and again without its marked runs. A noted
 control never enters a model row, so it gets no such row. The comparisons of two models use all runs. A fault set
 with a strict count, as on Fineract, shows it beside the loose count in brackets and says when the two counts differ.
+A strict count with faults whose strict result is not known says how many, as in `strict 29 with 1 not measured`.
 The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
-Two short lines under the table explain it. The first says that Level is what was set up for the run and that the
-audit columns say what the audit of the session found. The second, only on a system with a strict count, says what
-the loose and the strict count are.
+Two short lines under the table explain it. The first says that Kind names the arm a run was set up as, that Level
+says how it was set up, and that the audit columns say what the audit of the session found. So a blind run with yes
+under Saw was set up blind and did see something. The second, only on a system with a strict count, says what the
+loose and the strict count are.
 
 In the per model table Runs counts every run of the model, scored or not. A range covers the runs with a count on
 that fault set and says how many they are when they are fewer, as in `30, 30, 30 over 1 of 3 runs`. The strict
 range does the same when fewer runs have a strict count. A range with a run that has faults not measured holds only
-the catches seen, so it reads `at least` and says how many such runs it holds. The spread of a model in a pair is
-known only when every run of the model was fully measured on that set and its kill table is not sampled. A pair that
+the catches seen, so it reads `at least` and says how many such runs it holds. The same holds for a strict range
+with a run whose strict result is not known for some fault. The spread of a model in a pair is known only when
+every run of the model was fully measured on that set and its kill table is not sampled. The sentences on strict
+ranges, on lower bounds and on unknown spreads are shown only where such a range or spread is. A pair that
 waits for evidence reads pending with its reason. When every pending pair waits for the same reason, a line above the
 pairs gives it once, also when other pairs decided.
 
 When the study gives session audits, two columns follow the level: "Saw faults, scores or earlier results" and
 "Stayed inside the kit". A cell reads yes, no or `not audited`, with a reference such as "(note 3)" when the run
 has a note for that column. The notes follow the table once as a numbered list in the order of the rows. Each starts
-with the run and the column. A control without an answer has a blank cell. Blind means the first column reads no.
+with the run and the column. A control without an answer has a blank cell. Kind stays `blind rewrite` for every run
+of the blind arm, also when its audit says yes under Saw.
 
 When all four verdicts of a row wait for the same reason, the first verdict names it and the others read pending.
 

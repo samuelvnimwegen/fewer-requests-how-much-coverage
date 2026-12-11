@@ -79,13 +79,14 @@ class BookerScore:
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class FineractCatches:
-    """The catches of one Fineract run on both passes and on the first pass alone, and its misses."""
+    """The catches of one Fineract run on both passes and on the first alone, its misses and unknown strict results."""
 
     strict: frozenset[str]
     loose: frozenset[str]
     missed: frozenset[str]
     first_strict: frozenset[str]
     first_loose: frozenset[str]
+    strict_unknown: frozenset[str]
 
     def counts(self) -> dict[str, int]:
         """Count the catches under the names the summary of the scorer gives them.
@@ -144,8 +145,11 @@ class FineractScore:
         if (found := catches.counts()) != {name: self._field(path, summary, name, int) for name in found}:
             shown = ", ".join(f"{count} {name.replace('_', ' ')}" for name, count in found.items())
             raise ValueError(f"{evidence} holds {shown} catches, unlike {path}")
-        sets, misses = {"mutants": catches.loose}, {"mutants": catches.missed}
-        return ArmScore(folder.name, kind, size, sets, misses, passed, self.HEALTHY, strict={"mutants": catches.strict})
+        sets, misses, strict = {"mutants": catches.loose}, {"mutants": catches.missed}, {"mutants": catches.strict}
+        unknown = {"mutants": catches.strict_unknown}
+        return ArmScore(
+            folder.name, kind, size, sets, misses, passed, self.HEALTHY, strict=strict, strict_unknown=unknown
+        )
 
     @classmethod
     def _summary(cls, path: Path, run: Path) -> dict:
@@ -301,12 +305,14 @@ class FineractScore:
         lines = first + second
         loose = frozenset(line["id"] for line in lines if cls._loose(line))
 
-        # A mutant that errored, crashed or was invalid in its last run was not measured, so it is no miss.
+        # A mutant that errored, crashed or was invalid in its last run was not measured, so it is no miss. Strict
+        # reads only that last run, so its strict result is not known even when an earlier pass caught it loosely.
         last = {line["id"]: line["status"] for line in lines}
-        missed = frozenset(mutant for mutant, status in last.items() if status in ("valid", "not_reached")) - loose
+        measured = frozenset(mutant for mutant, status in last.items() if status in ("valid", "not_reached"))
         strict = frozenset(line["id"] for line in lines if cls._strict(line))
         first_loose = frozenset(line["id"] for line in first if cls._loose(line))
-        return FineractCatches(strict, loose, missed, first_strict, first_loose)
+        unknown = frozenset(last) - measured - strict
+        return FineractCatches(strict, loose, measured - loose, first_strict, first_loose, unknown)
 
     @classmethod
     def _size(cls, path: Path, passed: bool) -> SuiteSize:
@@ -363,11 +369,13 @@ class Registry:
             The labelled score.
 
         Raises:
-            ValueError: If a blind run is not in the registry.
+            ValueError: If a scored blind run is not in the registry. A run that waits for its score may not be yet.
         """
         if score.kind is not ArmKind.BLIND:
             return score
         if (row := self._rows.get(score.name)) is None:
+            if score.waiting:
+                return score
             raise ValueError(f"{score.name} is not in the registry")
         level = BlindLevel(row["level"])
         note = self.NOTES.get(row.get("state", ""))

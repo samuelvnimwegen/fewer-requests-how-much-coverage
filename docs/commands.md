@@ -218,15 +218,18 @@ The study file names everything the table needs. Relative paths start at the fol
   while the mutant was on, in the first pass or in the second look with all tests. A loose catch of the first pass
   stays a catch when the second look of that mutant misses it or ends in an error. The strict count, where that
   test also ran the changed place, is shown beside it, and the cell says when the two differ. A mutant whose last
-  run ended in an error, a crash or an invalid mutant and that no pass caught stays not measured.
+  run ended in an error, a crash or an invalid mutant and that no pass caught stays not measured. The strict count
+  reads only that last run, so its strict result is not known even when the first pass caught it loosely. The cell
+  then says how many strict results are not known, and the strict range of the model reads `at least`.
   The checks depend on the state of the summary, and every field a check reads must be there with the right type.
   Every summary must name this run, have the state `scored`, `healthy failed` or `incomplete`, name an evidence
   folder of the run, and match the copy the scorer keeps in that folder. An `incomplete` attempt needs nothing more,
   so it may lack the size and the healthy logs. A `healthy failed` run also needs `size.txt` and all three healthy
-  logs, which must agree with the state and the passed healthy runs of the summary. It has no kill table. Only a
-  `scored` run is checked further: its mutants match the ruled list of the study, every kill line has the fields and
-  a status the engine writes, the first pass holds each ruled mutant once, the second look holds each strict miss of
-  the first pass once, and the strict and loose counts of the first pass and the final counts match the summary.
+  logs, which must agree with the state and the passed healthy runs of the summary. It has no kill table. A `scored`
+  run needs `size.txt` and all three healthy logs too. Only a `scored` run is checked further: its mutants match the
+  ruled list of the study, every kill line has the fields and a status the engine writes, the first pass holds each
+  ruled mutant once, the second look holds each strict miss of the first pass once, and the strict and loose counts
+  of the first pass and the final counts match the summary.
   Any difference stops with an error. A study without the fault set `mutants` stops too.
   The size is what the kit size script printed in `size.txt`. The verdict of that script is kept as evidence and
   decides nothing, since it also refuses things the size rule does not cover. The limits are judged on the counts.
@@ -243,7 +246,9 @@ The study file names everything the table needs. Relative paths start at the fol
   shows both as columns, a blind run without the answer reads `not audited`, and a run with `saw` `yes` counts as
   marked. A cell points to its note, and the notes follow the table. Without answers the table has no such columns.
 * `registry` is the run registry of K27. It gives every blind run its model, run number and level. Without it the
-  blind runs have no model, and the table says so instead of counting them per model. A run whose registry state is
+  blind runs have no model, and the table says so instead of counting them per model. A run that waits for its
+  score may not be in the registry yet. It keeps its reason and has no model. A scored run that is not in the
+  registry stops with an error. A run whose registry state is
   `collected-no-done` was collected at the limit after one pass (Ruling 7 of K27). Its level cell says so, and a
   line under the table names it. The per model table shows each model with a marked run twice: with all its runs
   and without its marked runs. The comparisons of two models always use all runs, marked runs too.

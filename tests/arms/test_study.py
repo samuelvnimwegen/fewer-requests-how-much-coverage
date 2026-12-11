@@ -189,6 +189,7 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
             {"path": "runs/fineract-opus-2", "format": "fineract", "note": "saw a pass line"},
             {"path": "runs/fineract-sol-1", "format": "fineract"},
             {"path": "runs/fineract-neon-1", "format": "fineract"},
+            {"path": "runs/fineract-sol-3", "format": "fineract"},
         ],
         "model_notes": {"opus": "The opus runs are not fully independent."},
     }
@@ -208,6 +209,7 @@ def test_command_writes_a_fineract_table(tmp_path: Path) -> None:
     neon = found["fineract-neon-1"].split(" | ")
     assert neon[2:10] == ["did not, collected at the limit, one pass", "not audited", "not audited", "", "", "", "", ""]
     assert neon[-4:] == ["pending: run not scored yet", "pending", "pending", "pending |"]
+    assert found["fineract-sol-3"].endswith("| pending: run not scored yet | pending | pending | pending |")
     assert "Marked runs: fineract-opus-2 (saw a pass line), fineract-neon-1 (collected at the limit" in text
     assert "| opus | 2 | 2 | 2 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text
     assert "| opus without marked runs | 1 | 1 | 1 | 0 | 0 | 29, 29, 29 (strict 28, 28, 28) |" in text

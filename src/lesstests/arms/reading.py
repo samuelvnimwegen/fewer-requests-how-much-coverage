@@ -56,12 +56,14 @@ class SystemRules:
 class Count:
     """How many faults the old suite catches that an arm caught, and how many of them were not measured.
 
-    `strict` is a stricter count shown beside it, or None where the scorer gives none.
+    `strict` is a stricter count shown beside it, or None where the scorer gives none. `strict_unmeasured` counts the
+    faults whose strict result is not known.
     """
 
     caught: int
     unmeasured: int
     strict: int | None = None
+    strict_unmeasured: int = 0
 
     def __str__(self) -> str:
         """Show the count as a table cell.
@@ -71,7 +73,8 @@ class Count:
         """
         parts = [f"{self.unmeasured} not measured"] if self.unmeasured else []
         if self.strict is not None:
-            parts.append(f"strict {self.strict}" + ("" if self.strict == self.caught else ", the counts differ"))
+            vague = f" with {self.strict_unmeasured} not measured" if self.strict_unmeasured else ""
+            parts.append(f"strict {self.strict}{vague}" + ("" if self.strict == self.caught else ", the counts differ"))
         return f"{self.caught} ({', '.join(parts)})" if parts else str(self.caught)
 
 
@@ -189,10 +192,13 @@ class ReadingRule:
         caught = score.caught.get(table.ref.name)
         if caught is None:
             return None
-        missed = score.missed.get(table.ref.name, frozenset())
-        strict = score.strict.get(table.ref.name)
-        found = None if strict is None else len(strict & table.old_caught)
-        return Count(len(caught & table.old_caught), len(table.old_caught - caught - missed), found)
+        unknown = table.old_caught - caught - score.missed.get(table.ref.name, frozenset())
+        if (strict := score.strict.get(table.ref.name)) is None:
+            return Count(len(caught & table.old_caught), len(unknown))
+
+        # A fault the loose count could not measure has no strict result either.
+        vague = (unknown | score.strict_unknown.get(table.ref.name, frozenset())) & table.old_caught - strict
+        return Count(len(caught & table.old_caught), len(unknown), len(strict & table.old_caught), len(vague))
 
     def healthy(self, score: ArmScore) -> Verdict:
         """Check that every healthy run the design asks for was measured and passed.
@@ -297,7 +303,7 @@ class ReadingRule:
                 partial = [count for count in counts if count.unmeasured]
                 if found := Spread.of([count.caught for count in counts], len(partial)):
                     spread[table.ref.name] = found
-                stricter = sum(count.strict is not None for count in partial)
+                stricter = sum(count.strict_unmeasured > 0 for count in counts)
                 if found := Spread.of([count.strict for count in counts if count.strict is not None], stricter):
                     strict[table.ref.name] = found
             valid, keeps, beats = ([getattr(r, n).value for r in seen].count(True) for n in ("valid", "keeps", "beats"))

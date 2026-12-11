@@ -175,6 +175,7 @@ def test_a_strict_count_is_shown_beside_the_count() -> None:
     assert str(Count(29, 0, 29)) == "29 (strict 29)"
     assert str(Count(29, 1, 28)) == "29 (1 not measured, strict 28, the counts differ)"
     assert str(Count(29, 1)) == "29 (1 not measured)"
+    assert str(Count(30, 0, 29, 1)) == "30 (strict 29 with 1 not measured, the counts differ)"
 
 
 def test_audit_answers_get_their_own_columns() -> None:
@@ -192,7 +193,7 @@ def test_audit_answers_get_their_own_columns() -> None:
     assert found["petstore-neon-1"][3:5] == ["not audited", "not audited"]
     assert found["old suite"][3:5] == ["", ""]
     assert len(found["petstore-opus-1"]) == len(header.split(" | "))
-    assert "Blind means that a run saw no faults, scores or earlier results" in text
+    assert "Blind means" not in text
     assert "1. petstore-opus-1, saw faults, scores or earlier results: a pass line \\| of another run no code" in text
     assert "Marked runs: petstore-opus-1 (saw faults, scores or earlier results)." in text
     assert "| opus without marked runs | 1 |" in text
@@ -320,11 +321,12 @@ def test_a_run_not_fully_measured_makes_its_model_range_a_lower_bound_and_hides_
     partial = blind("opus", 2, 8, 4, strict=strict(8), missed={"mutants": frozenset({"m9"})})
     runs = [whole, partial, blind("neon", 1, 6, 2), blind("neon", 2, 6, 2)]
     text = ArmTable("petstore", rule(public=False), runs).markdown(picks=2)
-    assert rows(text)["petstore-opus-2"][7] == "8 (1 not measured, strict 8)"
+    assert rows(text)["petstore-opus-2"][7] == "8 (1 not measured, strict 8 with 1 not measured)"
     lower = "at least 8, 8, 8, 1 of these 2 runs not fully measured"
     assert f"| opus | 2 | 2 | 0 | 0 | 1 | {lower} (strict {lower}) | 4, 4, 4 |" in text
     assert "| neon | 2 | 2 | 0 | 0 | 0 | 6, 6, 6 | 2, 2, 2 |" in text
     assert "* opus against neon: pending (spread mutants not known yet against 0, answers 0 against 0)" in text
+    assert ArmTable.MODELS_PARTIAL in text and ArmTable.MODELS_STRICT in text and ArmTable.PAIRS_KNOWN in text
 
 
 def test_a_sampled_kill_table_reads_at_least_in_both_headings_and_has_no_spread() -> None:
@@ -339,9 +341,30 @@ def test_two_lines_under_the_table_explain_the_level_and_the_strict_count() -> N
     """Requirement: The level line follows the last row, names the audit columns when there are any, and strict too."""
     lines = make_table().markdown(picks=2).splitlines()
     last = max(index for index, line in enumerate(lines) if line.startswith("| petstore-"))
-    assert lines[last + 2] == ArmTable.LEVEL
-    assert ArmTable.STRICT not in lines
-    seen = blind("opus", 1, 9, 4, saw=AuditAnswer(False), strict=strict(8))
-    lines = ArmTable("petstore", rule(), [seen]).markdown(picks=2).splitlines()
-    audit = f"{ArmTable.LEVEL} The two audit columns say what the audit of the session found."
-    assert lines[lines.index(audit) + 2] == ArmTable.STRICT
+    assert lines[last + 2].startswith("Kind names the arm a run was set up as. Level says how it was set up.")
+    assert "audit" not in lines[last + 2]
+    assert not any("strict" in line or "fully measured" in line for line in lines)
+    seen = blind("opus", 1, 9, 4, saw=AuditAnswer(True), strict=strict(8))
+    text = ArmTable("petstore", rule(), [seen, blind("opus", 2, 9, 4)]).markdown(picks=2)
+    lines = text.splitlines()
+    assert rows(text)["petstore-opus-1"][1:4] == ["blind rewrite", "could not", "yes"]
+    assert rows(text)["petstore-opus-2"][3:5] == ["not audited", "not audited"]
+    legend = next(line for line in lines if line.startswith("Kind names"))
+    assert "only its session record can check that it did not" in legend
+    assert "a run of the blind arm with yes under Saw was set up blind and did see something" in legend
+    assert "Not audited means nobody has read its session yet." in legend
+    assert "a failed or errored test reached the changed place" in lines[lines.index(legend) + 2]
+    assert "Blind means" not in text
+
+
+def test_a_strict_result_left_unknown_by_a_final_error_qualifies_only_the_strict_numbers() -> None:
+    """Requirement: A loose catch whose strict retry ended in an error keeps its loose count but not an exact strict."""
+    vague = blind("opus", 1, 9, 4, strict=strict(8), strict_unknown={"mutants": frozenset({"m8"})})
+    runs = [vague, blind("opus", 2, 9, 4, strict=strict(9)), blind("neon", 1, 6, 2)]
+    text = ArmTable("petstore", rule(public=False), runs).markdown(picks=2)
+    cells = rows(text)["petstore-opus-1"]
+    assert cells[7] == "9 (strict 8 with 1 not measured, the counts differ)"
+    assert cells[-4:] == ["yes", "yes", "yes", "yes |"]
+    lower = "strict at least 8, 8.5, 9, 1 of these 2 runs not fully measured"
+    assert f"| opus | 2 | 2 | 2 | 2 | 0 | 9, 9, 9 ({lower}) | 4, 4, 4 |" in text
+    assert "* opus against neon: differ: opus above (spread mutants 0 against 0, answers 0 against 0)" in text

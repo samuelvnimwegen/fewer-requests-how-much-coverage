@@ -60,6 +60,7 @@ class ArmScore:
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
     count what was measured. `note` and a `saw` of yes mark a run a reader may leave out. `strict` never decides.
+    `strict_unknown` holds the faults whose strict result is not known.
     """
 
     name: str
@@ -80,6 +81,7 @@ class ArmScore:
     waiting: str | None = None
     saw: AuditAnswer | None = None
     inside_kit: AuditAnswer | None = None
+    strict_unknown: dict[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def marks(self) -> list[str]:
