@@ -15,7 +15,9 @@ class ArmTable:
         "Ruling 1 of K27: a control is not in the contest, so it is valid when it passes all healthy runs and gives "
         "at most 2 false alarms. Its size is shown and is not part of its verdict. A blind run must stay inside the "
         "limits. By Ruling 3 a run beats a pick when it catches more than the best pick of as many old tests as it "
-        "has test functions. A tie is a no. The pick at the size limit is shown next to it as the harder bar."
+        "has test functions. A tie is a no. The pick at the size limit is shown next to it as the harder bar. "
+        "By Ruling 4 the K24 guard list is not a fault set of K27, so on FastAPI only the 100 mutants and the 76 "
+        "wrong answers decide."
     )
 
     PAIRS = (
@@ -102,9 +104,9 @@ class ArmTable:
         randoms = self._rule.tables.random_picks(size, draws, seed) if draws > 0 else {}
         for table in self._rule.tables.tables:
             counts = randoms.get(table.ref.name, [])
-            middle = statistics.quantiles(counts, n=4) if len(counts) > 1 else counts * 3
-            spread = ", ".join(f"{value:g}" for value in [min(counts), *middle, max(counts)]) if counts else ""
+            middle = statistics.quantiles(counts, n=4, method="inclusive") if len(counts) > 1 else counts * 3
             bound = "" if table.complete else "at least "
+            spread = bound + ", ".join(f"{value:g}" for value in [min(counts), *middle, max(counts)]) if counts else ""
             lines.append(f"| {size} | {self._safe(table.ref.name)} | {bound}{best[table.ref.name]} | {spread} |")
         return lines
 

@@ -61,13 +61,15 @@ class ArmStudy:
             The scores in the order of the file, then the versions of the selection.
 
         Raises:
-            ValueError: If a score names an unknown format.
+            ValueError: If a score names an unknown format or the format of another system.
         """
         registry = Registry.load(self._path(self._raw["registry"])) if "registry" in self._raw else None
         found = []
         for entry in self._raw.get("scores", []):
             if (reader := self.READERS.get(entry["format"])) is None:
                 raise ValueError(f"Unknown score format {entry['format']}. Known: {', '.join(self.READERS)}")
+            if entry["format"] != self._raw["system"]:
+                raise ValueError(f"{entry['path']} is a {entry['format']} score, the study is of {self._raw['system']}")
             score = reader.read(self._path(entry["path"]), ArmKind(entry.get("kind", ArmKind.BLIND.value)))
             found.append(registry.label(score) if registry else score)
         if "selection" in self._raw:
@@ -81,6 +83,6 @@ class ArmStudy:
             The table, ready to write.
         """
         system = self._raw["system"]
-        rules = SystemRules.of(system, SizeLimits(**self._raw["limits"]))
+        rules = SystemRules.of(system, SizeLimits(**self._raw["limits"]) if "limits" in self._raw else None)
         tables = KillTables.of([self._table(raw) for raw in self._raw["fault_sets"]], self._raw.get("pool", ()))
         return ArmTable(system, ReadingRule(rules, tables), self.scores(tables))

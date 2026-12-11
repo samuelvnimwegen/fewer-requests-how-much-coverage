@@ -72,14 +72,15 @@ def test_valid(changes: dict, valid: Verdict) -> None:
     ("changes", "valid"),
     [
         ({}, Verdict.pending("harmless changes not measured")),
-        ({"false_alarms": 0, "harmless": 8}, Verdict.pending("only 8 of 10 harmless changes measured")),
+        ({"false_alarms": 0, "harmless": 8}, Verdict.pending("8 harmless changes measured, the design has 10")),
+        ({"false_alarms": 0, "harmless": 11}, Verdict.pending("11 harmless changes measured, the design has 10")),
         ({"false_alarms": 2, "harmless": 10}, YES),
         ({"false_alarms": 3, "harmless": 11}, Verdict(False, "3 false alarms")),
         ({"false_alarms": 3, "harmless": 4}, Verdict(False, "3 false alarms")),
     ],
 )
 def test_false_alarms_need_every_harmless_change(changes: dict, valid: Verdict) -> None:
-    """Requirement: Every harmless change must be measured, and more than two alarms is a no even before that."""
+    """Requirement: Exactly the harmless changes of the design must be measured, and three alarms is a no anyway."""
     assert rule(harmless=10).valid(blind("opus", 1, 9, 4, **changes)) == valid
 
 
@@ -140,15 +141,30 @@ def test_without_a_set_made_here_nothing_is_decided() -> None:
 
 
 def test_design_numbers_per_system() -> None:
-    """Requirement: Healthy runs, harmless changes and required sets come from the design, with case limits on two."""
-    limits = SizeLimits(2, 50, cases=2)
-    found = [SystemRules.of(s, limits) for s in ("fastapi", "booker", "fineract")]
+    """Requirement: Kit limits, healthy runs, harmless changes and required sets come from the design."""
+    found = [SystemRules.of(s) for s in ("fastapi", "booker", "fineract")]
+    assert [r.limits for r in found] == [SizeLimits(13, 222, 13), SizeLimits(9, 125, 9), SizeLimits(8, 242, 8)]
     assert [(r.healthy_runs, r.harmless) for r in found] == [(5, 10), (5, 0), (3, 0)]
-    assert [r.required for r in found] == [{"mutants": 100, "wrong_answers": 76}, {"mutants": 100}, {"mutants": 30}]
+    assert SystemRules.of("booker", SizeLimits(9, 125, 9, 140)) == found[1]
     with pytest.raises(ValueError, match="names no system petstore"):
         SystemRules.of("petstore", LIMITS)
-    with pytest.raises(ValueError, match="limits the cases on fineract"):
-        SystemRules.of("fineract", LIMITS)
+
+
+def test_ruling_four_fastapi_decides_on_exactly_two_sets() -> None:
+    """Requirement: By Ruling 4 the K24 guard list is no fault set, so FastAPI requires exactly mutants and answers."""
+    assert SystemRules.of("fastapi").required == {"mutants": 100, "wrong_answers": 76}
+    assert SystemRules.of("booker").required == {"mutants": 100}
+    assert SystemRules.of("fineract").required == {"mutants": 30}
+
+
+@pytest.mark.parametrize(
+    ("system", "limits"),
+    [("fastapi", SizeLimits(13, 222)), ("booker", SizeLimits(9, 125, 10)), ("fineract", SizeLimits(8, 242, 8, 120))],
+)
+def test_a_study_cannot_waive_the_kit_limits(system: str, limits: SizeLimits) -> None:
+    """Requirement: Study limits that differ from the kit limits of the system are refused."""
+    with pytest.raises(ValueError, match=f"differ from the kit limits .* of {system}"):
+        SystemRules.of(system, limits)
 
 
 def test_summary_per_model() -> None:
@@ -183,3 +199,11 @@ def test_model_against_model_waits_for_every_fault() -> None:
     partial = blind("a", 1, 9, 4, caught={"mutants": frozenset({"m0"})})
     verdict = rule().compare([partial], [blind("b", 1, 0, 0)])
     assert verdict == "no clear difference (pending: not every run was fully measured on mutants)"
+
+
+def test_the_kit_limit_on_cases_holds_when_the_study_names_none() -> None:
+    """Requirement: The reviewer's FastAPI score with one method and 14 cases is not valid under the kit limits."""
+    rules = ReadingRule(SystemRules.of("fastapi"), tables())
+    size = SuiteSize(1, 14, 100, longest_line=80)
+    score = blind("opus", 1, 9, 4, size=size, limits=rules.rules.limits, false_alarms=0, harmless=10)
+    assert rules.valid(score) == Verdict(False, "over the limit of cases")

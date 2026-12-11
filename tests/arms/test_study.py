@@ -81,7 +81,6 @@ def test_study_reads_text_samples_csv_tables_and_controls(tmp_path: Path) -> Non
     answers = {"name": "wrong_answers", "origin": "made here", "made_by": "K19", "kills": "data/answers.csv"}
     raw = {
         "system": "fastapi",
-        "limits": {"tests": 13, "lines": 222},
         "fault_sets": [{**answers, "format": "csv", "only": "data/only.txt"}],
         "scores": [{"path": "scores/standin-scorer-1", "format": "fastapi", "kind": "pasted suite"}],
         "selection": "selection.json",
@@ -93,17 +92,22 @@ def test_study_reads_text_samples_csv_tables_and_controls(tmp_path: Path) -> Non
     assert "wrong_answers of 1 (made here)" in text
 
 
+FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 8}}
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [
         ({"scores": [{"path": "data/booker/booker-opus-1", "format": "pdf"}]}, "Unknown score format pdf"),
-        ({"scores": [{"path": "data/booker/booker-opus-1", "format": "fineract"}]}, "no reader yet for Fineract"),
+        ({**FINERACT, "scores": [{"path": "f", "format": "fineract"}]}, "no reader yet for Fineract"),
+        (FINERACT, "booker-opus-1 is a booker score, the study is of fineract"),
         ({"system": "petstore"}, "names no system petstore"),
-        ({"limits": {"tests": 9, "lines": 125}}, "limits the cases on booker"),
+        ({"limits": {"tests": 9, "lines": 125, "cases": 10}}, "differ from the kit limits"),
+        ({"limits": {"tests": 9, "lines": 125}}, "differ from the kit limits"),
     ],
 )
 def test_study_refuses_what_it_cannot_read(tmp_path: Path, changes: dict, message: str) -> None:
-    """Requirement: An unknown score format, a Fineract score and a system without design numbers fail clearly."""
+    """Requirement: Unknown, unread or foreign score formats, unknown systems and waived kit limits fail clearly."""
     with pytest.raises(ValueError, match=message):
         ArmStudy(booker_study(tmp_path, **changes)).table()
 

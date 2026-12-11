@@ -4,9 +4,9 @@ import pytest
 from fake_arms import LIMITS, blind, tables
 from fake_reading import rule
 
-from lesstests.arms.handin import BlindLevel, SizeLimits, SuiteSize
-from lesstests.arms.reading import ReadingRule, SystemRules
-from lesstests.arms.scoring import ArmKind, KillTables
+from lesstests.arms.handin import BlindLevel, FaultSetRef, Origin, SizeLimits, SuiteSize
+from lesstests.arms.reading import Count, ReadingRule, SystemRules
+from lesstests.arms.scoring import ArmKind, KillTable, KillTables
 from lesstests.arms.table import ArmTable
 
 
@@ -101,3 +101,30 @@ def test_a_small_pool_and_missing_models_are_explained() -> None:
     text = ArmTable("petstore", rules, [replace(blind("x", 1, 0, 0), model=None)]).markdown(picks=1)
     assert "The pool holds only 4 old tests" in text
     assert "No blind run has a model" in text
+
+
+def sampled(pool: tuple[str, ...], killers: dict[str, frozenset[str]], complete: bool) -> ReadingRule:
+    table = KillTable(FaultSetRef("mutants", Origin.MADE_HERE, "x"), killers, complete)
+    return ReadingRule(SystemRules(SizeLimits(1, 50), 5), KillTables((table,), pool))
+
+
+def test_a_pick_on_a_sampled_table_leaves_its_faults_unknown() -> None:
+    """Requirement: Picking untried C on a sampled table leaves x and y unknown, and random picks say at least."""
+    rules = sampled(("A", "B", "C"), {"x": frozenset({"A"}), "y": frozenset({"B"})}, complete=False)
+    pick = rules.tables.score("pick C", ArmKind.REDUCE, ["C"])
+    assert rules.count(pick, rules.tables.tables[0]) == Count(0, 2)
+    line = next(row for row in ArmTable("x", rules, [pick]).markdown(picks=3).splitlines() if row.startswith("| 1 |"))
+    assert line.startswith("| 1 | mutants | at least 1 | at least ")
+
+
+def test_random_quartiles_stay_inside_the_observed_range() -> None:
+    """Requirement: Two draws that catch 0 and 1 give quartiles between 0 and 1."""
+    rules = sampled(("A", "B"), {"x": frozenset({"A"})}, complete=True)
+    assert sorted(rules.tables.random_picks(1, 2, 4)["mutants"]) == [0, 1]
+    text = ArmTable("x", rules, []).markdown(picks=2, seed=4)
+    assert "| 1 | mutants | 1 | 0, 0.25, 0.5, 0.75, 1 |" in text
+
+
+def test_ruling_four_is_named_under_the_table() -> None:
+    """Requirement: The table says the K24 guard list is not a fault set of K27."""
+    assert "By Ruling 4 the K24 guard list is not a fault set of K27" in make_table().markdown(picks=0)

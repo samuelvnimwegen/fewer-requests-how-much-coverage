@@ -24,32 +24,32 @@ class SystemRules:
     max_false_alarms: int = 2
     share_percent: int = 95
 
-    # Healthy runs, harmless changes and required fault sets per system, from the frozen K27 design.
-    DESIGN: ClassVar[dict[str, tuple[int, int, dict[str, int]]]] = {
-        "fastapi": (5, 10, {"mutants": 100, "wrong_answers": 76}),
-        "booker": (5, 0, {"mutants": 100}),
-        "fineract": (3, 0, {"mutants": 30}),
+    # Kit limits, healthy runs, harmless changes and required fault sets per system, from the frozen K27 design.
+    # By Ruling 4 the K24 guard list is not a fault set, so FastAPI has exactly two. Booker counts the tests that
+    # run against its test limit, so its case limit equals its test limit.
+    DESIGN: ClassVar[dict[str, tuple[SizeLimits, int, int, dict[str, int]]]] = {
+        "fastapi": (SizeLimits(13, 222, 13), 5, 10, {"mutants": 100, "wrong_answers": 76}),
+        "booker": (SizeLimits(9, 125, 9), 5, 0, {"mutants": 100}),
+        "fineract": (SizeLimits(8, 242, 8), 3, 0, {"mutants": 30}),
     }
 
-    # Booker counts the tests that run against its test limit, and Fineract limits cases too.
-    LIMITS_CASES: ClassVar[frozenset[str]] = frozenset({"booker", "fineract"})
-
     @classmethod
-    def of(cls, system: str, limits: SizeLimits) -> Self:
-        """Take the healthy runs, harmless changes and required fault sets of a system from the design.
+    def of(cls, system: str, limits: SizeLimits | None = None) -> Self:
+        """Take the kit limits, healthy runs, harmless changes and required fault sets of a system from the design.
 
         Returns:
             The rules.
 
         Raises:
-            ValueError: If the design names no such system, or the system limits cases and `limits` has none.
+            ValueError: If the design names no such system, or `limits` differ from the kit limits of the system.
         """
         if system not in cls.DESIGN:
             known = ", ".join(cls.DESIGN)
             raise ValueError(f"The K27 design names no system {system}. The reading rule knows {known}.")
-        if system in cls.LIMITS_CASES and limits.cases is None:
-            raise ValueError(f"The design limits the cases on {system}, so the study limits need `cases`")
-        return cls(limits, *cls.DESIGN[system])
+        kit = cls.DESIGN[system][0]
+        if limits is not None and limits != kit:
+            raise ValueError(f"The study limits {limits} differ from the kit limits {kit} of {system}")
+        return cls(*cls.DESIGN[system])
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,8 +157,8 @@ class ReadingRule:
             return Verdict.pending("harmless changes not measured")
         if alarms > self.rules.max_false_alarms:
             return Verdict(False, f"{alarms} false alarms")
-        if measured < need:
-            return Verdict.pending(f"only {measured} of {need} harmless changes measured")
+        if measured != need:
+            return Verdict.pending(f"{measured} harmless changes measured, the design has {need}")
         return Verdict(True)
 
     def valid(self, score: ArmScore) -> Verdict:
