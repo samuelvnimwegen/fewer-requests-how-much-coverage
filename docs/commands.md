@@ -213,6 +213,11 @@ The study file names everything the table needs. Relative paths start at the fol
   timeout alone, with no failed test and no error, stays not measured. A score whose `format` is not the `system` of
   the study stops with an error before it is read. `kind` is `blind rewrite` (the default), `old suite`,
   `pasted suite`, `helpers only`, `random pick`, `reduce` or `earlier rewrite, not blind`.
+  The fields of every score entry are checked when the study is read, before anything is built. A score entry knows
+  `path`, `format`, `kind`, `model`, `run`, `void`, `note`, `saw`, `saw_note`, `inside_kit` and `inside_note`. Each
+  of them except `run` is text with more than spaces in it. `run` is a whole number above zero. No field may be null,
+  and an audit note needs its answer. Any other field, or a value that breaks these rules, stops with an error that
+  names the entry and the field.
   `fineract` reads one run folder of the K27 Fineract scorer: its `fineract-summary.json` and the evidence folder
   that summary names. By Ruling 9 of K27 a catch is the loose count of the frozen design: a test failed or errored
   while the mutant was on, in the first pass or in the second look with all tests. A loose catch of the first pass
@@ -242,6 +247,7 @@ The study file names everything the table needs. Relative paths start at the fol
   `note` marks a run a reader may want to leave out. It is shown like the note of the registry below.
   `void` gives the reason an attempt never counts, as for an attempt whose test bridge was broken (Ruling 11 of K27).
   Its row keeps the reason and reads `void` in all four verdicts. It is left out of the model rows and every pair.
+  A void attempt is never a marked run, whatever note or audit answer it has.
   A void entry whose folder holds a published score stops with an error, so a scored run cannot be hidden.
   `saw` and `inside_kit` give the two answers of a session audit (Ruling 2 of K27): whether the run saw faults,
   scores or earlier results, and whether it stayed inside the kit. Each is `yes` or `no`, with an optional
@@ -249,13 +255,16 @@ The study file names everything the table needs. Relative paths start at the fol
   shows both as columns, a blind run without the answer reads `not reported`, and a run with `saw` `yes` counts as
   marked. A cell points to its note, and the notes follow the table. Without answers the table has no such columns.
 * `registry` is the run registry of K27. It gives every blind run its model, run number and level. A run that
-  waits for its score or is void may not be in the registry yet. Its score entry then gives `model` and `run`, and
-  its level stays blank. When the registry has the run it wins, and an entry that gives another model or run stops
-  with an error. A blind run with a model from neither stops with an error that names it, so no listed run drops
-  out of the totals. A scored run that is not in the registry stops with an error. A run whose registry state is
-  `collected-no-done` was collected at the limit after one pass (Ruling 7 of K27). Its level cell says so, and a
-  line under the table names it. The per model table shows each model with a marked run twice: with all its runs
-  and without its marked runs. The comparisons of two models use all runs but void ones, marked runs too.
+  waits for its score or is void may not be in the registry yet. Its score entry then gives `model` and may give
+  `run`, and its level stays blank. When the registry has the run it wins, and an entry that gives another model or
+  run stops with an error. In a study with a registry, or with a `model` in any entry, a blind run with a model from
+  neither, or a blank one in the registry, stops with an error that names it, so no listed run drops out of the
+  totals. A study with neither shows its
+  blind runs and their verdicts without a model, and its model part says so. A scored run that is not in the
+  registry stops with an error. A run whose registry state is `collected-no-done` was collected at the limit after
+  one pass (Ruling 7 of K27). Its level cell says so, and a line under the table names it. The per model table
+  shows each model with a marked run twice: with all its runs and without its marked runs. The comparisons of two
+  models use all runs but void ones, marked runs too.
 * `model_notes` gives a sentence per model, such as that its runs are not fully independent (Ruling 8 of K27).
   The sentence is printed after every pair, also the pairs that do not name the model, so a quoted pair keeps it.
   A note on a model no blind run has stops with an error.

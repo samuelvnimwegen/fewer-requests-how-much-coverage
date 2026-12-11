@@ -26,8 +26,8 @@ class ArmTable:
     )
 
     MODELS = (
-        "Runs counts every run of the model, scored or not. A range gives the lowest, middle and highest count of the "
-        "runs with a count on that fault set, and says how many runs that is when it is fewer."
+        "A range gives the lowest, middle and highest count of the runs with a count on that fault set, and says how "
+        "many runs that is when it is fewer."
     )
 
     MODELS_STRICT = "The strict range does the same when fewer runs have a strict count."
@@ -48,9 +48,12 @@ class ArmTable:
 
     LEVEL = (
         "Kind names the arm a run was set up as. Level says how it was set up. Could not means the maker ran as its "
-        "own Unix user, which was set up without access to the folders of the experiment. Did not means it ran as the "
-        "main user, so only its session record shows what it read."
+        "own Unix user, set up to keep it away from the files of the study."
     )
+
+    HELD = "How well that held for a run is in the audit columns and their notes."
+
+    DID_NOT = "Did not means it ran as the main user, so only its session record shows what it read."
 
     AUDITS = (
         "What a run in fact saw is in the two audit columns, which give what the audit of its session found (Ruling 2 "
@@ -135,9 +138,10 @@ class ArmTable:
             answers = [self._answer(score, column, answer, notes) for column, answer in found]
             cells = [self._safe(score.name), score.kind.value, self._safe(level), *answers, *sizes, healthy, *counts]
             lines.append("| " + " | ".join([*cells, alarms, *verdicts]) + " |")
-        audit = f" {self.AUDITS}" if audited else ""
-        unlisted = f" {self.UNLISTED}" if any(score.level is None for score in self.blind) else ""
-        lines += ["", self.LEVEL + unlisted + audit] if audited or any(score.level for score in self._scores) else []
+        unlisted = [self.UNLISTED] if any(score.level is None for score in self.blind) else []
+        held, audit = ([self.HELD], [self.AUDITS]) if audited else ([], [])
+        legend = [self.LEVEL, *held, self.DID_NOT, *unlisted, *audit]
+        lines += ["", " ".join(legend)] if audited or unlisted or any(score.level for score in self._scores) else []
         lines += ["", self.STRICT] if any(score.strict for score in self._scores) else []
         if void := [f"{score.name} ({score.void})" for score in self._scores if score.void]:
             lines += ["", self._safe(f"Void runs: {', '.join(void)}.") + f" {self.VOID}"]
@@ -227,12 +231,15 @@ class ArmTable:
         ranges = [r for s in [*summaries, *unmarked.values()] for r in (*s.spread.values(), *s.strict.values())]
         strict = [self.MODELS_STRICT] if any(s.strict for s in summaries) else []
         void, partial = [self.VOID] if len(blind) < len(self.blind) else [], any(r.partial for r in ranges)
-        intro = " ".join([self.MODELS, *strict, *([self.MODELS_PARTIAL] if partial else []), *void])
+        runs = f"Runs counts every run of the model{' that is not void' if void else ''}, scored or not."
+        intro = " ".join([runs, *void, self.MODELS, *strict, *([self.MODELS_PARTIAL] if partial else [])])
         sets = [table.ref.name + ("" if table.complete else " (sampled, at least)") for table in tables]
         head = ["Model", "Runs", "Valid", "Keeps", "Beats a pick", "Pending", *sets]
         rule = "|---|---:|---:|---:|---:|---:|" + "---|" * len(tables)
         lines = ["## Per model", "", intro, "", "| " + " | ".join(head) + " |", rule]
-        if not any(score.model for score in blind):
+        if self.blind and not blind:
+            lines.append("Every blind run is void, so no blind run counts.")
+        elif not any(score.model for score in blind):
             lines.append("No blind run has a model. Give the study a registry to label them.")
         for summary in summaries:
             lines.append(self._model_row(summary.model, summary))
@@ -281,7 +288,7 @@ class ArmTable:
         names = [t.ref.name for t in self._rule.tables.tables]
         spread = [self._range(summary, name) if summary and name in summary.spread else "none" for name in names]
         counts = [summary.runs, summary.valid, summary.keeps, summary.beats, summary.pending] if summary else [0] * 5
-        return f"| {label} | " + " | ".join([*map(str, counts), *spread]) + " |"
+        return f"| {self._safe(label)} | " + " | ".join([*map(str, counts), *spread]) + " |"
 
     @staticmethod
     def _range(summary: ModelSummary, name: str) -> str:

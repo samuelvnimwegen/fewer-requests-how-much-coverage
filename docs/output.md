@@ -63,7 +63,8 @@ in brackets. The last four columns read the design's rule.
 
 The Level column holds the level of a blind run. A note on an arm, such as a run collected at the limit after one
 pass, follows its level, and a line under the table names every marked arm. A run that saw something is marked too.
-Its answer and the reference to its note are in the Saw column, and the note itself is under the table. The per model
+Its answer and the reference to its note are in the Saw column, and the note itself is under the table. A void
+attempt is never marked, whatever note it carries. The per model
 table shows a model with a marked blind run twice: with all its runs and again without its marked runs. A noted
 control never enters a model row, so it gets no such row. The comparisons of two models use all runs but void ones.
 A void attempt keeps its row with its reason after its level, blank numbers and `void` in all four verdicts. A line
@@ -73,13 +74,15 @@ A strict count with faults whose strict result is not known says how many, as in
 The model rows show the strict range beside the loose range in the same way. Only the loose count decides.
 Two short lines under the table explain it. The first says that Kind names the arm a run was set up as, that Level
 says how it was set up, and that the audit columns say what the audit of the session found. Could not means the
-maker ran as its own Unix user, which was set up without access to the folders of the experiment. Did not means it
-ran as the main user. The line says nothing about what a run could reach, since only the audit shows what it saw. So
-a blind run with yes under Saw was set up blind and did see something. A blank level means the run has no registry
-row yet. The second, only on a system with a strict count, says what the
-loose and the strict count are.
+maker ran as its own Unix user, set up to keep it away from the files of the study. When the table has audit columns
+the line adds that how well that held for a run is in those columns and their notes. Did not means it ran as the
+main user. So a blind run with yes under Saw was set up blind and did see something. A blank level means the run has
+no registry row yet. The first line is there when a run has a level or an audit answer, or a blind run has no level.
+The second, only on a system with a strict count, says what the loose and the strict count are.
 
-In the per model table Runs counts every run of the model, scored or not. A range covers the runs with a count on
+In the per model table Runs counts every run of the model, scored or not. When the study has a void attempt, the
+first sentence says that Runs leaves void runs out, and the next says why. When every blind run is void, the model
+part says that no blind run counts. A range covers the runs with a count on
 that fault set and says how many they are when they are fewer, as in `30, 30, 30 over 1 of 3 runs`. The strict
 range does the same when fewer runs have a strict count. A range with a run that has faults not measured holds only
 the catches seen, so it reads `at least` and says how many such runs it holds. The same holds for a strict range

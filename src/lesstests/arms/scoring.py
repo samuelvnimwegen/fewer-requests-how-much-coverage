@@ -59,8 +59,7 @@ class ArmScore:
     """What one arm caught and missed on each fault set, and the facts its validity rests on.
 
     A fault in neither `caught` nor `missed` was not measured. Unknown facts are None. `healthy_runs` and `harmless`
-    count what was measured. `note` and a `saw` of yes mark a run a reader may leave out. `strict` never decides.
-    `strict_unknown` holds the faults whose strict result is not known. `void` says why an attempt never counts.
+    count what was measured. `note` and a `saw` of yes mark a run, `strict` never decides, `void` never counts.
     """
 
     name: str
@@ -89,10 +88,10 @@ class ArmScore:
         """Why a reader may leave the run out.
 
         Returns:
-            The marks. An empty list means the run is not marked.
+            The marks. An empty list means the run is not marked, as for every void attempt.
         """
         seen = "saw faults, scores or earlier results" if self.saw and self.saw.yes else None
-        return [mark for mark in (self.note, seen) if mark]
+        return [] if self.void else [mark for mark in (self.note, seen) if mark]
 
 
 @dataclass(frozen=True, slots=True)

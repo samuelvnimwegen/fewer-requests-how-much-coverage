@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from fake_arms import DATA, fineract_line, fineract_run
 from lesstests.arms.handin import FaultSetRef, Origin
 from lesstests.arms.scoring import ArmKind, KillTable, KillTables
 from lesstests.arms.study import ArmStudy
+from lesstests.arms.table import ArmTable
 from lesstests.cli import main
 
 
@@ -110,7 +112,7 @@ FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 
         ),
         (
             {"scores": [{"path": "data/booker/booker-opus-1", "format": "booker", "inside_kit": True}]},
-            "An audit answer is yes or no, not True",
+            "field inside_kit: must be text with more than spaces, not True",
         ),
     ],
 )
@@ -249,13 +251,59 @@ def test_a_planned_run_without_a_registry_row_counts_with_the_model_the_study_gi
     assert "* opus against fable: no clear difference" in text
     assert "* opus against sol: pending" in text and "* fable against sol: pending" in text
     assert "A blind run with a blank level has no registry row yet." in text
-    with pytest.raises(ValueError, match="fineract-sol-3 has no registry row and no model in the study"):
+    with pytest.raises(ValueError, match="fineract-sol-3 has no model in the registry or the study"):
         ArmStudy(fineract_study(tmp_path / "b", [{"path": "runs/fineract-sol-3", "format": "fineract"}], [])).table()
+
+    # A blank model in the registry would drop the run out of the totals just the same.
+    blank = fineract_study(tmp_path / "e", [], ["sol-1"])
+    registry = tmp_path / "e" / "REGISTRY.tsv"
+    registry.write_text(registry.read_text().replace("\tsol\t", "\t \t"))
+    with pytest.raises(ValueError, match="fineract-sol-1 has no model in the registry or the study"):
+        ArmStudy(blank).table()
 
     # The registry has sol-1 as run 1, so a second entry that calls it run 2 stops before the names are compared.
     other = {"path": "runs/fineract-sol-1", "format": "fineract", "model": "sol", "run": 2}
     with pytest.raises(ValueError, match="fineract-sol-1: the study and the registry give another run"):
         ArmStudy(fineract_study(tmp_path / "c", [other], ["sol-1"])).table()
+    other = {"path": "runs/fineract-sol-1", "format": "fineract", "model": "opus"}
+    with pytest.raises(ValueError, match="fineract-sol-1: the study and the registry give another model"):
+        ArmStudy(fineract_study(tmp_path / "d", [other], ["sol-1"])).table()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "problem"),
+    [
+        ("model", " ", "field model: must be text with more than spaces, not ' '"),
+        ("void", "", "field void: must be text with more than spaces, not ''"),
+        ("note", None, "field note: must be text with more than spaces, not None"),
+        ("run", 0, "field run: must be a whole number above zero, not 0"),
+        ("modle", "sol", "field modle: is not a field of a score entry, not 'sol'"),
+        ("saw_note", "z", "field saw_note: needs the answer saw"),
+    ],
+)
+def test_a_score_entry_is_checked_before_anything_is_built(
+    tmp_path: Path, field: str, value: Any, problem: str
+) -> None:
+    """Requirement: A blank, null or unknown field stops the study, so no planned or void run drops out quietly."""
+    planned = {"path": "runs/fineract-sol-3", "format": "fineract", "model": "sol", field: value}
+    study = fineract_study(tmp_path / "s", [planned], ["opus-1", "sol-1"])
+
+    # Without its kill table the study could build nothing, so the error shows the entry is checked first.
+    (tmp_path / "s" / "kills.json").unlink()
+    with pytest.raises(ValueError, match=re.escape(f"Score entry fineract-sol-3, {problem}")):
+        ArmStudy(study).table()
+
+
+def test_a_study_without_a_registry_shows_its_runs_without_a_model(tmp_path: Path) -> None:
+    """Requirement: As before models were checked, a study with no registry keeps its rows and verdicts."""
+    study = booker_study(tmp_path)
+    study.write_text(json.dumps({k: v for k, v in json.loads(study.read_text()).items() if k != "registry"}))
+    text = ArmStudy(study).table().markdown(picks=1)
+    row = next(line for line in text.splitlines() if line.startswith("| booker-opus-1 |"))
+    assert row.split(" | ")[1:4] == ["blind rewrite", "", "8"] and "| yes | pending: mutants holds 3" in row
+    assert "No blind run has a model. Give the study a registry to label them." in text
+    legend = next(line for line in text.splitlines() if line.startswith("Kind names"))
+    assert legend.endswith(ArmTable.UNLISTED) and ArmTable.HELD not in legend
 
 
 def test_a_void_attempt_with_a_published_score_is_refused(tmp_path: Path) -> None:

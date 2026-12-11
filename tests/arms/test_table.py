@@ -91,6 +91,7 @@ def test_sampled_tables_and_odd_labels_are_marked() -> None:
     text = ArmTable("petstore", rule(complete=False), [blind("a|b", 1, 9, 4, name="a|b")]).markdown(picks=2)
     assert "| 2 | answers | at least 3 |" in text
     assert "| a\\|b |" in text
+    assert "| a\\|b | 1 | 1 |" in text
     assert "No blind run has a model" not in text
     with pytest.raises(ValueError, match="cannot be negative"):
         make_table().markdown(picks=-1)
@@ -377,7 +378,9 @@ def test_the_level_legend_says_how_a_run_was_set_up_not_what_it_reached() -> Non
     text = ArmTable("petstore", rule(), [seen, blind("neon", 1, 9, 4, level=BlindLevel.DID_NOT)]).markdown(picks=2)
     assert rows(text)["petstore-fable-2"][2:4] == ["could not", "yes (note 1)"]
     legend = next(line for line in text.splitlines() if line.startswith("Kind names"))
-    assert "own Unix user, which was set up without access to the folders of the experiment." in legend
+    could = "own Unix user, set up to keep it away from the files of the study. How well that held for a run is in "
+    assert could + "the audit columns and their notes. Did not means" in legend
+    assert "folders of the experiment" not in text
     assert "Did not means it ran as the main user, so only its session record shows what it read." in legend
     assert "What a run in fact saw is in the two audit columns" in legend
     assert "could not reach" not in legend and "it did not" not in legend
@@ -402,4 +405,17 @@ def test_a_void_attempt_keeps_its_row_and_never_counts() -> None:
     assert "| neon without marked runs | 1 | 1 | 1 | 1 | 0 |" in text
     assert "* neon against opus: no clear difference (spread mutants 0 against 0" in text
     assert "The pairs use all runs but the void ones, marked runs too." in text
-    assert f"when it is fewer. {ArmTable.VOID}" in text
+    assert f"Runs counts every run of the model that is not void, scored or not. {ArmTable.VOID} A range" in text
+
+
+def test_a_void_attempt_is_never_marked_and_a_roster_of_void_attempts_says_none_counts() -> None:
+    """Requirement: A note or a yes under Saw on a void attempt promises no row without marked runs."""
+    nothing = {"size": SuiteSize(None), "caught": {}, "missed": {}, "healthy_passed": None, "healthy_runs": None}
+    void = blind("neon", 3, 0, 0, note="x", saw=AuditAnswer(True, "y"), void="bridge broken", **nothing)
+    text = ArmTable("petstore", rule(), [void, blind("neon", 4, 9, 4)]).markdown(picks=2)
+    assert "Marked runs" not in text and "without marked runs" not in text and ArmTable.LEAVE not in text
+    assert rows(text)["petstore-neon-3"][2:4] == ["could not, x, void, bridge broken", "yes (note 1)"]
+    assert "1. petstore-neon-3, saw faults, scores or earlier results: y" in text
+    alone = ArmTable("petstore", rule(), [void]).markdown(picks=2)
+    assert "Every blind run is void, so no blind run counts." in alone
+    assert "Marked runs" not in alone and "Give the study a registry" not in alone
