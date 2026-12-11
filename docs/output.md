@@ -54,3 +54,16 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## Arm table
+
+`arm-table` writes one Markdown file per system. The first table has one row per arm: the controls, Reduce and the blind rewrite runs. Each fault set column counts the faults the old suite also catches, with the faults not measured in brackets. The last three columns read the design's rule.
+
+* **Valid**: inside the limits, passes every healthy run the design asks for, and gives at most 2 false alarms where harmless changes exist. By Ruling 1 a control is not held to the limits, and a note under the table says so.
+* **Keeps**: valid, and on every fault set made here catches at least 95 of every 100 faults the old suite catches.
+* **Beats a pick of its size**: valid, and on every fault set made here catches more than the best pick of as many old tests as the run has test functions (Ruling 3). A tie is a no. A control larger than the limit is compared with a pick of its own size, so the old suite can never beat a pick.
+* **Beats the pick of the limit**: the same check against the best pick at the size limit, shown next to it. For a suite at or below the limit this bar is at least as hard. For a control larger than the limit it can be easier, as for the old Booker suite of 33 tests, which reads no at its own size and yes at the limit of 9. The verdict that counts is the one at the suite's own size.
+
+A verdict reads **pending** with its reason when what was measured cannot decide it. That happens when only some healthy runs were measured, when the number of harmless changes measured is not the number the design has, when faults were not measured and could still change the answer, when a kill table that decides the verdict is sampled, or when a fault set the design requires is missing from the study or holds fewer old catches than the design gives. More than 2 false alarms is a no even before every harmless change is measured. Missing evidence never reads as yes. The note under the table also names Ruling 4: the K24 guard list is not a fault set of K27, so on FastAPI only the mutants and the wrong answers decide.
+
+Then come the best and random picks at the size limit, both marked `at least` for a sampled kill table, with the random quartiles taken inside the range the draws found, one row per model with its counts and its lowest, middle and highest catches per fault set, and every pair of models with the rule's verdict and the spread of each model.

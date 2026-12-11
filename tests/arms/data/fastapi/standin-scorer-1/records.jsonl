@@ -1,0 +1,12 @@
+{"set": "healthy", "key": "000_none", "measured": true, "caught": false, "failing": []}
+{"set": "healthy", "key": "001_none", "measured": true, "caught": false, "failing": []}
+{"set": "mutants", "key": "010_M0218", "measured": true, "caught": true, "failing": ["tests/api/routes/test_users.py::test_register_user_already_exists_error"]}
+{"set": "mutants", "key": "000_M0071", "measured": true, "caught": false, "failing": []}
+{"set": "mutants", "key": "002_M0527", "measured": false, "caught": false, "failing": null}
+{"set": "wrong_answers", "key": "K19_0317", "measured": true, "caught": true, "failing": ["tests/api/routes/test_users.py::test_update_password_me_incorrect_password"]}
+{"set": "wrong_answers", "key": "K19_0006", "measured": true, "caught": false, "failing": []}
+{"set": "benchmark", "key": "073_R35M01", "measured": true, "caught": true, "failing": ["tests/api/routes/test_users.py::test_register_user_already_exists_error"]}
+{"set": "benchmark", "key": "000_R01M01", "measured": true, "caught": false, "failing": []}
+{"set": "benchmark", "key": "028_R12M03", "measured": false, "caught": false, "failing": null}
+{"set": "harmless", "key": "000_H01", "measured": true, "caught": false, "failing": []}
+{"set": "harmless", "key": "001_H02", "measured": true, "caught": false, "failing": []}

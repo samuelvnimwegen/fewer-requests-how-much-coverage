@@ -1,0 +1,16 @@
+{
+ "mutant": "M0050",
+ "file": "helpers/parser.js",
+ "operator": "ObjectLiteral",
+ "digest": "88fbf3ea591fb0a5820f43d8536bb102cdae9f233b91a3013a4dfafb0080b695",
+ "caught": true,
+ "caught_by_real_failure": true,
+ "failed": {
+  "restful-booker new suite > lists and filters booking ids #1": "failed"
+ },
+ "returncode": 1,
+ "seconds": 4.173,
+ "run_timed_out": false,
+ "report_found": true,
+ "hooks": []
+}

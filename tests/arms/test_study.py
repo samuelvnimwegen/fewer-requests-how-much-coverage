@@ -1,0 +1,141 @@
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fake_arms import DATA
+
+from lesstests.arms.handin import FaultSetRef, Origin
+from lesstests.arms.scoring import ArmKind, KillTable, KillTables
+from lesstests.arms.study import ArmStudy
+from lesstests.cli import main
+
+
+def booker_study(tmp_path: Path, **changes: Any) -> Path:
+    """A study of the real Booker files, with the mutant table cut to a sample file."""
+    shutil.copytree(DATA, tmp_path / "data")
+    (tmp_path / "data" / "sample.json").write_text(json.dumps({"seed": 27, "sample": ["M0046", "M0047", "M0050"]}))
+    raw: dict[str, Any] = {
+        "system": "booker",
+        "limits": {"tests": 9, "lines": 125, "cases": 9},
+        "registry": "data/REGISTRY.tsv",
+        "fault_sets": [
+            {
+                "name": "mutants",
+                "origin": "made here",
+                "made_by": "K27 Booker sample",
+                "kills": "data/booker-table.json",
+                "only": "data/sample.json",
+            }
+        ],
+        "scores": [{"path": "data/booker/booker-opus-1", "format": "booker"}],
+    }
+    raw.update(changes)
+    path = tmp_path / "study.json"
+    path.write_text(json.dumps(raw))
+    return path
+
+
+def test_command_writes_the_table_of_real_scores(tmp_path: Path) -> None:
+    """Requirement: arm-table reads the Booker score, the registry and the kill table, and writes the table."""
+    out = tmp_path / "out" / "booker.md"
+    main(["arm-table", str(booker_study(tmp_path)), "--out", str(out), "--picks", "5"])
+    text = out.read_text()
+    row = next(line for line in text.splitlines() if line.startswith("| booker-opus-1 |"))
+    assert row.split(" | ")[1:8] == ["blind rewrite", "could not", "8", "8", "96", "5 of 5", "3"]
+
+    # The test sample holds three mutants and the design asks a hundred, so keeps and beats wait.
+    wait = "pending: mutants holds 3 old catches, the design asks 100"
+    assert row.endswith(f"| yes | {wait} | {wait} | {wait} |")
+    assert "| 9 | mutants | 3 |" in text
+    assert "| opus | 1 | 1 | 0 | 0 | 1 | 3, 3, 3 |" in text
+
+
+def test_booker_counts_the_tests_that_run(tmp_path: Path) -> None:
+    """Requirement: Ten tests at run time break a limit of nine even when the source holds eight."""
+    study = booker_study(tmp_path)
+    summary = tmp_path / "data" / "booker" / "booker-opus-1" / "SUMMARY.json"
+    summary.write_text(json.dumps({**json.loads(summary.read_text()), "tests_at_run_time": 10}))
+    text = ArmStudy(study).table().markdown(picks=1)
+    row = next(line for line in text.splitlines() if line.startswith("| booker-opus-1 |"))
+    assert row.split(" | ")[3:5] == ["8", "10"]
+    assert " | no | no | no | no |" in row
+
+
+def test_an_empty_sample_file_is_refused(tmp_path: Path) -> None:
+    """Requirement: A sample object with no list of ids fails with a clear message."""
+    study = booker_study(tmp_path)
+    (tmp_path / "data" / "sample.json").write_text(json.dumps({"seed": 27}))
+    with pytest.raises(ValueError, match="holds no list of fault ids"):
+        ArmStudy(study).table()
+
+
+def test_study_reads_text_samples_csv_tables_and_controls(tmp_path: Path) -> None:
+    """Requirement: A text sample file, a CSV kill table, a control kind and a selection all come in."""
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "only.txt").write_text("K19_0006\n")
+    shutil.copy(DATA / "fastapi-wrong-answers.csv", tmp_path / "data" / "answers.csv")
+    test = "tests/api/routes/test_items.py::test_delete_item"
+    (tmp_path / "selection.json").write_text(json.dumps({"groups": {"Select": {"name": "Select", "tests": [test]}}}))
+    shutil.copytree(DATA / "fastapi", tmp_path / "scores")
+    answers = {"name": "wrong_answers", "origin": "made here", "made_by": "K19", "kills": "data/answers.csv"}
+    raw = {
+        "system": "fastapi",
+        "fault_sets": [{**answers, "format": "csv", "only": "data/only.txt"}],
+        "scores": [{"path": "scores/standin-scorer-1", "format": "fastapi", "kind": "pasted suite"}],
+        "selection": "selection.json",
+    }
+    (tmp_path / "study.json").write_text(json.dumps(raw))
+    text = ArmStudy(tmp_path / "study.json").table().markdown(picks=2)
+    rows = [line.split(" | ")[:2] for line in text.splitlines() if line.startswith(("| standin", "| Select"))]
+    assert rows == [["| standin-scorer-1", ArmKind.PASTED.value], ["| Select", ArmKind.REDUCE.value]]
+    assert "wrong_answers of 1 (made here)" in text
+
+
+FINERACT = {"system": "fineract", "limits": {"tests": 8, "lines": 242, "cases": 8}}
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"scores": [{"path": "data/booker/booker-opus-1", "format": "pdf"}]}, "Unknown score format pdf"),
+        ({**FINERACT, "scores": [{"path": "f", "format": "fineract"}]}, "no reader yet for Fineract"),
+        (FINERACT, "booker-opus-1 is a booker score, the study is of fineract"),
+        ({"system": "petstore"}, "names no system petstore"),
+        ({"limits": {"tests": 9, "lines": 125, "cases": 10}}, "differ from the kit limits"),
+        ({"limits": {"tests": 9, "lines": 125}}, "differ from the kit limits"),
+    ],
+)
+def test_study_refuses_what_it_cannot_read(tmp_path: Path, changes: dict, message: str) -> None:
+    """Requirement: Unknown, unread or foreign score formats, unknown systems and waived kit limits fail clearly."""
+    with pytest.raises(ValueError, match=message):
+        ArmStudy(booker_study(tmp_path, **changes)).table()
+
+
+def test_study_refuses_an_unknown_kill_table_format(tmp_path: Path) -> None:
+    """Requirement: A kill table in an unknown format fails clearly."""
+    sets = [{"name": "m", "origin": "made here", "made_by": "x", "kills": "data/booker-table.json", "format": "xml"}]
+    with pytest.raises(ValueError, match="Unknown kill table format xml"):
+        ArmStudy(booker_study(tmp_path, fault_sets=sets)).table()
+
+
+def test_a_set_made_here_outside_the_design_is_refused(tmp_path: Path) -> None:
+    """Requirement: The reviewer's guard table with fault g1 is refused as made here and shown as public."""
+    shutil.copytree(DATA, tmp_path / "data")
+    made = {"origin": "made here", "made_by": "K27"}
+    mutants = {"name": "mutants", "kills": "data/fastapi-mutants.jsonl", **made}
+    answers = {"name": "wrong_answers", "kills": "data/fastapi-wrong-answers.csv", "format": "csv", **made}
+    refs = (FaultSetRef(name, Origin.MADE_HERE, "K27") for name in ("mutants", "wrong_answers"))
+    rows, csv = DATA / "fastapi-mutants.jsonl", DATA / "fastapi-wrong-answers.csv"
+    first = KillTables.of([KillTable.from_rows(rows, next(refs)), KillTable.from_csv(csv, next(refs))]).pool[0]
+    (tmp_path / "data" / "guard.json").write_text(json.dumps([{"id": "g1", "killed_by": [first]}]))
+    guard = {"name": "guard", "kills": "data/guard.json", **made}
+    score = {"path": "data/fastapi/standin-scorer-1", "format": "fastapi"}
+    study = tmp_path / "study.json"
+    study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, guard], "scores": [score]}))
+    with pytest.raises(ValueError, match="names no fault set made here called guard"):
+        ArmStudy(study).table()
+    public = {**guard, "origin": "public"}
+    study.write_text(json.dumps({"system": "fastapi", "fault_sets": [mutants, answers, public], "scores": [score]}))
+    assert "guard of 1 (public)" in ArmStudy(study).table().markdown(picks=0)
