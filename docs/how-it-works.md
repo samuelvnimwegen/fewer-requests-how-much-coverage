@@ -128,3 +128,9 @@ The comparison is only fair when a value that changes from run to run has an ori
 Removal is scored on the original recording. A kept test gets every case it sent in the full run, and nobody runs the kept tests again, so a test that needed an earlier test's data could send other traffic on its own. Each test pays for its own requests. A class setup that a whole class shares would be paid once, but the tool runs every test alone, so its recordings hold no shared setup and the program has none.
 
 A case says nothing about server state, about what the test asserts on the answer, or about headers other than credentials.
+
+## Where the requests come from
+
+`hooks` sorts the exchanges and the frames by time. Each exchange goes to the innermost frame open when the proxy got it, which is the one that started last, or the one that ends first when two start together. A frame holds its start time but not its end time, so a request at the very end of a body belongs to what comes next. When two frames start and end at the same time, the kind decides in the order `body`, `before-test`, `after-test`, `shared`, then the names, never the order in the file. A request outside every frame is its own place, `outside`.
+
+The proxy knows no thread or test, so the join trusts the clock alone. A request close to a frame edge can land in the wrong frame, for example when the helper reads the clock a little late or the request runs on a worker thread. So the report counts the requests within 5 ms of any frame edge.
