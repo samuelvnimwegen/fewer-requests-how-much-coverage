@@ -42,6 +42,7 @@ class Replay:
                         exchanges, errors = self.proxy.log.take()
                         entry = RecordedTest(test, result.outcome, result.seconds, exchanges, errors).to_dict()
                         entry["checks"] = self.checks.read_text().splitlines() if self.checks.exists() else []
+                        entry["forwarded_exchanges"] = [x.to_dict() for x in self.proxy.cache.live]
                         entry["timed_out"] = result.exit_code is None
                         (records / (test.id + ".json")).write_text(json.dumps(entry))
                         if errors or entry["timed_out"]:

@@ -4,6 +4,7 @@ from dataclasses import replace
 from threading import Lock
 from urllib.parse import urlsplit
 
+from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import RecordingProxy, _ForwardingHandler
 
 
@@ -15,6 +16,7 @@ class PrefixCache:
         self.lock = Lock()
         self.entries = {}
         self.forwarded = 0
+        self.live = []
         self.hits = 0
         self.path = iter(())
         self.mismatches = 0
@@ -29,6 +31,7 @@ class PrefixCache:
         """Supply prefix positions for one invocation."""
         with self.lock:
             self.path = iter(nodes)
+            self.live = []
 
     def answer(self, request, forward):
         """Fetch the response once per node when the live requests match exactly.
@@ -48,6 +51,7 @@ class PrefixCache:
                 node = None
             self.forwarded += 1
             response = forward(request)
+            self.live.append(Exchange(request, response))
             if node is not None:
                 self.entries[node] = request, response
             return response
