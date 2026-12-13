@@ -147,3 +147,13 @@ def test_build_receipt_names_the_forest_the_rounds_run(tmp_path):
     )
     receipt = adapter.verify_observation("s", "build", {"forest": str(new)})
     assert refs.forest == new and receipt["accepted_plan"] == References.digest([new])
+
+
+def test_rule_five_spares_only_a_listed_test_with_a_seen_trace():
+    reference = {"t": record("t", date="1"), "u": record("u", date="1")}
+    control = {"t": record("t", outcome="skipped", checks=(), status=500), "u": record("u", date="2")}
+    rule = Preservation(reference, control, frozenset({"t"}))
+    triggering, logged = rule.split({"t": record("t", outcome="skipped", checks=(), status=500), "u": record("u")})
+    assert {d["test"] for d in logged} == {"t"} and triggering == []
+    triggering, logged = rule.split({"t": record("t", outcome="failed"), "u": record("u")})
+    assert {d["test"] for d in triggering} == {"t"} and logged == []

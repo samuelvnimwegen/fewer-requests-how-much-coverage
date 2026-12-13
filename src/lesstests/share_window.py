@@ -144,6 +144,7 @@ class References:
     full1: Path
     full2: Path
     forest: Path
+    listed: frozenset = frozenset()
 
     @staticmethod
     def load(folder):
@@ -183,7 +184,7 @@ class References:
         Returns:
             A Preservation with full1 as reference and full2 as mask source.
         """
-        return Preservation(self.load(self.full1), self.load(self.full2))
+        return Preservation(self.load(self.full1), self.load(self.full2), frozenset(self.listed))
 
 
 def utc():
@@ -340,7 +341,9 @@ class WindowAdapter:
             "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
         }
         if arm != "build":
-            result["preservation_differences"] = refs.preservation().deltas(References.load(observation["records"]))
+            triggering, logged = refs.preservation().split(References.load(observation["records"]))
+            result["preservation_differences"] = triggering
+            result["listed_seen_differences"] = logged
         else:
             result.setdefault("preservation_differences", [])
         return result

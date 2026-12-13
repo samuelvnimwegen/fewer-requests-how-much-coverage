@@ -11,6 +11,7 @@ class Preservation:
 
     reference: dict
     control: dict
+    listed: frozenset = frozenset()
 
     @staticmethod
     def kind(key):
@@ -20,6 +21,27 @@ class Preservation:
             One of outcome, assertion, calls or answer.
         """
         return {("outcome",): "outcome", ("checks",): "assertion", ("calls",): "calls"}.get(tuple(key), "answer")
+
+    def seen(self, test, observed):
+        """Check whether a whole trace equals one already seen in either control under the frozen mask.
+
+        Returns:
+            True when one control, masked by the other, shows no changed key.
+        """
+        pairs = ((self.reference[test], self.control[test]), (self.control[test], self.reference[test]))
+        return any(not Observations.differences(a, observed, b)["changed"] for a, b in pairs)
+
+    def split(self, observed):
+        """Apply rule 5 of the timing erratum: a listed test whose trace was seen does not trigger a confirmation.
+
+        Returns:
+            The deltas that trigger and the logged deltas of listed tests whose trace was seen.
+        """
+        triggering, logged = [], []
+        for delta in self.deltas(observed):
+            seen = delta["test"] in self.listed and self.seen(delta["test"], observed[delta["test"]])
+            (logged if seen else triggering).append(delta)
+        return triggering, logged
 
     def deltas(self, observed):
         """List one delta per test and kind of change, without the values.
