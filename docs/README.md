@@ -58,6 +58,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |
 | `select/study.py` | Selected against Random on a recording, and the report |
+| `select/removal.py` | Removal of whole tests under a request budget, scored by request cases |
 | `cases/` | Request cases, where their values came from, and the cases one recording loses against another |
 | `merge/merger.py` | The Merge step |
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
