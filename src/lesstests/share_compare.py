@@ -51,12 +51,22 @@ class Observations:
         """
         a, b = cls.fields(original), cls.fields(current)
         second = cls.fields(repeated) if repeated is not None else {}
+        aligned = set()
+        if repeated is not None and original["test"] == repeated["test"]:
+            for index, (a_call, b_call) in enumerate(zip(original["exchanges"], repeated["exchanges"], strict=False)):
+                a_request, b_request = a_call["request"], b_call["request"]
+                if (a_request["method"], a_request["target"], a_call["response"]["status"]) == (
+                    b_request["method"],
+                    b_request["target"],
+                    b_call["response"]["status"],
+                ):
+                    aligned.add(index)
         absent = object()
         changed, masked = [], []
         for key in sorted(a.keys() | b.keys(), key=str):
             if a.get(key, absent) == b.get(key, absent):
                 continue
-            unstable = repeated is not None and a.get(key, absent) != second.get(key, absent)
+            unstable = key[0] in aligned and a.get(key, absent) != second.get(key, absent)
             maskable = len(key) > 1 and key[1] in {"json", "body", "header"}
             (masked if unstable and maskable else changed).append(key)
         return {"changed": changed, "masked": masked}

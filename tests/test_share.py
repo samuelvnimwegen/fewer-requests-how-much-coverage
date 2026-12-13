@@ -71,7 +71,7 @@ def test_status_and_lost_assertions_survive_noise_mask():
 
     a, b = observed(1, 201, ["check"]), observed(2, 404, [])
     assert Observations.differences(a, a) == {"changed": [], "masked": []}
-    delta = Observations.differences(a, b, observed(3, 500, []))
+    delta = Observations.differences(a, b, observed(3, 201, []))
     assert set(delta["changed"]) == {(0, "status"), ("checks",)}
     assert delta["masked"] == [(0, "json", "random")]
 
@@ -107,3 +107,12 @@ def test_conflicting_writers_both_get_the_singleton_reason():
     calls = [exchange("GET", "/setup"), exchange("PUT", "/users")]
     traces = [Trace.read(record(k, calls), False, False) for k in ("a", "b")]
     assert Share.plan(traces)["alone"] == {"predicted conflict": 2}
+
+
+def test_missing_control_answer_cannot_mask_an_observed_body_change():
+    a = record("a", [exchange("GET", "/")])
+    b = record("a", [exchange("GET", "/")])
+    b["exchanges"][0]["response"]["body"] = {"text": "different"}
+    delta = Observations.differences(a, b, record("a", []))
+    assert delta["changed"]
+    assert not delta["masked"]
