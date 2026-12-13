@@ -9,23 +9,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 
-def encoded(value):
-    """Return a stable typed representation for comparing JSON values."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-
-
-def leaves(value, path=()):
-    """Yield the location and value of every JSON leaf including empty containers."""
-    if isinstance(value, dict) and value:
-        for name in sorted(value):
-            yield from leaves(value[name], (*path, name))
-    elif isinstance(value, list) and value:
-        for index, item in enumerate(value):
-            yield from leaves(item, (*path, index))
-    else:
-        yield path, value
-
-
 @dataclass(slots=True)
 class Trace:
     """One invocation and its shareable prefix keys."""
@@ -85,24 +68,6 @@ class Trace:
             for path, value in leaves(parsed):
                 origins.setdefault(encoded(value), ("response", index, path))
         return cls(record["test"], record["outcome"] == "passed", keys, calls, refills, exclusion)
-
-
-def precedence(left, right):
-    """Predict an order from calls that follow the common prefix.
-
-    Returns:
-        Whether the left invocation needs to precede the right invocation.
-    """
-    shared = 0
-    for a, b in zip(left.keys, right.keys, strict=False):
-        if a != b:
-            break
-        shared += 1
-    for read, _ in left.calls[shared:]:
-        for write, mutates in right.calls[shared:]:
-            if mutates and (write == "createdb" or read == write):
-                return True
-    return False
 
 
 class Share:
@@ -205,6 +170,49 @@ class ShareCommand:
             raise ValueError("Recording contains no tests")
         traces = [Trace.read(json.loads(f.read_text()), not args.exact, args.refill_barrier) for f in files]
         args.out.write_text(json.dumps(Share.plan(traces), indent=2) + "\n")
+
+
+def encoded(value):
+    """Encode a JSON value without losing its type.
+
+    Returns:
+        Stable text for use in a matching key.
+    """
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def leaves(value, path=()):
+    """Walk the scalar values and empty containers of a JSON document.
+
+    Yields:
+        The path and value of each leaf.
+    """
+    if isinstance(value, dict) and value:
+        for name in sorted(value):
+            yield from leaves(value[name], (*path, name))
+    elif isinstance(value, list) and value:
+        for index, item in enumerate(value):
+            yield from leaves(item, (*path, index))
+    else:
+        yield path, value
+
+
+def precedence(left, right):
+    """Predict an order from calls that follow the common prefix.
+
+    Returns:
+        Whether the left invocation needs to precede the right invocation.
+    """
+    shared = 0
+    for a, b in zip(left.keys, right.keys, strict=False):
+        if a != b:
+            break
+        shared += 1
+    for read, _ in left.calls[shared:]:
+        for write, mutates in right.calls[shared:]:
+            if mutates and (write == "createdb" or read == write):
+                return True
+    return False
 
 
 if __name__ == "__main__":
