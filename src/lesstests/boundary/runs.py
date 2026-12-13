@@ -192,7 +192,8 @@ class BoundarySession:
         trace = None if agent is None else (output / "assertions.tsv").resolve()
         settings = connection.settings
         if agent is not None and trace is not None:
-            settings = settings.merged(agent.settings(trace))
+            package = meta.get("package")
+            settings = settings.merged(agent.settings(trace, (f"{package}.",) if package else ()))
         runner = Runners.of(subject, project, reports, settings)
         with connection.proxy:
             try:
