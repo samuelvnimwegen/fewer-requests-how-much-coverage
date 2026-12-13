@@ -362,3 +362,68 @@ def test_a_recording_from_before_code_coverage_still_resumes_without_it(tmp_path
     recording.write_meta({"suite": "x"})
     recording.check_resume({"suite": "x"}, [])
     assert not recording.has_code_coverage
+
+
+class SkippingRunner(FakeRunner):
+    """Comes back skipped for the first `skips` runs of test `a`, like a setup that fails by chance."""
+
+    def __init__(self, tmp_path: Path, proxy: RecordingProxy, calls: list[str], skips: int) -> None:
+        super().__init__(tmp_path, proxy, calls)
+        self.skips = skips
+
+    def run(self, test: JavaTest) -> RunResult:
+        result = super().run(test)
+        if test.method == "a" and self.skips:
+            self.skips -= 1
+            return RunResult(Outcome.SKIPPED, 0.5)
+        return result
+
+
+def test_a_skipped_test_is_reset_and_run_again_until_it_runs(
+    tmp_path: Path, upstream: Address, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = Recording(tmp_path / "rec")
+    proxy = RecordingProxy(Address("127.0.0.1", 0), upstream)
+    service = FakeService(upstream, proxy)
+    runner = SkippingRunner(tmp_path, proxy, service.calls, skips=2)
+    Recorder(_suite(tmp_path), runner, service, proxy, recording, redo_skipped=3).run({"suite": "x"})
+
+    assert service.calls[:7] == ["start", "reset", "run a", "reset", "run a", "reset", "run a"]
+    record = {record.test.method: record for record in recording.records()}["a"]
+    assert record.outcome is Outcome.PASSED
+
+    # Only the last run's requests count, and each redo says so.
+    assert [exchange.request.target for exchange in record.exchanges] == ["/a"]
+    out = capsys.readouterr().out
+    assert "Redo 1 of 3: suite.Api.a was skipped" in out
+    assert "Redo 2 of 3: suite.Api.a was skipped" in out
+    assert "Redo 3" not in out
+    assert recording.meta()["redo_skipped"] == 3
+    assert recording.skipped() == []
+
+
+def test_redo_gives_up_after_its_limit_and_keeps_the_skip(tmp_path: Path, upstream: Address) -> None:
+    recording = Recording(tmp_path / "rec")
+    proxy = RecordingProxy(Address("127.0.0.1", 0), upstream)
+    service = FakeService(upstream, proxy)
+    runner = SkippingRunner(tmp_path, proxy, service.calls, skips=10)
+    Recorder(_suite(tmp_path), runner, service, proxy, recording, redo_skipped=2).run({})
+    assert service.calls.count("run a") == 3
+    assert recording.skipped() == [JavaTest("suite.Api", "a")]
+
+
+def test_without_redo_a_skipped_test_runs_once(tmp_path: Path, upstream: Address) -> None:
+    recording = Recording(tmp_path / "rec")
+    proxy = RecordingProxy(Address("127.0.0.1", 0), upstream)
+    service = FakeService(upstream, proxy)
+    runner = SkippingRunner(tmp_path, proxy, service.calls, skips=1)
+    Recorder(_suite(tmp_path), runner, service, proxy, recording).run({})
+    assert service.calls.count("run a") == 1
+    assert recording.skipped() == [JavaTest("suite.Api", "a")]
+    assert "redo_skipped" not in recording.meta()
+
+
+def test_a_resume_with_another_redo_count_goes_on(tmp_path: Path) -> None:
+    recording = Recording(tmp_path / "rec")
+    recording.write_meta({"suite": "single-agent", "redo_skipped": 3})
+    recording.check_resume({"suite": "single-agent"}, [])

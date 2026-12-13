@@ -163,12 +163,90 @@ class JavaSuite:
         ]
 
 
+class SourceFix(Protocol):
+    """A mechanical edit that lets a generated test file compile, the kind an IDE makes for you."""
+
+    def fix(self, path: Path, source: str) -> str:
+        """Edit one Java file.
+
+        Returns:
+            The new source, or the same one when nothing needed a change.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class MissingImports:
+    """Adds an import for each class a file names but never imports, like `java.util.Map`.
+
+    Only for files that do not compile, since a wildcard import of another package can already cover the name.
+    """
+
+    classes: tuple[str, ...]
+
+    _PACKAGE = re.compile(r"^\s*package\s+[\w.]+\s*;[^\n]*\n", re.MULTILINE)
+
+    def fix(self, path: Path, source: str) -> str:
+        """Put the missing imports right under the package line.
+
+        Returns:
+            The new source.
+        """
+        masked = MaskedJava(source).masked
+        missing = [name for name in self.classes if self._missing(masked, name)]
+        if not missing:
+            return source
+        package = self._PACKAGE.search(masked)
+        at = package.end() if package else 0
+        return source[:at] + "".join(f"import {name};\n" for name in missing) + source[at:]
+
+    @staticmethod
+    def _missing(masked: str, name: str) -> bool:
+        package, simple = name.rsplit(".", 1)
+        imported = rf"^\s*import\s+(?:[\w.]+\.{simple}|{re.escape(package)}\.\*)\s*;"
+        return re.search(rf"\b{simple}\b", masked) is not None and not re.search(imported, masked, re.MULTILINE)
+
+
+@dataclass(frozen=True, slots=True)
+class ClassNameFromFile:
+    """Names a file's public class after the file, as javac demands. `Auth.java` with `class AuthTest` becomes `Auth`.
+
+    Every use of the old name in the code changes with it, so constructors keep working. Literals, annotations and
+    qualified names like `org.testng.annotations.Test` stay as they are.
+    """
+
+    _CLASS = re.compile(r"\bpublic\s+(?:(?:final|abstract)\s+)*class\s+(\w+)")
+
+    def fix(self, path: Path, source: str) -> str:
+        """Rename the top level public class when its name and the file name differ.
+
+        Returns:
+            The new source.
+        """
+        masked = MaskedJava(source).masked
+        found = next((match for match in self._CLASS.finditer(masked) if self._top_level(masked, match.start())), None)
+        if found is None or found.group(1) == path.stem:
+            return source
+        spans = [match.span() for match in re.finditer(rf"(?<![.@])\b{found.group(1)}\b", masked)]
+        for start, end in reversed(spans):
+            source = source[:start] + path.stem + source[end:]
+        return source
+
+    @staticmethod
+    def _top_level(masked: str, offset: int) -> bool:
+        return masked.count("{", 0, offset) == masked.count("}", 0, offset)
+
+
 @dataclass(frozen=True, slots=True)
 class Overlay:
-    """A file or folder put into the project copy before it compiles. A folder replaces the target folder."""
+    """A file or folder put into the project copy before it compiles. A folder replaces the target folder.
+
+    The `fixes` run on every Java file the overlay puts in.
+    """
 
     source: Path
     target: str
+    fixes: tuple[SourceFix, ...] = ()
 
     def apply(self, workdir: Path) -> None:
         """Copy the source into the project copy.
@@ -186,10 +264,21 @@ class Overlay:
             shutil.copyfile(self.source, target)
         else:
             raise FileNotFoundError(f"Nothing to put into the project at {self.source}")
+        if self.fixes:
+            self._fix(target)
+
+    def _fix(self, target: Path) -> None:
+        for path in [target] if target.is_file() else sorted(target.rglob("*.java")):
+            source = path.read_text(encoding="utf-8")
+            fixed = source
+            for fix in self.fixes:
+                fixed = fix.fix(path, fixed)
+            if fixed != source:
+                path.write_text(fixed, encoding="utf-8")
 
 
 class CompileError(RuntimeError):
-    """Maven could not build the copy of a project."""
+    """Maven, Gradle or javac could not build the copy of a project."""
 
 
 class BuiltProject(Protocol):
@@ -230,6 +319,42 @@ class BuiltProject(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class JavaHelpers:
+    """Java files of lesstests compiled on their own against a project's test classpath.
+
+    The project's own compile checks never see them.
+    """
+
+    sources: tuple[Path, ...]
+    output: Path
+
+    def compile(self, javac: str, classpath: str) -> None:
+        """Compile the helpers into `output`. No helpers means no javac.
+
+        Raises:
+            CompileError: If javac fails.
+        """
+        if not self.sources:
+            return
+        command = [javac, "-d", str(self.output), "-cp", classpath, *map(str, self.sources)]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, errors="replace")
+        except FileNotFoundError as error:
+            raise CompileError(f"No javac at {javac!r} to compile the lesstests helpers. Use a JDK") from error
+        if result.returncode != 0:
+            output = f"{result.stdout[-4000:]}{result.stderr[-4000:]}"
+            raise CompileError(f"javac failed on the lesstests helpers:\n{output}")
+
+    def first_on(self, classpath: str) -> str:
+        """Put the compiled helpers in front of a classpath.
+
+        Returns:
+            The classpath.
+        """
+        return os.pathsep.join([str(self.output), classpath]) if self.sources else classpath
+
+
 class ProjectCopy:
     """Copies a project folder without its build output and puts the overlays in, so the source never changes."""
 
@@ -261,11 +386,14 @@ class MavenProject:
 
     LISTENER = "lesstests.LesstestsProxyListener"
 
-    def __init__(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...] = ()) -> None:
+    def __init__(
+        self, source: Path, workdir: Path, overlays: tuple[Overlay, ...] = (), helpers: tuple[Path, ...] = ()
+    ) -> None:
         """Set up the copy without making it yet. The overlays go in after the copy, in order."""
         self.source = source
         self.workdir = workdir
         self.overlays = overlays
+        self.helpers = helpers
 
     @property
     def run_folder(self) -> Path:
@@ -310,6 +438,10 @@ class MavenProject:
         subprocess.run(["javac", "-cp", self.classpath, "-d", str(classes), str(source)], check=True)
         return classes.resolve()
 
+    @property
+    def _java_helpers(self) -> JavaHelpers:
+        return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
+
     def prepare(self) -> None:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
@@ -321,13 +453,19 @@ class MavenProject:
         result = subprocess.run(command, cwd=self.workdir, capture_output=True, text=True, errors="replace")
         if result.returncode != 0:
             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
+        if self.helpers:
+            self._java_helpers.compile("javac", self._project_classpath)
 
     @property
-    def classpath(self) -> str:
-        """Compiled tests, compiled main code and every dependency, in that order."""
+    def _project_classpath(self) -> str:
         dependencies = (self.workdir / "classpath.txt").read_text(encoding="utf-8").strip()
         target = self.workdir / "target"
         return ":".join([str(target / "test-classes"), str(target / "classes"), dependencies])
+
+    @property
+    def classpath(self) -> str:
+        """The helpers, compiled tests, compiled main code and every dependency, in that order."""
+        return self._java_helpers.first_on(self._project_classpath)
 
 
 class GradleProject:
@@ -356,11 +494,11 @@ class GradleProject:
         self.module = module
         self.overlays = overlays
         self._env = env or {}
-        self._helpers = helpers
+        self.helpers = helpers
 
     @property
-    def _helper_classes(self) -> Path:
-        return self.workdir / "lesstests-classes"
+    def _java_helpers(self) -> JavaHelpers:
+        return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
 
     @staticmethod
     def folder_of(module: str) -> str:
@@ -403,28 +541,14 @@ class GradleProject:
         )
         if result.returncode != 0:
             raise CompileError(f"Gradle failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
-        if self._helpers:
-            self._compile_helpers()
-
-    def _compile_helpers(self) -> None:
-        """Compile the helpers with the toolchain's javac.
-
-        Raises:
-            CompileError: If javac fails.
-        """
-        javac = str(Path(self.java).with_name("javac"))
-        output = self._helper_classes
-        command = [javac, "-d", str(output), "-cp", self._written("lesstests-classpath.txt"), *map(str, self._helpers)]
-        result = subprocess.run(command, capture_output=True, text=True, errors="replace")
-        if result.returncode != 0:
-            output = f"{result.stdout[-4000:]}{result.stderr[-4000:]}"
-            raise CompileError(f"javac failed on the lesstests helpers:\n{output}")
+        if self.helpers:
+            javac = str(Path(self.java).with_name("javac"))
+            self._java_helpers.compile(javac, self._written("lesstests-classpath.txt"))
 
     @property
     def classpath(self) -> str:
         """The helpers first, then the module's test runtime classpath as Gradle gave it."""
-        gradle = self._written("lesstests-classpath.txt")
-        return os.pathsep.join([str(self._helper_classes), gradle]) if self._helpers else gradle
+        return self._java_helpers.first_on(self._written("lesstests-classpath.txt"))
 
     @property
     def test_roots(self) -> list[Path]:
@@ -666,6 +790,7 @@ class JUnitLauncher:
 
     MAIN = "lesstests.LesstestsJUnit"
     SOURCE = Path(__file__).parents[1] / "support" / "LesstestsJUnit.java"
+    HELPERS = (SOURCE, SOURCE.with_name("FaultEvidence.java"))
 
     # `LesstestsJUnit` writes TestNG's status words on purpose.
     _STATUS = TestNgLauncher._STATUS

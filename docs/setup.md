@@ -19,12 +19,31 @@ export LESSTESTS_RESTCOV=/path/to/RESTCov/restcov.py
 | API | Proxy | Server | JaCoCo agent |
 |---|---|---|---|
 | PetStore | 8081 | 8082 | 8083 |
+| VAmPI | 5001 | 5002 | none |
+| Restful Booker | 3001 | 3002 | none |
 | Fineract | 8091 | 8092 | 8093 |
 | Google Drive | 8089 | live | none |
 
 ## PetStore
 
 PetStore runs from the local image `petstore-local:f673af60-lf-20261005`. The proxy takes port 8081, where the tests send their requests, and the container takes port 8082.
+
+## VAmPI and Restful Booker
+
+Both run from public images, pinned by digest, so `docker run` pulls them the first time.
+
+| API | Image | Digest |
+|---|---|---|
+| VAmPI | `erev0s/vampi` | `sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12` |
+| Restful Booker | `mwinteringham/restfulbooker` | `sha256:a87ae093264caf64cad2557256921cbdb1fec466d6356b5e140e3f060b904f04` |
+
+The compose file of Besjes et al. names `mwinteringham/restful-booker`, which does not exist on Docker Hub. The image without the dash is the one the Restful Booker project publishes.
+
+The proxy takes the port the tests call, 5001 for VAmPI and 3001 for Restful Booker. A restart before each test resets both. Restful Booker keeps its bookings in memory and seeds ten random ones at start. VAmPI keeps a SQLite file, which the tool puts in tmpfs so a restart wipes it. VAmPI then has no tables until a test calls `/createdb`, which every test class of Besjes et al. does before its tests. Neither server runs on the JVM, so neither has code coverage.
+
+`/createdb` fails by chance about 1 time in 25. It gives its seeded books random titles below 100, and when two are equal it answers 500. The class setup then fails and TestNG skips the test. So for VAmPI, Record resets and runs a skipped test again, up to 3 more times, and prints a line for each redo. Other subjects keep a skipped test as it is, since a test can be skipped on purpose. At the end `record` lists every test that is still skipped. To try those again, delete their files under `tests/` in the recording and run `record` on the same folder.
+
+Every VAmPI record starts with that `GET /createdb`, so it counts once per test in the request numbers of `select`. A run of the whole suite sends it once per class. It adds the same coverage items to every test, so it does not change which tests Select keeps.
 
 ## Fineract
 

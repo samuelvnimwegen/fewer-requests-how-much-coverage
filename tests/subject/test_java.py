@@ -1,15 +1,20 @@
+import os
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from lesstests.subject.java import (
+    ClassNameFromFile,
+    CompileError,
     JavaSuite,
     JavaTest,
     JvmRunner,
     JvmSettings,
     MavenProject,
+    MissingImports,
     Outcome,
     Overlay,
     TestNgLauncher,
@@ -149,6 +154,63 @@ def test_prepare_copies_the_whole_project_without_its_build_output(
     assert (copy.workdir / "src" / "test" / "java" / "A.java").exists()
     assert not (copy.workdir / "target").exists()
     assert not (copy.workdir / ".git").exists()
+
+
+def test_a_maven_copy_compiles_its_helpers_with_javac_and_puts_them_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if command[0] == "mvn":
+            (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pom.xml").write_text("x")
+    helper = tmp_path / "LesstestsJUnit.java"
+    project = MavenProject(source, tmp_path / "copy", helpers=(helper,))
+    project.prepare()
+
+    helpers = project.workdir / "lesstests-classes"
+    target = project.workdir / "target"
+    tests_first = f"{target / 'test-classes'}:{target / 'classes'}:dep.jar"
+    assert commands[1] == ["javac", "-d", str(helpers), "-cp", tests_first, str(helper)]
+    assert project.classpath == f"{helpers}{os.pathsep}{tests_first}"
+
+
+def test_a_missing_javac_is_a_compile_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if command[0] == "javac":
+            raise FileNotFoundError(command[0])
+        (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    (tmp_path / "source").mkdir()
+    project = MavenProject(tmp_path / "source", tmp_path / "copy", helpers=(tmp_path / "LesstestsJUnit.java",))
+    with pytest.raises(CompileError, match="No javac"):
+        project.prepare()
+
+
+def test_a_maven_copy_without_helpers_runs_no_javac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        (kwargs["cwd"] / "classpath.txt").write_text("dep.jar\n")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    (tmp_path / "source").mkdir()
+    project = MavenProject(tmp_path / "source", tmp_path / "copy")
+    project.prepare()
+    assert [command[0] for command in commands] == ["mvn"]
+    assert project.classpath.endswith("classes:dep.jar")
+    assert "lesstests-classes" not in project.classpath
 
 
 def test_prepare_refuses_a_copy_inside_the_project(tmp_path: Path) -> None:
@@ -296,3 +358,54 @@ def test_overlays_replace_folders_and_add_files(tmp_path: Path, monkeypatch: pyt
 def test_an_overlay_without_a_source_stops_the_copy(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         Overlay(tmp_path / "missing", "x").apply(tmp_path)
+
+
+def test_missing_imports_go_under_the_package_line_only_when_needed() -> None:
+    fix = MissingImports(("java.util.HashMap", "java.util.Map"))
+    source = "package g;\n\nimport org.testng.annotations.Test;\n\nclass A { Map<A, A> m = new HashMap<>(); }\n"
+    fixed = fix.fix(Path("A.java"), source)
+    assert fixed.startswith("package g;\nimport java.util.HashMap;\nimport java.util.Map;\n\nimport org.testng")
+
+    # A second pass, a wildcard import and a name only in a string all leave the file alone.
+    assert fix.fix(Path("A.java"), fixed) == fixed
+    wildcard = "package g;\nimport java.util.*;\nclass A { Map<A, A> m = new HashMap<>(); }\n"
+    assert fix.fix(Path("A.java"), wildcard) == wildcard
+    quoted = 'package g;\nclass A { String s = "Map"; }\n'
+    assert fix.fix(Path("A.java"), quoted) == quoted
+
+
+def test_a_hashmap_alone_does_not_pull_in_map() -> None:
+    source = "package g;\nclass A { Object m = new HashMap<String, String>(); }\n"
+    fixed = MissingImports(("java.util.Map",)).fix(Path("A.java"), source)
+    assert fixed == source
+
+
+def test_the_public_class_takes_the_name_of_its_file_but_literals_keep_theirs() -> None:
+    source = 'package g;\npublic class BookingTest {\n  BookingTest() {}\n  String s = "BookingTest";\n}\n'
+    fixed = ClassNameFromFile().fix(Path("Bookingid.java"), source)
+    assert fixed == 'package g;\npublic class Bookingid {\n  Bookingid() {}\n  String s = "BookingTest";\n}\n'
+    assert ClassNameFromFile().fix(Path("Bookingid.java"), fixed) == fixed
+
+
+def test_an_overlay_fixes_every_java_file_it_puts_in(tmp_path: Path) -> None:
+    single = tmp_path / "single-agent"
+    single.mkdir()
+    (single / "Auth.java").write_text("package g;\npublic class AuthTest {}\n")
+    (single / "notes.txt").write_text("public class AuthTest {}\n")
+    Overlay(single, "src/test/java/g", (ClassNameFromFile(),)).apply(tmp_path / "copy")
+    assert (tmp_path / "copy/src/test/java/g/Auth.java").read_text() == "package g;\npublic class Auth {}\n"
+    assert (tmp_path / "copy/src/test/java/g/notes.txt").read_text() == "public class AuthTest {}\n"
+
+    # The source stays as it was shipped.
+    assert (single / "Auth.java").read_text() == "package g;\npublic class AuthTest {}\n"
+
+
+def test_a_nested_public_class_is_not_taken_for_the_file_class() -> None:
+    source = "package g;\nclass Outer { public class Inner {} }\n"
+    assert ClassNameFromFile().fix(Path("Outer.java"), source) == source
+
+
+def test_the_rename_leaves_imports_and_annotations_of_the_same_name_alone() -> None:
+    source = "package g;\nimport org.testng.annotations.Test;\npublic class Test {\n  @Test public void a() {}\n}\n"
+    fixed = ClassNameFromFile().fix(Path("Foo.java"), source)
+    assert fixed == source.replace("public class Test", "public class Foo")

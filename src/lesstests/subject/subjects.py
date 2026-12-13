@@ -1,6 +1,6 @@
-"""PetStore, Google Drive and Fineract: where their suites live and how a run reaches each API."""
+"""The APIs of the study: where their suites live and how a run reaches each one."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -10,6 +10,7 @@ from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import (
     BuiltProject,
+    ClassNameFromFile,
     GradleProject,
     JavaSuite,
     JUnitLauncher,
@@ -18,7 +19,9 @@ from lesstests.subject.java import (
     JvmSettings,
     Launcher,
     MavenProject,
+    MissingImports,
     Overlay,
+    SourceFix,
     SuiteFinder,
     TestNgLauncher,
 )
@@ -33,29 +36,8 @@ from lesstests.subject.service import (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SuiteSource:
-    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
-
-    Example: the single agent Google Drive suite sits in `single-agent/fixed-tests` but declares `package generations`.
-    """
-
-    package: str
-    folder: str | None = None
-
-    def overlays(self, project: Path) -> tuple[Overlay, ...]:
-        """Put the suite's files where Maven compiles them.
-
-        Returns:
-            One overlay when the suite lives outside its package folder, otherwise none.
-        """
-        if self.folder is None:
-            return ()
-        return (Overlay(project / self.folder, str(Path("src", "test", "java", *self.package.split(".")))),)
-
-
 class Toolchain(Protocol):
-    """How a subject's suite gets built, found and run: Maven with TestNG, or Gradle with JUnit 5."""
+    """How a subject's suite gets built, found and run: Maven with TestNG, or JUnit 5 under Gradle or Maven."""
 
     @property
     def mergeable(self) -> bool:
@@ -121,26 +103,15 @@ class MavenTestNg:
         return TestNgLauncher()
 
 
-@dataclass(frozen=True, slots=True)
-class GradleJUnit:
-    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+class JUnitToolchain:
+    """The JUnit 5 side that every JUnit toolchain shares: `LesstestsJUnit` finds and runs the tests."""
 
-    module: str
-    env: dict[str, str] = field(default_factory=dict)
+    __slots__ = ()
 
     @property
     def mergeable(self) -> bool:
         """Merge can't rewrite these tests, since it reads the `Map.of` calls of TestNG sources."""
         return False
-
-    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
-        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
-
-        Returns:
-            The project.
-        """
-        helpers = (JUnitLauncher.SOURCE, JUnitLauncher.SOURCE.with_name("FaultEvidence.java"))
-        return GradleProject(source, workdir, self.module, overlays, self.env, helpers)
 
     def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
         """Ask JUnit for the tests.
@@ -157,6 +128,62 @@ class GradleJUnit:
             The launcher.
         """
         return JUnitLauncher()
+
+
+@dataclass(frozen=True, slots=True)
+class GradleJUnit(JUnitToolchain):
+    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+
+    module: str
+    env: dict[str, str] = field(default_factory=dict)
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return GradleProject(source, workdir, self.module, overlays, self.env, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class MavenJUnit(JUnitToolchain):
+    """Maven builds the copy, and JUnit 5 finds and runs its tests.
+
+    The project needs `junit-platform-launcher` on its test classpath, since `LesstestsJUnit` compiles against it.
+    """
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Maven copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return MavenProject(source, workdir, overlays, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class SuiteSource:
+    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
+
+    `fixes` mend files of `folder` that do not compile as shipped. A `toolchain` replaces the subject's own.
+    """
+
+    package: str
+    folder: str | None = None
+    fixes: tuple[SourceFix, ...] = ()
+    toolchain: Toolchain | None = None
+
+    def overlays(self, project: Path) -> tuple[Overlay, ...]:
+        """Put the suite's files where Maven compiles them.
+
+        Returns:
+            One overlay when the suite lives outside its package folder, otherwise none.
+        """
+        if self.folder is None:
+            return ()
+        target = str(Path("src", "test", "java", *self.package.split(".")))
+        return (Overlay(project / self.folder, target, self.fixes),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,6 +241,11 @@ class Subject(Protocol):
     @property
     def timeouts(self) -> Timeouts:
         """How long tests, suites and answers may take."""
+        ...
+
+    @property
+    def redo_skipped(self) -> int:
+        """How often Record resets and runs a skipped test again. Zero, unless a setup fails by chance."""
         ...
 
     @property
@@ -277,6 +309,33 @@ class Runners:
 class SuiteCatalog:
     """Looks up a suite of a subject."""
 
+    @classmethod
+    def subject(cls, name: str, suite: str | None) -> Subject:
+        """Find a subject by name, with the toolchain of one of its suites in place of its own.
+
+        Returns:
+            The subject as that suite runs. Without a suite it is the subject as it is.
+
+        Raises:
+            TypeError: If a suite needs its own toolchain on a subject that is no dataclass.
+        """
+        subject = SUBJECTS[name]
+        toolchain = None if suite is None else cls.source(subject, suite).toolchain
+        if toolchain is None:
+            return subject
+        if not is_dataclass(subject) or isinstance(subject, type):
+            raise TypeError(f"{name} can't take the toolchain of its suite {suite!r}")
+        return replace(subject, toolchain=toolchain)
+
+    @classmethod
+    def recorded(cls, meta: dict[str, Any]) -> Subject:
+        """Find the subject a recording ran on, as its suite runs. Code that reads a recording uses this.
+
+        Returns:
+            The subject.
+        """
+        return cls.subject(meta["subject"], meta.get("suite"))
+
     @staticmethod
     def source(subject: Subject, suite: str) -> SuiteSource:
         """Find a suite by name.
@@ -311,7 +370,7 @@ class ServerAgent:
             return container, NoServerCoverage()
         code = subject.server_code
         if code is None:
-            raise ValueError(f"{subject.name} has no server the tool runs, so it has no code coverage")
+            raise ValueError(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         code = replace(code, port=Lane.current().port(code.port))
         return code.container(container, jacoco), code.agent(jacoco, container.image)
 
@@ -331,6 +390,7 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the source project.
@@ -397,6 +457,7 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    redo_skipped: int = 0
 
     TRUSTSTORE_PASSWORD = "lesstests"
 
@@ -494,6 +555,7 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the built copy.
@@ -560,9 +622,57 @@ PETSTORE = LocalSubject(
     suites={
         "single-agent": SuiteSource("generations.single_agent"),
         "multi-agent": SuiteSource("generations.multi_agent_chain"),
+        "evomaster": SuiteSource("evomaster.petstore", toolchain=MavenJUnit()),
     },
     # The swagger libraries in WEB-INF/lib share `io.swagger`, so only the sample's own package counts.
     server_code=ServerCode("io.swagger.sample", ("/petstore/webapp/WEB-INF/classes",), port=8083),
+)
+
+VAMPI = LocalSubject(
+    name="vampi",
+    container=ContainerSpec(
+        image="erev0s/vampi@sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12",
+        port=5000,
+        health_path="/",
+        # VAmPI keeps its SQLite file on the container's disk, which a restart keeps. In tmpfs a restart wipes it,
+        # and every test class of Besjes et al. fills the database again through `/createdb`.
+        docker_args=("--tmpfs", "/vampi/database"),
+    ),
+    listen=Address("127.0.0.1", 5001),
+    service_port=5002,
+    spec_file="specification.json",
+    suites={
+        # Six files of the shipped folder use `Map` and `HashMap` without importing them.
+        "single-agent": SuiteSource(
+            "generations", "single_agent", (MissingImports(("java.util.HashMap", "java.util.Map")),)
+        ),
+        "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.vampi", toolchain=MavenJUnit()),
+    },
+    # `/createdb` gives its seeded books random titles below 100, and two can be equal. Then it answers 500, the
+    # `@BeforeClass` fails and TestNG skips the test. That hit 8 of 193 tests, so 3 redos leave next to none.
+    redo_skipped=3,
+)
+
+RESTFUL_BOOKER = LocalSubject(
+    name="restful-booker",
+    # Docker Hub has no `mwinteringham/restful-booker`, the name in the compose file of Besjes et al.
+    container=ContainerSpec(
+        image="mwinteringham/restfulbooker@sha256:a87ae093264caf64cad2557256921cbdb1fec466d6356b5e140e3f060b904f04",
+        port=3001,
+        # `/ping` answers 201, and the health check waits for a 200.
+        health_path="/booking",
+    ),
+    listen=Address("127.0.0.1", 3001),
+    service_port=3002,
+    spec_file="specification.json",
+    suites={
+        # The shipped classes are `AuthTest`, `PingTest` and twice `BookingTest`. Besjes et al. report them as
+        # `Auth`, `Ping`, `Booking` and `Bookingid`, the names of their files.
+        "single-agent": SuiteSource("generations", "single-agent", (ClassNameFromFile(),)),
+        "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.restfulbooker", toolchain=MavenJUnit()),
+    },
 )
 
 GOOGLE_DRIVE = LiveSubject(
@@ -657,4 +767,6 @@ FINERACT = ServerSubject(
     ),
 )
 
-SUBJECTS: dict[str, Subject] = {subject.name: subject for subject in (PETSTORE, GOOGLE_DRIVE, FINERACT)}
+SUBJECTS: dict[str, Subject] = {
+    subject.name: subject for subject in (PETSTORE, VAMPI, RESTFUL_BOOKER, GOOGLE_DRIVE, FINERACT)
+}

@@ -141,7 +141,7 @@ class JaCoCoOption:
         """
         if not recording.has_code_coverage:
             return None
-        subject = SUBJECTS[recording.meta()["subject"]]
+        subject = SuiteCatalog.recorded(recording.meta())
         code = RecordingCode.of(recording, cls.jacoco(args), subject.server_code)
         if check and code is not None:
             code.check()
@@ -191,10 +191,10 @@ class RecordCommand:
         Raises:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
-        subject = SUBJECTS[args.subject]
+        subject = SuiteCatalog.subject(args.subject, args.suite)
         jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
         if jacoco is not None and subject.server_code is None:
-            raise SystemExit(f"{subject.name} has no server the tool runs, so it has no code coverage")
+            raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
         built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
@@ -205,7 +205,9 @@ class RecordCommand:
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
-        recorder = Recorder(suite, runner, connection.service, connection.proxy, recording, reset, connection.code)
+        recorder = Recorder(
+            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
+        )
         meta = {
             "subject": subject.name,
             "suite": args.suite,
@@ -221,6 +223,9 @@ class RecordCommand:
             tests = [test for test in suite.tests() if pattern.search(test.id)]
             meta["only"] = args.only
         recorder.run(meta, Progress.recorded, tests)
+        skipped = recording.skipped()
+        if skipped:
+            print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)
@@ -489,7 +494,7 @@ class BenchCommand:
         meta = folder.meta()
         restcov = RestCovOption.restcov(args, meta)
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.recorded(meta)
         code = None
         if meta.get("code_coverage") and not args.no_code_coverage:
             code = JaCoCoOption.recording_code(args, Recording(Path(meta["recording"])))

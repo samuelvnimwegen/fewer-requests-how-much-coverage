@@ -24,7 +24,15 @@ from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
 from lesstests.subject.lane import Lane
-from lesstests.subject.subjects import SUBJECTS, Connection, Runners
+from lesstests.subject.subjects import (
+    Connection,
+    LiveSubject,
+    MavenJUnit,
+    MavenTestNg,
+    Runners,
+    Subject,
+    SuiteCatalog,
+)
 
 CATCHES = ("assertion failure", "client error")
 SUPPORT = Path(__file__).parents[1] / "support"
@@ -157,6 +165,26 @@ class FaultSession:
     scratch: Path
     testng: bool
 
+    @staticmethod
+    def subject(meta: dict[str, Any]) -> Subject:
+        """Find the subject of a recording, if fault-run can reset it and hook into its client.
+
+        Returns:
+            The subject as the recording's suite runs.
+
+        Raises:
+            ValueError: If the subject is a live API or the suite runs JUnit 5 under Maven.
+        """
+        subject = SuiteCatalog.recorded(meta)
+        if isinstance(subject, LiveSubject):
+            raise ValueError("This measurement needs a resettable subject and an instrumented client")
+        if isinstance(subject.toolchain, MavenJUnit):
+            suite = meta.get("suite")
+            raise ValueError(
+                f"fault-run has no hook yet for the {suite} suite of {subject.name}, which runs JUnit 5 under Maven"
+            )
+        return subject
+
     @classmethod
     @contextmanager
     def open(cls, plan: FaultPlan, output: Path, env: dict[str, str]) -> Generator[Self, None, None]:
@@ -166,17 +194,17 @@ class FaultSession:
             The session after compilation.
 
         Raises:
-            ValueError: If the recorded client changed.
+            ValueError: If the recorded client changed, or the recording is one fault-run can't take.
             RuntimeError: If another service owns the container names.
         """
         recording = Recording(Path(plan.recording))
         meta = recording.meta()
-        subject = SUBJECTS[meta["subject"]]
+        subject = cls.subject(meta)
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         connection = subject.connect(env)
         with TemporaryDirectory(dir=output) as scratch:
             root = Path(scratch)
-            testng = subject.name == "petstore"
+            testng = isinstance(subject.toolchain, MavenTestNg)
             module = "src/test/java" if testng else "fineract-client-feign/src/main/java"
             helpers = ["FaultEvidence.java", "FaultListener.java" if testng else "FaultInterceptor.java"]
             overlays = [Overlay(SUPPORT / h, f"{module}/lesstests/{h}") for h in helpers]
@@ -292,19 +320,15 @@ class FaultRun:
         temporary.replace(path)
 
     def identity(self, env: dict[str, str]) -> str:
-        """Identify the experiment inputs.
+        """Identify the experiment inputs. `FaultSession.subject` refuses a recording fault-run can't take.
 
         Returns:
             A digest for resume.
-
-        Raises:
-            ValueError: If this subject lacks a reset or a client hook.
         """
         recording = Recording(Path(self.plan.recording))
         meta = recording.meta()
-        if meta["subject"] not in {"petstore", "fineract"}:
-            raise ValueError("This measurement needs a resettable subject and an instrumented client")
-        tags = SUBJECTS[meta["subject"]].meta().values()
+        subject = FaultSession.subject(meta)
+        tags = subject.meta().values()
         images = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", *tags])
         java = subprocess.check_output(["java", "-version"], stderr=subprocess.STDOUT)
         names = "JAVA_HOME JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS DOCKER_HOST DOCKER_CONTEXT"

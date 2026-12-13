@@ -2,7 +2,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fake_boundary import ADD_PET, GET_ORDER, FakeSession, make_recording
@@ -13,7 +13,8 @@ from lesstests.coverage import jacoco
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject import subjects
-from lesstests.subject.java import JavaTest, MavenProject, Outcome
+from lesstests.subject.java import JavaTest, JUnitLauncher, JUnitSuite, MavenProject, Outcome
+from lesstests.subject.subjects import PETSTORE
 
 
 def _recording(folder: Path) -> Recording:
@@ -123,6 +124,7 @@ class FakeMaven:
 
 class FakeRecorder:
     made: list["FakeRecorder"] = []
+    skip: tuple[JavaTest, ...] = ()
 
     def __init__(
         self,
@@ -133,12 +135,14 @@ class FakeRecorder:
         recording: Recording,
         reset: Any = None,
         code: Any = None,
+        redo_skipped: int = 0,
     ) -> None:
         self.suite = suite
         self.service = service
         self.recording = recording
         self.reset = reset
         self.code = code
+        self.redo_skipped = redo_skipped
         self.meta: dict[str, Any] = {}
         self.tests: list[Any] | None = None
         FakeRecorder.made.append(self)
@@ -146,6 +150,8 @@ class FakeRecorder:
     def run(self, meta: dict[str, Any], progress: Any = None, tests: list[Any] | None = None) -> None:
         self.meta = meta
         self.tests = tests
+        for test in FakeRecorder.skip:
+            self.recording.save(RecordedTest(test, Outcome.SKIPPED, 1.0))
 
 
 def test_record_wires_the_subject_and_suite_into_the_recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,6 +168,39 @@ def test_record_wires_the_subject_and_suite_into_the_recorder(tmp_path: Path, mo
     assert recorder.service.address.port == 8082
     assert recorder.meta["suite"] == "multi-agent"
     assert recorder.meta["spec"] == str((tmp_path / "petstore").resolve() / "specification-petstore.json")
+
+
+@pytest.mark.parametrize(("name", "redo"), [("vampi", 3), ("restful-booker", 0)])
+def test_record_wires_vampi_and_restful_booker_like_petstore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, redo: int
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    project = tmp_path / name
+    args = ["record", "--subject", name, "--project", str(project), "--suite", "single-agent"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+
+    recorder = FakeRecorder.made[0]
+    subject = subjects.SUBJECTS[name]
+    assert isinstance(subject, subjects.LocalSubject)
+    assert recorder.suite.package == "generations"
+    assert recorder.service.address.port == subject.service_port
+    assert recorder.redo_skipped == redo
+    assert recorder.meta["subject"] == name
+    assert recorder.meta["spec"] == str(project.resolve() / "specification.json")
+    assert recorder.meta["image"].split("@")[1].startswith("sha256:")
+
+
+def test_record_names_the_tests_that_are_still_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(FakeRecorder, "skip", (JavaTest("generations.Me", "b"), JavaTest("generations.Home", "a")))
+    args = ["record", "--subject", "vampi", "--project", str(tmp_path / "vampi"), "--suite", "multi-agent"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+    assert "2 tests are still skipped:\n  generations.Home.a\n  generations.Me.b\n" in capsys.readouterr().out
 
 
 def test_env_file_skips_comments_and_strips_quotes(tmp_path: Path) -> None:
@@ -301,6 +340,27 @@ def test_bench_runs_the_merge_projects_copy_with_the_recordings_base_path(
     assert (folder / "bench" / "report.md").read_text() == "report\n"
 
 
+def test_bench_runs_an_evomaster_plan_with_junit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: bench takes the toolchain of the suite the plan was made from."""
+    folder = tmp_path / "plan"
+    folder.mkdir()
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "vampi", "suite": "evomaster", "spec": str(tmp_path / "spec.json")}
+    (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path / "vampi-evomaster")}))
+    (folder / "plan.json").write_text(json.dumps({"versions": []}))
+    monkeypatch.setattr(cli, "RestCov", lambda *args, **kwargs: FakeRestCov())
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    FakeBenchmark.made.clear()
+    cli.main(["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "restcov.py"])
+
+    runner = FakeBenchmark.made[0].runner
+    assert isinstance(runner.launcher, JUnitLauncher)
+    assert isinstance(runner.project, MavenProject)
+    assert runner.project.helpers == JUnitLauncher.HELPERS
+
+
 def test_merge_stops_when_its_matching_differs_from_restcov(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
 ) -> None:
@@ -328,6 +388,31 @@ def test_bench_needs_at_least_one_round(tmp_path: Path, capsys: pytest.CaptureFi
     with pytest.raises(SystemExit):
         cli.main(["bench", "--merge", str(tmp_path), "--rounds", "0"])
     assert "needs at least 1" in capsys.readouterr().err
+
+
+class FakeMavenWithHelpers(FakeMaven):
+    def __init__(
+        self, source: Path, workdir: Path, overlays: tuple[Any, ...] = (), helpers: tuple[Path, ...] = ()
+    ) -> None:
+        super().__init__(source, workdir, overlays)
+        self.helpers = helpers
+
+
+def test_record_takes_the_toolchain_of_the_evomaster_suite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMavenWithHelpers)
+    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    project = tmp_path / "petstore-evomaster"
+    args = ["record", "--subject", "petstore", "--project", str(project), "--suite", "evomaster"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+
+    recorder = FakeRecorder.made[0]
+    assert isinstance(recorder.suite, JUnitSuite)
+    assert recorder.suite.package == "evomaster.petstore"
+    assert cast(Any, recorder.suite.project).helpers == JUnitLauncher.HELPERS
+    assert recorder.service.address.port == PETSTORE.service_port
+    assert recorder.meta["suite"] == "evomaster"
+    assert recorder.meta["spec"] == str(project.resolve() / "specification-petstore.json")
 
 
 class FakeGradle(FakeMaven):
@@ -467,7 +552,7 @@ def test_record_with_code_coverage_on_a_live_api_stops_with_a_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     args = ["record", "--subject", "google-drive", "--project", str(tmp_path), "--suite", "multi-agent"]
-    with pytest.raises(SystemExit, match="google-drive has no server"):
+    with pytest.raises(SystemExit, match="google-drive has no JVM server"):
         cli.main([*args, "--out", str(tmp_path / "rec"), "--code-coverage", "--jacoco", str(_jacoco_folder(tmp_path))])
 
 
