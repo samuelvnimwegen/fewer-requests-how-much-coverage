@@ -40,7 +40,6 @@ def test_petstore_moves_fixed_port_client_to_lane_proxy(monkeypatch: pytest.Monk
     assert connection.settings.properties["lesstests.proxy.port"] == "8281"
     assert connection.settings.listeners
     assert isinstance(connection.proxy, RecordingProxy)
-    assert connection.proxy._forward_proxy
 
 
 def test_petstore_default_lane_needs_no_listener(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -51,7 +50,6 @@ def test_petstore_default_lane_needs_no_listener(monkeypatch: pytest.MonkeyPatch
     assert connection.service.address.port == 8082
     assert connection.proxy._listen.port == 8081
     assert isinstance(connection.proxy, RecordingProxy)
-    assert not connection.proxy._forward_proxy
     assert not connection.settings.properties
     assert not connection.settings.listeners
 

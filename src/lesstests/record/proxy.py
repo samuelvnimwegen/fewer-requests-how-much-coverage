@@ -164,7 +164,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         Returns:
             The request.
         """
-        target = self._origin_form(self.path) if cast("_ProxyServer", self.server).forward_proxy else self.path
+        target = self._origin_form(self.path)
         return HttpRequest(self.command, target, Headers(tuple(self.headers.items())), body)
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
@@ -232,11 +232,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
 
 class _ProxyServer(_LoggingServer):
-    def __init__(
-        self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float, forward_proxy: bool
-    ) -> None:
+    def __init__(self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float) -> None:
         super().__init__(listen, _ForwardingHandler, log)
-        self.forward_proxy = forward_proxy
         self.upstream = upstream
         self.timeout = timeout
 
@@ -482,22 +479,15 @@ class RecordingProxy(Proxy):
     """
 
     def __init__(
-        self,
-        listen: Address,
-        upstream: Address,
-        timeout: float = 60.0,
-        fault: "ProxyFault | None" = None,
-        *,
-        forward_proxy: bool = False,
+        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: "ProxyFault | None" = None
     ) -> None:
         """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
         super().__init__(listen, fault)
-        self._forward_proxy = forward_proxy
         self._upstream = upstream
         self._timeout = timeout
 
     def _make_server(self) -> _LoggingServer:
-        return _ProxyServer(self._listen, self._upstream, self.log, self._timeout, self._forward_proxy)
+        return _ProxyServer(self._listen, self._upstream, self.log, self._timeout)
 
 
 class InterceptingProxy(Proxy):

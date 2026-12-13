@@ -358,7 +358,7 @@ class LocalSubject:
         lane = Lane.current()
         listen = replace(self.listen, port=lane.port(self.listen.port))
         service = DockerService(container, lane.port(self.service_port), lane.name(f"lesstests-{self.name}"))
-        proxy = RecordingProxy(listen, service.address, self.timeouts.request, forward_proxy=bool(lane.number))
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
         settings = JvmSettings(env=dict(env))
         if lane.number:
             settings = settings.merged(
