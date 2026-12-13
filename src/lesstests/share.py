@@ -151,7 +151,7 @@ class Share:
             by_name = {trace.name: trace for trace in members}
             nodes = {}
             rows = []
-            for name in TopologicalSorter(graph).static_order():
+            for name in TopologicalSorter({k: sorted(v) for k, v in graph.items()}).static_order():
                 trace = by_name[name]
                 path = []
                 for i in range(len(trace.keys)):
