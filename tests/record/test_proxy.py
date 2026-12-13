@@ -392,6 +392,9 @@ def test_absolute_targets_turn_into_origin_form() -> None:
     assert _TunnelHandler._origin_form("https://www.googleapis.com/drive/v3/files?q=1") == "/drive/v3/files?q=1"
     assert _TunnelHandler._origin_form("https://www.googleapis.com") == "/"
     assert _TunnelHandler._origin_form("/files") == "/files"
+    assert _TunnelHandler._origin_form("http://localhost:8081?next=/a") == "/?next=/a"
+    assert _TunnelHandler._origin_form("HTTP://localhost:8081/a") == "/a"
+    assert _TunnelHandler._origin_form("/a?u=http://x/y") == "/a?u=http://x/y"
 
 
 def test_jvm_settings_point_the_listener_at_the_running_proxy(intercepting: InterceptingProxy) -> None:
@@ -421,3 +424,24 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     tls.close()
     time.sleep(0.3)
     assert "Traceback" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("target", "expected_target"),
+    [
+        ("http://localhost:8081/pets/find?q=1", "/pets/find?q=1"),
+        ("/pets/find?q=1", "/pets/find?q=1"),
+        ("/pets/find?next=http://x/y", "/pets/find?next=http://x/y"),
+        ("http://localhost:8081?next=/a", "/?next=/a"),
+    ],
+)
+def test_default_proxy_forwards_fixed_port_targets_to_its_own_backend(
+    upstream: Address, target: str, expected_target: str
+) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        status, body = _call(proxy.port, "GET", target)
+        exchanges, errors = proxy.log.take()
+    assert status == 200
+    assert body == f"GET {expected_target} ".encode()
+    assert exchanges[0].request.target == expected_target
+    assert not errors

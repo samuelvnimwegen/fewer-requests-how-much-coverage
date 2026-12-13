@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Self, cast
+from urllib.parse import urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
@@ -144,13 +145,27 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """
         return f"{self.command} {self.path}"
 
+    @staticmethod
+    def _origin_form(target: str) -> str:
+        """Turn `https://host/a?b` into `/a?b`, the form RESTCov reads.
+
+        Returns:
+            The path with its query.
+        """
+        if not target.lower().startswith(("http://", "https://")):
+            return target
+        parts = urlsplit(target)
+        path = parts.path or "/"
+        return f"{path}?{parts.query}" if parts.query else path
+
     def _request(self, body: Body) -> HttpRequest:
         """Build the request as it goes upstream and into the log.
 
         Returns:
             The request.
         """
-        return HttpRequest(self.command, self.path, Headers(tuple(self.headers.items())), body)
+        target = self._origin_form(self.path)
+        return HttpRequest(self.command, target, Headers(tuple(self.headers.items())), body)
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
         """Store the response the client receives.
@@ -314,18 +329,6 @@ class _TunnelHandler(_ForwardingHandler):
             # The host closed an idle connection before reading the request, so one fresh try is safe.
             self._open = self._connect()
             return self._talk(self._open, request)
-
-    @staticmethod
-    def _origin_form(target: str) -> str:
-        """Turn `https://host/a?b` into `/a?b`, the form RESTCov reads.
-
-        Returns:
-            The path with its query.
-        """
-        if "://" not in target:
-            return target
-        rest = target.split("://", 1)[1]
-        return "/" + rest.split("/", 1)[1] if "/" in rest else "/"
 
 
 class _ConnectHandler(BaseHTTPRequestHandler):

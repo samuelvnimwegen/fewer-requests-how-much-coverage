@@ -186,10 +186,12 @@ class DatabaseService:
         name: str,
         ready_timeout: float = 900.0,
         docker: DockerCommand | None = None,
+        db_name: str | None = None,
     ) -> None:
         """Set up both containers without starting them."""
         self._app = app
         self._database = database
+        self._db = db_name or f"{name}-db"
         self._address = Address("127.0.0.1", host_port)
         self._name = name
         self._ready = HealthCheck(self._address, app.health_path, ready_timeout)
@@ -199,10 +201,6 @@ class DatabaseService:
     def address(self) -> Address:
         """Where the app's port is published on this machine."""
         return self._address
-
-    @property
-    def _db(self) -> str:
-        return f"{self._name}-db"
 
     def start(self) -> None:
         """Start both containers fresh, let the app fill the databases, and keep a template of each."""
