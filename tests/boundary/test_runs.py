@@ -95,7 +95,7 @@ def test_a_session_refuses_a_recording_that_did_not_reset_before_every_test(tmp_
     recording.write_meta({**recording.meta(), "reset": "every class"})
     subject = MagicMock()
     with (
-        patch.dict("lesstests.boundary.runs.SUBJECTS", {"petstore": subject}),
+        patch("lesstests.boundary.runs.SuiteCatalog.recorded", return_value=subject),
         patch("lesstests.boundary.runs.Runners"),
         pytest.raises(ValueError, match="reset before every test, this one reset every class"),
         BoundarySession.open(recording, tmp_path / "out", {}),
@@ -108,3 +108,19 @@ def test_a_plan_run_is_typed() -> None:
     run = PlanRun("suite.Pet.test", WirePlan(), 0, Outcome.PASSED, 1.0, 2.0)
     assert PlanRun.from_dict(run.to_dict()) == run
     assert run.applied and run.upstream(0) is None
+
+
+def test_a_run_keeps_its_assertions_through_json(tmp_path: Path) -> None:
+    run = FakeSession(make_recording(tmp_path / "rec")).run(GET_ORDER, ORDER_ONE, 0)
+    assert run.trace is None
+    assert "assertions" not in run.to_dict()
+    run.assertions = (
+        "begin\tsuite.A.b",
+        "assert\tsuite.A#b:3\torg.testng.Assert.assertTrue\tpass",
+        "end\tsuite.A.b\tok",
+    )
+    store = RunStore(tmp_path / "store")
+    store.save(run)
+    loaded = store.load(GET_ORDER, ORDER_ONE, 0)
+    assert loaded == run
+    assert loaded is not None and loaded.trace is not None and len(loaded.trace.checks) == 1

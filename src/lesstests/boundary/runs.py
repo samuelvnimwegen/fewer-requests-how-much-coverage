@@ -12,8 +12,9 @@ from typing import Any, Protocol, Self
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Exchange, HttpResponse
 from lesstests.record.recording import Recording
+from lesstests.subject.assertions import AssertionAgent, AssertionTrace
 from lesstests.subject.java import JavaTest, JvmRunner, Outcome
-from lesstests.subject.subjects import SUBJECTS, Connection, Runners
+from lesstests.subject.subjects import Connection, Runners, SuiteCatalog
 from lesstests.wire.plan import WirePlan
 from lesstests.wire.session import WireSession
 
@@ -23,7 +24,7 @@ class PlanRun:
     """What one test did when it ran alone under a plan: its outcome, its traffic and the log of the proxy.
 
     `seconds` is the time of the test JVM. `wall` also holds the reset before it. `console` is the end of the
-    console output of a test that did not pass.
+    console output of a test that did not pass. `assertions` holds the lines of the assertion agent, None without it.
     """
 
     test: str
@@ -36,6 +37,12 @@ class PlanRun:
     errors: list[str] = field(default_factory=list)
     wire: dict[str, Any] = field(default_factory=dict)
     console: str = ""
+    assertions: tuple[str, ...] | None = None
+
+    @property
+    def trace(self) -> AssertionTrace | None:
+        """The assertions of the run, None when the run had no agent."""
+        return None if self.assertions is None else AssertionTrace(self.assertions)
 
     @property
     def statuses(self) -> list[int]:
@@ -75,6 +82,7 @@ class PlanRun:
             "errors": self.errors,
             "wire": self.wire,
             "console": self.console,
+            **({} if self.assertions is None else {"assertions": list(self.assertions)}),
         }
 
     @classmethod
@@ -95,6 +103,7 @@ class PlanRun:
             list(raw["errors"]),
             raw["wire"],
             raw.get("console", ""),
+            None if raw.get("assertions") is None else tuple(raw["assertions"]),
         )
 
 
@@ -153,11 +162,16 @@ class BoundarySession:
     runner: JvmRunner
     api: ApiDescription
     reports: Path
+    trace: Path | None = None
 
     @classmethod
     @contextmanager
-    def open(cls, recording: Recording, output: Path, env: dict[str, str]) -> Generator[Self, None, None]:
+    def open(
+        cls, recording: Recording, output: Path, env: dict[str, str], agent: AssertionAgent | None = None
+    ) -> Generator[Self, None, None]:
         """Start the service and the proxy. The tests run from the compiled copy of the recording.
+
+        With an `agent` every run also writes down its assertions.
 
         Yields:
             The session, with the service up.
@@ -170,16 +184,20 @@ class BoundarySession:
             # Such a test ran on data an earlier test of its class left behind. Alone after a reset it can go red
             # under any plan, and the value would get the blame.
             raise ValueError(f"boundary needs a recording that reset before every test, this one reset {meta['reset']}")
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.recorded(meta)
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         connection = subject.connect(env)
         project = subject.toolchain.project(Path(meta["project"]), recording.project_folder, ())
         reports = output / "reports"
-        runner = Runners.of(subject, project, reports, connection.settings)
+        trace = None if agent is None else (output / "assertions.tsv").resolve()
+        settings = connection.settings
+        if agent is not None and trace is not None:
+            settings = settings.merged(agent.settings(trace))
+        runner = Runners.of(subject, project, reports, settings)
         with connection.proxy:
             try:
                 connection.service.start()
-                yield cls(connection, runner, api, reports)
+                yield cls(connection, runner, api, reports, trace)
             finally:
                 connection.service.stop()
 
@@ -196,6 +214,8 @@ class BoundarySession:
 
         # A late answer from the previous test must not end up in this one.
         proxy.log.take()
+        if self.trace is not None:
+            self.trace.unlink(missing_ok=True)
         proxy.wire(session)
         try:
             result = self.runner.run(JavaTest.from_id(test))
@@ -207,7 +227,10 @@ class BoundarySession:
         if result.outcome is not Outcome.PASSED and console.exists():
             tail = console.read_text(encoding="utf-8", errors="replace")[-self.CONSOLE_TAIL :]
         wall = time.monotonic() - started
-        return PlanRun(test, plan, index, result.outcome, result.seconds, wall, exchanges, errors, session.log(), tail)
+        assertions = None if self.trace is None else AssertionTrace.read(self.trace).lines
+        return PlanRun(
+            test, plan, index, result.outcome, result.seconds, wall, exchanges, errors, session.log(), tail, assertions
+        )
 
 
 class PlanRuns:
