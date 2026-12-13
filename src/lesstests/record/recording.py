@@ -3,6 +3,7 @@
 import json
 import shutil
 import time
+import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -334,6 +335,33 @@ class EveryClass:
         return {test for test in recorded if test.class_name in unfinished}
 
 
+@dataclass(slots=True)
+class ExecutionClock:
+    """Warm a local service before measuring reset and test execution."""
+
+    url: str
+    output: Path
+
+    def start(self) -> float:
+        """Make one successful untimed request after the service's own readiness check.
+
+        Returns:
+            Monotonic time immediately after the warm up.
+
+        Raises:
+            RuntimeError: If the check request does not return 200.
+        """
+        with urllib.request.urlopen(self.url, timeout=5) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Warm up returned HTTP {response.status}")
+            response.read()
+        return time.monotonic()
+
+    def finish(self, start: float) -> None:
+        """Write elapsed execution time before service teardown."""
+        self.output.write_text(json.dumps({"seconds": time.monotonic() - start}), encoding="utf-8")
+
+
 class Recorder:
     """The Record step. Runs every test alone, with the proxy writing down each exchange.
 
@@ -351,11 +379,13 @@ class Recorder:
         code: ServerCoverage | None = None,
         redo_skipped: int = 0,
         attempt_log: Path | None = None,
+        clock: ExecutionClock | None = None,
     ) -> None:
         """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo.
 
         A test that comes back skipped is reset and run again, at most `redo_skipped` more times.
         """
+        self._clock = clock
         self._attempt_log = attempt_log
         self._redo_skipped = redo_skipped
         self._suite = suite
@@ -393,6 +423,7 @@ class Recorder:
                 recorded = {test for test in tests if self._recording.has(test)}
                 pending = (set(tests) - recorded) | self._reset.redo(recorded, tests)
                 previous: JavaTest | None = None
+                start = self._clock.start() if self._clock else 0.0
                 for number, test in enumerate(tests, start=1):
                     if test not in pending:
                         continue
@@ -401,6 +432,8 @@ class Recorder:
                     self._recording.save(record)
                     if progress is not None:
                         progress(number, len(tests), record)
+                if self._clock:
+                    self._clock.finish(start)
             finally:
                 self._service.stop()
         finished = datetime.now(UTC).isoformat(timespec="seconds")

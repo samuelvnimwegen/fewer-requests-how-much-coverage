@@ -136,6 +136,7 @@ class FakeRecorder:
         code: Any = None,
         redo_skipped: int = 0,
         attempt_log: Path | None = None,
+        clock: Any = None,
     ) -> None:
         self.suite = suite
         self.service = service

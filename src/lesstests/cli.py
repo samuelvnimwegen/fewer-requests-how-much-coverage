@@ -20,13 +20,13 @@ from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
 from lesstests.record.compare import LiveComparison
-from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.record.recording import ExecutionClock, RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
 from lesstests.subject.java import Outcome
-from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
+from lesstests.subject.subjects import SUBJECTS, LocalSubject, Runners, SuiteCatalog
 
 
 class Command(Protocol):
@@ -177,6 +177,7 @@ class RecordCommand:
         parser.add_argument("--project", type=Path, required=True, help="the Maven or Gradle project of the subject")
         parser.add_argument("--suite", required=True, help="suite name, like single-agent or multi-agent")
         parser.add_argument("--out", type=Path, required=True, help="the recording folder")
+        parser.add_argument("--execution-clock", type=Path, help="write reset and test time after a local warm up")
         parser.add_argument("--attempt-log", type=Path, help="append reset and JVM costs for each attempt")
         filters = parser.add_mutually_exclusive_group()
         filters.add_argument("--pick", type=Path, help="file of exact test identifiers in a saved pick")
@@ -209,6 +210,12 @@ class RecordCommand:
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
+        clock = None
+        if args.execution_clock is not None:
+            if not isinstance(subject, LocalSubject) or recording.has_meta:
+                raise ValueError("An execution clock requires a fresh recording of a local service")
+            url = f"http://127.0.0.1:{subject.service_port}{subject.container.health_path}"
+            clock = ExecutionClock(url, args.execution_clock)
         recorder = Recorder(
             suite,
             runner,
@@ -219,6 +226,7 @@ class RecordCommand:
             connection.code,
             subject.redo_skipped,
             args.attempt_log,
+            clock,
         )
         meta = {
             "subject": subject.name,
