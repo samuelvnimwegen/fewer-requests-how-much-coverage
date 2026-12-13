@@ -1,5 +1,6 @@
 """The server under test: a Docker container, a container with its database, or a live API."""
 
+import os
 import subprocess
 import time
 import urllib.error
@@ -67,6 +68,7 @@ class HealthCheck:
         """
         url = f"http://{self.address.host}:{self.address.port}{self.path}"
         deadline = time.monotonic() + self.timeout
+        poll_number = 0
         while time.monotonic() < deadline:
             try:
                 with urllib.request.urlopen(url, timeout=2) as answer:
@@ -74,6 +76,9 @@ class HealthCheck:
                         return
             except (urllib.error.URLError, ConnectionError, TimeoutError):
                 pass
+            poll_number += 1
+            if os.environ.get("LESSTESTS_LOG_READINESS") == "1":
+                print(f"Readiness poll {poll_number} pending for {name}", flush=True)
             time.sleep(0.25)
         raise TimeoutError(f"{name} did not answer 200 on {url} within {self.timeout} s")
 

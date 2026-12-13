@@ -1,6 +1,7 @@
 """The Record step: every test runs alone and its exchanges land in a recording folder."""
 
 import json
+import os
 import shutil
 import time
 import urllib.request
@@ -342,24 +343,34 @@ class ExecutionClock:
     url: str
     output: Path
 
-    def start(self) -> float:
-        """Make one successful untimed request after the service's own readiness check.
-
-        Returns:
-            Monotonic time immediately after the warm up.
+    def measure(self, service: Service, workload: Callable[[], None]) -> None:
+        """Run the workload after fresh preparation at a starting load below one.
 
         Raises:
             RuntimeError: If the check request does not return 200.
         """
-        with urllib.request.urlopen(self.url, timeout=5) as response:
-            if response.status != 200:
-                raise RuntimeError(f"Warm up returned HTTP {response.status}")
-            response.read()
-        return time.monotonic()
-
-    def finish(self, start: float) -> None:
-        """Write elapsed execution time before service teardown."""
-        self.output.write_text(json.dumps({"seconds": time.monotonic() - start}), encoding="utf-8")
+        while True:
+            while os.getloadavg()[0] >= 1:
+                time.sleep(10)
+            try:
+                service.start()
+                with urllib.request.urlopen(self.url, timeout=5) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"Warm up returned HTTP {response.status}")
+                    response.read()
+                load = os.getloadavg()[0]
+                print(f"Fresh service ready after warm up, load {load}", flush=True)
+                if load >= 1:
+                    continue
+                opened = datetime.now(UTC).isoformat()
+                start = time.monotonic()
+                workload()
+                seconds = time.monotonic() - start
+                closed = datetime.now(UTC).isoformat()
+                self.output.write_text(json.dumps(dict(seconds=seconds, opened=opened, closed=closed, load=load)))
+                return
+            finally:
+                service.stop()
 
 
 class Recorder:
@@ -379,13 +390,13 @@ class Recorder:
         code: ServerCoverage | None = None,
         redo_skipped: int = 0,
         attempt_log: Path | None = None,
-        clock: ExecutionClock | None = None,
+        prepared: bool = False,
     ) -> None:
         """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo.
 
         A test that comes back skipped is reset and run again, at most `redo_skipped` more times.
         """
-        self._clock = clock
+        self._prepared = prepared
         self._attempt_log = attempt_log
         self._redo_skipped = redo_skipped
         self._suite = suite
@@ -418,12 +429,12 @@ class Recorder:
         self._recording.write_meta({**meta, "tests": len(tests), "started": started})
         with self._proxy:
             try:
-                self._service.start()
+                if not self._prepared:
+                    self._service.start()
                 self._code_after_start()
                 recorded = {test for test in tests if self._recording.has(test)}
                 pending = (set(tests) - recorded) | self._reset.redo(recorded, tests)
                 previous: JavaTest | None = None
-                start = self._clock.start() if self._clock else 0.0
                 for number, test in enumerate(tests, start=1):
                     if test not in pending:
                         continue
@@ -432,10 +443,9 @@ class Recorder:
                     self._recording.save(record)
                     if progress is not None:
                         progress(number, len(tests), record)
-                if self._clock:
-                    self._clock.finish(start)
             finally:
-                self._service.stop()
+                if not self._prepared:
+                    self._service.stop()
         finished = datetime.now(UTC).isoformat(timespec="seconds")
         self._recording.write_meta({**meta, "tests": len(tests), "started": started, "finished": finished})
 

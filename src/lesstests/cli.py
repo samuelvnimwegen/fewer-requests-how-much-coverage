@@ -26,7 +26,7 @@ from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
 from lesstests.subject.java import Outcome
-from lesstests.subject.subjects import SUBJECTS, LocalSubject, Runners, SuiteCatalog
+from lesstests.subject.subjects import SUBJECTS, Connection, LocalSubject, Runners, Subject, SuiteCatalog
 
 
 class Command(Protocol):
@@ -202,20 +202,36 @@ class RecordCommand:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
+        connection = subject.connect(EnvFile.read(args.env_file), jacoco)
+        if args.execution_clock is None:
+            self._workload(args, subject, project, recording, connection, preparation_start, False)
+            return
+        if not isinstance(subject, LocalSubject) or recording.has_meta:
+            raise ValueError("An execution clock requires a fresh recording of a local service")
+        url = f"http://127.0.0.1:{subject.service_port}{subject.container.health_path}"
+        clock = ExecutionClock(url, args.execution_clock)
+        clock.measure(
+            connection.service,
+            lambda: self._workload(args, subject, project, recording, connection, time.monotonic(), True),
+        )
+
+    def _workload(
+        self,
+        args: argparse.Namespace,
+        subject: Subject,
+        project: Path,
+        recording: Recording,
+        connection: Connection,
+        preparation_start: float,
+        prepared: bool,
+    ) -> None:
         built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
         print(f"Compiling a copy of {project} ...", flush=True)
         built.prepare()
-        connection = subject.connect(EnvFile.read(args.env_file), jacoco)
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
-        clock = None
-        if args.execution_clock is not None:
-            if not isinstance(subject, LocalSubject) or recording.has_meta:
-                raise ValueError("An execution clock requires a fresh recording of a local service")
-            url = f"http://127.0.0.1:{subject.service_port}{subject.container.health_path}"
-            clock = ExecutionClock(url, args.execution_clock)
         recorder = Recorder(
             suite,
             runner,
@@ -226,7 +242,7 @@ class RecordCommand:
             connection.code,
             subject.redo_skipped,
             args.attempt_log,
-            clock,
+            prepared,
         )
         meta = {
             "subject": subject.name,

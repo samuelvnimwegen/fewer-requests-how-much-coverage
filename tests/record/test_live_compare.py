@@ -46,3 +46,33 @@ def test_failure_identity_and_changing_values():
     assert not LiveComparison.same_site(a, b, a, site("expected 11 but got 14"))
     assert not LiveComparison.same_site(a, b, a, site("expected 10 failures, got 14"))
     assert LiveComparison.same_site(a, b, a, None) is None
+
+
+def test_execution_clock_reprepares_before_workload(tmp_path: Path, monkeypatch):
+    from io import BytesIO
+
+    from lesstests.record import recording
+
+    calls = []
+
+    class Service:
+        def start(self):
+            calls.append("start")
+
+        def stop(self):
+            calls.append("stop")
+
+    class Warmup(BytesIO):
+        status = 200
+
+    def warm(*args, **kwargs):
+        calls.append("warm")
+        return Warmup()
+
+    loads = iter([(0.0, 0, 0), (1.2, 0, 0), (0.0, 0, 0), (0.5, 0, 0)])
+    monkeypatch.setattr(recording.os, "getloadavg", lambda: next(loads))
+    monkeypatch.setattr(recording.urllib.request, "urlopen", warm)
+    p = tmp_path / "clock.json"
+    recording.ExecutionClock("http://127.0.0.1/", p).measure(Service(), lambda: calls.append("workload"))
+    assert calls == ["start", "warm", "stop", "start", "warm", "workload", "stop"]
+    assert json.loads(p.read_text())["load"] == 0.5
