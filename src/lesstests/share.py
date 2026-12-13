@@ -35,6 +35,7 @@ class Trace:
     keys: list
     calls: list
     refills: list
+    exclusion: str | None
 
     @classmethod
     def read(cls, record, rename, barrier):
@@ -45,6 +46,7 @@ class Trace:
         """
         origins = {}
         keys, calls, refills = [], [], []
+        exclusion = "recording error" if record["errors"] else None
         eligible = record["outcome"] == "passed" and not record["errors"]
         for index, exchange in enumerate(record["exchanges"]):
             request = exchange["request"]
@@ -54,6 +56,11 @@ class Trace:
             calls.append((family, refill or method not in {"GET", "HEAD", "OPTIONS"}))
             refills.append(refill)
             headers = request["headers"]
+            if eligible and index + 1 < len(record["exchanges"]):
+                if barrier and refill:
+                    exclusion = "refill barrier"
+                elif any(v == "<redacted>" for _, v in headers):
+                    exclusion = "redacted header"
             eligible &= not (barrier and refill) and all(v != "<redacted>" for _, v in headers)
             body = request["body"]
             if rename and any(k.lower() == "content-type" and "json" in v.lower() for k, v in headers):
@@ -77,7 +84,7 @@ class Trace:
                 continue
             for path, value in leaves(parsed):
                 origins.setdefault(encoded(value), ("response", index, path))
-        return cls(record["test"], record["outcome"] == "passed", keys, calls, refills)
+        return cls(record["test"], record["outcome"] == "passed", keys, calls, refills, exclusion)
 
 
 def precedence(left, right):
@@ -112,7 +119,7 @@ class Share:
         groups = defaultdict(list)
         reasons = {}
         for trace in traces:
-            reason = "failed alone" if not trace.passed else "no matching setup"
+            reason = "failed alone" if not trace.passed else (trace.exclusion or "no matching setup")
             for index in groups[trace.keys[0]] if trace.keys else ():
                 members, graph = trees[index]
                 trial = {key: set(value) for key, value in graph.items()}

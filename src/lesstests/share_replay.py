@@ -50,3 +50,61 @@ class Replay:
                 self.service.stop()
         cache = self.proxy.cache
         return dict(resets=len(trees), forwarded=cache.forwarded, hits=cache.hits, mismatches=cache.mismatches)
+
+
+class Repair:
+    """Move changed members to their own reset and repeat until the retained trees pass."""
+
+    @classmethod
+    def validate(cls, trees, baseline, run, repeat):
+        """Check each replay against the isolated recording and an independent noise control.
+
+        Args:
+            trees: The planner's trees in execution order.
+            baseline: Original instrumented records keyed by invocation.
+            run: Execute a forest and return the instrumented records keyed by invocation.
+            repeat: Run one original test alone and return its instrumented record.
+
+        Returns:
+            The final forest, reasons for moved tests and unresolved differences from singleton tests.
+
+        Raises:
+            ValueError: When any expected observation or its assertion evidence is missing.
+        """
+        from lesstests.share_compare import Observations
+
+        controls = {}
+        removed = {}
+        while True:
+            observed = run(trees)
+            if set(observed) != set(baseline):
+                raise ValueError("Replay invocation set differs from Record")
+            differences = {}
+            for name, reference in baseline.items():
+                current = observed[name]
+                if "checks" not in reference or "checks" not in current:
+                    raise ValueError(f"Missing assertion evidence for {name}")
+                delta = Observations.differences(reference, current)
+                if delta["changed"]:
+                    if name not in controls:
+                        controls[name] = repeat(name)
+                    delta = Observations.differences(reference, current, controls[name])
+                if delta["changed"]:
+                    differences[name] = delta["changed"]
+            repaired = []
+            moved = []
+            for tree in trees:
+                members = tree["members"]
+                keep = []
+                for member in members:
+                    name = member["test"]
+                    if len(members) > 1 and name in differences:
+                        removed[name] = differences[name]
+                        moved.append({"members": [{"test": name, "prefix_nodes": []}]})
+                    else:
+                        keep.append(member)
+                if keep:
+                    repaired.append({**tree, "members": keep})
+            if not moved:
+                return trees, removed, differences
+            trees = repaired + moved

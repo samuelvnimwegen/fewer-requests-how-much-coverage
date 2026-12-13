@@ -74,3 +74,30 @@ def test_status_and_lost_assertions_survive_noise_mask():
     delta = Observations.differences(a, b, observed(3, 500, []))
     assert set(delta["changed"]) == {(0, "status"), ("checks",)}
     assert delta["masked"] == [(0, "json", "random")]
+
+
+def test_repair_moves_a_member_and_rechecks_the_whole_suite():
+    from lesstests.share_replay import Repair
+
+    baseline = {k: {**record(k, [exchange("GET", "/")]), "checks": ["a"]} for k in ("left", "right")}
+    calls = []
+
+    def run(trees):
+        calls.append(len(trees))
+        if len(trees) == 1:
+            return {**baseline, "right": {**baseline["right"], "checks": []}}
+        return baseline
+
+    trees = [{"members": [{"test": k, "prefix_nodes": [0]} for k in baseline]}]
+    final, moved, remaining = Repair.validate(trees, baseline, run, baseline.__getitem__)
+    assert len(final) == 2
+    assert moved == {"right": [("checks",)]}
+    assert remaining == {}
+    assert calls == [1, 2]
+
+
+def test_redacted_prefix_has_its_own_singleton_reason():
+    call = exchange("GET", "/")
+    call["request"]["headers"].append(["Authorization", "<redacted>"])
+    r = record("a", [call, exchange("GET", "/other")])
+    assert Share.plan([Trace.read(r, True, False)])["alone"] == {"redacted header": 1}
