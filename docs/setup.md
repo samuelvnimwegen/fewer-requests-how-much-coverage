@@ -52,3 +52,39 @@ The proxy's certificate authority is in `~/.cache/lesstests/ca`.
 Code coverage needs the `lib` folder of a JaCoCo release with `jacocoagent.jar` and `jacococli.jar` (0.8.14 or newer, for Fineract's Java 25 classes), given with `--jacoco` or `LESSTESTS_JACOCO`.
 
 The helper runs on the `java` on the PATH, which needs to be 16 or newer, so the Java 21 above works. Google Drive has no code coverage, since its server isn't ours to run.
+
+## Parallel runs
+
+Set `LESSTESTS_LANE` to a nonnegative whole number before running a command.
+For example, `LESSTESTS_LANE=1 lesstests record ...` uses ports 8191, 8192
+and 8193 for Fineract. Each lane adds 100 times its number to every local
+port. Docker container and network names end in `-lane1` in that example.
+An unset value or zero uses the default ports and names. An empty value is an
+error, so a script with an empty variable can't land in lane zero by accident.
+Give concurrent runs different lanes and separate output folders.
+
+A lane must keep every port under 65536, which for Fineract means lane 574 at
+most. The command stops before it starts anything when the lane is too high.
+
+In a lane above zero the PetStore tests still call their fixed port. A test
+listener sends REST Assured requests to the lane's proxy instead. A test that
+opens its own connection without REST Assured still reaches the port of lane
+zero, so keep such a suite in lane zero.
+
+Lanes only move what the tool starts. Three things stay shared.
+
+* A test that opens a fixed port of its own on the host collides with the same
+  test in another lane. Fineract's `CreditBureauTest` does this with a mock
+  server.
+* Two commands that read the same recording at the same time can write the
+  same cache files inside it. Give each one its own copy of the recording.
+* Two Google Drive runs with the same account see each other's files and
+  trash. Each lane has its own certificate authority folder, which ends in
+  `-lane1` for lane 1, but the account is still one.
+
+With Fineract in a lane above zero, the env file must not set the backend
+address to another value than the lane's. The command stops when it does.
+
+Recorded paths of a live API changed with this feature in one small way. A
+request target is only cut down to its path and query when it starts with
+`http://` or `https://`. A path that carries a URL in its query now stays whole.
