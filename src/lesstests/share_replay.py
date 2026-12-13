@@ -3,9 +3,23 @@
 import json
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING, TypedDict, cast
 
 from lesstests.record.recording import RecordedTest
 from lesstests.subject.java import JavaTest
+
+if TYPE_CHECKING:
+
+    class _GroupDuration(TypedDict):
+        members: int
+        seconds: float
+
+    class _ReplayCost(TypedDict):
+        resets: int
+        forwarded: int
+        hits: int
+        mismatches: int
+        group_durations: list[_GroupDuration]
 
 
 class Replay:
@@ -18,7 +32,7 @@ class Replay:
         self.runner = runner
         self.checks = checks
 
-    def run(self, trees, out):
+    def run(self, trees, out) -> "_ReplayCost":
         """Reset for each tree and execute its invocations in the planned order.
 
         Returns:
@@ -29,7 +43,7 @@ class Replay:
         """
         records = out / "tests"
         records.mkdir()
-        durations = []
+        durations: list[_GroupDuration] = []
         with self.proxy:
             try:
                 self.service.start()
@@ -54,12 +68,15 @@ class Replay:
             finally:
                 self.service.stop()
         cache = self.proxy.cache
-        return dict(
-            resets=len(trees),
-            forwarded=cache.forwarded,
-            hits=cache.hits,
-            mismatches=cache.mismatches,
-            group_durations=durations,
+        return cast(
+            "_ReplayCost",
+            dict(
+                resets=len(trees),
+                forwarded=cache.forwarded,
+                hits=cache.hits,
+                mismatches=cache.mismatches,
+                group_durations=durations,
+            ),
         )
 
 

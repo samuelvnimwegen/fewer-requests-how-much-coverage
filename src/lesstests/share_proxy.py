@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from threading import Lock
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
 from lesstests.http.exchange import Exchange
@@ -57,6 +58,13 @@ class PrefixCache:
             return response
 
 
+if TYPE_CHECKING:
+    from lesstests.record.proxy import _LoggingServer
+
+    class _SharingServer(_LoggingServer):
+        cache: PrefixCache
+
+
 class _SharingHandler(_ForwardingHandler):
     def _request(self, body):
         request = super()._request(body)
@@ -67,7 +75,7 @@ class _SharingHandler(_ForwardingHandler):
         return request
 
     def _send_upstream(self, request):
-        return self.server.cache.answer(request, super()._send_upstream)
+        return cast("_SharingServer", self.server).cache.answer(request, super()._send_upstream)
 
 
 class SharingProxy(RecordingProxy):
@@ -80,6 +88,8 @@ class SharingProxy(RecordingProxy):
 
     def _make_server(self):
         server = super()._make_server()
+        if TYPE_CHECKING:
+            server = cast(_SharingServer, server)
         server.RequestHandlerClass = _SharingHandler
         server.cache = self.cache
         return server

@@ -18,7 +18,11 @@ class Observations:
         Returns:
             A mapping whose keys identify a call and a field.
         """
-        result = {("test",): record["test"], ("outcome",): record["outcome"], ("calls",): len(record["exchanges"])}
+        result: dict[tuple[str | int, ...], object] = {
+            ("test",): record["test"],
+            ("outcome",): record["outcome"],
+            ("calls",): len(record["exchanges"]),
+        }
         if "checks" in record:
             result["checks",] = tuple(record["checks"])
         for i, exchange in enumerate(record["exchanges"]):
