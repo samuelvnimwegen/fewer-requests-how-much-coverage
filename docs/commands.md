@@ -72,6 +72,14 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
 
+## reduce
+
+`reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).
+
+```bash
+uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
+```
+
 ## merge
 
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.

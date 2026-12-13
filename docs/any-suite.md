@@ -47,3 +47,26 @@ An operation is the method plus a route shape learned from the whole recording. 
 3. It shares an inner child with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`. The shared child must be a word. An id under both, as in `/pets/1/tags` and `/owners/2/pets`, does not count.
 
 The rule works from the root down, so a variable found at one depth shapes the parents below it. It can both merge two operations and split one. It is a guess from traffic, so read the operations it names before trusting a pick on a new suite.
+
+## reduce
+
+```bash
+uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --budgets cover 50 25
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | A suite recording in the layout above |
+| `--out` | The folder for the pick lists |
+| `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
+
+* The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
+* `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
+* The request count of a pick is an estimate. The setup requests of a shared fixture count for the first test that used it and its cleanup requests for the last, so a pick that drops those tests and keeps another user of the fixture sends a few more.
+* A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
+
+| File in `--out` | What it holds |
+|---|---|
+| `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
+| `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
+| `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |

@@ -35,7 +35,7 @@ flowchart LR
 | [How it works](how-it-works.md) | What every step does, and why it does it that way |
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
-| [Suites of any framework](any-suite.md) | The one file layout for a suite in any language, and the items read from it |
+| [Suites of any framework](any-suite.md) | The one file layout for a suite in any language, the items read from it, and `reduce` |
 | [Output](output.md) | The files a run writes |
 
 ## Where the code is
@@ -58,6 +58,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
 | `suite/routes.py` | Route shapes learned from traffic, for a suite with no API description |
 | `suite/items.py` | The items of every test, read from that recording alone |
+| `suite/pick.py` | `reduce`: the smallest cover or a budget pick from that recording |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |

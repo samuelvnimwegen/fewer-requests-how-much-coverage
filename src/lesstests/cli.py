@@ -32,6 +32,8 @@ from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
 from lesstests.subject.java import Outcome
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
+from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.pick import ReductionReport, SuitePicker
 
 
 class Command(Protocol):
@@ -361,6 +363,27 @@ class SelectCommand(CoverCommand):
             )
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
+
+
+class ReduceCommand:
+    """Pick a smaller suite from a recording of any framework."""
+
+    name = "reduce"
+    help = "pick the tests to keep from a suite recording of any framework, with no API description"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording file, the output folder and the budgets."""
+        parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument(
+            "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
+        )
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write one list of test ids per budget and print the summary."""
+        picker = SuitePicker(SuiteRecording.load(args.recording))
+        summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
+        print(ReductionReport(summary).markdown())
 
 
 class CodeCeilingCommand:
@@ -799,6 +822,7 @@ COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     CoverageCommand(),
     SelectCommand(),
+    ReduceCommand(),
     CodeCeilingCommand(),
     MergeCommand(),
     PlanCommand(),
