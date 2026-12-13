@@ -56,6 +56,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
 | `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
 | `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
+| `suite/watch.py` | `watch` and `join`: the traffic of a whole suite run, joined with the times of its tests |
+| `suite/plugin/` | The pytest plugin that writes those times |
 | `suite/routes.py` | Route shapes learned from traffic, for a suite with no API description |
 | `suite/items.py` | The items of every test, read from that recording alone |
 | `suite/pick.py` | `reduce`: the smallest cover or a budget pick from that recording |

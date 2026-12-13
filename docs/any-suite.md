@@ -24,6 +24,33 @@ One JSON lines file. The first line is the head, and every other line is one req
 * Setup and cleanup count for the test they ran under. The setup of a fixture shared by a module counts for the first test that asked for it, and its cleanup for the last test of that module.
 * Any runner can write this file. It needs the requests with their arrival times, which a proxy in front of the API gives for any language, and the start and end time of every test.
 
+## Recording a pytest suite
+
+Three steps make the layout from a real run. The proxy and the tests must run on one machine, since both write times of the same clock.
+
+```bash
+# 1. A proxy on the port the tests call. It forwards to the API and writes runs/meili/exchanges.jsonl.
+uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+
+# 2. The whole suite, once, with the marks plugin. `watch` prints this line with the right paths.
+PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin pytest -p lesstests_marks --lesstests-marks runs/meili/marks.jsonl
+
+# 3. Stop the proxy with Ctrl-C, then give every request its test.
+uv run lesstests join --run runs/meili
+```
+
+| File in the run folder | Written by | What it holds |
+|---|---|---|
+| `exchanges.jsonl` | `watch` | One line per request with its answer and the time the answer came back. No headers. A request the API never answered has a line with its error, and `join` counts those. |
+| `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
+| `suite.jsonl` | `join` | The layout above |
+
+* A request belongs to the test that was running when its answer came back. A test runs from before its first fixture to after its last cleanup.
+* The plugin is one file that imports only the standard library, so the suite's own environment needs no `lesstests` install. `PYTEST_DISABLE_PLUGIN_AUTOLOAD` does not stop it, since `-p` loads it by name.
+* The tests must run one after another. With `pytest-xdist` two tests run at the same moment, and a time can not tell them apart.
+* A test's outcome is the worst of its setup, call and teardown.
+* For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
+
 ## The items
 
 Every item starts with the name of its family.
