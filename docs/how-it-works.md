@@ -75,3 +75,29 @@ Select still picks tests on RESTCov only. `select`, `plan` and Bench then report
 `fault-run` resets the service before each test. The healthy control must pass and the selected test method must acknowledge the matching reply. The proxy then changes one matching reply on a fresh run and checks for a client receipt again. An assertion failure or client error counts as caught only if it repeats with the same failure kind and class under another passing control.
 
 Catching a changed reply shows what the client checked. On two small datasets, FastAPI and Restful-Booker, response faults ranked small suites poorly against server faults, so a caught response fault is no proof of a server bug.
+
+## Request cases
+
+A request case is one request seen by its operation, its `command` query argument, the status it got and the inputs the test chose. The inputs are the path, the JSON body leaves and the query arguments. Path segments stay as sent, empty ones included. Arrays keep their order, and a repeated query argument keeps its position apart from its name. Numbers are read exactly, so `100` and `100.0` are the same input while two large numbers that differ in the last digit stay apart. A JSON string stays a string. A body that is not JSON counts by its hash. Credentials only count as a mark. The main user is the first visible, non empty `Authorization` value of the recording. Any other value is another user, and a request without one has no user. The HTTPS recorder hides every credential as `<redacted>`, and such a request counts as an unknown user.
+
+`cases` builds the cases of two recordings and lists the cases of the original that the new one never sends. Coverage items count parameter names, so a rewritten suite and a cut one can look the same there. Cases also see the values.
+
+### Where a value came from
+
+Some values change from run to run without the test choosing them, such as an id the server hands out. Comparing them as literals would make two runs of the same suite differ. So each value can get an origin in place of its literal, and two values with the same origin are equal.
+
+Origins come from a class that follows the `Origins` protocol. Each recording gets a fresh one. The command line always uses the default below. Another class can only be passed in from Python for now.
+
+A recording does not keep the order its tests ran in, so the order is a guess. It comes from the `Date` header of each test's first answer. A test without a readable `Date` uses the time its record was saved in its place. Equal times go by the save time, then by the test id. A copied recording loses the save times, and a recorder clock that differs from the server clock can turn the order around when both kinds of time are mixed.
+
+The default knows only what holds for any API. A successful answer that holds a whole number or a string under a key named `id`, or ending in `Id`, `ID` or `_id`, issues that value as an id. A later request that sends it as a path segment, or under such a key, uses an id made by the run. The ids of one request are numbered, like `<id 1 from the run>` and `<id 2 from the run>`, so a request that sends one id twice stays apart from one that sends two ids. Every other value stays as sent.
+
+This default can't know a few things.
+
+* A generated name, a random string or today's date stays a literal, so two runs of the same suite can differ on it. Only a profile written for the API can say which helper made such a value.
+* It doesn't know which kind of resource an id points to. A client id and a loan id from the run look the same.
+* A fixed literal that happens to equal an issued id gets the origin by mistake. A plain number in a path is taken for an id as soon as the run issued that number.
+* An id the server hands out under another name, or only in a header, stays a literal.
+* Tests that start in the same second are read in the order of their ids, which may not be the order they ran.
+
+A case says nothing about server state, about what the test asserts on the answer, or about headers other than credentials.
