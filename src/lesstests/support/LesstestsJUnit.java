@@ -99,6 +99,7 @@ public final class LesstestsJUnit {
     }
 
     private static void run(Path reports, List<String> ids) throws Exception {
+        useProxy();
         Map<String, String> outcomes = new LinkedHashMap<>();
         List<DiscoverySelector> selectors = new ArrayList<>();
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
@@ -131,6 +132,22 @@ public final class LesstestsJUnit {
             lines.add(id + "\t" + listener.outcome(id));
         }
         Files.write(reports.resolve("results.tsv"), lines, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Sends every RestAssured request through the lesstests proxy of a lane, like the TestNG listener does.
+     *
+     * Reflection keeps this file free of RestAssured, which not every JUnit project holds. Without the
+     * lesstests.proxy.host property nothing changes.
+     */
+    private static void useProxy() throws ReflectiveOperationException {
+        String host = System.getProperty("lesstests.proxy.host");
+        if (host == null || host.isEmpty()) {
+            return;
+        }
+        int port = Integer.parseInt(System.getProperty("lesstests.proxy.port"));
+        Class<?> restAssured = Class.forName("io.restassured.RestAssured");
+        restAssured.getMethod("proxy", String.class, int.class).invoke(null, host, port);
     }
 
     /** Keeps the worst outcome per method, and which classes failed or got skipped as a whole. */

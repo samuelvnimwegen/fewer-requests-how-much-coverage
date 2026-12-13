@@ -438,6 +438,16 @@ class MavenProject:
         subprocess.run(["javac", "-cp", self.classpath, "-d", str(classes), str(source)], check=True)
         return classes.resolve()
 
+    def compile_helpers(self, output: Path) -> Path:
+        """Compile this checkout's JUnit helpers, since a recorded copy holds the helpers of its own day.
+
+        Returns:
+            The extra classpath directory for this run.
+        """
+        classes = output / "helper-classes"
+        JavaHelpers(JUnitLauncher.HELPERS, classes).compile("javac", self.classpath)
+        return classes.resolve()
+
     @property
     def _java_helpers(self) -> JavaHelpers:
         return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
@@ -495,6 +505,16 @@ class GradleProject:
         self.overlays = overlays
         self._env = env or {}
         self.helpers = helpers
+
+    def compile_helpers(self, output: Path) -> Path:
+        """Compile this checkout's JUnit helpers, since a recorded copy holds the helpers of its own day.
+
+        Returns:
+            The extra classpath directory for this run.
+        """
+        classes = output / "helper-classes"
+        JavaHelpers(JUnitLauncher.HELPERS, classes).compile("javac", self.classpath)
+        return classes.resolve()
 
     @property
     def _java_helpers(self) -> JavaHelpers:

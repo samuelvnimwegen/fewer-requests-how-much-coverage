@@ -301,8 +301,12 @@ class Runners:
         timeouts = subject.timeouts
         launcher = subject.toolchain.launcher()
         if isinstance(subject, LocalSubject) and isinstance(project, MavenProject) and Lane.current().number:
-            # A fault run writes its flags into this properties dict for every trial, so the dict must stay shared.
-            settings = replace(settings, classpath=(*settings.classpath, project.compile_listener(output)))
+            # A JUnit test in a lane only reaches the lane's proxy through the helper of this checkout.
+            extra = project.compile_listener(output) if isinstance(launcher, TestNgLauncher) else None
+            extra = project.compile_helpers(output) if isinstance(launcher, JUnitLauncher) else extra
+            if extra is not None:
+                # A fault run writes its flags into this properties dict for every trial, so the dict must stay shared.
+                settings = replace(settings, classpath=(*settings.classpath, extra))
         return JvmRunner(project, output, timeouts.test, settings, launcher, timeouts.suite)
 
 
