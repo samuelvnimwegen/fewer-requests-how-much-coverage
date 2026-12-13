@@ -23,6 +23,7 @@ from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 from lesstests.select.study import CoverStudy, SelectionStudy, StudyReport
+from lesstests.share import ShareCommand
 from lesstests.subject.java import Outcome
 from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
 
@@ -603,6 +604,7 @@ class FaultRunCommand:
 
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
+    ShareCommand(),
     CoverageCommand(),
     SelectCommand(),
     CodeCeilingCommand(),

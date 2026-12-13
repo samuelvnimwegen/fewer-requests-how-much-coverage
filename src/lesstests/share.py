@@ -181,19 +181,34 @@ class Share:
         }
 
 
-def main():
-    """Write the plan for one recording to standard output."""
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("recording", type=Path)
-    parser.add_argument("--exact", action="store_true")
-    parser.add_argument("--refill-barrier", action="store_true")
-    args = parser.parse_args()
-    files = sorted((args.recording / "tests").glob("*.json"))
-    if not files:
-        parser.error("Recording contains no tests")
-    traces = [Trace.read(json.loads(f.read_text()), not args.exact, args.refill_barrier) for f in files]
-    print(json.dumps(Share.plan(traces), indent=2))
+class ShareCommand:
+    """Write the offline shared setup forest for a recorded suite."""
+
+    name = "share"
+    help = "plan shared setup from a Java suite recording"
+
+    def add_arguments(self, parser):
+        """Declare the recording and matching rules."""
+        parser.add_argument("--recording", type=Path, required=True)
+        parser.add_argument("--exact", action="store_true")
+        parser.add_argument("--refill-barrier", action="store_true")
+        parser.add_argument("--out", type=Path, required=True)
+
+    def run(self, args):
+        """Write a plan with all original invocations and the predicted costs.
+
+        Raises:
+            ValueError: When the folder contains no recorded invocations.
+        """
+        files = sorted((args.recording / "tests").glob("*.json"))
+        if not files:
+            raise ValueError("Recording contains no tests")
+        traces = [Trace.read(json.loads(f.read_text()), not args.exact, args.refill_barrier) for f in files]
+        args.out.write_text(json.dumps(Share.plan(traces), indent=2) + "\n")
 
 
 if __name__ == "__main__":
-    main()
+    command = ShareCommand()
+    parser = argparse.ArgumentParser(description=command.help)
+    command.add_arguments(parser)
+    command.run(parser.parse_args())
