@@ -128,3 +128,22 @@ def test_adapter_refuses_containers(tmp_path):
     adapter = WindowAdapter(None, None, None, {}, None, containers=lambda: ["lesstests-vampi"])
     with pytest.raises(RuntimeError):
         adapter.no_other_container()
+
+
+def test_build_receipt_names_the_forest_the_rounds_run(tmp_path):
+    refs = References(
+        write(tmp_path / "f1", [record("t")]), write(tmp_path / "f2", [record("t")]), tmp_path / "old.json"
+    )
+    new = tmp_path / "new.json"
+    new.write_text('{"trees": []}')
+    adapter = WindowAdapter(
+        None,
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {"s": refs},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:00Z",
+    )
+    receipt = adapter.verify_observation("s", "build", {"forest": str(new)})
+    assert refs.forest == new and receipt["accepted_plan"] == References.digest([new])

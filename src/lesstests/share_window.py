@@ -330,6 +330,8 @@ class WindowAdapter:
             The completed receipt.
         """
         refs = self.references[suite]
+        if arm == "build" and "forest" in observation:
+            refs.forest = Path(observation["forest"])
         plan, controls = refs.identities()
         result = {
             **observation,
