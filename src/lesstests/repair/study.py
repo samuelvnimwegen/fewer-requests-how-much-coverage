@@ -1,0 +1,128 @@
+"""Run a picked list alone, repair its red tests and check the repaired list."""
+
+import json
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+from lesstests.repair.loop import OutOfRuns, RepairLoop, Run
+
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """Which tests share one server. Without a pattern the whole suite is one scope."""
+
+    pattern: re.Pattern[str] | None = None
+
+    def of(self, test: str) -> str:
+        """Name the scope of a test.
+
+        Returns:
+            The first group of the match, the whole match without a group, or the empty name without a match.
+        """
+        match = self.pattern.search(test) if self.pattern else None
+        if match is None:
+            return ""
+        return match.group(1) if match.groups() else match.group(0)
+
+
+class AloneStudy:
+    """The Repair step on one picked list.
+
+    A kept test counts as red when it is red in every run of the list alone. The pick came from tests that
+    passed in the full suite, so such a test fails only because other tests are gone. A test that is red in
+    some runs only is reported and left alone.
+    """
+
+    def __init__(self, order: list[str], kept: list[str], scope: Scope, run: Run, repeats: int = 2) -> None:
+        """Keep the plan order, the picked list, the scope rule and the run function.
+
+        Raises:
+            ValueError: If a kept test is not in the order.
+        """
+        unknown = set(kept).difference(order)
+        if unknown:
+            raise ValueError(f"The order holds no test named {sorted(unknown)[0]}")
+        self.order = order
+        self.kept = [test for test in order if test in set(kept)]
+        self.scope = scope
+        self.run = run
+        self.repeats = repeats
+
+    def _alone(self, tests: list[str]) -> list[set[str] | None]:
+        """Run a list the set number of times.
+
+        Returns:
+            The red tests of each run. A run that could not start is left out.
+        """
+        results: list[set[str] | None] = []
+        try:
+            for _ in range(self.repeats):
+                results.append(self.run(tests))
+        except OutOfRuns:
+            pass
+        return results
+
+    def repair(self, out: Path) -> dict[str, Any]:
+        """Run the list alone, repair it and write `repaired.txt` and `repair.json`.
+
+        Returns:
+            The summary that was written.
+
+        Raises:
+            RuntimeError: If a run of the picked list gave no usable report.
+        """
+        first = [red for red in self._alone(self.kept) if red is not None]
+        if len(first) < self.repeats:
+            raise RuntimeError(f"The picked list did not run alone {self.repeats} times with a usable report")
+        red = set.intersection(*first)
+        loop = RepairLoop(self.order, {test: self.scope.of(test) for test in self.order}, self.kept, self.run)
+        repairs = loop.repair_all(red)
+        repaired = loop.repaired_list()
+        final = self._alone(repaired) if repaired != self.kept else [*first]
+        summary = {
+            "kept": len(self.kept),
+            "red_alone": sorted(red),
+            "red_in_some_runs": sorted(set.union(*first) - red),
+            "repairs": [asdict(repair) for repair in repairs],
+            "repaired": len(repaired),
+            "final_runs": [None if result is None else sorted(result) for result in final],
+            "green": len(final) == self.repeats and all(result == set() for result in final),
+        }
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "repaired.txt").write_text("".join(f"{test}\n" for test in repaired), encoding="utf-8")
+        (out / "repair.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        return summary
+
+
+class RepairReport:
+    """The summary of a repair in a few lines of Markdown."""
+
+    def __init__(self, summary: dict[str, Any]) -> None:
+        """Keep the summary written by `AloneStudy.repair`."""
+        self.summary = summary
+
+    def markdown(self) -> str:
+        """Write what was red, what came back and whether the repaired list is green.
+
+        Returns:
+            The report text.
+        """
+        summary = self.summary
+        lines = [
+            f"{summary['kept']} kept tests, {len(summary['red_alone'])} red alone, "
+            f"{len(summary['red_in_some_runs'])} red in some runs only.",
+        ]
+        if summary["repairs"]:
+            lines += ["", "| Red test | Candidates | Added back | Runs | Result |", "|---|---|---|---|---|"]
+        for repair in summary["repairs"]:
+            result = "repaired" if repair["repaired"] else "still red"
+            added = ", ".join(f"`{test}`" for test in repair["added"]) or "nothing"
+            lines.append(
+                f"| `{repair['test']}` | {len(repair['candidates'])} | {added} | {repair['runs']} "
+                f"| {result}{'' if repair['finished'] else ', out of runs'} |"
+            )
+        verdict = "green in every run" if summary["green"] else "NOT green in every run"
+        lines += ["", f"The repaired list has {summary['repaired']} tests and is {verdict}."]
+        return "\n".join(lines) + "\n"
