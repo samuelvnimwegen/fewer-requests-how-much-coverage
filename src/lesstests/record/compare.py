@@ -101,8 +101,30 @@ class LiveComparison:
             raise ValueError(f"Identifier differs in {folder}: {name}")
         exchanges = row["exchanges"]
         signature = [(e["request"]["method"], e["request"]["target"], e["response"]["status"]) for e in exchanges]
-        site = cls.failure(folder, name) if row["outcome"] == "failed" else ()
+        site = cls.failure(folder, name) if row["outcome"] in {"failed", "error"} else ()
         return row["outcome"], signature, [cls.body(e["response"]["body"]) for e in exchanges], site
+
+    @staticmethod
+    def same_site(a: tuple | None, b: tuple | None, ref: tuple | None, live: tuple | None) -> bool | None:
+        """Compare failure identities while allowing numeric tokens that vary in aligned controls.
+
+        Returns:
+            Agreement, or None if either observation lacks a failure location.
+        """
+        if ref is None or live is None or ref == live:
+            return None if ref is None or live is None else True
+        if not (a and b and ref and live):
+            return False
+        if len({(site[0], site[2]) for site in (a, b, ref, live)}) != 1:
+            return False
+        parts = [re.split(r"(?<![\w.])([+-]?\d+(?:\.\d+)?)(?![\w.])", site[1]) for site in (a, b, ref, live)]
+        if len({len(tokens) for tokens in parts}) != 1:
+            return False
+        return all(
+            base == current
+            or (index % 2 == 1 and first != second and parts[0][::2] == parts[1][::2] == parts[2][::2] == parts[3][::2])
+            for index, (first, second, base, current) in enumerate(zip(*parts, strict=True))
+        )
 
     @classmethod
     def compare(cls, first: Path, second: Path, arm: Path, pick: set[str], archive: Path) -> list:
@@ -136,7 +158,7 @@ class LiveComparison:
                     )
                     for i, (left, right) in enumerate(zip(ref[2], live[2], strict=False))
                 )
-                site = None if ref[3] is None or live[3] is None else ref[3] == live[3]
+                site = cls.same_site(a[3], b[3], ref[3], live[3])
                 checks[label] = dict(outcome=ref[0] == live[0], sequence=ref[1] == live[1], body=body, site=site)
             results.append(dict(test=name, unstable=a != b, mask_count=len(masks), checks=checks, outcome=live[0]))
         return results

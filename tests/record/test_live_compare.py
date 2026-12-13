@@ -34,3 +34,15 @@ def test_pick_rejects_duplicate_and_unknown_identifiers(tmp_path: Path):
     a = record(tmp_path / "a", "OK")
     with pytest.raises(ValueError, match="identifiers differ"):
         LiveComparison.compare(a, a, a, {"extra"}, a)
+
+
+def test_failure_identity_and_changing_values():
+    def site(message):
+        return "AssertionError", message, "test(Demo.java:12)"
+
+    a = site("expected 10 but got 12")
+    b = site("expected 10 but got 13")
+    assert LiveComparison.same_site(a, b, a, site("expected 10 but got 14"))
+    assert not LiveComparison.same_site(a, b, a, site("expected 11 but got 14"))
+    assert not LiveComparison.same_site(a, b, a, site("expected 10 failures, got 14"))
+    assert LiveComparison.same_site(a, b, a, None) is None
