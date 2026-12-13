@@ -54,6 +54,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
+| `coverage/values.py` | Parameter value coverage, the eighth criterion, counted by the tool |
 | `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
 | `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
 | `suite/watch.py` | `watch` and `join`: the traffic of a whole suite run, joined with the times of its tests |

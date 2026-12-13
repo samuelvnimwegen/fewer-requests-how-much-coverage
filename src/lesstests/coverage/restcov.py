@@ -14,7 +14,7 @@ from lesstests.subject.java import JavaTest
 
 
 class Criterion(StrEnum):
-    """The seven criteria RESTCov counts. Each value is the prefix of its keys in RESTCov's metrics."""
+    """The eight criteria of black box coverage. RESTCov counts the first seven, the tool counts parameter values."""
 
     PATH = "path"
     OPERATION = "operation"
@@ -23,6 +23,16 @@ class Criterion(StrEnum):
     RESPONSE_TYPE = "response_type"
     STATUS = "status"
     STATUS_CLASS = "status_class"
+    PARAMETER_VALUE = "parameter_value"
+
+    @classmethod
+    def restcov(cls) -> tuple["Criterion", ...]:
+        """The seven criteria RESTCov counts.
+
+        Returns:
+            Every criterion but parameter values.
+        """
+        return tuple(criterion for criterion in cls if criterion is not cls.PARAMETER_VALUE)
 
     @property
     def seen_metric(self) -> str:
@@ -84,6 +94,23 @@ class CoverageSet:
             The hash.
         """
         return hash(self.items)
+
+    def __or__(self, other: "CoverageSet") -> "CoverageSet":
+        """Join the items of another set.
+
+        Returns:
+            The items in either set.
+        """
+        return CoverageSet(self.items | other.items)
+
+    def only(self, criteria: Iterable[Criterion]) -> "CoverageSet":
+        """Keep the items of some criteria.
+
+        Returns:
+            The items of those criteria.
+        """
+        kept = set(criteria)
+        return CoverageSet(item for item in self.items if item.criterion in kept)
 
     def __len__(self) -> int:
         """Count all items.
@@ -167,7 +194,7 @@ class RestCovReport:
         Returns:
             The total per criterion.
         """
-        return {criterion.value: int(self.metrics[criterion.total_metric]) for criterion in Criterion}
+        return {criterion.value: int(self.metrics[criterion.total_metric]) for criterion in Criterion.restcov()}
 
     def items(self) -> CoverageSet:
         """Rebuild the covered items from the per operation lists.
@@ -190,7 +217,7 @@ class RestCovReport:
         counts = self.items().counts()
         wrong = {
             criterion.value: (counts[criterion.value], self.metrics[criterion.seen_metric])
-            for criterion in Criterion
+            for criterion in Criterion.restcov()
             if counts[criterion.value] != self.metrics[criterion.seen_metric]
         }
         if wrong:
@@ -314,6 +341,23 @@ class SuiteCoverage:
             return None
         coverage = cls.load(path)
         return coverage if set(coverage.per_test) == {record.test for record in recording.records()} else None
+
+    @property
+    def has_values(self) -> bool:
+        """Whether the parameter value items were counted."""
+        return Criterion.PARAMETER_VALUE.value in self.totals
+
+    def only(self, criteria: Iterable[Criterion]) -> Self:
+        """Keep the items and totals of some criteria.
+
+        Returns:
+            The coverage under those criteria.
+        """
+        kept = tuple(criteria)
+        names = {criterion.value for criterion in kept}
+        per_test = {test: items.only(kept) for test, items in self.per_test.items()}
+        totals = {name: total for name, total in self.totals.items() if name in names}
+        return type(self)(per_test, self.full.only(kept), totals)
 
     def of(self, tests: Iterable[JavaTest]) -> CoverageSet:
         """Join the items of some tests.

@@ -31,11 +31,13 @@ Google Drive is a live HTTPS API that can't be reset.
 
 RESTCov measures every test alone and the whole suite. The tool reads the covered items out of RESTCov's report. It checks that the items give the same counts as RESTCov, and that the tests together add up to the whole suite.
 
+The tool counts the eighth criterion, parameter values, itself. It reads the enum and boolean parameters of the API description and lists the documented values each test sends.
+
 ## 3. Select
 
 At each budget, an integer program keeps the tests that reach the most coverage items, and among those the ones with the fewest requests. Random draws 30 suites of the same size. A second baseline also matches how many tests send each number of requests.
 
-All three pick from the recording. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items.
+All three pick from the recording. RESTCov measures every smaller suite once more on its own logs, and the tool stops if that differs from the joined items. The program sees the seven RESTCov criteria, and the parameter values too with `--parameter-values`.
 
 ## 4. Merge
 

@@ -10,9 +10,10 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `tests/` | One JSON file per test with its outcome, run time and every exchange |
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
-| `coverage/coverage.json` | The coverage items of every test and of the whole suite |
-| `selection/report.md` | RESTCov items lost per budget and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
-| `selection/selection.json` | Every smaller suite with its tests, items and requests |
+| `coverage/coverage.json` | The coverage items of every test and of the whole suite, under RESTCov's seven criteria, with the documented total of each |
+| `coverage/parameter-values.json` | Made by `coverage`. The parameter value items of every test, the documented total, the sha256 of the API description and the paths the counter could not split |
+| `selection/report.md` | Items lost per budget under each criterion and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
+| `selection/selection.json` | Every smaller suite with its tests, the items it reaches (`covered`) and loses (`lost`) per criterion, and its requests. `parameter_values` says whether Selected kept the parameter values. |
 
 With code coverage it also holds:
 

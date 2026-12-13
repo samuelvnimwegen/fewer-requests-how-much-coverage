@@ -14,7 +14,7 @@ class FakeReport(RestCovReport):
         return self._items
 
     def totals(self) -> dict[str, int]:
-        return {criterion.value: 0 for criterion in Criterion}
+        return {criterion.value: 0 for criterion in Criterion.restcov()}
 
 
 class FakeRestCov(RestCov):
