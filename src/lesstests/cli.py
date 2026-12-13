@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -18,6 +19,7 @@ from lesstests.faults.plan import FaultPlan
 from lesstests.faults.run import FaultRun, FaultSession
 from lesstests.http.api import ApiDescription
 from lesstests.merge.study import MergeFolder, MergeStudy, PlanStudy
+from lesstests.record.compare import LiveComparison
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.code_ceiling import CeilingStudy
 from lesstests.select.filling import FILLING_RULES, FewestRequests
@@ -175,7 +177,10 @@ class RecordCommand:
         parser.add_argument("--project", type=Path, required=True, help="the Maven or Gradle project of the subject")
         parser.add_argument("--suite", required=True, help="suite name, like single-agent or multi-agent")
         parser.add_argument("--out", type=Path, required=True, help="the recording folder")
-        parser.add_argument("--only", help="record only the tests whose id matches this regular expression")
+        parser.add_argument("--attempt-log", type=Path, help="append reset and JVM costs for each attempt")
+        filters = parser.add_mutually_exclusive_group()
+        filters.add_argument("--pick", type=Path, help="file of exact test identifiers in a saved pick")
+        filters.add_argument("--only", help="record only the tests whose id matches this regular expression")
         parser.add_argument(
             "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
         )
@@ -187,7 +192,9 @@ class RecordCommand:
 
         Raises:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
+            ValueError: If a saved pick includes an unknown test identifier.
         """
+        preparation_start = time.monotonic()
         subject = SuiteCatalog.subject(args.subject, args.suite)
         jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
         if jacoco is not None and subject.server_code is None:
@@ -203,7 +210,15 @@ class RecordCommand:
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
         recorder = Recorder(
-            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
+            suite,
+            runner,
+            connection.service,
+            connection.proxy,
+            recording,
+            reset,
+            connection.code,
+            subject.redo_skipped,
+            args.attempt_log,
         )
         meta = {
             "subject": subject.name,
@@ -219,6 +234,14 @@ class RecordCommand:
             pattern = re.compile(args.only)
             tests = [test for test in suite.tests() if pattern.search(test.id)]
             meta["only"] = args.only
+        if args.pick is not None:
+            names = LiveComparison.names(args.pick)
+            tests = [test for test in suite.tests() if test.id in names]
+            if {test.id for test in tests} != names:
+                raise ValueError("The saved pick contains tests outside the suite")
+            meta["pick"] = sorted(names)
+        if args.attempt_log is not None:
+            print(f"Preparation seconds: {time.monotonic() - preparation_start:.6f}", flush=True)
         recorder.run(meta, Progress.recorded, tests)
         skipped = recording.skipped()
         if skipped:
@@ -601,8 +624,26 @@ class FaultRunCommand:
         experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
 
 
+class CompareCommand:
+    """Compare a recorded pick to two full controls and the archived suite."""
+
+    name = "compare-pick"
+    help = "compare a fresh recording to full controls"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recordings and exact pick."""
+        for option in ("first", "second", "archive", "arm", "pick"):
+            parser.add_argument("--" + option, type=Path, required=True)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the per test comparisons as JSON."""
+        names = LiveComparison.names(args.pick)
+        print(json.dumps(LiveComparison.compare(args.first, args.second, args.arm, names, args.archive), indent=2))
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
+    CompareCommand(),
     CoverageCommand(),
     SelectCommand(),
     CodeCeilingCommand(),

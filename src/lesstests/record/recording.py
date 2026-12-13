@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -349,11 +350,13 @@ class Recorder:
         reset: ResetPolicy | None = None,
         code: ServerCoverage | None = None,
         redo_skipped: int = 0,
+        attempt_log: Path | None = None,
     ) -> None:
         """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo.
 
         A test that comes back skipped is reset and run again, at most `redo_skipped` more times.
         """
+        self._attempt_log = attempt_log
         self._redo_skipped = redo_skipped
         self._suite = suite
         self._runner = runner
@@ -421,9 +424,12 @@ class Recorder:
         return record
 
     def _attempt(self, test: JavaTest, reset: bool) -> RecordedTest:
+        reset_start = time.monotonic()
         if reset:
             self._service.reset()
             self._code.clear()
+
+        reset_seconds = time.monotonic() - reset_start if reset else 0.0
 
         # A late answer from the previous test must not end up in this one.
         self._proxy.log.take()
@@ -432,4 +438,18 @@ class Recorder:
 
         # The dump comes before the record is saved, so a saved record always has its dump.
         self._code.dump(self._recording.exec_of(test))
-        return RecordedTest(test, result.outcome, result.seconds, exchanges, errors)
+        record = RecordedTest(test, result.outcome, result.seconds, exchanges, errors)
+        if self._attempt_log is not None:
+            event = dict(
+                test=test.id,
+                reset=reset,
+                reset_seconds=reset_seconds,
+                jvm_seconds=result.seconds,
+                requests=record.requests,
+                outcome=result.outcome.value,
+                errors=errors,
+                timeout=result.exit_code is None,
+            )
+            with self._attempt_log.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(event) + "\n")
+        return record
