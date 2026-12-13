@@ -101,3 +101,9 @@ def test_redacted_prefix_has_its_own_singleton_reason():
     call["request"]["headers"].append(["Authorization", "<redacted>"])
     r = record("a", [call, exchange("GET", "/other")])
     assert Share.plan([Trace.read(r, True, False)])["alone"] == {"redacted header": 1}
+
+
+def test_conflicting_writers_both_get_the_singleton_reason():
+    calls = [exchange("GET", "/setup"), exchange("PUT", "/users")]
+    traces = [Trace.read(record(k, calls), False, False) for k in ("a", "b")]
+    assert Share.plan(traces)["alone"] == {"predicted conflict": 2}

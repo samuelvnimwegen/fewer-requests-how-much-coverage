@@ -142,6 +142,7 @@ class Share:
                     groups[trace.keys[0]].append(len(trees))
                 trees.append(([trace], {trace.name: set()}))
             reasons[trace.name] = reason
+        root_counts = Counter(trace.keys[0] for trace in traces if trace.keys)
         output = []
         alone = Counter()
         full = sum(len(t.calls) for t in traces)
@@ -162,6 +163,9 @@ class Share:
                 rows.append({"test": name, "prefix_nodes": path})
             reason = reasons[members[0].name] if len(members) == 1 else None
             if reason:
+                first = members[0]
+                if first.keys and root_counts[first.keys[0]] > 1:
+                    reason = "predicted conflict"
                 alone[reason] += 1
             output.append({"members": rows, "alone_reason": reason})
         return {
