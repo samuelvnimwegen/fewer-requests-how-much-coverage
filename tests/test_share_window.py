@@ -8,10 +8,18 @@ from lesstests.share_window import GateLog, References, Window, WindowAdapter
 
 
 def record(name, outcome="passed", checks=("a",), status=200, date="x"):
-    return {"test": name, "outcome": outcome, "checks": list(checks), "errors": [],
-            "exchanges": [{"request": {"method": "GET", "target": "/", "headers": [], "body": {"text": ""}},
-                           "response": {"status": status, "reason": "OK", "headers": [["Date", date]],
-                                        "body": {"text": "{}"}}}]}
+    return {
+        "test": name,
+        "outcome": outcome,
+        "checks": list(checks),
+        "errors": [],
+        "exchanges": [
+            {
+                "request": {"method": "GET", "target": "/", "headers": [], "body": {"text": ""}},
+                "response": {"status": status, "reason": "OK", "headers": [["Date", date]], "body": {"text": "{}"}},
+            }
+        ],
+    }
 
 
 def write(folder, records):
@@ -66,24 +74,45 @@ class Runner:
         self.calls.append("warmup")
 
     def execute(self, suite, arm):
-        return {"records": str(self.records), "harness_exit": 0, "expected_tests": ["t"], "ran_tests": ["t"],
-                "timeouts": 0, "connection_errors": 0, "failed_resets": 0, "failed_health_checks": 0,
-                "foreign_containers_start": [], "foreign_containers_end": [], "foreign_containers_during": []}
+        return {
+            "records": str(self.records),
+            "harness_exit": 0,
+            "expected_tests": ["t"],
+            "ran_tests": ["t"],
+            "timeouts": 0,
+            "connection_errors": 0,
+            "failed_resets": 0,
+            "failed_health_checks": 0,
+            "foreign_containers_start": [],
+            "foreign_containers_end": [],
+            "foreign_containers_during": [],
+        }
 
     def stop(self):
         self.calls.append("stop")
 
 
 def test_adapter_receipt_and_waits(tmp_path):
-    refs = References(write(tmp_path / "f1", [record("t", date="1")]), write(tmp_path / "f2", [record("t", date="2")]),
-                      tmp_path / "forest.json")
+    refs = References(
+        write(tmp_path / "f1", [record("t", date="1")]),
+        write(tmp_path / "f2", [record("t", date="2")]),
+        tmp_path / "forest.json",
+    )
     refs.forest.write_text("[]")
     arm = write(tmp_path / "arm", [record("t", outcome="failed")])
     loads = iter([1.5, 0.4])
     slept = []
-    adapter = WindowAdapter(Runner(arm), Window(tmp_path / "w", tmp_path / "l"), GateLog(tmp_path / "none.csv"),
-                            {"s": refs}, None, containers=lambda: [], sleep=slept.append, load=lambda: next(loads),
-                            now=lambda: "2026-12-14T01:00:00Z")
+    adapter = WindowAdapter(
+        Runner(arm),
+        Window(tmp_path / "w", tmp_path / "l"),
+        GateLog(tmp_path / "none.csv"),
+        {"s": refs},
+        None,
+        containers=lambda: [],
+        sleep=slept.append,
+        load=lambda: next(loads),
+        now=lambda: "2026-12-14T01:00:00Z",
+    )
     assert adapter.idle() == 0.4 and slept == [60]
     adapter.gate_start()
     receipt = adapter.verify_observation("s", "shared", adapter.execute("s", "shared"))

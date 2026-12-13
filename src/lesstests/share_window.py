@@ -69,12 +69,21 @@ class Hardware:
         def output(*args):
             return self.run(list(args), stderr=subprocess.STDOUT, text=True).strip()
 
-        cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
-                   if line.startswith("model name"))
-        return {"cpu": cpu, "cores": os.cpu_count(), "memory": Path("/proc/meminfo").read_text().splitlines()[0],
-                "kernel": platform.release(), "docker": output("docker", "version", "--format", "{{.Server.Version}}"),
-                "java": output("java", "-version"), "python": sys.version,
-                "image": output("docker", "image", "inspect", "--format", "{{.Id}}", self.image)}
+        cpu = next(
+            line.split(":", 1)[1].strip()
+            for line in Path("/proc/cpuinfo").read_text().splitlines()
+            if line.startswith("model name")
+        )
+        return {
+            "cpu": cpu,
+            "cores": os.cpu_count(),
+            "memory": Path("/proc/meminfo").read_text().splitlines()[0],
+            "kernel": platform.release(),
+            "docker": output("docker", "version", "--format", "{{.Server.Version}}"),
+            "java": output("java", "-version"),
+            "python": sys.version,
+            "image": output("docker", "image", "inspect", "--format", "{{.Id}}", self.image),
+        }
 
 
 @dataclass(slots=True)
@@ -163,8 +172,10 @@ class References:
         Returns:
             The plan digest and the digests of both controls.
         """
-        return (self.digest([self.forest]),
-                [{"path": str(p), "sha256": self.digest(list(p.glob("*.json")))} for p in (self.full1, self.full2)])
+        return (
+            self.digest([self.forest]),
+            [{"path": str(p), "sha256": self.digest(list(p.glob("*.json")))} for p in (self.full1, self.full2)],
+        )
 
     def preservation(self):
         """Build the comparison of an arm against these controls.
@@ -202,9 +213,11 @@ class WindowAdapter:
     started: str = ""
 
     def __post_init__(self):
+        """List running containers through Docker unless a caller gives another source."""
         if self.containers is None:
             self.containers = lambda: subprocess.check_output(
-                ["docker", "ps", "--format", "{{.Names}}"], text=True).split()
+                ["docker", "ps", "--format", "{{.Names}}"], text=True
+            ).split()
 
     def verify_window(self):
         """Refuse to go on outside the window."""
@@ -223,6 +236,9 @@ class WindowAdapter:
 
         Returns:
             The start record that the stage stores.
+
+        Raises:
+            RuntimeError: When a container is up at the window start.
         """
         start = self.now()
         self.window.verify()
@@ -230,8 +246,13 @@ class WindowAdapter:
         if foreign:
             raise RuntimeError(f"Containers up at the window start: {foreign}")
         self.sleep(self.wait_seconds)
-        return {"start": start, "exclusive": True, "readiness": {"containers": [], "marker": str(self.window.marker)},
-                "reservation": str(self.window.machine_lock), "wait_seconds": self.wait_seconds}
+        return {
+            "start": start,
+            "exclusive": True,
+            "readiness": {"containers": [], "marker": str(self.window.marker)},
+            "reservation": str(self.window.machine_lock),
+            "wait_seconds": self.wait_seconds,
+        }
 
     def no_other_container(self):
         """Refuse to go on while any container is up between arms.
@@ -310,8 +331,12 @@ class WindowAdapter:
         """
         refs = self.references[suite]
         plan, controls = refs.identities()
-        result = {**observation, "accepted_plan": plan, "reference_controls": controls,
-                  "foreign_gate_grants": self.gate.overlapping(self.started, self.now())}
+        result = {
+            **observation,
+            "accepted_plan": plan,
+            "reference_controls": controls,
+            "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
+        }
         if arm != "build":
             result["preservation_differences"] = refs.preservation().deltas(References.load(observation["records"]))
         else:
@@ -324,9 +349,20 @@ class WindowAdapter:
         Raises:
             ValueError: When a field the stage reads is missing.
         """
-        needed = ("harness_exit", "expected_tests", "ran_tests", "timeouts", "connection_errors", "failed_resets",
-                  "failed_health_checks", "foreign_containers_start", "foreign_containers_end",
-                  "foreign_containers_during", "foreign_gate_grants", "preservation_differences")
+        needed = (
+            "harness_exit",
+            "expected_tests",
+            "ran_tests",
+            "timeouts",
+            "connection_errors",
+            "failed_resets",
+            "failed_health_checks",
+            "foreign_containers_start",
+            "foreign_containers_end",
+            "foreign_containers_during",
+            "foreign_gate_grants",
+            "preservation_differences",
+        )
         missing = [key for key in needed if key not in observation]
         if missing:
             raise ValueError(f"Receipt lacks {missing}")
