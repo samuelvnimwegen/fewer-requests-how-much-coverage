@@ -69,13 +69,17 @@ class AssertionAgent:
                 raise CompileError(f"{command[0]} failed on the assertion agent:\n{result.stderr[-4000:]}")
         return cls(jar.resolve())
 
-    def settings(self, trace: Path) -> JvmSettings:
+    def settings(self, trace: Path, packages: tuple[str, ...] = ()) -> JvmSettings:
         """Load the agent into every test JVM through `JAVA_TOOL_OPTIONS`, writing its trace to one file.
+
+        `packages` limits where the agent looks for test and setup methods, like `("generations.",)`.
 
         Returns:
             The settings to merge into the runner's.
         """
         options = f"-javaagent:{self.jar} -Dlesstests.assertions={trace.resolve()}"
+        if packages:
+            options += f" -Dlesstests.assertions.packages={','.join(packages)}"
         return JvmSettings(public_env={"JAVA_TOOL_OPTIONS": options})
 
 

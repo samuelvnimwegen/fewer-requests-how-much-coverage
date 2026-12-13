@@ -6,6 +6,7 @@ import static net.bytebuddy.matcher.ElementMatchers.isPublic;
 import static net.bytebuddy.matcher.ElementMatchers.isStatic;
 import static net.bytebuddy.matcher.ElementMatchers.nameStartsWith;
 import static net.bytebuddy.matcher.ElementMatchers.namedOneOf;
+import static net.bytebuddy.matcher.ElementMatchers.none;
 import static net.bytebuddy.matcher.ElementMatchers.not;
 
 import java.io.FileOutputStream;
@@ -24,7 +25,9 @@ import net.bytebuddy.matcher.ElementMatcher;
  * An assertion is a call of TestNG, JUnit or Hamcrest assert and fail methods, or a check of a RestAssured answer.
  * Only the outermost call counts, so an assertEquals that calls fail inside is one assertion. Each line names the
  * site, which is the first frame outside the libraries. Test and setup methods write where they begin and end, and
- * an end by an exception says whether that exception came out of an assertion.
+ * an end by an exception says whether that exception came out of an assertion. The lesstests.assertions.packages
+ * property, a comma separated list of package prefixes, limits where test and setup methods are looked for. That
+ * saves the agent from reading every class the test JVM loads.
  */
 public final class AssertionTrace {
 
@@ -65,6 +68,15 @@ public final class AssertionTrace {
         for (String prefix : LIBRARIES) {
             library = library.or(nameStartsWith(prefix));
         }
+        ElementMatcher.Junction<TypeDescription> tests = not(library);
+        String packages = System.getProperty("lesstests.assertions.packages", "");
+        if (!packages.isEmpty()) {
+            ElementMatcher.Junction<TypeDescription> own = none();
+            for (String prefix : packages.split(",")) {
+                own = own.or(nameStartsWith(prefix));
+            }
+            tests = tests.and(own);
+        }
         new AgentBuilder.Default()
                 .with(AgentBuilder.Listener.StreamWriting.toSystemError().withErrorsOnly())
                 .type(namedOneOf(ASSERTION_TYPES))
@@ -73,7 +85,7 @@ public final class AssertionTrace {
                 .type(namedOneOf("io.restassured.internal.ValidatableResponseOptionsImpl"))
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(Check.class)
                         .on(isPublic().and(not(isStatic())).and(namedOneOf(ANSWER_CHECKS)))))
-                .type(not(library).and(declaresMethod(isAnnotatedWith(namedOneOf(TEST_ANNOTATIONS)))))
+                .type(tests.and(declaresMethod(isAnnotatedWith(namedOneOf(TEST_ANNOTATIONS)))))
                 .transform((builder, type, loader, module, domain) -> builder.visit(Advice.to(Body.class)
                         .on(isAnnotatedWith(namedOneOf(TEST_ANNOTATIONS)))))
                 .installOn(instrumentation);

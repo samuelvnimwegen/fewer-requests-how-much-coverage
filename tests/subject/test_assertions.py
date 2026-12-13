@@ -79,6 +79,9 @@ def test_the_agent_goes_into_every_test_jvm(tmp_path: Path) -> None:
     options = settings.public_env["JAVA_TOOL_OPTIONS"]
     assert f"-javaagent:{tmp_path / 'agent.jar'}" in options
     assert f"-Dlesstests.assertions={tmp_path / 'trace.tsv'}" in options
+    assert "packages" not in options
+    limited = AssertionAgent(tmp_path / "agent.jar").settings(tmp_path / "trace.tsv", ("generations.", "client."))
+    assert "-Dlesstests.assertions.packages=generations.,client." in limited.public_env["JAVA_TOOL_OPTIONS"]
 
 
 @pytest.mark.skipif(shutil.which("javac") is None, reason="needs a JDK")
