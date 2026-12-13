@@ -243,7 +243,7 @@ class PlanStudy:
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         records = self._recording.records()
-        plan = VersionPlanner(api, (self._coverage, records)).plan(options)
+        plan = VersionPlanner(api, (self._coverage, records), self._recording.failures()).plan(options)
         if self._code is not None:
             self._code.annotate(plan)
         recording = str(self._recording.folder)
