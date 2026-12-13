@@ -37,6 +37,17 @@ With code coverage it also holds:
 
 With code coverage, `rounds/` also holds a dump per merged copy, and `merged/` the dumps of the kept ones.
 
+## The rerun folder
+
+`rerun --out` writes a folder in the layout of a recording: `meta.json`, `tests/`, `restcov-logs/` and `testng/`, but no `project/`. Its `meta.json` also names the recording it ran from, the copy it ran and the policy under `policy`. Every policy but `every-test` also writes a name in words under `reset`, such as `after writes`, as `record` does.
+
+| Path | What it holds |
+|---|---|
+| `order.txt` | The tests in the order they ran, one id per line |
+| `run.json` | The policy, the number of tests and resets, the wall time of the whole run with the start and the stop of the service, the time of each reset with the test it came before, the time of each test in run order, and under `after-difference` the first outcome, time and number of requests of each test that ran twice. Times are in seconds. |
+
+`compare --out` writes `counts`, one entry per test that differs with its outcomes, calls and fields, the tests only one run has, and the noise it left out.
+
 ## The plan folder
 
 The plan folder holds `meta.json`, which names the recording's project copy for the benchmark, `plan.json`, `plan.md` and `bench/`.
