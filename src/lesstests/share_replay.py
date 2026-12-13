@@ -19,7 +19,20 @@ class Replay:
         self.checks = checks
 
     def run(self, trees, out):
-        """Reset for each tree and execute its invocations in the planned order.
+        """Start the service, replay the trees and remove the service.
+
+        Returns:
+            Physical request and reset counts and the number of cache hits.
+        """
+        with self.proxy:
+            try:
+                self.service.start()
+                return self.replay(trees, out)
+            finally:
+                self.service.stop()
+
+    def replay(self, trees, out):
+        """Reset for each tree and execute its invocations in the planned order, on a started service and proxy.
 
         Returns:
             Physical request and reset counts and the number of cache hits.
@@ -30,29 +43,24 @@ class Replay:
         records = out / "tests"
         records.mkdir()
         durations = []
-        with self.proxy:
-            try:
-                self.service.start()
-                for tree in trees:
-                    self.service.reset()
-                    self.proxy.cache.begin_tree()
-                    started = time.monotonic()
-                    for row in tree["members"]:
-                        self.proxy.cache.begin_test(row["prefix_nodes"])
-                        self.checks.unlink(missing_ok=True)
-                        test = JavaTest.from_id(row["test"])
-                        result = self.runner.run(test)
-                        exchanges, errors = self.proxy.log.take()
-                        entry = RecordedTest(test, result.outcome, result.seconds, exchanges, errors).to_dict()
-                        entry["checks"] = self.checks.read_text().splitlines() if self.checks.exists() else []
-                        entry["forwarded_exchanges"] = [x.to_dict() for x in self.proxy.cache.live]
-                        entry["timed_out"] = result.exit_code is None
-                        (records / (test.id + ".json")).write_text(json.dumps(entry))
-                        if errors or entry["timed_out"]:
-                            raise RuntimeError(f"Transport or JVM failure in {test.id}")
-                    durations.append({"members": len(tree["members"]), "seconds": time.monotonic() - started})
-            finally:
-                self.service.stop()
+        for tree in trees:
+            self.service.reset()
+            self.proxy.cache.begin_tree()
+            started = time.monotonic()
+            for row in tree["members"]:
+                self.proxy.cache.begin_test(row["prefix_nodes"])
+                self.checks.unlink(missing_ok=True)
+                test = JavaTest.from_id(row["test"])
+                result = self.runner.run(test)
+                exchanges, errors = self.proxy.log.take()
+                entry = RecordedTest(test, result.outcome, result.seconds, exchanges, errors).to_dict()
+                entry["checks"] = self.checks.read_text().splitlines() if self.checks.exists() else []
+                entry["forwarded_exchanges"] = [x.to_dict() for x in self.proxy.cache.live]
+                entry["timed_out"] = result.exit_code is None
+                (records / (test.id + ".json")).write_text(json.dumps(entry))
+                if errors or entry["timed_out"]:
+                    raise RuntimeError(f"Transport or JVM failure in {test.id}")
+            durations.append({"members": len(tree["members"]), "seconds": time.monotonic() - started})
         cache = self.proxy.cache
         return dict(
             resets=len(trees),

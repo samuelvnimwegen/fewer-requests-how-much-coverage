@@ -116,3 +116,32 @@ def test_missing_control_answer_cannot_mask_an_observed_body_change():
     delta = Observations.differences(a, b, record("a", []))
     assert delta["changed"]
     assert not delta["masked"]
+
+
+def test_cache_restart_forgets_warmup_counts():
+    cache = PrefixCache()
+    cache.begin_tree()
+    cache.begin_test([0])
+    cache.answer("GET /", lambda request: "answer")
+    cache.restart()
+    assert (cache.forwarded, cache.hits, cache.live, cache.entries) == (0, 0, [], {})
+
+
+def test_replay_on_a_started_service_resets_every_tree(tmp_path):
+    from types import SimpleNamespace
+
+    from lesstests.share_replay import Replay
+    from lesstests.subject.java import Outcome
+
+    events = []
+    service = SimpleNamespace(
+        reset=lambda: events.append("reset"), start=lambda: events.append("start"), stop=lambda: events.append("stop")
+    )
+    log = SimpleNamespace(take=lambda: ([], []))
+    proxy = SimpleNamespace(cache=PrefixCache(), log=log)
+    result = SimpleNamespace(outcome=Outcome("passed"), seconds=0.1, exit_code=0)
+    runner = SimpleNamespace(run=lambda test: result)
+    trees = [{"members": [{"test": "a.B.c", "prefix_nodes": []}]}, {"members": [{"test": "a.B.d", "prefix_nodes": []}]}]
+    cost = Replay(service, proxy, runner, tmp_path / "checks.txt").replay(trees, tmp_path)
+    assert events == ["reset", "reset"] and cost["resets"] == 2
+    assert sorted(f.name for f in (tmp_path / "tests").iterdir()) == ["a.B.c.json", "a.B.d.json"]

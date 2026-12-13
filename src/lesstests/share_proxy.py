@@ -27,6 +27,16 @@ class PrefixCache:
             self.entries.clear()
             self.path = iter(())
 
+    def restart(self):
+        """Forget every answer and count, such as those of an untimed warm up request."""
+        with self.lock:
+            self.entries.clear()
+            self.path = iter(())
+            self.forwarded = 0
+            self.hits = 0
+            self.mismatches = 0
+            self.live = []
+
     def begin_test(self, nodes):
         """Supply prefix positions for one invocation."""
         with self.lock:
