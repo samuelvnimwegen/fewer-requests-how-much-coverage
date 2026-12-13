@@ -1,6 +1,7 @@
 """Run an offline setup plan through the Java recorder's local proxy."""
 
 import json
+import time
 from pathlib import Path
 
 from lesstests.record.recording import RecordedTest
@@ -28,12 +29,14 @@ class Replay:
         """
         records = out / "tests"
         records.mkdir()
+        durations = []
         with self.proxy:
             try:
                 self.service.start()
                 for tree in trees:
                     self.service.reset()
                     self.proxy.cache.begin_tree()
+                    started = time.monotonic()
                     for row in tree["members"]:
                         self.proxy.cache.begin_test(row["prefix_nodes"])
                         self.checks.unlink(missing_ok=True)
@@ -47,10 +50,17 @@ class Replay:
                         (records / (test.id + ".json")).write_text(json.dumps(entry))
                         if errors or entry["timed_out"]:
                             raise RuntimeError(f"Transport or JVM failure in {test.id}")
+                    durations.append({"members": len(tree["members"]), "seconds": time.monotonic() - started})
             finally:
                 self.service.stop()
         cache = self.proxy.cache
-        return dict(resets=len(trees), forwarded=cache.forwarded, hits=cache.hits, mismatches=cache.mismatches)
+        return dict(
+            resets=len(trees),
+            forwarded=cache.forwarded,
+            hits=cache.hits,
+            mismatches=cache.mismatches,
+            group_durations=durations,
+        )
 
 
 class Repair:
