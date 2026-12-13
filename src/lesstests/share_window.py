@@ -1,0 +1,336 @@
+"""Answer every call of a frozen timing stage inside the director's exclusive window.
+
+The arm work itself sits behind an ArmRunner, because how a replay starts its service is still a choice of method.
+"""
+
+import csv
+import fcntl
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Protocol
+
+from lesstests.share_preserve import Preservation
+
+
+class ArmRunner(Protocol):
+    """Prepare, run and stop one arm of one suite."""
+
+    def prepare(self, suite: str, arm: str, workdir: Path) -> None:
+        """Start a fresh service and proxy for the arm, outside the clock."""
+        ...
+
+    def health(self) -> dict:
+        """Wait for the service to answer.
+
+        Returns:
+            The readiness polls with their attempts.
+        """
+        ...
+
+    def warmup(self) -> None:
+        """Send one untimed check request."""
+        ...
+
+    def execute(self, suite: str, arm: str) -> dict:
+        """Run the arm workload. The adapter's clock surrounds this call.
+
+        Returns:
+            The machinery fields of the receipt and the folder of the test records under "records".
+        """
+        ...
+
+    def stop(self) -> None:
+        """Remove the service and proxy."""
+        ...
+
+
+@dataclass(slots=True)
+class Hardware:
+    """Record the machine and software that a stage ran on."""
+
+    image: str
+    run: object = subprocess.check_output
+
+    def capture(self):
+        """Read CPU, cores, memory, kernel, Docker, Java, Python and the image digest.
+
+        Returns:
+            The facts as strings and numbers.
+        """
+
+        def output(*args):
+            return self.run(list(args), stderr=subprocess.STDOUT, text=True).strip()
+
+        cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                   if line.startswith("model name"))
+        return {"cpu": cpu, "cores": os.cpu_count(), "memory": Path("/proc/meminfo").read_text().splitlines()[0],
+                "kernel": platform.release(), "docker": output("docker", "version", "--format", "{{.Server.Version}}"),
+                "java": output("java", "-version"), "python": sys.version,
+                "image": output("docker", "image", "inspect", "--format", "{{.Id}}", self.image)}
+
+
+@dataclass(slots=True)
+class Window:
+    """The director's window marker and the machine lock that the director holds alone."""
+
+    marker: Path
+    machine_lock: Path
+
+    def verify(self):
+        """Refuse to work outside an open window.
+
+        Raises:
+            RuntimeError: When the marker is missing or the machine lock is not held exclusively.
+        """
+        if not self.marker.exists():
+            raise RuntimeError(f"No timing window: {self.marker} is missing")
+        if not self.exclusive():
+            raise RuntimeError("The machine lock is not held exclusively")
+
+    def exclusive(self):
+        """Check that a shared request on the machine lock would wait.
+
+        Returns:
+            True when someone holds the lock exclusively.
+        """
+        with self.machine_lock.open("a") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(stream, fcntl.LOCK_UN)
+            return False
+
+
+@dataclass(slots=True)
+class GateLog:
+    """Read the gate log for grants that overlap a timed run."""
+
+    path: Path
+
+    def overlapping(self, start, end):
+        """List every grant that was live between two UTC stamps.
+
+        Returns:
+            The gate log rows whose interval meets the given one.
+        """
+        if not self.path.exists():
+            return []
+        with self.path.open() as stream:
+            return [r for r in csv.DictReader(stream) if r["start_utc"] <= end and r["end_utc"] >= start]
+
+
+@dataclass(slots=True)
+class References:
+    """The gated full controls and the accepted forest of one suite."""
+
+    full1: Path
+    full2: Path
+    forest: Path
+
+    @staticmethod
+    def load(folder):
+        """Read one record per test.
+
+        Returns:
+            Records keyed by test.
+        """
+        return {f.stem: json.loads(f.read_text()) for f in sorted(Path(folder).glob("*.json"))}
+
+    @staticmethod
+    def digest(paths):
+        """Hash files in name order.
+
+        Returns:
+            A sha256 hex digest over names and contents.
+        """
+        hasher = hashlib.sha256()
+        for path in sorted(paths):
+            hasher.update(path.name.encode() + b"\0" + path.read_bytes())
+        return hasher.hexdigest()
+
+    def identities(self):
+        """Name the accepted plan and the controls by their content.
+
+        Returns:
+            The plan digest and the digests of both controls.
+        """
+        return (self.digest([self.forest]),
+                [{"path": str(p), "sha256": self.digest(list(p.glob("*.json")))} for p in (self.full1, self.full2)])
+
+    def preservation(self):
+        """Build the comparison of an arm against these controls.
+
+        Returns:
+            A Preservation with full1 as reference and full2 as mask source.
+        """
+        return Preservation(self.load(self.full1), self.load(self.full2))
+
+
+def utc():
+    """Read the clock of the wall.
+
+    Returns:
+        The UTC time in the gate log's format.
+    """
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@dataclass(slots=True)
+class WindowAdapter:
+    """Every call that timing.Stage makes, for the E2a arms."""
+
+    runner: ArmRunner
+    window: Window
+    gate: GateLog
+    references: dict
+    hardware_facts: Hardware
+    containers: object = None
+    sleep: object = time.sleep
+    load: object = field(default=lambda: os.getloadavg()[0])
+    clock: object = time.monotonic
+    now: object = utc
+    wait_seconds: int = 60
+    started: str = ""
+
+    def __post_init__(self):
+        if self.containers is None:
+            self.containers = lambda: subprocess.check_output(
+                ["docker", "ps", "--format", "{{.Names}}"], text=True).split()
+
+    def verify_window(self):
+        """Refuse to go on outside the window."""
+        self.window.verify()
+
+    def hardware(self):
+        """Record the machine.
+
+        Returns:
+            The facts of Hardware.capture.
+        """
+        return self.hardware_facts.capture()
+
+    def window_readiness_and_wait(self):
+        """Check the window, then wait one minute without timing anything.
+
+        Returns:
+            The start record that the stage stores.
+        """
+        start = self.now()
+        self.window.verify()
+        foreign = self.containers()
+        if foreign:
+            raise RuntimeError(f"Containers up at the window start: {foreign}")
+        self.sleep(self.wait_seconds)
+        return {"start": start, "exclusive": True, "readiness": {"containers": [], "marker": str(self.window.marker)},
+                "reservation": str(self.window.machine_lock), "wait_seconds": self.wait_seconds}
+
+    def no_other_container(self):
+        """Refuse to go on while any container is up between arms.
+
+        Raises:
+            RuntimeError: When a container is up.
+        """
+        names = self.containers()
+        if names:
+            raise RuntimeError(f"Containers up between arms: {names}")
+
+    def gate_start(self):
+        """Note the start of the arm for the gate log check.
+
+        Returns:
+            The UTC stamp.
+        """
+        self.started = self.now()
+        return self.started
+
+    def gate_end(self, start):
+        """Note the end of the arm.
+
+        Returns:
+            The UTC stamp.
+        """
+        return self.now()
+
+    def idle(self):
+        """Wait outside the clock until the one minute load is under 1.
+
+        Returns:
+            The load that let the arm go on.
+        """
+        while (load := self.load()) >= 1:
+            self.sleep(60)
+        return load
+
+    def load_now(self):
+        """Read the one minute load.
+
+        Returns:
+            The load.
+        """
+        return self.load()
+
+    def prepare(self, suite, arm, workdir):
+        """Hand the preparation to the runner."""
+        self.runner.prepare(suite, arm, workdir)
+
+    def health(self):
+        """Hand the readiness check to the runner.
+
+        Returns:
+            The runner's readiness record.
+        """
+        return self.runner.health()
+
+    def warmup(self):
+        """Hand the untimed check request to the runner."""
+        self.runner.warmup()
+
+    def execute(self, suite, arm):
+        """Run the arm. The stage opens and closes the clock around this call.
+
+        Returns:
+            The runner's receipt.
+        """
+        return self.runner.execute(suite, arm)
+
+    def verify_observation(self, suite, arm, observation):
+        """Add the plan and control identities, the grants of the run and the preservation deltas.
+
+        Returns:
+            The completed receipt.
+        """
+        refs = self.references[suite]
+        plan, controls = refs.identities()
+        result = {**observation, "accepted_plan": plan, "reference_controls": controls,
+                  "foreign_gate_grants": self.gate.overlapping(self.started, self.now())}
+        if arm != "build":
+            result["preservation_differences"] = refs.preservation().deltas(References.load(observation["records"]))
+        else:
+            result.setdefault("preservation_differences", [])
+        return result
+
+    def check_machinery(self, observation):
+        """Refuse a receipt that lacks a machinery field.
+
+        Raises:
+            ValueError: When a field the stage reads is missing.
+        """
+        needed = ("harness_exit", "expected_tests", "ran_tests", "timeouts", "connection_errors", "failed_resets",
+                  "failed_health_checks", "foreign_containers_start", "foreign_containers_end",
+                  "foreign_containers_during", "foreign_gate_grants", "preservation_differences")
+        missing = [key for key in needed if key not in observation]
+        if missing:
+            raise ValueError(f"Receipt lacks {missing}")
+
+    def stop(self):
+        """Hand the teardown to the runner."""
+        self.runner.stop()

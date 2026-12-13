@@ -1,0 +1,101 @@
+import fcntl
+import json
+
+import pytest
+
+from lesstests.share_preserve import Preservation
+from lesstests.share_window import GateLog, References, Window, WindowAdapter
+
+
+def record(name, outcome="passed", checks=("a",), status=200, date="x"):
+    return {"test": name, "outcome": outcome, "checks": list(checks), "errors": [],
+            "exchanges": [{"request": {"method": "GET", "target": "/", "headers": [], "body": {"text": ""}},
+                           "response": {"status": status, "reason": "OK", "headers": [["Date", date]],
+                                        "body": {"text": "{}"}}}]}
+
+
+def write(folder, records):
+    folder.mkdir(parents=True)
+    for r in records:
+        (folder / (r["test"] + ".json")).write_text(json.dumps(r))
+    return folder
+
+
+def test_preservation_names_kinds_and_masks_noise():
+    keep = Preservation({"t": record("t", date="1")}, {"t": record("t", date="2")})
+    assert keep.deltas({"t": record("t", date="3")}) == []
+    lost = keep.deltas({"t": record("t", outcome="failed", checks=())})
+    assert [d["kind"] for d in lost] == ["assertion", "outcome"]
+    with pytest.raises(ValueError):
+        keep.deltas({"u": record("u")})
+
+
+def test_window_needs_marker_and_exclusive_lock(tmp_path):
+    lock = tmp_path / "machine.lock"
+    window = Window(tmp_path / "TIMING-WINDOW", lock)
+    with pytest.raises(RuntimeError):
+        window.verify()
+    window.marker.touch()
+    with pytest.raises(RuntimeError):
+        window.verify()
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        window.verify()
+
+
+def test_gate_log_overlap(tmp_path):
+    log = tmp_path / "LOG.csv"
+    log.write_text("start_utc,end_utc,job\n2026-12-14T01:00:00Z,2026-12-14T01:10:00Z,e1\n")
+    gate = GateLog(log)
+    assert len(gate.overlapping("2026-12-14T01:05:00Z", "2026-12-14T01:20:00Z")) == 1
+    assert gate.overlapping("2026-12-14T01:11:00Z", "2026-12-14T01:20:00Z") == []
+
+
+class Runner:
+    def __init__(self, records):
+        self.records = records
+        self.calls = []
+
+    def prepare(self, suite, arm, workdir):
+        self.calls.append("prepare")
+
+    def health(self):
+        return {"polls": ["ready"]}
+
+    def warmup(self):
+        self.calls.append("warmup")
+
+    def execute(self, suite, arm):
+        return {"records": str(self.records), "harness_exit": 0, "expected_tests": ["t"], "ran_tests": ["t"],
+                "timeouts": 0, "connection_errors": 0, "failed_resets": 0, "failed_health_checks": 0,
+                "foreign_containers_start": [], "foreign_containers_end": [], "foreign_containers_during": []}
+
+    def stop(self):
+        self.calls.append("stop")
+
+
+def test_adapter_receipt_and_waits(tmp_path):
+    refs = References(write(tmp_path / "f1", [record("t", date="1")]), write(tmp_path / "f2", [record("t", date="2")]),
+                      tmp_path / "forest.json")
+    refs.forest.write_text("[]")
+    arm = write(tmp_path / "arm", [record("t", outcome="failed")])
+    loads = iter([1.5, 0.4])
+    slept = []
+    adapter = WindowAdapter(Runner(arm), Window(tmp_path / "w", tmp_path / "l"), GateLog(tmp_path / "none.csv"),
+                            {"s": refs}, None, containers=lambda: [], sleep=slept.append, load=lambda: next(loads),
+                            now=lambda: "2026-12-14T01:00:00Z")
+    assert adapter.idle() == 0.4 and slept == [60]
+    adapter.gate_start()
+    receipt = adapter.verify_observation("s", "shared", adapter.execute("s", "shared"))
+    adapter.check_machinery(receipt)
+    assert receipt["foreign_gate_grants"] == []
+    assert [d["kind"] for d in receipt["preservation_differences"]] == ["outcome"]
+    assert len(receipt["accepted_plan"]) == 64 and len(receipt["reference_controls"]) == 2
+    with pytest.raises(ValueError):
+        adapter.check_machinery({})
+
+
+def test_adapter_refuses_containers(tmp_path):
+    adapter = WindowAdapter(None, None, None, {}, None, containers=lambda: ["lesstests-vampi"])
+    with pytest.raises(RuntimeError):
+        adapter.no_other_container()
