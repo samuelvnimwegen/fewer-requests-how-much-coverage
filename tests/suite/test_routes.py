@@ -1,0 +1,65 @@
+import json
+
+from lesstests.suite.layout import Call
+from lesstests.suite.routes import RouteShapes
+
+
+def _sent(target: str, body: object) -> Call:
+    return Call("a", "POST", target, 200, json.dumps(body).encode())
+
+
+def test_numbers_group_and_names_share_an_inner_child() -> None:
+    """Requirement: Two collection names with the same inner child are one variable, and a number is an id."""
+    calls = [Call("a", "GET", "/collections/one/points/5", 200), Call("a", "GET", "/collections/two/points/7", 404)]
+    shapes = RouteShapes.learn(calls)
+    assert shapes.operation(calls[0]) == "GET /collections/{name}/points/{id}"
+    assert shapes.operation(calls[1]) == "GET /collections/{name}/points/{id}"
+
+
+def test_a_segment_sent_as_a_value_is_a_name() -> None:
+    """Requirement: A path segment that a body carried as a value names a thing."""
+    calls = [_sent("/indexes", {"uid": "books"}), Call("a", "GET", "/indexes/books/settings", 200)]
+    assert RouteShapes.learn(calls).operation(calls[1]) == "GET /indexes/{name}/settings"
+
+
+def test_a_segment_sent_in_a_query_is_a_name() -> None:
+    """Requirement: A query value counts as a seen value too."""
+    calls = [Call("a", "GET", "/find?index=books", 200), Call("a", "GET", "/indexes/books", 200)]
+    assert RouteShapes.learn(calls).operation(calls[1]) == "GET /indexes/{name}"
+
+
+def test_a_value_under_three_parents_stays_a_word() -> None:
+    """Requirement: A seen value that recurs under three raw parents is a word of the API."""
+    calls = [_sent("/keys", {"actions": ["search"]})]
+    calls += [Call("a", "POST", f"/indexes/{name}/search", 200) for name in ("one", "two", "three")]
+    calls += [_sent("/indexes", {"uid": name}) for name in ("one", "two", "three")]
+    assert RouteShapes.learn(calls).operation(calls[1]) == "POST /indexes/{name}/search"
+
+
+def test_siblings_that_share_only_leaves_stay_words() -> None:
+    """Requirement: A shared leaf proves nothing, so settings words are not folded into one variable."""
+    calls = [Call("a", "GET", f"/indexes/x/settings/{word}", 200) for word in ("synonyms", "stop-words")]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /indexes/x/settings/synonyms"
+
+
+def test_two_collections_with_id_children_stay_two_operations() -> None:
+    """Requirement: Sharing only an id as inner child does not fold two words of the API into one variable."""
+    calls = [Call("a", "GET", path, 200) for path in ("/pets/1", "/owners/2", "/pets/1/tags", "/owners/2/pets")]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls[:2]] == ["GET /pets/{id}", "GET /owners/{id}"]
+
+
+def test_a_variable_shapes_the_parents_below_it() -> None:
+    """Requirement: Shapes are learned from the root down, so children of two names meet under one parent."""
+    calls = [
+        _sent("/indexes", {"uid": "books"}),
+        _sent("/indexes", {"uid": "films"}),
+        Call("a", "GET", "/indexes/books/docs/a/parts/1", 200),
+        Call("a", "GET", "/indexes/films/docs/b/parts/2", 200),
+    ]
+    assert RouteShapes.learn(calls).operation(calls[2]) == "GET /indexes/{name}/docs/{name}/parts/{id}"
+
+
+def test_no_traffic_gives_no_shapes() -> None:
+    """Requirement: An empty recording learns nothing and still names an operation."""
+    assert RouteShapes.learn([]).operation(Call("a", "GET", "/", 200)) == "GET /"

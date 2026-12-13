@@ -1,0 +1,82 @@
+import gzip
+import json
+from pathlib import Path
+
+import pytest
+
+from lesstests.suite.layout import Call, SuiteRecording
+
+
+def _recording() -> SuiteRecording:
+    calls = [
+        Call("t.py::a", "PUT", "/things/one?dry%20run=&limit=2", 201, json.dumps({"name": "x"}).encode(), b'{"id": 1}'),
+        Call("t.py::b", "GET", "/things/a%20b", 404, b"", gzip.compress(b'{"error": "none"}')),
+    ]
+    return SuiteRecording(["t.py::a", "t.py::b", "t.py::c"], {"t.py::a": "passed", "t.py::b": "failed"}, calls, 3)
+
+
+def test_a_saved_recording_reads_back_the_same(tmp_path: Path) -> None:
+    """Requirement: The layout survives a round trip through its file, bodies and counts included."""
+    recording = _recording()
+    recording.save(tmp_path / "run" / "suite.jsonl")
+    again = SuiteRecording.load(tmp_path / "run" / "suite.jsonl")
+    assert (again.tests, again.outcomes, again.calls, again.unowned) == (
+        recording.tests,
+        recording.outcomes,
+        recording.calls,
+        3,
+    )
+
+
+def test_requests_are_grouped_per_test_in_arrival_order() -> None:
+    """Requirement: Every listed test has its calls, also a test that sent nothing."""
+    recording = _recording()
+    assert [call.status for call in recording.by_test["t.py::a"]] == [201]
+    assert recording.by_test["t.py::c"] == []
+    assert recording.requests == {"t.py::a": 1, "t.py::b": 1}
+
+
+def test_only_a_passed_test_counts_as_passed() -> None:
+    """Requirement: A failed test and a test with no outcome did not pass."""
+    recording = _recording()
+    assert [recording.passed(test) for test in recording.tests] == [True, False, False]
+
+
+def test_a_call_decodes_its_path_query_and_bodies() -> None:
+    """Requirement: The path is decoded, empty query values stay and a gzip body is opened."""
+    first, second = _recording().calls
+    assert second.path == "/things/a b"
+    assert first.query == [("dry run", ""), ("limit", "2")]
+    assert first.request_json == {"name": "x"}
+    assert second.answer_json == {"error": "none"}
+    assert second.exchange.response.body.data == b'{"error": "none"}'
+
+
+def test_a_body_that_is_no_json_reads_as_none() -> None:
+    """Requirement: Text, an empty body and broken gzip never stop the reader."""
+    call = Call("t", "GET", "/", 200, b"plain text", b"\x1f\x8bbroken")
+    assert call.request_json is None
+    assert call.answer_json is None
+    assert Call("t", "GET", "/", 204).answer_json is None
+
+
+def test_the_file_holds_no_header_field(tmp_path: Path) -> None:
+    """Requirement: The layout has no place for a header, so no authorization value can enter it."""
+    _recording().save(tmp_path / "suite.jsonl")
+    rows = [json.loads(line) for line in (tmp_path / "suite.jsonl").read_text().splitlines()]
+    assert set(rows[1]) == {"test", "method", "target", "status", "request_body", "answer_body"}
+
+
+def test_a_request_of_an_unlisted_test_stops_the_load(tmp_path: Path) -> None:
+    """Requirement: A request names a test of the head, so a wrong join can not pass unseen."""
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording(["a"], {"a": "passed"}, [Call("b", "GET", "/", 200)]).save(path)
+    with pytest.raises(ValueError, match="does not list"):
+        SuiteRecording.load(path)
+
+
+def test_an_empty_file_stops_the_load(tmp_path: Path) -> None:
+    """Requirement: A file with no head line is refused."""
+    (tmp_path / "suite.jsonl").write_text("\n")
+    with pytest.raises(ValueError, match="no head line"):
+        SuiteRecording.load(tmp_path / "suite.jsonl")

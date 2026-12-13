@@ -38,6 +38,15 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
 
+## watch and join
+
+`watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+
+```bash
+uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+uv run lesstests join --run runs/meili
+```
+
 ## select
 
 `select` reuses the saved coverage until the recording changes.
@@ -74,6 +83,14 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
 
 `select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+
+## reduce
+
+`reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).
+
+```bash
+uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
+```
 
 ## merge
 
@@ -137,8 +154,106 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 
 | Option | What it does |
 |---|---|
-| `--plan` | Read a saved fault plan |
+| `--plan` | Read a saved fault plan. A family in it may carry a rule for one case, see [the output page](output.md). |
 | `--out` | Write results outside the recording. Use the same folder to resume a matching run. |
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## cases
+
+List the request cases of one recording that another recording never sends. The example compares a recording with a recording of a rewritten suite.
+
+```bash
+uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewrite
+```
+
+| Option | What it does |
+|---|---|
+| `--original` | The recording whose cases must stay |
+| `--new` | The recording that should still send them |
+| `--removal` | Also prints what removal of whole original tests keeps at the new recording's request count |
+| `--draws` | How many random fills to draw with `--removal` (default 30) |
+| `--seed` | The seed of the random fills (default 1) |
+| `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
+
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+
+```text
+POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
+GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
+12 original cases, 10 kept, 2 lost, 3 new
+```
+
+An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command uses the origins of the subject, and says so on stderr when the original names a subject the tool does not know or its `meta.json` can't be read. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
+
+With `--removal` three lines follow the count. They give the cases the new recording keeps with its requests, the best set of whole original tests within the same requests, and the median and best of the random fills.
+
+```text
+At 48 requests the new recording keeps 10 of 12 original cases.
+Most cases that whole original tests keep within 48 requests: 9 cases with 5 tests and 46 requests
+30 random fills within 48 requests: median 7 cases, best 9
+```
+
+## hooks
+
+Say where the requests of a recording come from, without running anything. It needs a recording whose exchanges have times, which `record` writes since this version, and a [frame file](output.md#the-frame-file) from a helper that watched the same run.
+
+```bash
+uv run lesstests hooks --recording runs/fineract --out runs/fineract-hooks.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording |
+| `--frames` | The frame file, by default `frames.jsonl` in the recording |
+| `--margin-ms` | How close to a frame edge a request counts as near one, from 0 to one hour (default 5) |
+| `--out` | Also write the counts, every hook and the candidates to this JSON file. It refuses the frame file, `meta.json`, any record or a link to one of them, and a new `.json` file in `tests/`. |
+
+It prints the requests per place, the share that hooks around a test sent and one line per hook of each class or module with its calls and requests. A candidate is a hook around a test that sent at least one request.
+
+## answers
+
+[Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
+
+## repair
+
+A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
+
+```bash
+uv run lesstests repair --order runs/vault/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
+    --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+```
+
+| Option | What it does |
+|---|---|
+| `--order` | Every test id of the suite in the order the suite runs them, one per line |
+| `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. |
+| `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
+| `--cwd` | The folder both commands run in |
+| `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
+| `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
+| `--repeats` | How often each full list runs (default 2) |
+| `--max-runs` | Stops starting runs after this many |
+| `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
+
+What it does:
+
+1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that is red once is reported and left alone.
+2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test is green, it cuts the added set by halves to a smallest set that still works, and keeps that set.
+3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
+4. It runs the repaired list twice and says whether it is green.
+
+| File in `--out` | What it holds |
+|---|---|
+| `repaired.txt` | The picked list with every added test, in run order |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `runs/run-001/` ... | Per run the list, the runner's output and its report |
+
+* With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
+* A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
+* The repaired list is checked in run order only. It can still fail in another order.
+* A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
+* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.

@@ -387,6 +387,18 @@ class MavenProject:
         source = Path(__file__).parents[1] / "support" / f"{name}.java"
         return Overlay(source, str(Path("src", "test", "java", *package.split("."), f"{name}.java")))
 
+    def compile_listener(self, output: Path) -> Path:
+        """Compile the proxy listener even for an older recorded project.
+
+        Returns:
+            The extra classpath directory for this run.
+        """
+        classes = output / "listener-classes"
+        classes.mkdir(parents=True, exist_ok=True)
+        source = self.support_overlay().source
+        subprocess.run(["javac", "-cp", self.classpath, "-d", str(classes), str(source)], check=True)
+        return classes.resolve()
+
     def prepare(self) -> None:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
@@ -546,6 +558,7 @@ class JvmSettings:
     env: dict[str, str] = field(default_factory=dict)
     listeners: tuple[str, ...] = ()
     public_env: dict[str, str] = field(default_factory=dict)
+    classpath: tuple[Path, ...] = ()
 
     def merged(self, other: "JvmSettings") -> "JvmSettings":
         """Join two settings. The other one wins where both set the same name.
@@ -559,6 +572,7 @@ class JvmSettings:
             {**self.env, **other.env},
             listeners,
             {**self.public_env, **other.public_env},
+            self.classpath + other.classpath,
         )
 
     def java_arguments(self) -> list[str]:
@@ -897,7 +911,8 @@ class JvmRunner:
             The command.
         """
         flags = [*project.jvm_arguments, *settings.java_arguments()]
-        return [project.java, *flags, "-cp", project.classpath, *arguments]
+        classpath = os.pathsep.join([*map(str, settings.classpath), project.classpath])
+        return [project.java, *flags, "-cp", classpath, *arguments]
 
     def _java(self, arguments: list[str], reports: Path, timeout: float) -> int | None:
         """Run the JVM and keep its console output next to its reports.

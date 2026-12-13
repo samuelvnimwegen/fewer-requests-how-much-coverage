@@ -1,0 +1,156 @@
+"""Run a list of tests with the suite's own runner and read the red tests from its JUnit report."""
+
+import os
+import re
+import shlex
+import signal
+import subprocess
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Protocol
+
+from lesstests.repair.loop import OutOfRuns
+
+
+class IdStyle(Protocol):
+    """How the ids a runner takes show up in its JUnit report."""
+
+    def case(self, test: str) -> tuple[str, str]:
+        """Give the class name and the name of the test case a report holds for this test."""
+        ...
+
+
+class PytestIds:
+    """Node ids, like `tests/test_pets.py::TestPets::test_add`."""
+
+    def case(self, test: str) -> tuple[str, str]:
+        """Turn the file and the classes into a dotted class name.
+
+        Returns:
+            The class name and test name, like `tests.test_pets.TestPets` and `test_add`.
+        """
+        # A parameter id may hold `::` itself, so it is set aside before the split.
+        plain, bracket, parameters = test.partition("[")
+        head, _, name = plain.rpartition("::")
+        file, *classes = head.split("::")
+        return ".".join([file.removesuffix(".py").replace("/", "."), *classes]), name + bracket + parameters
+
+
+class JUnitIds:
+    """Ids of the form `Class#method`, as Maven and Gradle take them."""
+
+    def case(self, test: str) -> tuple[str, str]:
+        """Split at the hash.
+
+        Returns:
+            The class name and method name.
+        """
+        class_name, _, method = test.partition("#")
+        return class_name, method
+
+
+ID_STYLES: dict[str, IdStyle] = {"pytest": PytestIds(), "junit": JUnitIds()}
+
+
+@dataclass(frozen=True, slots=True)
+class JUnitReport:
+    """One JUnit XML report file."""
+
+    path: Path
+
+    def red(self, tests: list[str], ids: IdStyle) -> set[str] | None:
+        """Read which of the tests did not pass: a failure, an error or a skip.
+
+        A skip counts, since the picked tests all passed in the full suite. One that is skipped alone lost
+        something, such as a test it depends on.
+
+        Returns:
+            The red tests, or None when the report is missing, broken or lacks one of the tests.
+        """
+        try:
+            cases = list(ET.parse(self.path).getroot().iter("testcase"))
+        except (OSError, ET.ParseError):
+            return None
+        failed: dict[tuple[str, str], bool] = {}
+        for case in cases:
+            key = (case.get("classname") or "", case.get("name") or "")
+            red = any(case.find(kind) is not None for kind in ("failure", "error", "skipped"))
+            failed[key] = failed.get(key, False) or red
+        wanted = {test: ids.case(test) for test in tests}
+        if any(key not in failed for key in wanted.values()):
+            return None
+        return {test for test, key in wanted.items() if failed[key]}
+
+
+@dataclass(slots=True)
+class CommandRunner:
+    """Runs a list through a shell command of the user and keeps every run in its own folder.
+
+    The command names its inputs with three marks. `{tests}` becomes the quoted ids, `{file}` a file with one id
+    per line, and `{report}` the path where the command must leave a JUnit XML report.
+    """
+
+    command: str
+    folder: Path
+    ids: IdStyle
+    before: str | None = None
+    cwd: Path | None = None
+    timeout: float | None = None
+    max_runs: int | None = None
+    runs: int = 0
+
+    def __call__(self, tests: list[str]) -> set[str] | None:
+        """Run the tests in the given order, after the reset command when there is one.
+
+        Returns:
+            The red tests, or None when the run gave no usable report or ran out of time. An empty list has
+            no red test and starts nothing, since a runner with no test id would run the whole suite.
+
+        Raises:
+            OutOfRuns: If the run limit is reached.
+            RuntimeError: If the reset command fails, since no later run could be trusted.
+        """
+        if not tests:
+            return set()
+        if self.max_runs is not None and self.runs >= self.max_runs:
+            raise OutOfRuns
+        self.runs += 1
+        run = self.folder / f"run-{self.runs:03d}"
+        run.mkdir(parents=True, exist_ok=True)
+        listed, report = run / "tests.txt", run / "report.xml"
+        listed.write_text("".join(f"{test}\n" for test in tests), encoding="utf-8")
+        report.unlink(missing_ok=True)
+        marks = {
+            "tests": shlex.join(tests),
+            "file": shlex.quote(str(listed.resolve())),
+            "report": shlex.quote(str(report.resolve())),
+        }
+
+        # One pass, so a test id that holds the text of a mark is never filled in itself.
+        command = re.sub(r"\{(tests|file|report)\}", lambda match: marks[match.group(1)], self.command)
+        with (run / "output.txt").open("w", encoding="utf-8") as log:
+            if self.before and self._shell(self.before, log) != 0:
+                raise RuntimeError(f"The reset command failed or ran out of time, see {run}")
+
+            # A runner exits with an error code when a test fails, so the code says nothing here.
+            if self._shell(command, log) is None:
+                return None
+        return JUnitReport(report).red(tests, self.ids)
+
+    def _shell(self, command: str, log: IO[str]) -> int | None:
+        """Run one shell command in its own process group and wait for it.
+
+        Returns:
+            The exit code, or None when it ran out of time. Then the whole group is killed, so no test
+            process lives on into the next run.
+        """
+        process = subprocess.Popen(
+            command, shell=True, cwd=self.cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+        )
+        try:
+            return process.wait(self.timeout)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+            return None
