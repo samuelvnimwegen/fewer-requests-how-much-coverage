@@ -1,6 +1,7 @@
 """Build the accepted forest in one go: Record, Share and the tool's own repair loop on one started service."""
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +34,42 @@ class Build:
         (folder / "cost.json").write_text(json.dumps(cost))
         return {f.stem: json.loads(f.read_text()) for f in (folder / "tests").glob("*.json")}
 
+    def accepted(self, trees):
+        """Count what the accepted forest's own round did: its share of the proxy counters and its cached calls.
+
+        The proxy counters run on across replays, so the round's share is its cost minus the cost before it.
+
+        Returns:
+            The round's name, counter deltas and cached calls by method and path.
+
+        Raises:
+            ValueError: When the last round did not run the accepted forest.
+        """
+        names = list(self.costs)
+        name = f"round{len(self.rounds)}"
+        if json.loads((self.out / name / "trees.json").read_text()) != trees:
+            raise ValueError("The last round did not run the accepted forest")
+        before = self.costs[names[names.index(name) - 1]] if names.index(name) else {}
+        result = {"name": name, "resets": self.costs[name].get("resets", 0)}
+        for key in ("forwarded", "hits", "mismatches"):
+            result[key] = self.costs[name].get(key, 0) - before.get(key, 0)
+        cached = Counter()
+        for path in (self.out / name / "tests").glob("*.json"):
+            record = json.loads(path.read_text())
+            calls = Counter(self.call(x) for x in record["exchanges"])
+            cached += calls - Counter(self.call(x) for x in record["forwarded_exchanges"])
+        result["cached_calls"] = dict(sorted(cached.items()))
+        return result
+
+    @staticmethod
+    def call(exchange):
+        """Name a call by its method and path without the query.
+
+        Returns:
+            For example "GET /createdb".
+        """
+        return f"{exchange['request']['method']} {exchange['request']['target'].split('?')[0]}"
+
     def run(self, tests):
         """Build the forest for the given tests on a started service.
 
@@ -58,6 +95,7 @@ class Build:
             "lone_differences": sorted(differences),
             "rounds": len(self.rounds),
             "redone": self.redone,
+            "accepted_round": self.accepted(trees),
             "planned": {k: v for k, v in plan.items() if k != "trees"},
         }
         (self.out / "forest.json").write_text(json.dumps(result, indent=1))

@@ -20,7 +20,7 @@ class FakeReplay:
         self.calls.append([[m["test"] for m in t["members"]] for t in trees])
         (out / "tests").mkdir()
         for tree in trees:
-            for m in tree["members"]:
+            for position, m in enumerate(tree["members"]):
                 shared = len(tree["members"]) > 1
                 checks = [] if m["test"] == "x.Y.b" and shared else ["site"]
                 record = {
@@ -29,6 +29,7 @@ class FakeReplay:
                     "errors": [],
                     "checks": checks,
                     "exchanges": [exchange("/createdb"), exchange("/" + m["test"])],
+                    "forwarded_exchanges": [exchange("/createdb")] * (position == 0) + [exchange("/" + m["test"])],
                 }
                 (out / "tests" / (m["test"] + ".json")).write_text(json.dumps(record))
         return {"resets": len(trees)}
@@ -43,6 +44,8 @@ def test_build_replays_the_whole_forest_until_it_holds(tmp_path):
     assert replay.calls[0] == [["x.Y.a"], ["x.Y.b"], ["x.Y.c"]]
     assert sorted(sum(replay.calls[-1], [])) == ["x.Y.a", "x.Y.b", "x.Y.c"]
     assert (tmp_path / "forest.json").exists()
+    assert result["accepted_round"]["cached_calls"] == {"GET /createdb": 1}
+    assert result["accepted_round"]["name"] == "round2"
 
 
 class SkippingReplay(FakeReplay):
