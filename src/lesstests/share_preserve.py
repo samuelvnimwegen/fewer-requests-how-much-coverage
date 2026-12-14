@@ -22,17 +22,21 @@ class Preservation:
         A field joins when it differs between two such runs at a call with the same method, target and status, the
         rule of the frozen mask. Never pass a shared or a timed run here.
 
-        Each key stays bound to the method and target of the call it was learned on.
+        Each key stays bound to the method, target and response status of the call it was learned on.
 
         Returns:
-            The keys the mask holds, each mapped to its call's method and target.
+            The keys the mask holds, each mapped to its call's method, target and status.
         """
         mask = {}
         for a, b in combinations(runs, 2):
             if a["outcome"] == b["outcome"]:
                 for key in Observations.differences(a, b, b)["masked"]:
-                    request = a["exchanges"][key[0]]["request"]
-                    mask[tuple(key)] = (request["method"], request["target"])
+                    call = a["exchanges"][key[0]]
+                    mask[tuple(key)] = (
+                        call["request"]["method"],
+                        call["request"]["target"],
+                        call["response"]["status"],
+                    )
         return mask
 
     @staticmethod
@@ -89,7 +93,7 @@ class Preservation:
         return None
 
     def bound(self, test, observed):
-        """Keep the learned keys whose call in this trace has the method and target they were learned on.
+        """Keep the learned keys whose call in this trace has the method, target and status they were learned on.
 
         Returns:
             The keys that may excuse a change in this trace.
@@ -97,11 +101,17 @@ class Preservation:
         learned = self.masks.get(test, {})
         if not isinstance(learned, dict):
             return set(learned)
-        calls = self.requests(observed)
+        exchanges = observed["exchanges"]
         return {
             key
-            for key, (method, target) in learned.items()
-            if (calls.get((key[0], "request", "method")), calls.get((key[0], "request", "target"))) == (method, target)
+            for key, alignment in learned.items()
+            if key[0] < len(exchanges)
+            and (
+                exchanges[key[0]]["request"]["method"],
+                exchanges[key[0]]["request"]["target"],
+                exchanges[key[0]]["response"]["status"],
+            )
+            == tuple(alignment)
         }
 
     def seen(self, test, observed):
@@ -125,10 +135,17 @@ class Preservation:
                 keys = Observations.differences(a, observed[test])["changed"] + self.moved(a, observed[test])
                 raw[name] = [[str(part) for part in key] for key in keys]
             matched = self.matched(test, observed[test])
+            learned = self.masks.get(test, {})
+            applied = sorted(
+                [str(part) for part in (*key, *learned[key])]
+                for key in self.bound(test, observed[test])
+                if isinstance(learned, dict)
+            )
             log.append(
                 {
                     "test": test,
                     "raw": raw,
+                    "applied": applied,
                     "mask": sorted([str(part) for part in key] for key in self.masks.get(test, set())),
                     "matched": matched,
                     "decision": "seen" if matched else "triggers",
