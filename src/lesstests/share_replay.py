@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from lesstests.record.recording import RecordedTest
-from lesstests.subject.java import JavaTest
+from lesstests.subject.java import JavaTest, Outcome
 
 
 class Replay:
@@ -38,8 +38,12 @@ class Replay:
             Physical request and reset counts and the number of cache hits.
 
         Raises:
-            RuntimeError: When the proxy or JVM records an infrastructure failure.
+            RuntimeError: When the proxy or JVM records an infrastructure failure, or a test has no report.
+            ValueError: When a test appears more than once in the forest.
         """
+        names = [row["test"] for tree in trees for row in tree["members"]]
+        if len(names) != len(set(names)):
+            raise ValueError("A test appears more than once in the forest")
         records = out / "tests"
         records.mkdir()
         durations = []
@@ -60,6 +64,9 @@ class Replay:
                 (records / (test.id + ".json")).write_text(json.dumps(entry))
                 if errors or entry["timed_out"]:
                     raise RuntimeError(f"Transport or JVM failure in {test.id}")
+                # The launcher gives an error when the report or the test is missing, so the test never ran.
+                if result.outcome == Outcome.ERROR:
+                    raise RuntimeError(f"No test report for {test.id}")
             durations.append({"members": len(tree["members"]), "seconds": time.monotonic() - started})
         cache = self.proxy.cache
         return dict(

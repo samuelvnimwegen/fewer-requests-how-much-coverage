@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from lesstests.share import Share, Trace
 from lesstests.share_compare import Observations
 from lesstests.share_proxy import PrefixCache
@@ -145,3 +147,22 @@ def test_replay_on_a_started_service_resets_every_tree(tmp_path):
     cost = Replay(service, proxy, runner, tmp_path / "checks.txt").replay(trees, tmp_path)
     assert events == ["reset", "reset"] and cost["resets"] == 2
     assert sorted(f.name for f in (tmp_path / "tests").iterdir()) == ["a.B.c.json", "a.B.d.json"]
+
+
+def test_replay_refuses_a_missing_report_and_a_duplicate_member(tmp_path):
+    from types import SimpleNamespace
+
+    from lesstests.share_replay import Replay
+    from lesstests.subject.java import Outcome
+
+    service = SimpleNamespace(reset=lambda: None)
+    proxy = SimpleNamespace(cache=PrefixCache(), log=SimpleNamespace(take=lambda: ([], [])))
+    missing = SimpleNamespace(run=lambda test: SimpleNamespace(outcome=Outcome.ERROR, seconds=0.1, exit_code=0))
+    tree = [{"members": [{"test": "a.B.c", "prefix_nodes": []}]}]
+    (tmp_path / "one").mkdir()
+    (tmp_path / "two").mkdir()
+    with pytest.raises(RuntimeError, match="report"):
+        Replay(service, proxy, missing, tmp_path / "checks.txt").replay(tree, tmp_path / "one")
+    passed = SimpleNamespace(run=lambda test: SimpleNamespace(outcome=Outcome.PASSED, seconds=0.1, exit_code=0))
+    with pytest.raises(ValueError, match="more than once"):
+        Replay(service, proxy, passed, tmp_path / "checks.txt").replay(tree + tree, tmp_path / "two")
