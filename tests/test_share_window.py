@@ -144,7 +144,7 @@ def test_adapter_receipt_and_waits(tmp_path):
     with pytest.raises(ValueError, match="method"):
         adapter.check_machinery({**receipt, "method_identity": {}})
     assert [d["kind"] for d in receipt["preservation_differences"]] == ["outcome"]
-    assert len(receipt["accepted_plan"]) == 64 and len(receipt["reference_controls"]) == 2
+    assert len(receipt["accepted_plan"]) == 64 and len(receipt["reference_controls"]) == 3
     with pytest.raises(ValueError):
         adapter.check_machinery({})
 
@@ -227,7 +227,8 @@ def test_references_learn_masks_from_the_isolated_repeat(tmp_path):
     )
     refs.forest.write_text("[]")
     assert refs.preservation().masks == {"t": {(0, "header", "date")}}
-    assert len(refs.identities()[1]) == 3
+    assert len(refs.identities()[1]) == 4
+    assert refs.identities()[1][-1] == {"listed": ["t"]}
 
 
 def test_a_changed_request_triggers_even_with_the_same_answers():

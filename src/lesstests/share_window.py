@@ -190,13 +190,16 @@ class References:
         """Name the plan and the controls by their content.
 
         Returns:
-            The plan digest and the digests of both controls and of the isolated repeats.
+            The plan digest, the digests of both controls and of the isolated repeats, and the frozen listed tests.
         """
         return (
             self.digest([Path(forest or self.forest)]),
             [
-                {"path": str(p), "sha256": self.digest(list(p.glob("*.json")))}
-                for p in (self.full1, self.full2, *self.isolated)
+                *(
+                    {"path": str(p), "sha256": self.digest(list(p.glob("*.json")))}
+                    for p in (self.full1, self.full2, *self.isolated)
+                ),
+                {"listed": sorted(self.listed)},
             ],
         )
 
