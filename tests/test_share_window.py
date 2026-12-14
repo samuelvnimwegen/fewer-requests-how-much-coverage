@@ -4,7 +4,7 @@ import json
 import pytest
 
 from lesstests.share_preserve import Preservation
-from lesstests.share_window import GateLog, References, Window, WindowAdapter
+from lesstests.share_window import GateLog, MethodIdentity, References, Window, WindowAdapter
 
 
 def record(name, outcome="passed", checks=("a",), status=200, date="x", target="/"):
@@ -131,6 +131,7 @@ def test_adapter_receipt_and_waits(tmp_path):
         sleep=slept.append,
         load=lambda: next(loads),
         now=lambda: "2026-12-14T01:00:00Z",
+        method=MethodIdentity((arm / "t.json",), tmp_path).capture(),
     )
     assert adapter.idle() == 0.4 and slept == [60]
     adapter.gate_start()
@@ -138,6 +139,9 @@ def test_adapter_receipt_and_waits(tmp_path):
     adapter.check_machinery(receipt)
     assert receipt["foreign_gate_grants"] == []
     assert receipt["preparation_evidence"][0]["warmup"]["status"] == 200
+    assert list(receipt["method_identity"]["files"]) == [str(arm / "t.json")]
+    with pytest.raises(ValueError, match="method"):
+        adapter.check_machinery({**receipt, "method_identity": {}})
     assert [d["kind"] for d in receipt["preservation_differences"]] == ["outcome"]
     assert len(receipt["accepted_plan"]) == 64 and len(receipt["reference_controls"]) == 2
     with pytest.raises(ValueError):

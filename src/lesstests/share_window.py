@@ -215,6 +215,31 @@ class References:
         return Preservation(full1, full2, frozenset(self.listed), masks)
 
 
+@dataclass(slots=True)
+class MethodIdentity:
+    """Pin the timing erratum, the runner scripts and the tool revision that a window runs under."""
+
+    files: tuple
+    repo: Path
+
+    def capture(self):
+        """Hash each method file and read the tool's commit.
+
+        Returns:
+            The digest of every file, the tool commit and whether its checkout had changes.
+        """
+
+        def git(*args):
+            done = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True, text=True)
+            return done.stdout.strip() if done.returncode == 0 else ""
+
+        return {
+            "files": {str(p): hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in self.files},
+            "tool_commit": git("rev-parse", "HEAD"),
+            "tool_dirty": bool(git("status", "--porcelain")),
+        }
+
+
 def utc():
     """Read the clock of the wall to the microsecond, so no gate check rounds an arm's start or finish.
 
@@ -240,6 +265,7 @@ class WindowAdapter:
     now: object = utc
     wait_seconds: int = 60
     started: str = ""
+    method: dict = field(default_factory=dict)
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -367,6 +393,7 @@ class WindowAdapter:
             "accepted_plan": plan,
             "reference_controls": controls,
             "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
+            "method_identity": self.method,
         }
         evidence = getattr(self.runner, "evidence", None)
         if evidence is not None:
@@ -384,7 +411,7 @@ class WindowAdapter:
         """Refuse a receipt that lacks a machinery field.
 
         Raises:
-            ValueError: When a field the stage reads is missing.
+            ValueError: When a field the stage reads is missing, or the receipt names no method identity.
         """
         needed = (
             "harness_exit",
@@ -403,6 +430,8 @@ class WindowAdapter:
         missing = [key for key in needed if key not in observation]
         if missing:
             raise ValueError(f"Receipt lacks {missing}")
+        if not observation.get("method_identity", {}).get("files"):
+            raise ValueError("Receipt does not name the timing erratum and the runner revision (method_identity)")
 
     def stop(self):
         """Hand the teardown to the runner."""
