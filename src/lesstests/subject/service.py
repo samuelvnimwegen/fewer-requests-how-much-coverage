@@ -59,21 +59,28 @@ class HealthCheck:
     path: str
     timeout: float
 
-    def wait(self, name: str) -> None:
+    def wait(self, name: str) -> list[dict]:
         """Wait for the first 200.
+
+        Returns:
+            Every poll with its time since the first one and its status or error name.
 
         Raises:
             TimeoutError: If no 200 comes back within the timeout.
         """
         url = f"http://{self.address.host}:{self.address.port}{self.path}"
-        deadline = time.monotonic() + self.timeout
+        start = time.monotonic()
+        deadline = start + self.timeout
+        polls = []
         while time.monotonic() < deadline:
+            at = time.monotonic() - start
             try:
                 with urllib.request.urlopen(url, timeout=2) as answer:
+                    polls.append({"at": round(at, 3), "result": answer.status})
                     if answer.status == 200:
-                        return
-            except (urllib.error.URLError, ConnectionError, TimeoutError):
-                pass
+                        return polls
+            except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
+                polls.append({"at": round(at, 3), "result": type(error).__name__})
             time.sleep(0.25)
         raise TimeoutError(f"{name} did not answer 200 on {url} within {self.timeout} s")
 
@@ -87,6 +94,7 @@ class DockerService:
         self._name = name
         self._address = Address("127.0.0.1", host_port)
         self._ready_timeout = ready_timeout
+        self.start_polls: list[dict] = []
 
     @property
     def address(self) -> Address:
@@ -98,7 +106,7 @@ class DockerService:
         self._docker("rm", "-f", self._name, check=False)
         publish = f"{self._address.host}:{self._address.port}:{self._spec.port}"
         self._docker(*self._spec.run_arguments(self._name, publish))
-        self._wait_until_ready()
+        self.start_polls = self._wait_until_ready()
 
     def reset(self) -> None:
         """Restart the container, which wipes the in-memory data."""
@@ -109,8 +117,8 @@ class DockerService:
         """Remove the container."""
         self._docker("rm", "-f", self._name, check=False)
 
-    def _wait_until_ready(self) -> None:
-        HealthCheck(self._address, self._spec.health_path, self._ready_timeout).wait(self._name)
+    def _wait_until_ready(self) -> list[dict]:
+        return HealthCheck(self._address, self._spec.health_path, self._ready_timeout).wait(self._name)
 
     @staticmethod
     def _docker(*args: str, check: bool = True) -> None:

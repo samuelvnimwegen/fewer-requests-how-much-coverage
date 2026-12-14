@@ -107,6 +107,9 @@ class Runner:
     def stop(self):
         self.calls.append("stop")
 
+    def evidence(self):
+        return [{"polls": [{"at": 0.0, "result": 200}], "warmup": {"status": 200, "exchanges": 1}}]
+
 
 def test_adapter_receipt_and_waits(tmp_path):
     refs = References(
@@ -134,6 +137,7 @@ def test_adapter_receipt_and_waits(tmp_path):
     receipt = adapter.verify_observation("s", "shared", adapter.execute("s", "shared"))
     adapter.check_machinery(receipt)
     assert receipt["foreign_gate_grants"] == []
+    assert receipt["preparation_evidence"][0]["warmup"]["status"] == 200
     assert [d["kind"] for d in receipt["preservation_differences"]] == ["outcome"]
     assert len(receipt["accepted_plan"]) == 64 and len(receipt["reference_controls"]) == 2
     with pytest.raises(ValueError):
@@ -210,3 +214,31 @@ def test_a_changed_request_triggers_even_with_the_same_answers():
     triggering, logged = rule.split(moved)
     assert {d["test"] for d in triggering if d["kind"] == "request"} == {"t", "u"}
     assert logged == []
+
+
+def test_health_check_returns_every_poll(monkeypatch):
+    import urllib.error
+    import urllib.request
+    from types import SimpleNamespace
+
+    from lesstests.subject.service import Address, HealthCheck
+
+    answers = iter([urllib.error.URLError("refused"), SimpleNamespace(status=503), SimpleNamespace(status=200)])
+
+    class Answer:
+        def __init__(self, url, timeout):
+            item = next(answers)
+            if isinstance(item, Exception):
+                raise item
+            self.status = item.status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *rest):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", Answer)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    polls = HealthCheck(Address("127.0.0.1", 1), "/", 5.0).wait("svc")
+    assert [p["result"] for p in polls] == ["URLError", 503, 200]

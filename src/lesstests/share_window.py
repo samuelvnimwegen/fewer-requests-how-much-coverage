@@ -368,6 +368,10 @@ class WindowAdapter:
             "reference_controls": controls,
             "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
         }
+        evidence = getattr(self.runner, "evidence", None)
+        if evidence is not None:
+            # Erratum C asks for the readiness polls and the warm up result, kept per preparation.
+            result["preparation_evidence"] = evidence()
         if arm != "build":
             triggering, logged = refs.preservation().split(References.load(observation["records"]))
             result["preservation_differences"] = triggering
