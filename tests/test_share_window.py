@@ -139,6 +139,7 @@ def test_adapter_receipt_and_waits(tmp_path):
     adapter.check_machinery(receipt)
     assert receipt["foreign_gate_grants"] == []
     assert receipt["preparation_evidence"][0]["warmup"]["status"] == 200
+    assert receipt["listed_log"] == []
     assert list(receipt["method_identity"]["files"]) == [str(arm / "t.json")]
     with pytest.raises(ValueError, match="method"):
         adapter.check_machinery({**receipt, "method_identity": {}})
@@ -289,3 +290,14 @@ def test_docker_journal_names_foreign_starts_inside_exact_bounds(tmp_path):
     )
     found = DockerJournal(journal).foreign("2026-12-14T01:00:01Z", "2026-12-14T01:00:03.5Z", {"lesstests-vampi"})
     assert [e["name"] for e in found] == ["at-start", "at-end"]
+
+
+def test_listed_log_keeps_raw_changes_choice_and_decision():
+    reference = {"t": record("t", outcome="skipped", checks=(), status=500, date="1"), "u": record("u")}
+    control = {"t": record("t", date="2"), "u": record("u")}
+    rule = Preservation(reference, control, frozenset({"t"}), {"t": {(0, "header", "date")}})
+    log = rule.listed_log({"t": record("t", date="3"), "u": record("u")})
+    assert [(e["test"], e["decision"], e["matched"]) for e in log] == [("t", "seen", "control")]
+    assert ["0", "header", "date"] in log[0]["raw"]["control"] and log[0]["mask"] == [["0", "header", "date"]]
+    same = rule.listed_log({"t": record("t", outcome="failed", date="3"), "u": record("u")})
+    assert same[0]["decision"] == "triggers" and same[0]["matched"] is None

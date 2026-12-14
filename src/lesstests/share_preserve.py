@@ -65,21 +65,56 @@ class Preservation:
             return "request"
         return {("outcome",): "outcome", ("checks",): "assertion", ("calls",): "calls"}.get(tuple(key), "answer")
 
-    def seen(self, test, observed):
-        """Check whether a whole trace equals one already seen in either control, under the frozen and learned masks.
+    def matched(self, test, observed):
+        """Name the control whose whole trace this one equals, under the other control's mask and the learned mask.
 
         The method and target of every call must equal that control's, since a mask covers answers only.
 
         Returns:
-            True when one control, masked by the other, shows no changed key outside the test's learned mask.
+            "reference" or "control", or None when the trace was not seen.
         """
-        pairs = ((self.reference[test], self.control[test]), (self.control[test], self.reference[test]))
         mask = self.masks.get(test, set())
-        return any(
-            not self.moved(a, observed)
-            and not {tuple(k) for k in Observations.differences(a, observed, b)["changed"]} - mask
-            for a, b in pairs
+        pairs = (
+            ("reference", self.reference[test], self.control[test]),
+            ("control", self.control[test], self.reference[test]),
         )
+        for name, a, b in pairs:
+            changed = {tuple(k) for k in Observations.differences(a, observed, b)["changed"]}
+            if not self.moved(a, observed) and not changed - mask:
+                return name
+        return None
+
+    def seen(self, test, observed):
+        """Check whether a whole trace equals one already seen in either control.
+
+        Returns:
+            True when matched names a control.
+        """
+        return self.matched(test, observed) is not None
+
+    def listed_log(self, observed):
+        """Log every listed test of an arm: raw changes against each control, the mask, the match and the decision.
+
+        Returns:
+            One entry per listed test in the arm, with keys as lists of strings.
+        """
+        log = []
+        for test in sorted(self.listed & set(observed)):
+            raw = {}
+            for name, a in (("reference", self.reference[test]), ("control", self.control[test])):
+                keys = Observations.differences(a, observed[test])["changed"] + self.moved(a, observed[test])
+                raw[name] = [[str(part) for part in key] for key in keys]
+            matched = self.matched(test, observed[test])
+            log.append(
+                {
+                    "test": test,
+                    "raw": raw,
+                    "mask": sorted([str(part) for part in key] for key in self.masks.get(test, set())),
+                    "matched": matched,
+                    "decision": "seen" if matched else "triggers",
+                }
+            )
+        return log
 
     def split(self, observed):
         """Apply rule 5 of the timing erratum: a listed test whose trace was seen does not trigger a confirmation.

@@ -472,9 +472,11 @@ class WindowAdapter:
             # Erratum C asks for the readiness polls and the warm up result, kept per preparation.
             result["preparation_evidence"] = evidence()
         if arm != "build":
-            triggering, logged = refs.preservation().split(References.load(observation["records"]))
+            rule, observed = refs.preservation(), References.load(observation["records"])
+            triggering, logged = rule.split(observed)
             result["preservation_differences"] = triggering
             result["listed_seen_differences"] = logged
+            result["listed_log"] = rule.listed_log(observed)
         else:
             result.setdefault("preservation_differences", [])
         return result
