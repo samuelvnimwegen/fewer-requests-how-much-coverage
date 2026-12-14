@@ -289,14 +289,18 @@ class Reservation:
             pid = int(next(line.split()[1] for line in status.splitlines() if line.startswith("PPid:")))
         return chain
 
-    def verify(self):
+    def verify(self, method=None):
         """Fail closed unless the record names a live holder on this boot that owns the exclusive lock over this stage.
+
+        Args:
+            method: The digest of the stage's own method identity, which the record must name when given.
 
         Returns:
             The checked record, for the receipts.
 
         Raises:
-            RuntimeError: When the record is missing, released, for another job or stage or boot, or does not match.
+            RuntimeError: When the record is missing, released, for another job, stage, boot or method, or does not
+                match the live holder and lock.
         """
         if not self.path.exists():
             raise RuntimeError(f"Reservation record {self.path} is missing")
@@ -308,6 +312,8 @@ class Reservation:
             raise RuntimeError("Reservation was released")
         if (record["job"], record["stage"]) != (self.job, self.stage):
             raise RuntimeError(f"Reservation is for {record['job']} {record['stage']}, not this stage")
+        if method is not None and record.get("method_identity") != method:
+            raise RuntimeError("Reservation names another method identity than this checkout's digest")
         if record["boot_id"] != self.boot():
             raise RuntimeError("Reservation is from another boot")
         pid = record["holder_pid"]
@@ -395,6 +401,22 @@ class MethodIdentity:
 
     files: tuple
     repo: Path
+
+    @staticmethod
+    def digest(identity):
+        """Fold a method identity into one sha256, the string the reservation record must name.
+
+        The canonical form is one line per entry, "file <path>", a tab and the file's sha256, for each file sorted by
+        path, then "tool_commit", a tab and the commit, then "tool_dirty", a tab and true or false. Each line ends in
+        a newline, and the text is encoded as UTF-8.
+
+        Returns:
+            The hex digest.
+        """
+        lines = [f"file {name}\t{value}\n" for name, value in sorted(identity.get("files", {}).items())]
+        lines.append(f"tool_commit\t{identity.get('tool_commit', '')}\n")
+        lines.append(f"tool_dirty\t{str(bool(identity.get('tool_dirty'))).lower()}\n")
+        return hashlib.sha256("".join(lines).encode()).hexdigest()
 
     def capture(self):
         """Hash each method file and read the tool's commit.
@@ -684,7 +706,7 @@ class WindowAdapter:
     def hold(self):
         """Check the director's reservation record, failing closed, and keep the checked record for the receipts."""
         if self.reservation is not None:
-            self.held = self.reservation.verify()
+            self.held = self.reservation.verify(MethodIdentity.digest(self.method))
 
     def preflight(self, suite, arm):
         """Check an arm's identity against the pin before its service starts, also after a build or a resume.

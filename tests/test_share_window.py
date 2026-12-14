@@ -605,7 +605,7 @@ def test_the_reservation_record_must_match_the_live_holder(tmp_path):
 def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path):
     import os
 
-    from lesstests.share_window import Reservation
+    from lesstests.share_window import MethodIdentity, Reservation
 
     class Runner:
         def prepare(self, suite, arm, workdir):
@@ -627,6 +627,29 @@ def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path):
     assert json.loads((tmp_path / "a.d/failure-evidence.json").read_text())[0]["step"] == "prepare"
     with lock.open("a") as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
-        record.write_text(json.dumps(Reservation.describe("r-2", "e2a", "stage1", os.getpid(), lock, "x")))
+        fake = Reservation.describe("r-2", "e2a", "stage1", os.getpid(), lock, "x")
+        record.write_text(json.dumps({**fake, "method_identity": MethodIdentity.digest(adapter.method)}))
         adapter.prepare("s", "build", tmp_path / "b.d")
         assert adapter.held["reservation_id"] == "r-2"
+        record.write_text(json.dumps({**fake, "method_identity": "another"}))
+        with pytest.raises(RuntimeError, match="method"):
+            adapter.prepare("s", "build", tmp_path / "c.d")
+
+
+def test_the_method_digest_is_canonical_and_the_reservation_must_name_it(tmp_path):
+    import os
+
+    from lesstests.share_window import MethodIdentity, Reservation
+
+    one = {"files": {"b": "2", "a": "1"}, "tool_commit": "c", "tool_dirty": False}
+    two = {"tool_dirty": False, "tool_commit": "c", "files": {"a": "1", "b": "2"}}
+    assert MethodIdentity.digest(one) == MethodIdentity.digest(two)
+    assert MethodIdentity.digest(one) != MethodIdentity.digest({**one, "files": {"a": "1", "b": "3"}})
+    lock, record = tmp_path / "machine.lock", tmp_path / "reservation.json"
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        fake = Reservation.describe("r-3", "e2a", "stage1", os.getpid(), lock, "x")
+        record.write_text(json.dumps({**fake, "method_identity": MethodIdentity.digest(one)}))
+        Reservation(record, "e2a", "stage1").verify(MethodIdentity.digest(two))
+        with pytest.raises(RuntimeError, match="method"):
+            Reservation(record, "e2a", "stage1").verify(MethodIdentity.digest({**one, "tool_dirty": True}))
