@@ -1,5 +1,6 @@
 import fcntl
 import json
+import subprocess
 
 import pytest
 
@@ -761,3 +762,72 @@ def test_a_failing_inventory_or_teardown_still_leaves_the_terminal_sidecar(tmp_p
         adapter.stop()
     kept = json.loads(sidecar.read_text())
     assert kept["ended_by"] == "stop" and [c["step"] for c in kept["checks"]] == ["inventory", "stop"]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["inventory_raises", "inventory_foreign", "stop_raises", "evidence_raises", "gate_log_raises", "interrupt"],
+)
+def test_every_step_around_the_inventory_leaves_one_terminal_sidecar(tmp_path, broken):
+    class Runner:
+        def prepare(self, suite, arm, workdir):
+            pass
+
+        def stop(self):
+            if broken == "stop_raises":
+                raise OSError("teardown failed")
+            if broken == "interrupt":
+                raise KeyboardInterrupt
+
+        def evidence(self):
+            if broken == "evidence_raises":
+                raise ValueError("evidence unreadable")
+            return {}
+
+    def containers():
+        if broken == "inventory_raises":
+            raise subprocess.CalledProcessError(1, ["docker", "ps"])
+        return ["intruder"] if broken == "inventory_foreign" else []
+
+    class Gate:
+        def overlapping(self, start, end):
+            if broken == "gate_log_raises":
+                raise OSError("gate log unreadable")
+            return []
+
+    adapter = WindowAdapter(Runner(), None, Gate(), {}, None, containers=containers, starts=tmp_path)
+    begin = adapter.gate_start()
+    sidecar = tmp_path / "attempt-reservations" / f"{begin.replace(':', '')}.json"
+    assert json.loads(sidecar.read_text())["ended_by"] == "open"
+    adapter.prepare("s", "full", tmp_path / "a.d")
+    if broken == "evidence_raises":
+        adapter.deferred.append(("execute", RuntimeError("workload failed")))
+
+    # The stage's cleanup block: teardown, inventory, gate end, cut short at the first step that raises.
+    with pytest.raises((Exception, KeyboardInterrupt)):  # noqa: B017, PT011
+        adapter.stop()
+        adapter.no_other_container()
+        adapter.gate_end(begin)
+    kept = json.loads(sidecar.read_text())
+    assert kept["ended_by"] in {"stop", "inventory", "gate_end"} and not kept["checks"][-1]["ok"], kept
+    assert len(list((tmp_path / "attempt-reservations").glob("*.json"))) == 1
+
+
+def test_a_failing_clock_read_never_rewrites_the_last_attempts_sidecar(tmp_path):
+    stamps = iter(["2026-12-14T01:00:00Z"])
+
+    def now():
+        return next(stamps)
+
+    class Runner:
+        def stop(self):
+            raise OSError("teardown failed")
+
+    adapter = WindowAdapter(Runner(), None, GateLog(tmp_path / "none.csv"), {}, None, now=now, starts=tmp_path)
+    adapter.gate_start()
+    first = (tmp_path / "attempt-reservations/2026-12-14T010000Z.json").read_text()
+    with pytest.raises(StopIteration):
+        adapter.gate_start()
+    with pytest.raises(OSError):
+        adapter.stop()
+    assert (tmp_path / "attempt-reservations/2026-12-14T010000Z.json").read_text() == first

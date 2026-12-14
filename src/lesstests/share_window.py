@@ -5,6 +5,7 @@ The arm work itself sits behind an ArmRunner, because how a replay starts its se
 
 import csv
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -481,6 +482,29 @@ def utc():
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def sealing(step):
+    """Seal the attempt's terminal sidecar when the wrapped step raises, then let the error go on.
+
+    Every adapter step the stage calls between the gate start and the receipt is wrapped, so one place covers them.
+
+    Returns:
+        The decorator.
+    """
+
+    def wrap(method):
+        @functools.wraps(method)
+        def run(self, *args, **kwargs):
+            try:
+                return method(self, *args, **kwargs)
+            except BaseException as error:
+                self.seal(step, error)
+                raise
+
+        return run
+
+    return wrap
+
+
 @dataclass(slots=True)
 class WindowAdapter:
     """Every call that timing.Stage makes, for the E2a arms."""
@@ -519,6 +543,7 @@ class WindowAdapter:
                 ["docker", "ps", "--format", "{{.Names}}"], text=True
             ).split()
 
+    @sealing("verify_window")
     def verify_window(self):
         """Refuse to go on outside the window."""
         self.window.verify()
@@ -567,13 +592,16 @@ class WindowAdapter:
                 json.dump(record, stream, indent=1)
         return record
 
+    @sealing("inventory")
     def no_other_container(self):
-        """Refuse to go on while any container is up between arms, sealing the attempt's sidecar first."""
+        """Refuse to go on while any container is up between arms.
+
+        Raises:
+            RuntimeError: When a container is up.
+        """
         names = self.containers()
         if names:
-            error = RuntimeError(f"Containers up between arms: {names}")
-            self.seal("inventory", error)
-            raise error
+            raise RuntimeError(f"Containers up between arms: {names}")
 
     def gate_start(self):
         """Note the start of the arm for the gate log check.
@@ -581,11 +609,16 @@ class WindowAdapter:
         Returns:
             The UTC stamp.
         """
+        # A failing clock read must not leave the last attempt's start in place for a later seal to rewrite.
+        self.started = ""
         self.started = self.now()
         # The folder is known only once preparation starts, so a failure before it leaves no stale folder behind.
         self.attempt, self.checks = None, []
+        # The sidecar exists from the opening of the attempt. Later steps only rewrite it.
+        self.terminal(self.started, "", "open")
         return self.started
 
+    @sealing("gate_end")
     def gate_end(self, start):
         """Note the end of the attempt, then check the gate log and the Docker journal, so both cover teardown.
 
@@ -646,6 +679,7 @@ class WindowAdapter:
         (self.attempt / "journal-decision.json").write_text(json.dumps(decision, indent=1))
         return decision
 
+    @sealing("idle")
     def idle(self):
         """Wait outside the clock until the one minute load is under 1.
 
@@ -656,6 +690,7 @@ class WindowAdapter:
             self.sleep(60)
         return load
 
+    @sealing("load_now")
     def load_now(self):
         """Read the one minute load.
 
@@ -776,7 +811,7 @@ class WindowAdapter:
             raise
 
     def seal(self, step, error):
-        """Write the terminal sidecar now, since the stage skips gate_end when teardown or the inventory raises."""
+        """Rewrite the terminal sidecar now, since the stage skips gate_end when a cleanup step raises."""
         self.checks.append({"step": step, "at": utc(), "ok": False, "error": f"{type(error).__name__}: {error}"})
         if self.started:
             self.terminal(self.started, utc(), step)
@@ -816,6 +851,7 @@ class WindowAdapter:
         plan, controls = self.references[suite].identities(forest)
         self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
 
+    @sealing("prepare")
     def prepare(self, suite, arm, workdir):
         """Check the arm's identity, then hand the preparation to the runner."""
         self.attempt = Path(workdir)
@@ -823,6 +859,7 @@ class WindowAdapter:
         self.guarded("prepare", self.preflight, suite, arm)
         self.guarded("prepare", self.runner.prepare, suite, arm, workdir)
 
+    @sealing("health")
     def health(self):
         """Hand the readiness check to the runner.
 
@@ -831,6 +868,7 @@ class WindowAdapter:
         """
         return self.guarded("health", self.runner.health)
 
+    @sealing("warmup")
     def warmup(self):
         """Hand the untimed check request to the runner."""
         self.guarded("warmup", self.runner.warmup)
@@ -857,6 +895,7 @@ class WindowAdapter:
         done = getattr(self.runner, "finish", None)
         return done(observation) if done is not None else observation
 
+    @sealing("verify_observation")
     def verify_observation(self, suite, arm, observation):
         """Add the plan and control identities, the grants of the run and the preservation deltas.
 
@@ -908,6 +947,7 @@ class WindowAdapter:
             result.setdefault("preservation_differences", [])
         return result
 
+    @sealing("check_machinery")
     def check_machinery(self, observation):
         """Refuse a receipt that lacks a machinery field.
 
@@ -934,13 +974,11 @@ class WindowAdapter:
         if not observation.get("method_identity", {}).get("files"):
             raise ValueError("Receipt does not name the timing erratum and the runner revision (method_identity)")
 
+    @sealing("stop")
     def stop(self):
         """Hand the teardown to the runner, then write the evidence of a failed workload, after its clock."""
         try:
             self.runner.stop()
-        except Exception as error:
-            self.seal("stop", error)
-            raise
         finally:
             while self.deferred:
                 self.keep(*self.deferred.pop(0))
