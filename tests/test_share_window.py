@@ -59,6 +59,22 @@ def test_gate_log_overlap(tmp_path):
     assert gate.overlapping("2026-12-14T01:11:00Z", "2026-12-14T01:20:00Z") == []
 
 
+def test_gate_log_uses_exact_inclusive_bounds(tmp_path):
+    log = tmp_path / "LOG.csv"
+    log.write_text(
+        "start_utc,end_utc,job\n"
+        "2026-12-14T01:00:00Z,2026-12-14T01:00:04Z,before\n"
+        "2026-12-14T01:00:05Z,2026-12-14T01:00:05Z,same-second\n"
+        "2026-12-14T01:00:09Z,2026-12-14T01:00:09Z,close\n"
+        "2026-12-14T01:00:10Z,2026-12-14T01:00:11Z,after\n"
+        "2026-12-14T01:00:07.500000Z,2026-12-14T01:00:08.250000Z,exact\n"
+        "2026-12-14T01:00:06Z,,open\n"
+    )
+    found = GateLog(log).overlapping("2026-12-14T01:00:05.400000Z", "2026-12-14T01:00:09.600000Z")
+    assert [r["job"] for r in found] == ["same-second", "close", "exact", "open"]
+    assert GateLog(log).overlapping("2026-12-14T01:00:08.250000Z", "2026-12-14T01:00:08.250000Z")[0]["job"] == "exact"
+
+
 class Runner:
     def __init__(self, records):
         self.records = records

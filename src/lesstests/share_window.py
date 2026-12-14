@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -125,16 +125,34 @@ class GateLog:
 
     path: Path
 
+    @staticmethod
+    def span(start, end):
+        """Read a gate row's stamps as the widest interval they allow.
+
+        The gate writes whole seconds, so a stamp without a fraction stands for its whole second.
+
+        Returns:
+            The earliest start and the first instant after the row's end.
+        """
+        first = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        if not end:
+            return first, datetime.max.replace(tzinfo=UTC)
+        last = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        return first, last + (timedelta(seconds=1) if "." not in end else timedelta.resolution)
+
     def overlapping(self, start, end):
-        """List every grant that was live between two UTC stamps.
+        """List every grant that may have been live between two exact UTC stamps, both ends included.
 
         Returns:
             The gate log rows whose interval meets the given one.
         """
         if not self.path.exists():
             return []
+        begin = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        finish = datetime.fromisoformat(end.replace("Z", "+00:00"))
         with self.path.open() as stream:
-            return [r for r in csv.DictReader(stream) if r["start_utc"] <= end and r["end_utc"] >= start]
+            rows = list(csv.DictReader(stream))
+        return [r for r in rows if (s := self.span(r["start_utc"], r["end_utc"]))[0] <= finish and s[1] > begin]
 
 
 @dataclass(slots=True)
@@ -198,12 +216,12 @@ class References:
 
 
 def utc():
-    """Read the clock of the wall.
+    """Read the clock of the wall to the microsecond, so no gate check rounds an arm's start or finish.
 
     Returns:
-        The UTC time in the gate log's format.
+        The exact UTC time as an ISO stamp.
     """
-    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 @dataclass(slots=True)
