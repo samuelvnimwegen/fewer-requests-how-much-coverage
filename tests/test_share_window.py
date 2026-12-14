@@ -301,3 +301,28 @@ def test_listed_log_keeps_raw_changes_choice_and_decision():
     assert ["0", "header", "date"] in log[0]["raw"]["control"] and log[0]["mask"] == [["0", "header", "date"]]
     same = rule.listed_log({"t": record("t", outcome="failed", date="3"), "u": record("u")})
     assert same[0]["decision"] == "triggers" and same[0]["matched"] is None
+
+
+def test_adapter_keeps_bookkeeping_out_of_the_clock_and_checks_the_gate_through_teardown(tmp_path):
+    events = []
+
+    class Lean:
+        def execute(self, suite, arm):
+            events.append("execute")
+            return {"work": "done"}
+
+        def finish(self, observation):
+            events.append("finish")
+            return {**observation, "finished": True}
+
+    log = tmp_path / "LOG.csv"
+    log.write_text("start_utc,end_utc,job\n")
+    stamps = iter(["2026-12-14T01:00:00.1Z", "2026-12-14T01:00:01.0Z", "2026-12-14T01:00:02.0Z"])
+    adapter = WindowAdapter(Lean(), None, GateLog(log), {}, None, containers=lambda: [], now=lambda: next(stamps))
+    observed = adapter.execute("s", "full")
+    assert events == ["execute"] and observed["workload_utc"] == ["2026-12-14T01:00:00.1Z", "2026-12-14T01:00:01.0Z"]
+    assert adapter.finish(observed)["finished"] and events == ["execute", "finish"]
+    adapter.started = "2026-12-14T01:00:00.0Z"
+    log.write_text("start_utc,end_utc,job\n2026-12-14T01:00:02Z,2026-12-14T01:00:02Z,other\n")
+    with pytest.raises(RuntimeError, match="teardown"):
+        adapter.gate_end(adapter.started)

@@ -390,12 +390,19 @@ class WindowAdapter:
         return self.started
 
     def gate_end(self, start):
-        """Note the end of the arm.
+        """Note the end of the attempt and check the gate log once more, so the check covers teardown too.
 
         Returns:
             The UTC stamp.
+
+        Raises:
+            RuntimeError: When a gate grant overlaps the attempt from its start through teardown.
         """
-        return self.now()
+        end = self.now()
+        grants = self.gate.overlapping(self.started or start, end)
+        if grants:
+            raise RuntimeError(f"Gate grants overlap the attempt through teardown: {[g.get('job') for g in grants]}")
+        return end
 
     def idle(self):
         """Wait outside the clock until the one minute load is under 1.
@@ -434,10 +441,24 @@ class WindowAdapter:
     def execute(self, suite, arm):
         """Run the arm. The stage opens and closes the clock around this call.
 
+        Only the workload and two wall clock reads happen here. The runner's bookkeeping waits for finish.
+
         Returns:
-            The runner's receipt.
+            The runner's receipt with the UTC bounds of the workload.
         """
-        return self.runner.execute(suite, arm)
+        began = self.now()
+        observation = dict(self.runner.execute(suite, arm))
+        observation["workload_utc"] = [began, self.now()]
+        return observation
+
+    def finish(self, observation):
+        """Let the runner list containers, write costs and scan records after the clock.
+
+        Returns:
+            The runner's completed receipt.
+        """
+        done = getattr(self.runner, "finish", None)
+        return done(observation) if done is not None else observation
 
     def verify_observation(self, suite, arm, observation):
         """Add the plan and control identities, the grants of the run and the preservation deltas.
@@ -450,6 +471,7 @@ class WindowAdapter:
         Raises:
             RuntimeError: When no valid build forest exists, or the arm ran a forest with another digest.
         """
+        observation = self.finish(observation)
         refs = self.references[suite]
         if arm == "build":
             forest = observation.get("forest") or refs.forest
