@@ -333,3 +333,28 @@ def test_a_missing_gate_log_is_missing_evidence_when_required(tmp_path):
     assert GateLog(tmp_path / "none.csv").overlapping("2026-12-14T01:00:00Z", "2026-12-14T01:00:01Z") == []
     with pytest.raises(FileNotFoundError):
         GateLog(tmp_path / "none.csv", required=True).overlapping("2026-12-14T01:00:00Z", "2026-12-14T01:00:01Z")
+
+
+def test_each_window_start_keeps_its_own_receipt_and_binds_observations(tmp_path):
+    marker, lock = tmp_path / "TIMING-WINDOW", tmp_path / "machine.lock"
+    marker.touch()
+    stamps = iter(["2026-12-14T01:00:00.000001Z", "2026-12-14T02:00:00.000001Z"])
+    adapter = WindowAdapter(
+        None,
+        Window(marker, lock),
+        None,
+        {},
+        None,
+        containers=lambda: [],
+        sleep=lambda s: None,
+        now=lambda: next(stamps),
+        starts=tmp_path / "starts",
+        method={"files": {"e": "1"}},
+    )
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        first = adapter.window_readiness_and_wait()
+        second = adapter.window_readiness_and_wait()
+    files = sorted((tmp_path / "starts").iterdir())
+    assert len(files) == 2 and first["start_id"] != second["start_id"] == adapter.start_id
+    assert json.loads(files[0].read_text())["start"] == "2026-12-14T01:00:00.000001Z"

@@ -336,6 +336,8 @@ class WindowAdapter:
     started: str = ""
     method: dict = field(default_factory=dict)
     accepted: object = None
+    starts: Path | None = None
+    start_id: str = ""
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -371,13 +373,23 @@ class WindowAdapter:
         if foreign:
             raise RuntimeError(f"Containers up at the window start: {foreign}")
         self.sleep(self.wait_seconds)
-        return {
+        self.start_id = start
+        record = {
             "start": start,
+            "start_id": start,
             "exclusive": True,
             "readiness": {"containers": [], "marker": str(self.window.marker)},
             "reservation": str(self.window.machine_lock),
             "wait_seconds": self.wait_seconds,
+            "method_identity": self.method,
         }
+        if self.starts is not None:
+            # The stage keeps one window file and a resume rewrites it, so each start also gets a file of its own.
+            self.starts.mkdir(parents=True, exist_ok=True)
+            name = start.replace(":", "").replace(".", "")
+            with (self.starts / f"window-start-{name}.json").open("x") as stream:
+                json.dump(record, stream, indent=1)
+        return record
 
     def no_other_container(self):
         """Refuse to go on while any container is up between arms.
@@ -497,6 +509,7 @@ class WindowAdapter:
             "reference_controls": controls,
             "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
             "method_identity": self.method,
+            "window_start_id": self.start_id,
         }
         evidence = getattr(self.runner, "evidence", None)
         if evidence is not None:
