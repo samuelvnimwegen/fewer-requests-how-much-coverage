@@ -338,6 +338,7 @@ class WindowAdapter:
     accepted: object = None
     starts: Path | None = None
     start_id: str = ""
+    attempt: Path | None = None
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -421,6 +422,10 @@ class WindowAdapter:
         """
         end = self.now()
         grants = self.gate.overlapping(self.started or start, end)
+        if grants and self.attempt is not None:
+            # The stage stores an empty gate end when this raises, so the bound and the rows are kept here.
+            self.attempt.mkdir(parents=True, exist_ok=True)
+            (self.attempt / "gate-end.json").write_text(json.dumps({"start": self.started, "end": end, "rows": grants}))
         if grants:
             raise RuntimeError(f"Gate grants overlap the attempt through teardown: {[g.get('job') for g in grants]}")
         return end
@@ -443,9 +448,41 @@ class WindowAdapter:
         """
         return self.load()
 
+    def keep(self, step, error):
+        """Write what the runner saw to the attempt folder when a step fails, since the stage keeps only the reason."""
+        if self.attempt is None:
+            return
+        self.attempt.mkdir(parents=True, exist_ok=True)
+        path = self.attempt / "failure-evidence.json"
+        kept = json.loads(path.read_text()) if path.exists() else []
+        evidence = getattr(self.runner, "evidence", None)
+        kept.append(
+            {
+                "step": step,
+                "at": self.now(),
+                "error": f"{type(error).__name__}: {error}",
+                "polls": getattr(error, "polls", None),
+                "evidence": evidence() if evidence is not None else None,
+            }
+        )
+        path.write_text(json.dumps(kept, indent=1))
+
+    def guarded(self, step, call, *args):
+        """Run one runner step and keep its evidence if it fails.
+
+        Returns:
+            What the step returns.
+        """
+        try:
+            return call(*args)
+        except Exception as error:
+            self.keep(step, error)
+            raise
+
     def prepare(self, suite, arm, workdir):
         """Hand the preparation to the runner."""
-        self.runner.prepare(suite, arm, workdir)
+        self.attempt = Path(workdir)
+        self.guarded("prepare", self.runner.prepare, suite, arm, workdir)
 
     def health(self):
         """Hand the readiness check to the runner.
@@ -453,11 +490,11 @@ class WindowAdapter:
         Returns:
             The runner's readiness record.
         """
-        return self.runner.health()
+        return self.guarded("health", self.runner.health)
 
     def warmup(self):
         """Hand the untimed check request to the runner."""
-        self.runner.warmup()
+        self.guarded("warmup", self.runner.warmup)
 
     def execute(self, suite, arm):
         """Run the arm. The stage opens and closes the clock around this call.
@@ -468,7 +505,7 @@ class WindowAdapter:
             The runner's receipt with the UTC bounds of the workload.
         """
         began = self.now()
-        observation = dict(self.runner.execute(suite, arm))
+        observation = dict(self.guarded("execute", self.runner.execute, suite, arm))
         observation["workload_utc"] = [began, self.now()]
         return observation
 

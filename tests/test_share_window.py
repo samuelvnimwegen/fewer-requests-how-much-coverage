@@ -379,3 +379,28 @@ def test_a_learned_mask_keeps_the_status_it_was_learned_on():
     assert {d["test"] for d in triggering} == {"t"}
     entry = rule.listed_log({"t": record("t", date="4", status=200)})[0]
     assert entry["applied"] == [["0", "header", "date", "GET", "/", "200"]]
+
+
+def test_failed_steps_and_a_failed_gate_end_leave_evidence(tmp_path):
+    class Failing:
+        def prepare(self, suite, arm, workdir):
+            raise TimeoutError("not ready")
+
+        def evidence(self):
+            return [{"folder": "prep-1", "polls": [{"at": 0.0, "result": "URLError"}]}]
+
+    log = tmp_path / "LOG.csv"
+    log.write_text("start_utc,end_utc,job\n2026-12-14T01:00:01Z,2026-12-14T01:00:01Z,other\n")
+    adapter = WindowAdapter(
+        Failing(), None, GateLog(log), {}, None, containers=lambda: [], now=lambda: "2026-12-14T01:00:02.0Z"
+    )
+    attempt = tmp_path / "a.d"
+    with pytest.raises(TimeoutError):
+        adapter.prepare("s", "full", attempt)
+    kept = json.loads((attempt / "failure-evidence.json").read_text())
+    assert kept[0]["step"] == "prepare" and kept[0]["evidence"][0]["polls"][0]["result"] == "URLError"
+    adapter.started = "2026-12-14T01:00:00.0Z"
+    with pytest.raises(RuntimeError):
+        adapter.gate_end(adapter.started)
+    gate = json.loads((attempt / "gate-end.json").read_text())
+    assert gate["end"] == "2026-12-14T01:00:02.0Z" and gate["rows"][0]["job"] == "other"

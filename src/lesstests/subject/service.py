@@ -51,6 +51,15 @@ class ContainerSpec:
         return ["run", "-d", "--name", name, *extra, *env, *self.docker_args, "-p", publish, self.image]
 
 
+class NotReadyError(TimeoutError):
+    """A health check that never saw a 200, with every poll it made."""
+
+    def __init__(self, message: str, polls: list[dict]) -> None:
+        """Keep the polls next to the message."""
+        super().__init__(message)
+        self.polls = polls
+
+
 @dataclass(frozen=True, slots=True)
 class HealthCheck:
     """Polls a health path until it answers 200."""
@@ -66,7 +75,7 @@ class HealthCheck:
             Every poll with its time since the first one and its status or error name.
 
         Raises:
-            TimeoutError: If no 200 comes back within the timeout.
+            NotReadyError: If no 200 comes back within the timeout. It carries every poll.
         """
         url = f"http://{self.address.host}:{self.address.port}{self.path}"
         start = time.monotonic()
@@ -82,7 +91,7 @@ class HealthCheck:
             except (urllib.error.URLError, ConnectionError, TimeoutError) as error:
                 polls.append({"at": round(at, 3), "result": type(error).__name__})
             time.sleep(0.25)
-        raise TimeoutError(f"{name} did not answer 200 on {url} within {self.timeout} s")
+        raise NotReadyError(f"{name} did not answer 200 on {url} within {self.timeout} s", polls)
 
 
 class DockerService:
@@ -95,6 +104,7 @@ class DockerService:
         self._address = Address("127.0.0.1", host_port)
         self._ready_timeout = ready_timeout
         self.start_polls: list[dict] = []
+        self.reset_polls: list[list[dict]] = []
 
     @property
     def address(self) -> Address:
@@ -111,7 +121,7 @@ class DockerService:
     def reset(self) -> None:
         """Restart the container, which wipes the in-memory data."""
         self._docker("restart", "-t", "1", self._name)
-        self._wait_until_ready()
+        self.reset_polls.append(self._wait_until_ready())
 
     def stop(self) -> None:
         """Remove the container."""
