@@ -437,3 +437,43 @@ def test_the_journal_of_each_attempt_is_checked_at_its_end(tmp_path):
     lines["own"] = []
     with pytest.raises(RuntimeError, match="incomplete"):
         adapter.gate_end(adapter.started)
+
+
+def test_every_arm_of_a_suite_keeps_one_identity_across_attempts_and_resumes(tmp_path):
+    refs = References(write(tmp_path / "f1", [record("t")]), write(tmp_path / "f2", [record("t")]), None)
+    one, two = tmp_path / "one.json", tmp_path / "two.json"
+    one.write_text('{"trees": []}')
+    two.write_text('{"trees": [1]}')
+    accepted = {"s": one}
+    adapter = WindowAdapter(
+        None,
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {"s": refs},
+        None,
+        containers=lambda: [],
+        accepted=accepted.get,
+        method={"files": {"e": "1"}},
+    )
+    arm = {"records": str(write(tmp_path / "arm", [record("t")]))}
+    first = adapter.verify_observation("s", "full", arm)
+    accepted["s"] = two
+    with pytest.raises(RuntimeError, match="identity"):
+        adapter.verify_observation("s", "shared", arm)
+    receipt = tmp_path / "stage1.s.1.full.drawn.1.json"
+    receipt.write_text(json.dumps({"valid": True, "arm": "full", "observation": first}))
+    pinned = WindowAdapter.pin_from([receipt])
+    assert pinned["s"]["plan"] == References.digest([one])
+    resumed = WindowAdapter(
+        None,
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {"s": refs},
+        None,
+        containers=lambda: [],
+        accepted=accepted.get,
+        method={"files": {"e": "1"}},
+        pinned=pinned,
+    )
+    with pytest.raises(RuntimeError, match="identity"):
+        resumed.verify_observation("s", "full", arm)

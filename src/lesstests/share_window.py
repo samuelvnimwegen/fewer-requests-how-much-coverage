@@ -341,6 +341,7 @@ class WindowAdapter:
     attempt: Path | None = None
     journal: object = None
     own: frozenset = frozenset()
+    pinned: dict = field(default_factory=dict)
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -472,6 +473,45 @@ class WindowAdapter:
         """
         return self.load()
 
+    def pin(self, suite, identity):
+        """Hold every full and shared arm of a suite to the identity of the first one, across attempts and resumes.
+
+        An arm that differs fails verification, so the unchanged stage applies its frozen retry rule to it.
+
+        Raises:
+            RuntimeError: When the accepted build, the controls, the listed set or the method differ.
+        """
+        held = self.pinned.setdefault(suite, identity)
+        if held != identity:
+            changed = sorted(k for k in identity if identity[k] != held.get(k))
+            raise RuntimeError(f"Arm identity of {suite} differs from the pinned one in {changed}")
+
+    @staticmethod
+    def pin_from(receipts):
+        """Read the identity that earlier valid full and shared arms ran under, for a resume or for stage 2.
+
+        Returns:
+            The identity per suite.
+
+        Raises:
+            ValueError: When two valid earlier arms of one suite disagree.
+        """
+        pinned = {}
+        for path in receipts:
+            receipt = json.loads(Path(path).read_text())
+            observation = receipt.get("observation", {})
+            if not receipt.get("valid") or receipt.get("arm") == "build" or "accepted_plan" not in observation:
+                continue
+            suite = Path(path).name.split(".")[1]
+            identity = {
+                "plan": observation["accepted_plan"],
+                "controls": observation["reference_controls"],
+                "method": observation.get("method_identity", {}),
+            }
+            if pinned.setdefault(suite, identity) != identity:
+                raise ValueError(f"Earlier valid arms of {suite} ran under two identities")
+        return pinned
+
     def keep(self, step, error):
         """Write what the runner saw to the attempt folder when a step fails, since the stage keeps only the reason."""
         if self.attempt is None:
@@ -564,6 +604,8 @@ class WindowAdapter:
         plan, controls = refs.identities(forest)
         if arm != "build" and observation.get("forest_digest", plan) != plan:
             raise RuntimeError(f"The {arm} arm ran another forest than the accepted build's")
+        if arm != "build":
+            self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
         result = {
             **observation,
             "accepted_plan": plan,
