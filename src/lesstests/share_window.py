@@ -339,6 +339,8 @@ class WindowAdapter:
     starts: Path | None = None
     start_id: str = ""
     attempt: Path | None = None
+    journal: object = None
+    own: frozenset = frozenset()
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -428,7 +430,29 @@ class WindowAdapter:
             (self.attempt / "gate-end.json").write_text(json.dumps({"start": self.started, "end": end, "rows": grants}))
         if grants:
             raise RuntimeError(f"Gate grants overlap the attempt through teardown: {[g.get('job') for g in grants]}")
+        self.journal_check(self.started or start, end)
         return end
+
+    def journal_check(self, start, end):
+        """Read the daemon journal of this attempt after its teardown, outside the clock, and judge it now.
+
+        A foreign start fails the attempt, so the stage's own retry rule applies at once. Each attempt starts our
+        service fresh, so a journal without that start in the span is incomplete and fails the attempt too.
+
+        Raises:
+            RuntimeError: When another container started in the span, or the journal lacks our own start.
+        """
+        if self.journal is None or self.attempt is None:
+            return
+        self.attempt.mkdir(parents=True, exist_ok=True)
+        journal = self.journal(self.attempt / "docker-journal.jsonl", start, end)
+        low, high = DockerJournal.nanoseconds(start), DockerJournal.nanoseconds(end)
+        inside = [e for e in journal.starts() if low <= DockerJournal.nanoseconds(e["time"]) <= high]
+        foreign = [e for e in inside if e["name"] not in self.own]
+        if foreign:
+            raise RuntimeError(f"Foreign container start in the attempt: {foreign}")
+        if not any(e["name"] in self.own for e in inside):
+            raise RuntimeError("Docker journal evidence missing or incomplete: no start of our own service")
 
     def idle(self):
         """Wait outside the clock until the one minute load is under 1.

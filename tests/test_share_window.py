@@ -404,3 +404,36 @@ def test_failed_steps_and_a_failed_gate_end_leave_evidence(tmp_path):
         adapter.gate_end(adapter.started)
     gate = json.loads((attempt / "gate-end.json").read_text())
     assert gate["end"] == "2026-12-14T01:00:02.0Z" and gate["rows"][0]["job"] == "other"
+
+
+def test_the_journal_of_each_attempt_is_checked_at_its_end(tmp_path):
+    from lesstests.share_window import DockerJournal
+
+    def join(stamp, name):
+        return json.dumps({"MESSAGE": f'time="{stamp}" level=info msg="sbJoin: x" eid=1 ep={name} net=bridge'})
+
+    lines = {"own": [join("2026-12-14T01:00:00.5Z", "lesstests-vampi")]}
+
+    def capture(path, start, end):
+        path.write_text("\n".join(lines["own"]))
+        return DockerJournal(path)
+
+    adapter = WindowAdapter(
+        None,
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:02.0Z",
+        journal=capture,
+        own=frozenset({"lesstests-vampi"}),
+    )
+    adapter.attempt, adapter.started = tmp_path / "a.d", "2026-12-14T01:00:00.0Z"
+    assert adapter.gate_end(adapter.started) == "2026-12-14T01:00:02.0Z"
+    lines["own"].append(join("2026-12-14T01:00:01.0Z", "intruder"))
+    with pytest.raises(RuntimeError, match="intruder"):
+        adapter.gate_end(adapter.started)
+    lines["own"] = []
+    with pytest.raises(RuntimeError, match="incomplete"):
+        adapter.gate_end(adapter.started)
