@@ -574,8 +574,10 @@ def test_the_accepted_build_pins_the_identity_before_the_first_arm(tmp_path):
         WindowAdapter.pin_from([receipt])
 
 
-def test_the_reservation_record_must_match_the_live_holder(tmp_path):
+def test_the_reservation_record_must_match_the_live_holder(tmp_path, monkeypatch):
     import os
+    import subprocess
+    import sys
 
     from lesstests.share_window import Reservation
 
@@ -585,8 +587,34 @@ def test_the_reservation_record_must_match_the_live_holder(tmp_path):
         fcntl.flock(holder, fcntl.LOCK_EX)
         fake = Reservation.describe("r-1", "e2a", "stage1", os.getpid(), lock, "2026-12-14T01:00:00Z")
         record.write_text(json.dumps(fake))
-        checked = Reservation(record, "e2a", "stage1").verify()
+        with pytest.raises(RuntimeError, match="reservation_id"):
+            Reservation(record, "e2a", "stage1").verify()
+        monkeypatch.setenv("WINDOW_RESERVATION_ID", "r-1")
+        checked = Reservation(record, "e2a", "stage1").verify(lock=lock, reservation_id="r-1")
         assert checked["reservation_id"] == "r-1" and checked["holder_pid"] == os.getpid()
+        with pytest.raises(RuntimeError, match="started under"):
+            Reservation(record, "e2a", "stage1").verify(lock=lock, reservation_id="r-0")
+
+        # A record that names and holds another lock than the window's machine lock fails (the checker's fixture).
+        other = tmp_path / "other.lock"
+        with other.open("a") as second:
+            fcntl.flock(second, fcntl.LOCK_EX)
+            record.write_text(json.dumps(Reservation.describe("r-1", "e2a", "stage1", os.getpid(), other, "x")))
+            Reservation(record, "e2a", "stage1").verify()
+            with pytest.raises(RuntimeError, match="machine lock"):
+                Reservation(record, "e2a", "stage1").verify(lock=lock)
+
+        # A sibling of the recorded stage child cannot join the reservation.
+        sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(5)"])
+        try:
+            started = Reservation.started(sibling.pid)
+            record.write_text(json.dumps({**fake, "stage_pid": sibling.pid, "stage_start": started}))
+            with pytest.raises(RuntimeError, match="stage child"):
+                Reservation(record, "e2a", "stage1").verify(lock=lock)
+        finally:
+            sibling.kill()
+            sibling.wait()
+        record.write_text(json.dumps(fake))
         with pytest.raises(RuntimeError, match="stage"):
             Reservation(record, "e2a", "stage2").verify()
         record.write_text(json.dumps({**fake, "lock_inode": fake["lock_inode"] + 1}))
@@ -602,8 +630,10 @@ def test_the_reservation_record_must_match_the_live_holder(tmp_path):
         Reservation(tmp_path / "none.json", "e2a", "stage1").verify()
 
 
-def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path):
+def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path, monkeypatch):
     import os
+
+    monkeypatch.setenv("WINDOW_RESERVATION_ID", "r-2")
 
     from lesstests.share_window import MethodIdentity, Reservation
 
@@ -636,8 +666,10 @@ def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path):
             adapter.prepare("s", "build", tmp_path / "c.d")
 
 
-def test_the_method_digest_is_canonical_and_the_reservation_must_name_it(tmp_path):
+def test_the_method_digest_is_canonical_and_the_reservation_must_name_it(tmp_path, monkeypatch):
     import os
+
+    monkeypatch.setenv("WINDOW_RESERVATION_ID", "r-3")
 
     from lesstests.share_window import MethodIdentity, Reservation
 
@@ -653,3 +685,60 @@ def test_the_method_digest_is_canonical_and_the_reservation_must_name_it(tmp_pat
         Reservation(record, "e2a", "stage1").verify(MethodIdentity.digest(two))
         with pytest.raises(RuntimeError, match="method"):
             Reservation(record, "e2a", "stage1").verify(MethodIdentity.digest({**one, "tool_dirty": True}))
+
+
+def test_each_check_hashes_the_method_files_again_and_keeps_a_terminal_sidecar(tmp_path):
+    from lesstests.share_window import MethodIdentity
+
+    class Runner:
+        def prepare(self, suite, arm, workdir):
+            pass
+
+    erratum = tmp_path / "ERRATA-TIMING.md"
+    erratum.write_text("frozen")
+    identity = MethodIdentity((erratum,), tmp_path)
+    adapter = WindowAdapter(
+        Runner(),
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:00Z",
+        method=identity.capture(),
+        identity=identity,
+        starts=tmp_path / "starts",
+    )
+    adapter.gate_start()
+    adapter.prepare("s", "build", tmp_path / "a.d")
+    adapter.gate_end("2026-12-14T01:00:00Z")
+    kept = json.loads((tmp_path / "a.d/reservation-terminal.json").read_text())
+    assert [c["step"] for c in kept["checks"]] == ["before_arm", "gate_end"] and all(c["ok"] for c in kept["checks"])
+
+    # A file that changes after the pin stops the next arm, and the failed check is kept on that outcome too.
+    erratum.write_text("changed")
+    adapter.gate_start()
+    with pytest.raises(RuntimeError, match="changed since"):
+        adapter.prepare("s", "build", tmp_path / "b.d")
+    with pytest.raises(RuntimeError, match="changed since"):
+        adapter.gate_end("2026-12-14T01:00:01Z")
+    kept = json.loads((tmp_path / "b.d/reservation-terminal.json").read_text())
+    assert not any(c["ok"] for c in kept["checks"])
+
+    # A failure before preparation still leaves a sidecar, linked by the gate start, with no attempt folder.
+    adapter.gate_start()
+    with pytest.raises(RuntimeError):
+        adapter.gate_end("2026-12-14T01:00:02Z")
+    sidecar = json.loads((tmp_path / "starts/attempt-reservations/2026-12-14T010000Z.json").read_text())
+    assert sidecar["attempt"] is None and sidecar["checks"][0]["step"] == "gate_end"
+
+    # A dirty tool checkout is refused, since its digest cannot say which bytes ran.
+    erratum.write_text("frozen")
+
+    class Dirty:
+        def capture(self):
+            return {**identity.capture(), "tool_dirty": True}
+
+    adapter.identity = Dirty()
+    with pytest.raises(RuntimeError, match="not committed"):
+        adapter.hold("window_start")

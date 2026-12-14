@@ -267,6 +267,8 @@ class Reservation:
             "job": job,
             "stage": stage,
             "boot_id": cls.boot(),
+            "stage_pid": os.getpid(),
+            "stage_start": cls.started(os.getpid()),
             "holder_pid": pid,
             "holder_start": cls.started(pid),
             "lock_path": str(lock),
@@ -289,22 +291,40 @@ class Reservation:
             pid = int(next(line.split()[1] for line in status.splitlines() if line.startswith("PPid:")))
         return chain
 
-    def verify(self, method=None):
+    def read(self, wait=5.0):
+        """Read the record, giving the wrapper a few seconds to add the stage child it has just started.
+
+        Returns:
+            The record as a dict.
+
+        Raises:
+            RuntimeError: When the record is missing.
+        """
+        if not self.path.exists():
+            raise RuntimeError(f"Reservation record {self.path} is missing")
+        record = json.loads(self.path.read_text())
+        deadline = time.monotonic() + wait
+        while "stage_pid" not in record and not record.get("released_utc") and time.monotonic() < deadline:
+            time.sleep(0.05)
+            record = json.loads(self.path.read_text())
+        return record
+
+    def verify(self, method=None, lock=None, reservation_id=None):
         """Fail closed unless the record names a live holder on this boot that owns the exclusive lock over this stage.
 
         Args:
             method: The digest of the stage's own method identity, which the record must name when given.
+            lock: The machine lock the window is configured with. The record must name this file by device and inode.
+            reservation_id: The reservation this stage started under. Every later check must name the same one.
 
         Returns:
             The checked record, for the receipts.
 
         Raises:
-            RuntimeError: When the record is missing, released, for another job, stage, boot or method, or does not
-                match the live holder and lock.
+            RuntimeError: When the record is missing, released, for another job, stage, boot, method, lock or
+                reservation, or does not match the live holder, the stage child and the lock.
         """
-        if not self.path.exists():
-            raise RuntimeError(f"Reservation record {self.path} is missing")
-        record = json.loads(self.path.read_text())
+        record = self.read()
         needed = ("reservation_id", "job", "stage", "boot_id", "holder_pid", "holder_start", "lock_path")
         if any(not record.get(key) for key in (*needed, "lock_device", "lock_inode", "acquired_utc")):
             raise RuntimeError("Reservation record lacks a field")
@@ -319,13 +339,29 @@ class Reservation:
         pid = record["holder_pid"]
         if not Path(f"/proc/{pid}").exists() or self.started(pid) != record["holder_start"]:
             raise RuntimeError("Reservation holder is not the live process it names")
-        if pid not in self.ancestors():
+        chain = self.ancestors()
+        if pid not in chain:
             raise RuntimeError("Reservation holder is not this stage or one of its parents")
-        info = Path(record["lock_path"]).stat()
-        if [os.major(info.st_dev), os.minor(info.st_dev)] != record["lock_device"] or info.st_ino != record[
-            "lock_inode"
-        ]:
-            raise RuntimeError("Reservation lock file is not the one recorded")
+        if reservation_id is not None and record["reservation_id"] != reservation_id:
+            raise RuntimeError("Reservation is not the one this stage started under")
+        if lock is not None:
+            # The stage proves the configured machine lock is held, not whatever file the record happens to name.
+            info = Path(lock).stat()
+            if [os.major(info.st_dev), os.minor(info.st_dev)] != record["lock_device"] or info.st_ino != record[
+                "lock_inode"
+            ]:
+                raise RuntimeError("Reservation names another lock than the window's machine lock")
+        if os.environ.get("WINDOW_RESERVATION_ID") != record["reservation_id"]:
+            raise RuntimeError("This stage was not started by the wrapper under the recorded reservation_id")
+        child, child_start = record.get("stage_pid"), record.get("stage_start")
+        if not child or child not in chain or not Path(f"/proc/{child}").exists() or self.started(child) != child_start:
+            raise RuntimeError("This stage is not the wrapper's recorded stage child or one of its descendants")
+        if lock is None:
+            info = Path(record["lock_path"]).stat()
+            if [os.major(info.st_dev), os.minor(info.st_dev)] != record["lock_device"] or info.st_ino != record[
+                "lock_inode"
+            ]:
+                raise RuntimeError("Reservation lock file is not the one recorded")
         device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
         held = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
         if not any(
@@ -472,6 +508,9 @@ class WindowAdapter:
     deferred: list = field(default_factory=list)
     reservation: object = None
     held: dict = field(default_factory=dict)
+    identity: object = None
+    reservation_id: str = None
+    checks: list = field(default_factory=list)
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -503,7 +542,7 @@ class WindowAdapter:
         """
         start = self.now()
         self.window.verify()
-        self.hold()
+        self.hold("window_start")
         foreign = self.containers()
         if foreign:
             raise RuntimeError(f"Containers up at the window start: {foreign}")
@@ -518,6 +557,7 @@ class WindowAdapter:
             "wait_seconds": self.wait_seconds,
             "method_identity": self.method,
             "reservation_record": self.held,
+            "reservation_checks": list(self.checks),
         }
         if self.starts is not None:
             # The stage keeps one window file and a resume rewrites it, so each start also gets a file of its own.
@@ -544,6 +584,8 @@ class WindowAdapter:
             The UTC stamp.
         """
         self.started = self.now()
+        # The folder is known only once preparation starts, so a failure before it leaves no stale folder behind.
+        self.attempt, self.checks = None, []
         return self.started
 
     def gate_end(self, start):
@@ -557,7 +599,10 @@ class WindowAdapter:
         """
         end = self.now()
         begin = self.started or start
-        self.guarded("gate_end", self.hold)
+        try:
+            self.guarded("gate_end", self.hold, "gate_end")
+        finally:
+            self.terminal(begin, end)
         grants = self.gate.overlapping(begin, end)
         decision = None if grants else self.journal_check(begin, end)
         rejected = bool(grants) or (decision is not None and decision["decision"] != "clean")
@@ -703,10 +748,52 @@ class WindowAdapter:
                 self.keep(step, error)
             raise
 
-    def hold(self):
-        """Check the director's reservation record, failing closed, and keep the checked record for the receipts."""
-        if self.reservation is not None:
-            self.held = self.reservation.verify(MethodIdentity.digest(self.method))
+    def hold(self, step):
+        """Hash the method files again, then check the reservation record, failing closed, and log the check.
+
+        The fresh digest must equal the one pinned at the start and the one the record names. A dirty tool checkout
+        is refused, since its digest cannot say which bytes ran.
+
+        Raises:
+            RuntimeError: When the checkout is dirty, a method file or the tool commit changed, or the record fails.
+        """
+        check = {"step": step, "at": utc(), "reservation_id": None, "ok": False}
+        self.checks.append(check)
+        try:
+            fresh = self.identity.capture() if self.identity is not None else self.method
+            check["method_digest"] = MethodIdentity.digest(fresh)
+            if self.identity is not None and (fresh.get("tool_dirty") or self.method.get("tool_dirty")):
+                raise RuntimeError("The tool checkout has changes that are not committed")
+            if check["method_digest"] != MethodIdentity.digest(self.method):
+                raise RuntimeError("A method file or the tool commit changed since the method was pinned")
+            if self.reservation is not None:
+                lock = getattr(self.window, "machine_lock", None)
+                self.held = self.reservation.verify(check["method_digest"], lock, self.reservation_id)
+                self.reservation_id = self.reservation_id or self.held["reservation_id"]
+                check["reservation_id"] = self.held["reservation_id"]
+                check["record"] = self.held
+            check["ok"] = True
+        except Exception as error:
+            check["error"] = f"{type(error).__name__}: {error}"
+            raise
+
+    def terminal(self, begin, end):
+        """Write the attempt's reservation checks to a sidecar on every outcome, linked by its gate start."""
+        kept = {
+            "gate_start": begin,
+            "gate_end": end,
+            "window_start_id": self.start_id,
+            "reservation_id": self.reservation_id,
+            "attempt": str(self.attempt) if self.attempt is not None else None,
+            "checks": self.checks,
+        }
+        folders = [self.starts / "attempt-reservations"] if self.starts is not None else []
+        if self.attempt is not None:
+            folders.append(self.attempt)
+        for folder in folders:
+            folder.mkdir(parents=True, exist_ok=True)
+            name = "reservation-terminal.json" if folder == self.attempt else f"{begin.replace(':', '')}.json"
+            (folder / name).write_text(json.dumps(kept, indent=1))
 
     def preflight(self, suite, arm):
         """Check an arm's identity against the pin before its service starts, also after a build or a resume.
@@ -724,7 +811,7 @@ class WindowAdapter:
     def prepare(self, suite, arm, workdir):
         """Check the arm's identity, then hand the preparation to the runner."""
         self.attempt = Path(workdir)
-        self.guarded("prepare", self.hold)
+        self.guarded("prepare", self.hold, "before_arm")
         self.guarded("prepare", self.preflight, suite, arm)
         self.guarded("prepare", self.runner.prepare, suite, arm, workdir)
 
