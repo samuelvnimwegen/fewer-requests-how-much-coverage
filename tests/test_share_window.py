@@ -554,7 +554,12 @@ def test_the_accepted_build_pins_the_identity_before_the_first_arm(tmp_path):
             pinned=pinned or {},
         )
 
-    build = adapter({"files": {"e": "1"}}).verify_observation("s", "build", {"forest": str(forest)})
+    first = adapter({"files": {"e": "1"}})
+    other = tmp_path / "other.json"
+    other.write_text('{"trees": [1]}')
+    first.verify_observation("s", "build", {"forest": str(other)})
+    build = first.verify_observation("s", "build", {"forest": str(forest)})
+    assert first.pinned["s"]["plan"] == References.digest([forest])
     receipt = tmp_path / "stage1.s.0.build.construction.1.json"
     receipt.write_text(json.dumps({"valid": True, "arm": "build", "observation": build}))
     pinned = WindowAdapter.pin_from([receipt])

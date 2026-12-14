@@ -762,8 +762,12 @@ class WindowAdapter:
         plan, controls = refs.identities(forest)
         if arm != "build" and observation.get("forest_digest", plan) != plan:
             raise RuntimeError(f"The {arm} arm ran another forest than the accepted build's")
-        # The build pins the identity too, so the first arm after it is held to the build's method and controls.
-        self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
+        identity = {"plan": plan, "controls": controls, "method": self.method}
+        if arm == "build":
+            # Builds run before any arm, so a later construction attempt replaces the pin of an earlier one.
+            self.pinned[suite] = identity
+        else:
+            self.pin(suite, identity)
         result = {
             **observation,
             "accepted_plan": plan,
