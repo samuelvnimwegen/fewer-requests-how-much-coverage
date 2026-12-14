@@ -342,6 +342,7 @@ class WindowAdapter:
     journal: object = None
     own: frozenset = frozenset()
     pinned: dict = field(default_factory=dict)
+    deferred: list = field(default_factory=list)
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -540,7 +541,11 @@ class WindowAdapter:
         try:
             return call(*args)
         except Exception as error:
-            self.keep(step, error)
+            if step == "execute":
+                # The stage closes its clock only after this unwinds, so the write waits for the teardown.
+                self.deferred.append((step, error))
+            else:
+                self.keep(step, error)
             raise
 
     def prepare(self, suite, arm, workdir):
@@ -655,5 +660,9 @@ class WindowAdapter:
             raise ValueError("Receipt does not name the timing erratum and the runner revision (method_identity)")
 
     def stop(self):
-        """Hand the teardown to the runner."""
-        self.runner.stop()
+        """Hand the teardown to the runner, then write the evidence of a failed workload, after its clock."""
+        try:
+            self.runner.stop()
+        finally:
+            while self.deferred:
+                self.keep(*self.deferred.pop(0))

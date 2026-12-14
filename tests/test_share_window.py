@@ -477,3 +477,31 @@ def test_every_arm_of_a_suite_keeps_one_identity_across_attempts_and_resumes(tmp
     )
     with pytest.raises(RuntimeError, match="identity"):
         resumed.verify_observation("s", "full", arm)
+
+
+def test_a_failed_workload_writes_its_evidence_only_after_the_clock(tmp_path):
+    class Broken:
+        def execute(self, suite, arm):
+            raise RuntimeError("transport")
+
+        def evidence(self):
+            return []
+
+        def stop(self):
+            pass
+
+    adapter = WindowAdapter(
+        Broken(),
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:00Z",
+    )
+    adapter.attempt = tmp_path / "a.d"
+    with pytest.raises(RuntimeError):
+        adapter.execute("s", "full")
+    assert not (adapter.attempt / "failure-evidence.json").exists()
+    adapter.stop()
+    assert json.loads((adapter.attempt / "failure-evidence.json").read_text())[0]["step"] == "execute"
