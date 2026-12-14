@@ -208,13 +208,13 @@ def test_listed_mask_learns_only_from_same_outcome_isolated_runs():
     full2 = record("t", date="2")
     repeat = record("t", date="3")
     mask = Preservation.learn([full1, full2, repeat])
-    assert mask == {(0, "header", "date")}
+    assert mask == {(0, "header", "date"): ("GET", "/")}
     rule = Preservation({"t": full1}, {"t": full2}, frozenset({"t"}), {"t": mask})
     triggering, logged = rule.split({"t": record("t", date="4")})
     assert triggering == [] and {d["test"] for d in logged} == {"t"}
     triggering, logged = rule.split({"t": record("t", checks=("b",), date="4")})
     assert {d["test"] for d in triggering} == {"t"}
-    assert Preservation.learn([full1, full2]) == set()
+    assert Preservation.learn([full1, full2]) == {}
 
 
 def test_references_learn_masks_from_the_isolated_repeat(tmp_path):
@@ -226,7 +226,7 @@ def test_references_learn_masks_from_the_isolated_repeat(tmp_path):
         (write(tmp_path / "rep", [record("t", date="3")]),),
     )
     refs.forest.write_text("[]")
-    assert refs.preservation().masks == {"t": {(0, "header", "date")}}
+    assert refs.preservation().masks == {"t": {(0, "header", "date"): ("GET", "/")}}
     assert len(refs.identities()[1]) == 4
     assert refs.identities()[1][-1] == {"listed": ["t"]}
 
@@ -358,3 +358,12 @@ def test_each_window_start_keeps_its_own_receipt_and_binds_observations(tmp_path
     files = sorted((tmp_path / "starts").iterdir())
     assert len(files) == 2 and first["start_id"] != second["start_id"] == adapter.start_id
     assert json.loads(files[0].read_text())["start"] == "2026-12-14T01:00:00.000001Z"
+
+
+def test_a_learned_mask_excuses_only_the_request_it_was_learned_on():
+    reference = {"t": record("t", date="1", target="/x")}
+    control = {"t": record("t", outcome="skipped", checks=(), status=500)}
+    mask = Preservation.learn([record("t", date="2"), record("t", date="3")])
+    rule = Preservation(reference, control, frozenset({"t"}), {"t": mask})
+    triggering, logged = rule.split({"t": record("t", date="4", target="/x")})
+    assert {d["test"] for d in triggering} == {"t"} and logged == []

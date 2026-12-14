@@ -22,13 +22,17 @@ class Preservation:
         A field joins when it differs between two such runs at a call with the same method, target and status, the
         rule of the frozen mask. Never pass a shared or a timed run here.
 
+        Each key stays bound to the method and target of the call it was learned on.
+
         Returns:
-            The set of keys the mask holds.
+            The keys the mask holds, each mapped to its call's method and target.
         """
-        mask = set()
+        mask = {}
         for a, b in combinations(runs, 2):
             if a["outcome"] == b["outcome"]:
-                mask |= {tuple(k) for k in Observations.differences(a, b, b)["masked"]}
+                for key in Observations.differences(a, b, b)["masked"]:
+                    request = a["exchanges"][key[0]]["request"]
+                    mask[tuple(key)] = (request["method"], request["target"])
         return mask
 
     @staticmethod
@@ -73,7 +77,7 @@ class Preservation:
         Returns:
             "reference" or "control", or None when the trace was not seen.
         """
-        mask = self.masks.get(test, set())
+        mask = self.bound(test, observed)
         pairs = (
             ("reference", self.reference[test], self.control[test]),
             ("control", self.control[test], self.reference[test]),
@@ -83,6 +87,22 @@ class Preservation:
             if not self.moved(a, observed) and not changed - mask:
                 return name
         return None
+
+    def bound(self, test, observed):
+        """Keep the learned keys whose call in this trace has the method and target they were learned on.
+
+        Returns:
+            The keys that may excuse a change in this trace.
+        """
+        learned = self.masks.get(test, {})
+        if not isinstance(learned, dict):
+            return set(learned)
+        calls = self.requests(observed)
+        return {
+            key
+            for key, (method, target) in learned.items()
+            if (calls.get((key[0], "request", "method")), calls.get((key[0], "request", "target"))) == (method, target)
+        }
 
     def seen(self, test, observed):
         """Check whether a whole trace equals one already seen in either control.
