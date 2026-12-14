@@ -124,6 +124,7 @@ class GateLog:
     """Read the gate log for grants that overlap a timed run."""
 
     path: Path
+    required: bool = False
 
     @staticmethod
     def span(start, end):
@@ -145,8 +146,13 @@ class GateLog:
 
         Returns:
             The gate log rows whose interval meets the given one.
+
+        Raises:
+            FileNotFoundError: When a required gate log is missing, since no log is no evidence.
         """
         if not self.path.exists():
+            if self.required:
+                raise FileNotFoundError(f"Gate log {self.path} is missing")
             return []
         begin = datetime.fromisoformat(start.replace("Z", "+00:00"))
         finish = datetime.fromisoformat(end.replace("Z", "+00:00"))

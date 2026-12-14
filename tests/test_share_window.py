@@ -327,3 +327,9 @@ def test_adapter_keeps_bookkeeping_out_of_the_clock_and_checks_the_gate_through_
     log.write_text("start_utc,end_utc,job\n2026-12-14T01:00:02Z,2026-12-14T01:00:02Z,other\n")
     with pytest.raises(RuntimeError, match="teardown"):
         adapter.gate_end(adapter.started)
+
+
+def test_a_missing_gate_log_is_missing_evidence_when_required(tmp_path):
+    assert GateLog(tmp_path / "none.csv").overlapping("2026-12-14T01:00:00Z", "2026-12-14T01:00:01Z") == []
+    with pytest.raises(FileNotFoundError):
+        GateLog(tmp_path / "none.csv", required=True).overlapping("2026-12-14T01:00:00Z", "2026-12-14T01:00:01Z")
