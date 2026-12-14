@@ -32,23 +32,54 @@ class Preservation:
         return mask
 
     @staticmethod
+    def requests(record):
+        """Name the method and target of every call, which no mask may excuse.
+
+        Returns:
+            A mapping from call and field to the request value.
+        """
+        result = {}
+        for i, exchange in enumerate(record["exchanges"]):
+            result[i, "request", "method"] = exchange["request"]["method"]
+            result[i, "request", "target"] = exchange["request"]["target"]
+        return result
+
+    @classmethod
+    def moved(cls, original, current):
+        """List the request fields where two traces differ.
+
+        Returns:
+            The changed request keys, in a stable order.
+        """
+        a, b = cls.requests(original), cls.requests(current)
+        return sorted((k for k in a.keys() | b.keys() if a.get(k) != b.get(k)), key=str)
+
+    @staticmethod
     def kind(key):
         """Name the part of an observation that a changed key belongs to.
 
         Returns:
-            One of outcome, assertion, calls or answer.
+            One of outcome, assertion, calls, request or answer.
         """
+        if len(key) == 3 and key[1] == "request":
+            return "request"
         return {("outcome",): "outcome", ("checks",): "assertion", ("calls",): "calls"}.get(tuple(key), "answer")
 
     def seen(self, test, observed):
         """Check whether a whole trace equals one already seen in either control, under the frozen and learned masks.
+
+        The method and target of every call must equal that control's, since a mask covers answers only.
 
         Returns:
             True when one control, masked by the other, shows no changed key outside the test's learned mask.
         """
         pairs = ((self.reference[test], self.control[test]), (self.control[test], self.reference[test]))
         mask = self.masks.get(test, set())
-        return any(not {tuple(k) for k in Observations.differences(a, observed, b)["changed"]} - mask for a, b in pairs)
+        return any(
+            not self.moved(a, observed)
+            and not {tuple(k) for k in Observations.differences(a, observed, b)["changed"]} - mask
+            for a, b in pairs
+        )
 
     def split(self, observed):
         """Apply rule 5 of the timing erratum: a listed test whose trace was seen does not trigger a confirmation.
@@ -76,6 +107,7 @@ class Preservation:
         result = []
         for test in sorted(observed):
             changed = Observations.differences(self.reference[test], observed[test], self.control[test])["changed"]
+            changed += self.moved(self.reference[test], observed[test])
             kinds = {}
             for key in changed:
                 kinds.setdefault(self.kind(key), []).append([str(part) for part in key])

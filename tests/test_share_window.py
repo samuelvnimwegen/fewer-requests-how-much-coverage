@@ -7,7 +7,7 @@ from lesstests.share_preserve import Preservation
 from lesstests.share_window import GateLog, References, Window, WindowAdapter
 
 
-def record(name, outcome="passed", checks=("a",), status=200, date="x"):
+def record(name, outcome="passed", checks=("a",), status=200, date="x", target="/"):
     return {
         "test": name,
         "outcome": outcome,
@@ -15,7 +15,7 @@ def record(name, outcome="passed", checks=("a",), status=200, date="x"):
         "errors": [],
         "exchanges": [
             {
-                "request": {"method": "GET", "target": "/", "headers": [], "body": {"text": ""}},
+                "request": {"method": "GET", "target": target, "headers": [], "body": {"text": ""}},
                 "response": {"status": status, "reason": "OK", "headers": [["Date", date]], "body": {"text": "{}"}},
             }
         ],
@@ -200,3 +200,13 @@ def test_references_learn_masks_from_the_isolated_repeat(tmp_path):
     refs.forest.write_text("[]")
     assert refs.preservation().masks == {"t": {(0, "header", "date")}}
     assert len(refs.identities()[1]) == 3
+
+
+def test_a_changed_request_triggers_even_with_the_same_answers():
+    reference = {"t": record("t", date="1"), "u": record("u", date="1")}
+    control = {"t": record("t", outcome="skipped", checks=(), status=500), "u": record("u", date="2")}
+    rule = Preservation(reference, control, frozenset({"t"}), {"t": {(0, "header", "date")}})
+    moved = {"t": record("t", date="3", target="/other"), "u": record("u", target="/other")}
+    triggering, logged = rule.split(moved)
+    assert {d["test"] for d in triggering if d["kind"] == "request"} == {"t", "u"}
+    assert logged == []
