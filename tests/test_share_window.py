@@ -529,3 +529,41 @@ def test_a_journal_rejection_keeps_its_span_decision_and_gate_end(tmp_path):
     assert decision["span"] == ["2026-12-14T01:00:00.0Z", "2026-12-14T01:00:02.0Z"]
     assert decision["capture"].startswith("OSError") and decision["decision"] == "incomplete"
     assert json.loads((adapter.attempt / "gate-end.json").read_text())["end"] == "2026-12-14T01:00:02.0Z"
+
+
+def test_the_accepted_build_pins_the_identity_before_the_first_arm(tmp_path):
+    refs = References(write(tmp_path / "f1", [record("t")]), write(tmp_path / "f2", [record("t")]), None)
+    forest = tmp_path / "forest.json"
+    forest.write_text('{"trees": []}')
+    calls = []
+
+    class Runner:
+        def prepare(self, suite, arm, workdir):
+            calls.append(arm)
+
+    def adapter(method, pinned=None):
+        return WindowAdapter(
+            Runner(),
+            None,
+            GateLog(tmp_path / "none.csv"),
+            {"s": refs},
+            None,
+            containers=lambda: [],
+            accepted={"s": forest}.get,
+            method=method,
+            pinned=pinned or {},
+        )
+
+    build = adapter({"files": {"e": "1"}}).verify_observation("s", "build", {"forest": str(forest)})
+    receipt = tmp_path / "stage1.s.0.build.construction.1.json"
+    receipt.write_text(json.dumps({"valid": True, "arm": "build", "observation": build}))
+    pinned = WindowAdapter.pin_from([receipt])
+    with pytest.raises(RuntimeError, match="identity"):
+        adapter({"files": {"e": "2"}}, pinned).prepare("s", "full", tmp_path / "a.d")
+    assert calls == []
+    adapter({"files": {"e": "1"}}, pinned).prepare("s", "full", tmp_path / "b.d")
+    assert calls == ["full"]
+    bare = {k: v for k, v in build.items() if k != "method_identity"}
+    receipt.write_text(json.dumps({"valid": True, "arm": "build", "observation": bare}))
+    with pytest.raises(ValueError, match="identity"):
+        WindowAdapter.pin_from([receipt])

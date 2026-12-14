@@ -504,25 +504,31 @@ class WindowAdapter:
 
     @staticmethod
     def pin_from(receipts):
-        """Read the identity that earlier valid full and shared arms ran under, for a resume or for stage 2.
+        """Read the identity that the accepted build and earlier valid arms ran under, for a resume or for stage 2.
 
         Returns:
             The identity per suite.
 
         Raises:
-            ValueError: When two valid earlier arms of one suite disagree.
+            ValueError: When a valid receipt lacks its identity, or two valid receipts of one suite disagree.
         """
         pinned = {}
         for path in receipts:
             receipt = json.loads(Path(path).read_text())
             observation = receipt.get("observation", {})
-            if not receipt.get("valid") or receipt.get("arm") == "build" or "accepted_plan" not in observation:
+            if not receipt.get("valid"):
                 continue
+            if not (
+                observation.get("accepted_plan")
+                and observation.get("reference_controls")
+                and observation.get("method_identity", {}).get("files")
+            ):
+                raise ValueError(f"Valid receipt {Path(path).name} lacks its identity fields")
             suite = Path(path).name.split(".")[1]
             identity = {
                 "plan": observation["accepted_plan"],
                 "controls": observation["reference_controls"],
-                "method": observation.get("method_identity", {}),
+                "method": observation["method_identity"],
             }
             if pinned.setdefault(suite, identity) != identity:
                 raise ValueError(f"Earlier valid arms of {suite} ran under two identities")
@@ -563,9 +569,23 @@ class WindowAdapter:
                 self.keep(step, error)
             raise
 
+    def preflight(self, suite, arm):
+        """Check an arm's identity against the pin before its service starts, also after a build or a resume.
+
+        pin raises when the accepted build, the controls, the listed set or the method differ.
+        """
+        if arm == "build" or self.accepted is None or suite not in self.references:
+            return
+        forest = self.accepted(suite)
+        if forest is None:
+            return
+        plan, controls = self.references[suite].identities(forest)
+        self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
+
     def prepare(self, suite, arm, workdir):
-        """Hand the preparation to the runner."""
+        """Check the arm's identity, then hand the preparation to the runner."""
         self.attempt = Path(workdir)
+        self.guarded("prepare", self.preflight, suite, arm)
         self.guarded("prepare", self.runner.prepare, suite, arm, workdir)
 
     def health(self):
@@ -624,8 +644,8 @@ class WindowAdapter:
         plan, controls = refs.identities(forest)
         if arm != "build" and observation.get("forest_digest", plan) != plan:
             raise RuntimeError(f"The {arm} arm ran another forest than the accepted build's")
-        if arm != "build":
-            self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
+        # The build pins the identity too, so the first arm after it is held to the build's method and controls.
+        self.pin(suite, {"plan": plan, "controls": controls, "method": self.method})
         result = {
             **observation,
             "accepted_plan": plan,
