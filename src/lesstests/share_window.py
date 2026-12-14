@@ -216,6 +216,66 @@ class References:
 
 
 @dataclass(slots=True)
+class DockerJournal:
+    """Read the Docker daemon journal of a window after it ends, so no clock pays for it.
+
+    The daemon logs a network join with the container's name each time a container starts or restarts. That catches
+    a container that starts and stops between two docker ps listings. A container without a network is not seen.
+    """
+
+    path: Path
+
+    @staticmethod
+    def nanoseconds(stamp):
+        """Read an ISO UTC stamp with any fraction as integer nanoseconds, so no bound is rounded.
+
+        Returns:
+            Nanoseconds since the epoch.
+        """
+        whole, _, fraction = stamp.rstrip("Z").partition(".")
+        seconds = int(datetime.fromisoformat(whole).replace(tzinfo=UTC).timestamp())
+        return seconds * 10**9 + int((fraction + "0" * 9)[:9])
+
+    def capture(self, start, end):
+        """Save the daemon journal from a second before start to a second after end.
+
+        Returns:
+            The path of the saved journal.
+        """
+        since = datetime.fromtimestamp(self.nanoseconds(start) // 10**9 - 1, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        until = datetime.fromtimestamp(self.nanoseconds(end) // 10**9 + 2, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+        with self.path.open("w") as stream:
+            command = ["journalctl", "-u", "docker", "--since", since, "--until", until, "--no-pager", "-o", "json"]
+            subprocess.run([*command, "--output-fields=MESSAGE"], check=True, stdout=stream)
+        return self.path
+
+    def starts(self):
+        """List every container start or restart in the journal.
+
+        Returns:
+            Dicts with the daemon's own stamp and the container name.
+        """
+        found = []
+        for line in self.path.read_text().splitlines():
+            message = json.loads(line).get("MESSAGE")
+            if not isinstance(message, str) or 'msg="sbJoin' not in message:
+                continue
+            fields = dict(part.split("=", 1) for part in message.split() if "=" in part and not part.startswith("'"))
+            if "ep" in fields and "time" in fields:
+                found.append({"time": fields["time"].strip('"'), "name": fields["ep"]})
+        return found
+
+    def foreign(self, start, end, own):
+        """List starts of other containers between two exact stamps, both ends included.
+
+        Returns:
+            The starts whose container is not one of ours.
+        """
+        low, high = self.nanoseconds(start), self.nanoseconds(end)
+        return [e for e in self.starts() if e["name"] not in own and low <= self.nanoseconds(e["time"]) <= high]
+
+
+@dataclass(slots=True)
 class MethodIdentity:
     """Pin the timing erratum, the runner scripts and the tool revision that a window runs under."""
 

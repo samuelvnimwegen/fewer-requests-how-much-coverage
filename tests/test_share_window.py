@@ -265,3 +265,27 @@ def test_health_check_returns_every_poll(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda s: None)
     polls = HealthCheck(Address("127.0.0.1", 1), "/", 5.0).wait("svc")
     assert [p["result"] for p in polls] == ["URLError", 503, 200]
+
+
+def test_docker_journal_names_foreign_starts_inside_exact_bounds(tmp_path):
+    from lesstests.share_window import DockerJournal
+
+    def line(stamp, name):
+        message = f'time="{stamp}" level=info msg="sbJoin: gwep4 x" eid=1 ep={name} net=bridge'
+        return json.dumps({"MESSAGE": message})
+
+    journal = tmp_path / "journal.jsonl"
+    journal.write_text(
+        "\n".join(
+            [
+                line("2026-12-14T01:00:00.999999999Z", "early"),
+                line("2026-12-14T01:00:01.000000000Z", "at-start"),
+                line("2026-12-14T01:00:02.000000000Z", "lesstests-vampi"),
+                line("2026-12-14T01:00:03.500000000Z", "at-end"),
+                line("2026-12-14T01:00:03.500000001Z", "late"),
+                json.dumps({"MESSAGE": 'time="2026-12-14T01:00:02Z" level=info msg="ignoring event" container=ab'}),
+            ]
+        )
+    )
+    found = DockerJournal(journal).foreign("2026-12-14T01:00:01Z", "2026-12-14T01:00:03.5Z", {"lesstests-vampi"})
+    assert [e["name"] for e in found] == ["at-start", "at-end"]
