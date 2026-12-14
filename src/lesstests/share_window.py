@@ -145,6 +145,7 @@ class References:
     full2: Path
     forest: Path
     listed: frozenset = frozenset()
+    isolated: tuple = ()
 
     @staticmethod
     def load(folder):
@@ -171,20 +172,29 @@ class References:
         """Name the accepted plan and the controls by their content.
 
         Returns:
-            The plan digest and the digests of both controls.
+            The plan digest and the digests of both controls and of the isolated repeats.
         """
         return (
             self.digest([self.forest]),
-            [{"path": str(p), "sha256": self.digest(list(p.glob("*.json")))} for p in (self.full1, self.full2)],
+            [
+                {"path": str(p), "sha256": self.digest(list(p.glob("*.json")))}
+                for p in (self.full1, self.full2, *self.isolated)
+            ],
         )
 
     def preservation(self):
         """Build the comparison of an arm against these controls.
 
         Returns:
-            A Preservation with full1 as reference and full2 as mask source.
+            A Preservation with full1 as reference, full2 as mask source and the learned masks of the listed tests.
         """
-        return Preservation(self.load(self.full1), self.load(self.full2), frozenset(self.listed))
+        full1, full2 = self.load(self.full1), self.load(self.full2)
+        extra = [self.load(folder) for folder in self.isolated]
+        masks = {
+            test: Preservation.learn([full1[test], full2[test], *(runs[test] for runs in extra if test in runs)])
+            for test in self.listed
+        }
+        return Preservation(full1, full2, frozenset(self.listed), masks)
 
 
 def utc():

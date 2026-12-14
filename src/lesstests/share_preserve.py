@@ -1,6 +1,7 @@
 """Turn the comparison of a timed arm with its isolated controls into the deltas a timing stage reads."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import combinations
 
 from lesstests.share_compare import Observations
 
@@ -12,6 +13,23 @@ class Preservation:
     reference: dict
     control: dict
     listed: frozenset = frozenset()
+    masks: dict = field(default_factory=dict)
+
+    @staticmethod
+    def learn(runs):
+        """Learn the mask of one listed test from its isolated runs, only from pairs with the same outcome.
+
+        A field joins when it differs between two such runs at a call with the same method, target and status, the
+        rule of the frozen mask. Never pass a shared or a timed run here.
+
+        Returns:
+            The set of keys the mask holds.
+        """
+        mask = set()
+        for a, b in combinations(runs, 2):
+            if a["outcome"] == b["outcome"]:
+                mask |= {tuple(k) for k in Observations.differences(a, b, b)["masked"]}
+        return mask
 
     @staticmethod
     def kind(key):
@@ -23,13 +41,14 @@ class Preservation:
         return {("outcome",): "outcome", ("checks",): "assertion", ("calls",): "calls"}.get(tuple(key), "answer")
 
     def seen(self, test, observed):
-        """Check whether a whole trace equals one already seen in either control under the frozen mask.
+        """Check whether a whole trace equals one already seen in either control, under the frozen and learned masks.
 
         Returns:
-            True when one control, masked by the other, shows no changed key.
+            True when one control, masked by the other, shows no changed key outside the test's learned mask.
         """
         pairs = ((self.reference[test], self.control[test]), (self.control[test], self.reference[test]))
-        return any(not Observations.differences(a, observed, b)["changed"] for a, b in pairs)
+        mask = self.masks.get(test, set())
+        return any(not {tuple(k) for k in Observations.differences(a, observed, b)["changed"]} - mask for a, b in pairs)
 
     def split(self, observed):
         """Apply rule 5 of the timing erratum: a listed test whose trace was seen does not trigger a confirmation.

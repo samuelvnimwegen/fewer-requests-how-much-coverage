@@ -157,3 +157,30 @@ def test_rule_five_spares_only_a_listed_test_with_a_seen_trace():
     assert {d["test"] for d in logged} == {"t"} and triggering == []
     triggering, logged = rule.split({"t": record("t", outcome="failed"), "u": record("u")})
     assert {d["test"] for d in triggering} == {"t"} and logged == []
+
+
+def test_listed_mask_learns_only_from_same_outcome_isolated_runs():
+    full1 = record("t", outcome="skipped", checks=(), status=500, date="1")
+    full2 = record("t", date="2")
+    repeat = record("t", date="3")
+    mask = Preservation.learn([full1, full2, repeat])
+    assert mask == {(0, "header", "date")}
+    rule = Preservation({"t": full1}, {"t": full2}, frozenset({"t"}), {"t": mask})
+    triggering, logged = rule.split({"t": record("t", date="4")})
+    assert triggering == [] and {d["test"] for d in logged} == {"t"}
+    triggering, logged = rule.split({"t": record("t", checks=("b",), date="4")})
+    assert {d["test"] for d in triggering} == {"t"}
+    assert Preservation.learn([full1, full2]) == set()
+
+
+def test_references_learn_masks_from_the_isolated_repeat(tmp_path):
+    refs = References(
+        write(tmp_path / "f1", [record("t", outcome="skipped", checks=(), status=500, date="1")]),
+        write(tmp_path / "f2", [record("t", date="2")]),
+        tmp_path / "forest.json",
+        frozenset({"t"}),
+        (write(tmp_path / "rep", [record("t", date="3")]),),
+    )
+    refs.forest.write_text("[]")
+    assert refs.preservation().masks == {"t": {(0, "header", "date")}}
+    assert len(refs.identities()[1]) == 3
