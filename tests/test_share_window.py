@@ -567,3 +567,61 @@ def test_the_accepted_build_pins_the_identity_before_the_first_arm(tmp_path):
     receipt.write_text(json.dumps({"valid": True, "arm": "build", "observation": bare}))
     with pytest.raises(ValueError, match="identity"):
         WindowAdapter.pin_from([receipt])
+
+
+def test_the_reservation_record_must_match_the_live_holder(tmp_path):
+    import os
+
+    from lesstests.share_window import Reservation
+
+    lock = tmp_path / "machine.lock"
+    record = tmp_path / "reservation.json"
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        fake = Reservation.describe("r-1", "e2a", "stage1", os.getpid(), lock, "2026-12-14T01:00:00Z")
+        record.write_text(json.dumps(fake))
+        checked = Reservation(record, "e2a", "stage1").verify()
+        assert checked["reservation_id"] == "r-1" and checked["holder_pid"] == os.getpid()
+        with pytest.raises(RuntimeError, match="stage"):
+            Reservation(record, "e2a", "stage2").verify()
+        record.write_text(json.dumps({**fake, "lock_inode": fake["lock_inode"] + 1}))
+        with pytest.raises(RuntimeError, match="lock"):
+            Reservation(record, "e2a", "stage1").verify()
+        record.write_text(json.dumps({**fake, "released_utc": "2026-12-14T02:00:00Z"}))
+        with pytest.raises(RuntimeError, match="released"):
+            Reservation(record, "e2a", "stage1").verify()
+    record.write_text(json.dumps(fake))
+    with pytest.raises(RuntimeError, match="does not hold"):
+        Reservation(record, "e2a", "stage1").verify()
+    with pytest.raises(RuntimeError, match="missing"):
+        Reservation(tmp_path / "none.json", "e2a", "stage1").verify()
+
+
+def test_the_adapter_fails_closed_without_a_matching_reservation(tmp_path):
+    import os
+
+    from lesstests.share_window import Reservation
+
+    class Runner:
+        def prepare(self, suite, arm, workdir):
+            pass
+
+    lock, record = tmp_path / "machine.lock", tmp_path / "reservation.json"
+    adapter = WindowAdapter(
+        Runner(),
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:00Z",
+        reservation=Reservation(record, "e2a", "stage1"),
+    )
+    with pytest.raises(RuntimeError, match="missing"):
+        adapter.prepare("s", "build", tmp_path / "a.d")
+    assert json.loads((tmp_path / "a.d/failure-evidence.json").read_text())[0]["step"] == "prepare"
+    with lock.open("a") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        record.write_text(json.dumps(Reservation.describe("r-2", "e2a", "stage1", os.getpid(), lock, "x")))
+        adapter.prepare("s", "build", tmp_path / "b.d")
+        assert adapter.held["reservation_id"] == "r-2"

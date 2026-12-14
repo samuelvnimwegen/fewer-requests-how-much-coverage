@@ -225,6 +225,111 @@ class References:
 
 
 @dataclass(slots=True)
+class Reservation:
+    """Check the director's record of who holds the machine against the live process, lock and boot.
+
+    The record is written by the director's wrapper before the stage and gets released_utc at the end.
+    """
+
+    path: Path
+    job: str
+    stage: str
+
+    @staticmethod
+    def started(pid):
+        """Read a process's start time in clock ticks since boot, which tells a reused pid apart.
+
+        Returns:
+            Field 22 of /proc/<pid>/stat as an int.
+        """
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+
+    @staticmethod
+    def boot():
+        """Read this boot's identity.
+
+        Returns:
+            The kernel's boot id.
+        """
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+
+    @classmethod
+    def describe(cls, reservation_id, job, stage, pid, lock, acquired):
+        """Write down a reservation the way the wrapper should, for one holder process and one lock file.
+
+        Returns:
+            The record as a dict.
+        """
+        info = Path(lock).stat()
+        return {
+            "reservation_id": reservation_id,
+            "job": job,
+            "stage": stage,
+            "boot_id": cls.boot(),
+            "holder_pid": pid,
+            "holder_start": cls.started(pid),
+            "lock_path": str(lock),
+            "lock_device": [os.major(info.st_dev), os.minor(info.st_dev)],
+            "lock_inode": info.st_ino,
+            "acquired_utc": acquired,
+        }
+
+    @staticmethod
+    def ancestors():
+        """List this process and its parents up to init.
+
+        Returns:
+            The pids from this process upward.
+        """
+        chain, pid = [], os.getpid()
+        while pid > 0:
+            chain.append(pid)
+            status = Path(f"/proc/{pid}/status").read_text()
+            pid = int(next(line.split()[1] for line in status.splitlines() if line.startswith("PPid:")))
+        return chain
+
+    def verify(self):
+        """Fail closed unless the record names a live holder on this boot that owns the exclusive lock over this stage.
+
+        Returns:
+            The checked record, for the receipts.
+
+        Raises:
+            RuntimeError: When the record is missing, released, for another job or stage or boot, or does not match.
+        """
+        if not self.path.exists():
+            raise RuntimeError(f"Reservation record {self.path} is missing")
+        record = json.loads(self.path.read_text())
+        needed = ("reservation_id", "job", "stage", "boot_id", "holder_pid", "holder_start", "lock_path")
+        if any(not record.get(key) for key in (*needed, "lock_device", "lock_inode", "acquired_utc")):
+            raise RuntimeError("Reservation record lacks a field")
+        if record.get("released_utc"):
+            raise RuntimeError("Reservation was released")
+        if (record["job"], record["stage"]) != (self.job, self.stage):
+            raise RuntimeError(f"Reservation is for {record['job']} {record['stage']}, not this stage")
+        if record["boot_id"] != self.boot():
+            raise RuntimeError("Reservation is from another boot")
+        pid = record["holder_pid"]
+        if not Path(f"/proc/{pid}").exists() or self.started(pid) != record["holder_start"]:
+            raise RuntimeError("Reservation holder is not the live process it names")
+        if pid not in self.ancestors():
+            raise RuntimeError("Reservation holder is not this stage or one of its parents")
+        info = Path(record["lock_path"]).stat()
+        if [os.major(info.st_dev), os.minor(info.st_dev)] != record["lock_device"] or info.st_ino != record[
+            "lock_inode"
+        ]:
+            raise RuntimeError("Reservation lock file is not the one recorded")
+        device = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
+        held = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
+        if not any(
+            f[1] == "FLOCK" and f[3] == "WRITE" and f[4] == str(pid) and f[5] == device for f in held if len(f) > 5
+        ):
+            raise RuntimeError("Reservation holder does not hold the exclusive lock")
+        return {**record, "verified_utc": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+
+
+@dataclass(slots=True)
 class DockerJournal:
     """Read the Docker daemon journal of a window after it ends, so no clock pays for it.
 
@@ -343,6 +448,8 @@ class WindowAdapter:
     own: frozenset = frozenset()
     pinned: dict = field(default_factory=dict)
     deferred: list = field(default_factory=list)
+    reservation: object = None
+    held: dict = field(default_factory=dict)
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -374,6 +481,7 @@ class WindowAdapter:
         """
         start = self.now()
         self.window.verify()
+        self.hold()
         foreign = self.containers()
         if foreign:
             raise RuntimeError(f"Containers up at the window start: {foreign}")
@@ -387,6 +495,7 @@ class WindowAdapter:
             "reservation": str(self.window.machine_lock),
             "wait_seconds": self.wait_seconds,
             "method_identity": self.method,
+            "reservation_record": self.held,
         }
         if self.starts is not None:
             # The stage keeps one window file and a resume rewrites it, so each start also gets a file of its own.
@@ -426,6 +535,7 @@ class WindowAdapter:
         """
         end = self.now()
         begin = self.started or start
+        self.guarded("gate_end", self.hold)
         grants = self.gate.overlapping(begin, end)
         decision = None if grants else self.journal_check(begin, end)
         rejected = bool(grants) or (decision is not None and decision["decision"] != "clean")
@@ -549,6 +659,8 @@ class WindowAdapter:
                 "error": f"{type(error).__name__}: {error}",
                 "polls": getattr(error, "polls", None),
                 "evidence": evidence() if evidence is not None else None,
+                "window_start_id": self.start_id,
+                "reservation": self.held,
             }
         )
         path.write_text(json.dumps(kept, indent=1))
@@ -569,6 +681,11 @@ class WindowAdapter:
                 self.keep(step, error)
             raise
 
+    def hold(self):
+        """Check the director's reservation record, failing closed, and keep the checked record for the receipts."""
+        if self.reservation is not None:
+            self.held = self.reservation.verify()
+
     def preflight(self, suite, arm):
         """Check an arm's identity against the pin before its service starts, also after a build or a resume.
 
@@ -585,6 +702,7 @@ class WindowAdapter:
     def prepare(self, suite, arm, workdir):
         """Check the arm's identity, then hand the preparation to the runner."""
         self.attempt = Path(workdir)
+        self.guarded("prepare", self.hold)
         self.guarded("prepare", self.preflight, suite, arm)
         self.guarded("prepare", self.runner.prepare, suite, arm, workdir)
 
@@ -653,6 +771,7 @@ class WindowAdapter:
             "foreign_gate_grants": self.gate.overlapping(self.started, self.now()),
             "method_identity": self.method,
             "window_start_id": self.start_id,
+            "reservation": self.held,
         }
         evidence = getattr(self.runner, "evidence", None)
         if evidence is not None:
