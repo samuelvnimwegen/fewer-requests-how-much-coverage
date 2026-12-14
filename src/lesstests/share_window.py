@@ -186,14 +186,14 @@ class References:
             hasher.update(path.name.encode() + b"\0" + path.read_bytes())
         return hasher.hexdigest()
 
-    def identities(self):
-        """Name the accepted plan and the controls by their content.
+    def identities(self, forest=None):
+        """Name the plan and the controls by their content.
 
         Returns:
             The plan digest and the digests of both controls and of the isolated repeats.
         """
         return (
-            self.digest([self.forest]),
+            self.digest([Path(forest or self.forest)]),
             [
                 {"path": str(p), "sha256": self.digest(list(p.glob("*.json")))}
                 for p in (self.full1, self.full2, *self.isolated)
@@ -266,6 +266,7 @@ class WindowAdapter:
     wait_seconds: int = 60
     started: str = ""
     method: dict = field(default_factory=dict)
+    accepted: object = None
 
     def __post_init__(self):
         """List running containers through Docker unless a caller gives another source."""
@@ -381,13 +382,24 @@ class WindowAdapter:
     def verify_observation(self, suite, arm, observation):
         """Add the plan and control identities, the grants of the run and the preservation deltas.
 
+        A full or shared arm stands on the forest of a valid build only. A build's own forest is named, never promoted.
+
         Returns:
             The completed receipt.
+
+        Raises:
+            RuntimeError: When no valid build forest exists, or the arm ran a forest with another digest.
         """
         refs = self.references[suite]
-        if arm == "build" and "forest" in observation:
-            refs.forest = Path(observation["forest"])
-        plan, controls = refs.identities()
+        if arm == "build":
+            forest = observation.get("forest") or refs.forest
+        else:
+            forest = self.accepted(suite) if self.accepted is not None else refs.forest
+            if forest is None:
+                raise RuntimeError(f"No valid build forest for {suite}")
+        plan, controls = refs.identities(forest)
+        if arm != "build" and observation.get("forest_digest", plan) != plan:
+            raise RuntimeError(f"The {arm} arm ran another forest than the accepted build's")
         result = {
             **observation,
             "accepted_plan": plan,

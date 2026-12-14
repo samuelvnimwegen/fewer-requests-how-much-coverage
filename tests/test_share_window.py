@@ -170,7 +170,26 @@ def test_build_receipt_names_the_forest_the_rounds_run(tmp_path):
         now=lambda: "2026-12-14T01:00:00Z",
     )
     receipt = adapter.verify_observation("s", "build", {"forest": str(new)})
-    assert refs.forest == new and receipt["accepted_plan"] == References.digest([new])
+    assert receipt["accepted_plan"] == References.digest([new])
+    assert refs.forest == tmp_path / "old.json"
+
+
+def test_only_an_accepted_build_forest_feeds_an_arm(tmp_path):
+    refs = References(write(tmp_path / "f1", [record("t")]), write(tmp_path / "f2", [record("t")]), None)
+    forest = tmp_path / "forest.json"
+    forest.write_text('{"trees": []}')
+    accepted = {}
+    adapter = WindowAdapter(
+        None, None, GateLog(tmp_path / "none.csv"), {"s": refs}, None, containers=lambda: [], accepted=accepted.get
+    )
+    arm = {"records": str(write(tmp_path / "arm", [record("t")]))}
+    with pytest.raises(RuntimeError, match="No valid build forest"):
+        adapter.verify_observation("s", "full", arm)
+    accepted["s"] = forest
+    with pytest.raises(RuntimeError, match="another forest"):
+        adapter.verify_observation("s", "shared", {**arm, "forest_digest": "0" * 64})
+    receipt = adapter.verify_observation("s", "shared", {**arm, "forest_digest": References.digest([forest])})
+    assert receipt["accepted_plan"] == References.digest([forest])
 
 
 def test_rule_five_spares_only_a_listed_test_with_a_seen_trace():
