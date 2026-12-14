@@ -166,3 +166,25 @@ def test_replay_refuses_a_missing_report_and_a_duplicate_member(tmp_path):
     passed = SimpleNamespace(run=lambda test: SimpleNamespace(outcome=Outcome.PASSED, seconds=0.1, exit_code=0))
     with pytest.raises(ValueError, match="more than once"):
         Replay(service, proxy, passed, tmp_path / "checks.txt").replay(tree + tree, tmp_path / "two")
+
+
+def test_replay_redoes_a_skipped_singleton_at_once_like_record(tmp_path):
+    from types import SimpleNamespace
+
+    from lesstests.share_replay import Replay
+    from lesstests.subject.java import Outcome
+
+    events = []
+    outcomes = {"a.B.c": [Outcome.SKIPPED, Outcome.SKIPPED, Outcome.PASSED], "a.B.d": [Outcome.PASSED]}
+
+    def run(test):
+        events.append(test.id)
+        return SimpleNamespace(outcome=outcomes[test.id].pop(0), seconds=0.1, exit_code=0)
+
+    service = SimpleNamespace(reset=lambda: events.append("reset"))
+    proxy = SimpleNamespace(cache=PrefixCache(), log=SimpleNamespace(take=lambda: ([], [])))
+    trees = [{"members": [{"test": "a.B.c", "prefix_nodes": []}]}, {"members": [{"test": "a.B.d", "prefix_nodes": []}]}]
+    cost = Replay(service, proxy, SimpleNamespace(run=run), tmp_path / "checks.txt").replay(trees, tmp_path, 3)
+    assert events == ["reset", "a.B.c", "reset", "a.B.c", "reset", "a.B.c", "reset", "a.B.d"]
+    assert cost["redone"] == {"a.B.c": 2}
+    assert json.loads((tmp_path / "tests" / "a.B.c.json").read_text())["outcome"] == "passed"

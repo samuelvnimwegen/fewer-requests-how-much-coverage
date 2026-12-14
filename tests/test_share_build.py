@@ -46,22 +46,17 @@ def test_build_replays_the_whole_forest_until_it_holds(tmp_path):
 
 
 class SkippingReplay(FakeReplay):
-    """Test c is skipped on its first two runs alone, as a chance title collision would do."""
+    """Test c is skipped twice alone. The replay redoes it at once, as Record does, and reports the redo."""
 
     def __init__(self):
         super().__init__()
-        self.c_runs = 0
+        self.redo = []
 
-    def replay(self, trees, out):
+    def replay(self, trees, out, redo_skipped=0):
+        self.redo.append(redo_skipped)
         cost = super().replay(trees, out)
-        for tree in trees:
-            for m in tree["members"]:
-                if m["test"] == "x.Y.c" and len(tree["members"]) == 1:
-                    self.c_runs += 1
-                    if self.c_runs <= 2:
-                        path = out / "tests" / "x.Y.c.json"
-                        record = json.loads(path.read_text())
-                        path.write_text(json.dumps({**record, "outcome": "skipped", "checks": []}))
+        if redo_skipped and all(len(t["members"]) == 1 for t in trees):
+            cost["redone"] = {"x.Y.c": 2}
         return cost
 
 
@@ -69,7 +64,8 @@ def test_build_redoes_a_skipped_test_like_record(tmp_path):
     replay = SkippingReplay()
     result = Build(replay, tmp_path, redo_skipped=3).run(["x.Y.a", "x.Y.b", "x.Y.c"])
     assert result["redone"] == {"x.Y.c": 2}
-    assert replay.calls[1:3] == [[["x.Y.c"]], [["x.Y.c"]]]
+    assert replay.redo[0] == 3 and set(replay.redo[1:]) <= {0}
+    assert not list(tmp_path.glob("redo*"))
     assert sorted(sum(([m["test"] for m in t["members"]] for t in result["trees"]), [])) == ["x.Y.a", "x.Y.b", "x.Y.c"]
 
 

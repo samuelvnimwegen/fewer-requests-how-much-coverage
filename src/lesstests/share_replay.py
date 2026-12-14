@@ -31,8 +31,13 @@ class Replay:
             finally:
                 self.service.stop()
 
-    def replay(self, trees, out):
+    def replay(self, trees, out, redo_skipped=0):
         """Reset for each tree and execute its invocations in the planned order, on a started service and proxy.
+
+        Args:
+            trees: The forest in execution order.
+            out: The folder that gets one record per test.
+            redo_skipped: How often a skipped lone test runs again at once after a reset, as Record does.
 
         Returns:
             Physical request and reset counts and the number of cache hits.
@@ -46,7 +51,7 @@ class Replay:
             raise ValueError("A test appears more than once in the forest")
         records = out / "tests"
         records.mkdir()
-        durations = []
+        durations, redone = [], {}
         for tree in trees:
             self.service.reset()
             self.proxy.cache.begin_tree()
@@ -57,6 +62,17 @@ class Replay:
                 test = JavaTest.from_id(row["test"])
                 result = self.runner.run(test)
                 exchanges, errors = self.proxy.log.take()
+                # Record runs a skipped lone test again at once after a reset, and keeps the last run.
+                for attempt in range(1, redo_skipped + 1):
+                    if len(tree["members"]) > 1 or result.outcome != Outcome.SKIPPED or errors:
+                        break
+                    redone[test.id] = attempt
+                    self.service.reset()
+                    self.proxy.cache.begin_tree()
+                    self.proxy.cache.begin_test(row["prefix_nodes"])
+                    self.checks.unlink(missing_ok=True)
+                    result = self.runner.run(test)
+                    exchanges, errors = self.proxy.log.take()
                 entry = RecordedTest(test, result.outcome, result.seconds, exchanges, errors).to_dict()
                 entry["checks"] = self.checks.read_text().splitlines() if self.checks.exists() else []
                 entry["forwarded_exchanges"] = [x.to_dict() for x in self.proxy.cache.live]
@@ -75,6 +91,7 @@ class Replay:
             hits=cache.hits,
             mismatches=cache.mismatches,
             group_durations=durations,
+            redone=redone,
         )
 
 
