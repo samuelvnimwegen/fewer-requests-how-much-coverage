@@ -505,3 +505,27 @@ def test_a_failed_workload_writes_its_evidence_only_after_the_clock(tmp_path):
     assert not (adapter.attempt / "failure-evidence.json").exists()
     adapter.stop()
     assert json.loads((adapter.attempt / "failure-evidence.json").read_text())[0]["step"] == "execute"
+
+
+def test_a_journal_rejection_keeps_its_span_decision_and_gate_end(tmp_path):
+    def unreadable(path, start, end):
+        raise OSError("journal not readable")
+
+    adapter = WindowAdapter(
+        None,
+        None,
+        GateLog(tmp_path / "none.csv"),
+        {},
+        None,
+        containers=lambda: [],
+        now=lambda: "2026-12-14T01:00:02.0Z",
+        journal=unreadable,
+        own=frozenset({"lesstests-vampi"}),
+    )
+    adapter.attempt, adapter.started = tmp_path / "a.d", "2026-12-14T01:00:00.0Z"
+    with pytest.raises(RuntimeError, match="incomplete"):
+        adapter.gate_end(adapter.started)
+    decision = json.loads((adapter.attempt / "journal-decision.json").read_text())
+    assert decision["span"] == ["2026-12-14T01:00:00.0Z", "2026-12-14T01:00:02.0Z"]
+    assert decision["capture"].startswith("OSError") and decision["decision"] == "incomplete"
+    assert json.loads((adapter.attempt / "gate-end.json").read_text())["end"] == "2026-12-14T01:00:02.0Z"

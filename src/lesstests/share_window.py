@@ -416,45 +416,60 @@ class WindowAdapter:
         return self.started
 
     def gate_end(self, start):
-        """Note the end of the attempt and check the gate log once more, so the check covers teardown too.
+        """Note the end of the attempt, then check the gate log and the Docker journal, so both cover teardown.
 
         Returns:
             The UTC stamp.
 
         Raises:
-            RuntimeError: When a gate grant overlaps the attempt from its start through teardown.
+            RuntimeError: When a gate grant overlaps the attempt, or the journal shows a foreign start or is incomplete.
         """
         end = self.now()
-        grants = self.gate.overlapping(self.started or start, end)
-        if grants and self.attempt is not None:
-            # The stage stores an empty gate end when this raises, so the bound and the rows are kept here.
+        begin = self.started or start
+        grants = self.gate.overlapping(begin, end)
+        decision = None if grants else self.journal_check(begin, end)
+        rejected = bool(grants) or (decision is not None and decision["decision"] != "clean")
+        if rejected and self.attempt is not None:
+            # The stage stores an empty gate end when this raises, so the bounds and the findings are kept here.
             self.attempt.mkdir(parents=True, exist_ok=True)
-            (self.attempt / "gate-end.json").write_text(json.dumps({"start": self.started, "end": end, "rows": grants}))
+            kept = {"start": begin, "end": end, "rows": grants, "journal": decision}
+            (self.attempt / "gate-end.json").write_text(json.dumps(kept, indent=1))
         if grants:
             raise RuntimeError(f"Gate grants overlap the attempt through teardown: {[g.get('job') for g in grants]}")
-        self.journal_check(self.started or start, end)
+        if rejected:
+            if decision["decision"] == "foreign":
+                raise RuntimeError(f"Foreign container start in the attempt: {decision['foreign']}")
+            raise RuntimeError(f"Docker journal evidence missing or incomplete: {decision['capture']}")
         return end
 
     def journal_check(self, start, end):
         """Read the daemon journal of this attempt after its teardown, outside the clock, and judge it now.
 
-        A foreign start fails the attempt, so the stage's own retry rule applies at once. Each attempt starts our
-        service fresh, so a journal without that start in the span is incomplete and fails the attempt too.
+        The exact span, how the capture went and the decision are saved before any raise. Each attempt starts our
+        service fresh, so a journal without that start in the span, or one that cannot be read, is incomplete.
 
-        Raises:
-            RuntimeError: When another container started in the span, or the journal lacks our own start.
+        Returns:
+            The decision record, or None when no journal is wired.
         """
         if self.journal is None or self.attempt is None:
-            return
+            return None
         self.attempt.mkdir(parents=True, exist_ok=True)
-        journal = self.journal(self.attempt / "docker-journal.jsonl", start, end)
-        low, high = DockerJournal.nanoseconds(start), DockerJournal.nanoseconds(end)
-        inside = [e for e in journal.starts() if low <= DockerJournal.nanoseconds(e["time"]) <= high]
-        foreign = [e for e in inside if e["name"] not in self.own]
-        if foreign:
-            raise RuntimeError(f"Foreign container start in the attempt: {foreign}")
-        if not any(e["name"] in self.own for e in inside):
-            raise RuntimeError("Docker journal evidence missing or incomplete: no start of our own service")
+        decision = {"span": [start, end], "capture": "ok", "own": [], "foreign": [], "decision": "clean"}
+        try:
+            journal = self.journal(self.attempt / "docker-journal.jsonl", start, end)
+            low, high = DockerJournal.nanoseconds(start), DockerJournal.nanoseconds(end)
+            inside = [e for e in journal.starts() if low <= DockerJournal.nanoseconds(e["time"]) <= high]
+        except Exception as error:
+            decision.update(capture=f"{type(error).__name__}: {error}", decision="incomplete")
+        else:
+            decision["own"] = [e for e in inside if e["name"] in self.own]
+            decision["foreign"] = [e for e in inside if e["name"] not in self.own]
+            if decision["foreign"]:
+                decision["decision"] = "foreign"
+            elif not decision["own"]:
+                decision.update(capture="no start of our own service in the span", decision="incomplete")
+        (self.attempt / "journal-decision.json").write_text(json.dumps(decision, indent=1))
+        return decision
 
     def idle(self):
         """Wait outside the clock until the one minute load is under 1.
