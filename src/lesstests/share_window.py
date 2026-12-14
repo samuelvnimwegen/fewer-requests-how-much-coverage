@@ -568,14 +568,12 @@ class WindowAdapter:
         return record
 
     def no_other_container(self):
-        """Refuse to go on while any container is up between arms.
-
-        Raises:
-            RuntimeError: When a container is up.
-        """
+        """Refuse to go on while any container is up between arms, sealing the attempt's sidecar first."""
         names = self.containers()
         if names:
-            raise RuntimeError(f"Containers up between arms: {names}")
+            error = RuntimeError(f"Containers up between arms: {names}")
+            self.seal("inventory", error)
+            raise error
 
     def gate_start(self):
         """Note the start of the arm for the gate log check.
@@ -602,7 +600,7 @@ class WindowAdapter:
         try:
             self.guarded("gate_end", self.hold, "gate_end")
         finally:
-            self.terminal(begin, end)
+            self.terminal(begin, end, "gate_end")
         grants = self.gate.overlapping(begin, end)
         decision = None if grants else self.journal_check(begin, end)
         rejected = bool(grants) or (decision is not None and decision["decision"] != "clean")
@@ -777,11 +775,21 @@ class WindowAdapter:
             check["error"] = f"{type(error).__name__}: {error}"
             raise
 
-    def terminal(self, begin, end):
-        """Write the attempt's reservation checks to a sidecar on every outcome, linked by its gate start."""
+    def seal(self, step, error):
+        """Write the terminal sidecar now, since the stage skips gate_end when teardown or the inventory raises."""
+        self.checks.append({"step": step, "at": utc(), "ok": False, "error": f"{type(error).__name__}: {error}"})
+        if self.started:
+            self.terminal(self.started, utc(), step)
+
+    def terminal(self, begin, end, ended_by):
+        """Write the attempt's reservation checks to a sidecar on every outcome, linked by its gate start.
+
+        ended_by is gate_end on the normal path. Any other value names the step that cut the attempt short.
+        """
         kept = {
             "gate_start": begin,
             "gate_end": end,
+            "ended_by": ended_by,
             "window_start_id": self.start_id,
             "reservation_id": self.reservation_id,
             "attempt": str(self.attempt) if self.attempt is not None else None,
@@ -930,6 +938,9 @@ class WindowAdapter:
         """Hand the teardown to the runner, then write the evidence of a failed workload, after its clock."""
         try:
             self.runner.stop()
+        except Exception as error:
+            self.seal("stop", error)
+            raise
         finally:
             while self.deferred:
                 self.keep(*self.deferred.pop(0))

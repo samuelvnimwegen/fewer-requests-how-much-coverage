@@ -742,3 +742,22 @@ def test_each_check_hashes_the_method_files_again_and_keeps_a_terminal_sidecar(t
     adapter.identity = Dirty()
     with pytest.raises(RuntimeError, match="not committed"):
         adapter.hold("window_start")
+
+
+def test_a_failing_inventory_or_teardown_still_leaves_the_terminal_sidecar(tmp_path):
+    class Runner:
+        def stop(self):
+            raise OSError("teardown failed")
+
+    adapter = WindowAdapter(
+        Runner(), None, GateLog(tmp_path / "none.csv"), {}, None, containers=lambda: ["intruder"], starts=tmp_path
+    )
+    begin = adapter.gate_start()
+    with pytest.raises(RuntimeError, match="Containers up"):
+        adapter.no_other_container()
+    sidecar = tmp_path / "attempt-reservations" / f"{begin.replace(':', '')}.json"
+    assert json.loads(sidecar.read_text())["ended_by"] == "inventory"
+    with pytest.raises(OSError):
+        adapter.stop()
+    kept = json.loads(sidecar.read_text())
+    assert kept["ended_by"] == "stop" and [c["step"] for c in kept["checks"]] == ["inventory", "stop"]
