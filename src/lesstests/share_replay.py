@@ -40,7 +40,7 @@ class Replay:
             redo_skipped: How often a skipped lone test runs again at once after a reset, as Record does.
 
         Returns:
-            Physical request and reset counts and the number of cache hits.
+            Physical request and reset counts, redo resets included, the tree count and the number of cache hits.
 
         Raises:
             RuntimeError: When the proxy or JVM records an infrastructure failure, or a test has no report.
@@ -86,7 +86,8 @@ class Replay:
             durations.append({"members": len(tree["members"]), "seconds": time.monotonic() - started})
         cache = self.proxy.cache
         return dict(
-            resets=len(trees),
+            resets=len(trees) + sum(redone.values()),
+            trees=len(trees),
             forwarded=cache.forwarded,
             hits=cache.hits,
             mismatches=cache.mismatches,

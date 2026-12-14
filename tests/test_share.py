@@ -187,4 +187,5 @@ def test_replay_redoes_a_skipped_singleton_at_once_like_record(tmp_path):
     cost = Replay(service, proxy, SimpleNamespace(run=run), tmp_path / "checks.txt").replay(trees, tmp_path, 3)
     assert events == ["reset", "a.B.c", "reset", "a.B.c", "reset", "a.B.c", "reset", "a.B.d"]
     assert cost["redone"] == {"a.B.c": 2}
+    assert cost["resets"] == 4 and cost["trees"] == 2
     assert json.loads((tmp_path / "tests" / "a.B.c.json").read_text())["outcome"] == "passed"
