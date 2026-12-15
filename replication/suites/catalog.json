@@ -1,0 +1,74 @@
+{
+  "PetStore single": {
+    "project": "suites/petstore_single",
+    "tests": 108,
+    "description": "../descriptions/petstore.json",
+    "service": "PetStore",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "PetStore multi": {
+    "project": "suites/petstore_multi",
+    "tests": 161,
+    "description": "../descriptions/petstore.json",
+    "service": "PetStore",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "Booker single": {
+    "project": "suites/booker_single",
+    "tests": 34,
+    "description": "../descriptions/booker.json",
+    "service": "Booker",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "Booker multi": {
+    "project": "suites/booker_multi",
+    "tests": 37,
+    "description": "../descriptions/booker.json",
+    "service": "Booker",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "VAmPI single": {
+    "project": "suites/vampi_single",
+    "tests": 98,
+    "description": "../descriptions/vampi.json",
+    "service": "VAmPI",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "VAmPI multi": {
+    "project": "suites/vampi_multi",
+    "tests": 95,
+    "description": "../descriptions/vampi.json",
+    "service": "VAmPI",
+    "source": "Amplified",
+    "description_in_package": false
+  },
+  "PetStore EvoMaster": {
+    "project": "suites/petstore_evomaster",
+    "tests": 67,
+    "description": "../descriptions/petstore.json",
+    "service": "PetStore",
+    "source": "Generated",
+    "description_in_package": false
+  },
+  "Booker EvoMaster": {
+    "project": "suites/booker_evomaster",
+    "tests": 25,
+    "description": "../descriptions/booker.json",
+    "service": "Booker",
+    "source": "Generated",
+    "description_in_package": false
+  },
+  "VAmPI EvoMaster": {
+    "project": "suites/vampi_evomaster",
+    "tests": 46,
+    "description": "../descriptions/vampi.json",
+    "service": "VAmPI",
+    "source": "Generated",
+    "description_in_package": false
+  }
+}

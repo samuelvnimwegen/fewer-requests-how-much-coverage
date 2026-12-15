@@ -1,0 +1,95 @@
+--- a/src/lesstests/subject/subjects.py
++++ b/src/lesstests/subject/subjects.py
+@@ -2,6 +2,7 @@
+ 
+ from dataclasses import dataclass, field, is_dataclass, replace
+ from pathlib import Path
++from uuid import uuid4
+ from typing import Any, Protocol
+ 
+ from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
+@@ -410,7 +411,7 @@
+             The connection.
+         """
+         container, code = ServerAgent.attach(self, self.container, jacoco)
+-        service = DockerService(container, self.service_port, f"lesstests-{self.name}")
++        service = DockerService(container, self.service_port, f"lesstests-{self.name}-{uuid4().hex}")
+         proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
+         return Connection(service, proxy, JvmSettings(env=dict(env)), code)
+ 
+--- a/src/lesstests/subject/java.py
++++ b/src/lesstests/subject/java.py
+@@ -437,7 +437,7 @@
+             CompileError: If Maven fails.
+         """
+         ProjectCopy(self.source, self.workdir, self.overlays, ("target", ".git")).make()
+-        command = ["mvn", "-q", "-B", "test-compile", "dependency:build-classpath", "-Dmdep.outputFile=classpath.txt"]
++        command = ["mvn", "-o", "-q", "-B", "test-compile", "dependency:build-classpath", "-Dmdep.outputFile=classpath.txt"]
+         result = subprocess.run(command, cwd=self.workdir, capture_output=True, text=True, errors="replace")
+         if result.returncode != 0:
+             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
+--- a/src/lesstests/subject/service.py
++++ b/src/lesstests/subject/service.py
+@@ -1,5 +1,6 @@
+ """The server under test: a Docker container, a container with its database, or a live API."""
+ 
++import re
+ import subprocess
+ import time
+ import urllib.error
+@@ -87,6 +88,7 @@
+         self._name = name
+         self._address = Address("127.0.0.1", host_port)
+         self._ready_timeout = ready_timeout
++        self._container_id: str | None = None
+ 
+     @property
+     def address(self) -> Address:
+@@ -94,27 +96,38 @@
+         return self._address
+ 
+     def start(self) -> None:
+-        """Start a fresh container, replacing any old one with the same name."""
+-        self._docker("rm", "-f", self._name, check=False)
++        """Claim the name and start the container returned by Docker."""
++        if self._container_id is not None:
++            raise RuntimeError("The service already owns a container")
+         publish = f"{self._address.host}:{self._address.port}:{self._spec.port}"
+-        self._docker(*self._spec.run_arguments(self._name, publish))
++        _, _, *arguments = self._spec.run_arguments(self._name, publish)
++        result = self._docker("create", "--pull", "never", *arguments)
++        container_id = result.stdout.strip()
++        if not re.fullmatch(r"[0-9a-f]{64}", container_id):
++            raise RuntimeError("Docker did not return a full container ID")
++        self._container_id = container_id
++        self._docker("start", container_id)
+         self._wait_until_ready()
+ 
+     def reset(self) -> None:
+-        """Restart the container, which wipes the in-memory data."""
+-        self._docker("restart", "-t", "1", self._name)
++        """Restart the container owned by this service."""
++        if self._container_id is None:
++            raise RuntimeError("The service has no container to reset")
++        self._docker("restart", "-t", "1", self._container_id)
+         self._wait_until_ready()
+ 
+     def stop(self) -> None:
+-        """Remove the container."""
+-        self._docker("rm", "-f", self._name, check=False)
++        """Remove the container owned by this service."""
++        if self._container_id is not None:
++            self._docker("rm", "-f", self._container_id)
++            self._container_id = None
+ 
+     def _wait_until_ready(self) -> None:
+         HealthCheck(self._address, self._spec.health_path, self._ready_timeout).wait(self._name)
+ 
+     @staticmethod
+-    def _docker(*args: str, check: bool = True) -> None:
+-        subprocess.run(["docker", *args], check=check, capture_output=True, text=True)
++    def _docker(*args: str) -> subprocess.CompletedProcess[str]:
++        return subprocess.run(["docker", *args], check=True, capture_output=True, text=True)
+ 
+ 
+ class RemoteService:
