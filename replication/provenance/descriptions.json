@@ -1,0 +1,17 @@
+{
+  "booker": {
+    "file": "booker.json",
+    "sha256": "8187aee76ce30b79289ec9ce0c047f08ee267093207933c8970d22f8cbda0eb8",
+    "source_member": "Reproduction Package/projects/restfulBooker/specification.json"
+  },
+  "petstore": {
+    "file": "petstore.json",
+    "sha256": "181d1a59317651200848dc915b4e1cd51933b8209ffee007ec1c3e1d9b9c741f",
+    "source_member": "Reproduction Package/projects/petstore/specification-petstore.json"
+  },
+  "vampi": {
+    "file": "vampi.json",
+    "sha256": "8dd0e9061fe035211a894f5a69b1acec8b88e04a37d518f44b8a02104df2334a",
+    "source_member": "Reproduction Package/projects/vampi-ACM/specification.json"
+  }
+}

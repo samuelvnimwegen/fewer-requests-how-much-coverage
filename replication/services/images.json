@@ -1,0 +1,29 @@
+{
+  "PetStore": {
+    "recorded": [
+      "petstore-local",
+      "59093b6d3b0f569d4a88856ab0c8d043d9a1f91689c071a2efde0b630a854504"
+    ],
+    "source": "https://github.com/swagger%2Dapi/swagger%2Dpetstore",
+    "source_revision": "f673af60",
+    "note": "Local image. Exact upstream source mapping is not on record."
+  },
+  "VAmPI": {
+    "recorded": [
+      "erev0s/vampi",
+      "0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12"
+    ],
+    "source": "https://github.com/erev0s/VAmPI",
+    "source_revision": null,
+    "note": "The source commit of the recorded image is not on record."
+  },
+  "Booker": {
+    "recorded": [
+      "mwinteringham/restfulbooker",
+      "a87ae093264caf64cad2557256921cbdb1fec466d6356b5e140e3f060b904f04"
+    ],
+    "source": "https://github.com/mwinteringham/restful%2Dbooker",
+    "source_revision": null,
+    "note": "The archived maintainer suite commit is not a recorded source commit for this image."
+  }
+}
