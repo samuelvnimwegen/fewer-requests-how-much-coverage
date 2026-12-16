@@ -5,8 +5,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from itertools import combinations
+from unittest.mock import patch
 
+import numpy as np
 import pytest
+from scipy.optimize import OptimizeResult
 
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, SmallestCover
 
@@ -144,3 +147,51 @@ class TestReduceObjectives:
         chosen = SmallestCover().select(pool.per_test, pool.requests, CoveredItems(target_items), traffic, share)
         actual = pool.outcome(tuple(chosen))
         assert actual in optima, f"Picked {actual!r}. Optimal outcomes are {optima!r}."
+
+
+class TestReduceGuards:
+    """Reject invalid inputs and failed optimisation results."""
+
+    @pytest.mark.parametrize("share", [-0.5, 1.5], ids=["below_zero", "above_one"])
+    def test_smallest_cover_rejects_invalid_share(self, share: float) -> None:
+        """Require a share from zero to one even without a traffic target."""
+        pool = TRADEOFF
+        with pytest.raises(ValueError, match="^Traffic share must be between 0 and 1$"):
+            SmallestCover().select(pool.per_test, pool.requests, CoveredItems(frozenset("ab")), share=share)
+
+    @staticmethod
+    def _solver_results(failed_stage: int, first_value: int, solution: list[int]) -> list[OptimizeResult]:
+        """Supply a feasible incumbent even when the solver reaches its time limit."""
+        results = [
+            OptimizeResult(success=True, fun=value, x=np.array(solution))
+            for value in (first_value, TRADEOFF.requests["wide"])
+        ]
+        failed = results[failed_stage - 1]
+        failed.success = False
+        failed.message = "Time limit reached"
+        return results
+
+    @pytest.mark.parametrize(("stage", "program"), [(1, "coverage"), (2, "request")], ids=["coverage", "requests"])
+    def test_coverage_selector_rejects_failed_solve(self, stage: int, program: str) -> None:
+        """Report which program failed and stop there."""
+        pool = TRADEOFF
+        matrix = CoverageMatrix(pool, pool.requests, pool.per_test)
+        results = self._solver_results(stage, -2, [0, 0, 1, 1, 1])
+        with (
+            patch("lesstests.select.selection.milp", side_effect=results) as solve,
+            pytest.raises(RuntimeError, match=f"^The {program} program failed: Time limit reached$"),
+        ):
+            CoverageSelector().select(matrix, 1)
+        assert solve.call_count == stage
+
+    @pytest.mark.parametrize(("stage", "program"), [(1, "cover"), (2, "request")], ids=["cover", "requests"])
+    def test_smallest_cover_rejects_failed_solve(self, stage: int, program: str) -> None:
+        """Report which program failed and stop there."""
+        pool = TRADEOFF
+        results = self._solver_results(stage, 1, [0, 0, 1])
+        with (
+            patch("lesstests.select.selection.milp", side_effect=results) as solve,
+            pytest.raises(RuntimeError, match=f"^The {program} program failed: Time limit reached$"),
+        ):
+            SmallestCover().select(pool.per_test, pool.requests, CoveredItems(frozenset("ab")))
+        assert solve.call_count == stage

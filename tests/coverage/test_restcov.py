@@ -3,9 +3,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fake_restcov import FakeReport, FakeRestCov
 
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, RestCov, RestCovReport, SuiteCoverage
-from lesstests.subject.java import JavaTest
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject.java import JavaTest, Outcome
 
 
 def _report(**metrics: int) -> dict[str, Any]:
@@ -115,3 +118,51 @@ def test_restcov_output_that_is_not_text_still_gives_its_error(tmp_path: Path) -
     script.write_text("import sys\nsys.stderr.buffer.write(b'bad \\xff\\xfe byte')\nsys.exit(1)\n")
     with pytest.raises(RuntimeError, match="bad"):
         RestCov(script, tmp_path / "spec.json").measure(tmp_path / "logs", tmp_path / "out")
+
+
+class TestSuiteCoverageMeasure:
+    """Check that the union of individual items matches the whole suite."""
+
+    @pytest.fixture
+    def recording(self, tmp_path: Path) -> Recording:
+        """Record two tests that reach distinct items in the fake measurer."""
+        recording = Recording(tmp_path / "recording")
+        for name in ("a", "b"):
+            request = HttpRequest("GET", f"/{name}", Headers(), Body())
+            exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+            recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, [exchange]))
+        return recording
+
+    def test_rejects_different_items_with_equal_counts(
+        self, recording: Recording, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Substitute one path item in the whole suite report."""
+        restcov = FakeRestCov()
+        measure = restcov.measure
+
+        def measure_with_swap(logs: Path, out: Path) -> RestCovReport:
+            """Keep the per test reports and swap one item in the suite report."""
+            report = measure(logs, out)
+            if logs != recording.logs_folder:
+                return report
+            original = report.items()
+            removed = CoverageItem(Criterion.PATH, "GET /b HTTP/1.1")
+            added = CoverageItem(Criterion.PATH, "GET /c HTTP/1.1")
+            swapped = CoverageSet((original.items - {removed}) | {added})
+            assert swapped.counts() == original.counts()
+            return FakeReport(swapped)
+
+        monkeypatch.setattr(restcov, "measure", measure_with_swap)
+        message = "^The items of the single tests do not add up to the items of the whole suite$"
+        with pytest.raises(ValueError, match=message):
+            SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+
+    def test_accepts_matching_items(self, recording: Recording, tmp_path: Path) -> None:
+        """Keep both items when the individual and whole suite reports agree."""
+        coverage = SuiteCoverage.measure(recording, FakeRestCov(), tmp_path / "coverage")
+        expected = {
+            JavaTest("suite.Api", name): CoverageSet([CoverageItem(Criterion.PATH, f"GET /{name} HTTP/1.1")])
+            for name in ("a", "b")
+        }
+        assert coverage.per_test == expected
+        assert coverage.full == CoverageSet.union(expected.values())
