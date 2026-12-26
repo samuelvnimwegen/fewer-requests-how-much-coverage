@@ -106,6 +106,8 @@ uv run lesstests join --run runs/meili
 ## select
 
 `select` reuses the saved coverage until the recording changes.
+For `--budgets`, both `60` and `60%` mean 60 percent. A budget of `0.6` means
+0.6 percent. The tool prints a reminder for percentages below 1.
 
 | Option | What it does |
 |---|---|

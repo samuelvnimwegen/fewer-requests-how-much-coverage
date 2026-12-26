@@ -119,3 +119,42 @@ def test_the_reduce_command_takes_percentages(tmp_path: Path) -> None:
         "order.txt",
         "reduction.json",
     ]
+
+
+def test_reduce_accepts_percent_signs_without_changing_lists(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _recording().save(tmp_path / "suite.jsonl")
+    args = ["reduce", "--recording", str(tmp_path / "suite.jsonl")]
+    outputs = []
+    for suffix in ("", "%"):
+        out = tmp_path / ("signed" if suffix else "plain")
+        cli.main([*args, "--out", str(out), "--budgets", "cover", f"60{suffix}", f"12.5{suffix}", f"100{suffix}"])
+        outputs.append({file.name: file.read_bytes() for file in out.iterdir()})
+        assert capsys.readouterr().err == ""
+    assert outputs[0] == outputs[1]
+
+
+@pytest.mark.parametrize("number", ["0.6", "0.6%"])
+def test_a_small_budget_warns_and_keeps_its_size(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], number: str
+) -> None:
+    _recording().save(tmp_path / "suite.jsonl")
+    out = tmp_path / "pick"
+    cli.main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(out), "--budgets", number])
+    streams = capsys.readouterr()
+    assert streams.err == "0.6 means 0.6 percent. For 60 percent use 60.\n"
+    assert "| 0.6% | 1 of 3" in streams.out
+    assert (out / "0.6.txt").read_text() == "t::wide\n"
+
+
+@pytest.mark.parametrize("value", ["0%", "-1%", "101%", "50%%", "cover%", "%", "nan%", "inf%"])
+def test_only_valid_percentages_can_have_a_suffix(value: str) -> None:
+    with pytest.raises(ValueError):
+        cli.SelectCommand.budget(value)
+
+
+def test_one_percent_does_not_warn(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.SelectCommand.budget("1") == Budget(0.01)
+    assert cli.SelectCommand.budget("1%") == Budget(0.01)
+    assert capsys.readouterr().err == ""

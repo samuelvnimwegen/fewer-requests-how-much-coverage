@@ -765,7 +765,15 @@ def test_select_draws_the_tied_picks_by_name(
         cli.main([*common, "--baselines", "tied", "--filling-rule", "cover-twice"])
 
 
-@pytest.mark.parametrize("budgets", [[], ["--budgets", "75", "50", "25"], ["--budgets", "cover", "75", "50", "25"]])
+@pytest.mark.parametrize(
+    "budgets",
+    [
+        [],
+        ["--budgets", "75", "50", "25"],
+        ["--budgets", "cover", "75", "50", "25"],
+        ["--budgets", "cover", "75%", "50", "25%"],
+    ],
+)
 def test_percentage_budgets_keep_their_selected_and_random_tests(
     tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], budgets: list[str]
 ) -> None:

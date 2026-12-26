@@ -9,6 +9,7 @@ import re
 import shlex
 import sys
 import traceback
+from decimal import Decimal
 from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
@@ -579,7 +580,14 @@ class SelectCommand(CoverCommand):
         """
         from lesstests.select.selection import Budget, CoverBudget
 
-        return CoverBudget() if value == "cover" else Budget(float(value) / 100)
+        if value == "cover":
+            return CoverBudget()
+        percent = float(value.removesuffix("%"))
+        budget = Budget(percent / 100)
+        if percent < 1:
+            larger = format(Decimal(str(percent)).scaleb(2), "f")
+            print(f"{percent} means {percent} percent. For {larger} percent use {larger}.", file=sys.stderr)
+        return budget
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording, RESTCov, the budgets and the draws."""
