@@ -17,7 +17,7 @@ Each test id is the actual class and method, such as `Api::PetsTest#test_get_pet
 
 ## RSpec
 
-Use `--rspec` for Rails request specs. The runner uses defined order and the example id, such as `rspec#./spec/requests/pets_spec.rb[1:2]`. This keeps two examples with the same description separate. Adding or removing examples can renumber them. Record again after changing the suite.
+Use `--rspec` for Rails request specs. The runner uses defined order and the example id, such as `rspec#./spec/requests/pets_spec.rb[1:2] Pets shows one pet`. The number keeps two examples with the same description separate. Adding or removing examples can renumber them. The pick stops when another description has the number. Two examples with the same description can still change places unseen, so record again after changing the suite. Older lists without descriptions keep working by number.
 
 ```sh
 python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb

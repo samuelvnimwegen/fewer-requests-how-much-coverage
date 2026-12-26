@@ -104,13 +104,23 @@ module LessTests
   end
 
   module Examples
+    PLACE = /\A.*?\.rb\[\d+(?::\d+)*\]/
+
+    # The number moves when somebody adds an example, so the title says which example it was.
+    def self.id(example)
+      place = "rspec##{example.id}"
+      return place if defined?(PICK) && PICK.include?(place)
+
+      "#{place} #{example.full_description.gsub(/[[:space:][:cntrl:]]+/, " ")}".strip
+    end
+
     def self.example_started(event)
-      LessTests.start("rspec##{event.example.id}")
+      LessTests.start(@id = id(event.example))
     end
 
     def self.example_finished(event)
       outcome = event.example.execution_result.status
-      LessTests.finish("rspec##{event.example.id}", outcome == :pending ? "skipped" : outcome.to_s)
+      LessTests.finish(@id, outcome == :pending ? "skipped" : outcome.to_s)
     end
   end
 end
@@ -124,7 +134,7 @@ end
 if ARGV.shift == "rspec"
   require "rspec/core"
   RSpec.configuration.reporter.register_listener(LessTests::Examples, :example_started, :example_finished)
-  paths = defined?(LessTests::PICK) ? LessTests::PICK.map { |id| id.delete_prefix("rspec#") } : ARGV.dup
+  paths = defined?(LessTests::PICK) ? LessTests::PICK.map { |id| id[LessTests::Examples::PLACE].delete_prefix("rspec#") } : ARGV.dup
   ARGV.clear
   status = RSpec::Core::Runner.run(["--order", "defined", *paths])
   LessTests.complete(RSpec.world.example_count)

@@ -36,7 +36,7 @@ class RailsTests:
                 raise ValueError("Expected one Rails test id per line.")
             if (owner == "rspec") != (self.framework == "rspec"):
                 raise ValueError("Check the Rails framework and test ids.")
-            if owner == "rspec" and not re.fullmatch(r"[^-].*\.rb\[\d+(?::\d+)*\]", name):
+            if owner == "rspec" and not re.fullmatch(r"[^-].*\.rb\[\d+(?::\d+)*\]( .+)?", name):
                 raise ValueError("Expected an RSpec file with one example id.")
 
     def _results(self, folder: Path) -> tuple[SuiteJoin, int]:
@@ -101,7 +101,10 @@ class RailsTests:
             write_private(folder / "pick", "".join(f"{test}\n" for test in ids))
             join, code = self._results(folder)
         if [mark.test for mark in join.marks] != ids:
-            raise ValueError("Rails ran a different list or order. Check files and test discovery.")
+            raise ValueError(
+                "Rails ran a different list or order. Check files and test discovery. "
+                "Record again if the tests changed."
+            )
         JUnitReport(report).write((mark.test, mark.outcome) for mark in join.marks)
         return code
 

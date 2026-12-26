@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -127,3 +128,55 @@ def test_rspec_fail_fast_can_finish_without_running_every_selected_example(
     with pytest.raises(ValueError, match="RSpec stopped early"):
         RailsTests("rspec", ["api_spec.rb"]).record(tmp_path / "run")
     assert not (tmp_path / "run/suite.jsonl").exists()
+
+
+# The few parts of RSpec that the helper uses. No gem is needed.
+RSPEC_STUB = """
+require "ostruct"
+module RSpec
+  EXAMPLES = JSON.parse(ENV.fetch("EXAMPLES")).map do |id, title|
+    OpenStruct.new(id: id, full_description: title, execution_result: OpenStruct.new(status: :passed))
+  end
+  def self.configuration = OpenStruct.new(reporter: self)
+  def self.register_listener(listener, *) = @listener = listener
+  def self.run(paths)
+    @ran = EXAMPLES.select { |example| paths.include?(example.id) }
+    @ran.each do |example|
+      @listener.example_started(OpenStruct.new(example: example))
+      @listener.example_finished(OpenStruct.new(example: example))
+    end
+    0
+  end
+  def self.world = OpenStruct.new(example_count: @ran.size, non_example_failure: false)
+  module Core
+    Runner = RSpec
+  end
+end
+"""
+
+
+@pytest.mark.skipif(not shutil.which("ruby"), reason="Needs Ruby")
+def test_an_example_that_took_the_number_of_a_picked_one_gives_no_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: An edited spec file must not turn a pick into a green run of another example."""
+    (tmp_path / "rspec").mkdir()
+    (tmp_path / "rspec/core.rb").write_text(RSPEC_STUB)
+    (tmp_path / "active_support.rb").write_text("module ActiveSupport\n  def self.on_load(*) = nil\nend\n")
+    launch = subprocess.run
+
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        return launch(["ruby", "-I", str(tmp_path), *command[5:]], env=env, check=check)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner, report = RailsTests("rspec", ["a_spec.rb"]), tmp_path / "report.xml"
+    place = "./a_spec.rb[1:2]"
+    monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets  [new]\nadd a 猫"]]))
+    for test in (f"rspec#{place} Pets [new] add a 猫", f"rspec#{place}"):
+        assert runner.run([test], report) == 0
+        assert JUnitReport(report).red([test], JUnitIds()) == set()
+        report.unlink()
+    monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets delete"]]))
+    with pytest.raises(ValueError, match="Record again if the tests changed"):
+        runner.run([f"rspec#{place} Pets [new] add a 猫"], report)
+    assert not report.exists()

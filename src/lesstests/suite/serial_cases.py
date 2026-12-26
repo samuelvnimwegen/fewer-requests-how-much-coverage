@@ -56,7 +56,10 @@ class SerialCases(ABC):
         if self.error:
             raise ValueError(self.error)
         if not self.results or (self.selected is not None and list(self.results) != self.selected):
-            raise ValueError("The runner did not finish the exact test list in order. Discard this run.")
+            raise ValueError(
+                "The runner did not finish the exact test list in order. Discard this run. "
+                "Record again if the tests changed."
+            )
         if bool(code) != ("failed" in self.results.values()):
             raise ValueError("The runner status disagrees with the test outcomes. Check suite hooks and runner errors.")
         if report:

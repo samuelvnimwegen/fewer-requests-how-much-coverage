@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import javax.xml.stream.XMLOutputFactory;
 
 /** Run Karate scenarios serially and keep each Background and its scenario together. */
@@ -24,6 +25,7 @@ public final class KarateCases implements RuntimeHook {
     private final List<String> wanted;
     private final Map<String, String> outcomes = new LinkedHashMap<>();
     private String active;
+    private String activePlace;
     private boolean invalid;
 
     private KarateCases(int port, List<String> wanted) {
@@ -31,13 +33,22 @@ public final class KarateCases implements RuntimeHook {
         this.wanted = wanted;
     }
 
-    private String id(ScenarioRuntime run) {
+    private String place(ScenarioRuntime run) {
         var scenario = run.scenario;
         String file = scenario.getFeature().getResource().getRelativePath();
         if (file.contains("#") || file.chars().anyMatch(Character::isISOControl)) {
             throw new IllegalArgumentException("Invalid feature path: " + file);
         }
         return file + "#" + scenario.getLine();
+    }
+
+    /** The line moves with an edit of the file, so the name and the example row say which scenario it was. */
+    private String id(ScenarioRuntime run) {
+        String place = place(run);
+        if (wanted != null && wanted.contains(place)) return place;
+        var row = run.scenario.getExampleData();
+        String title = run.scenario.getName() + (row == null ? "" : " " + new TreeMap<>(row));
+        return (place + " " + title.replaceAll("[\\s\\p{Z}\\p{Cntrl}]+", " ")).strip();
     }
 
     private void mark(String event) {
@@ -65,6 +76,7 @@ public final class KarateCases implements RuntimeHook {
             throw new IllegalStateException("Duplicate, overlapping or dry run: " + test);
         }
         active = test;
+        activePlace = place(run);
         mark("start");
         return true;
     }
@@ -72,7 +84,7 @@ public final class KarateCases implements RuntimeHook {
     @Override
     public void afterScenario(ScenarioRuntime run) {
         if (!run.caller.isNone() || active == null) return;
-        if (!active.equals(id(run))) {
+        if (!activePlace.equals(place(run))) {
             invalid = true;
             throw new IllegalStateException("Unexpected end of scenario");
         }
@@ -123,7 +135,7 @@ public final class KarateCases implements RuntimeHook {
         if (hook.invalid || hook.active != null || actual.isEmpty() || results.getScenariosTotal() != actual.size()
                 || results.getScenariosFailed() != hook.outcomes.values().stream().filter("failed"::equals).count()
                 || (!record && !actual.equals(wanted))) {
-            throw new IllegalStateException("Incomplete or reordered Karate run. Discard its results.");
+            throw new IllegalStateException("Incomplete or reordered Karate run. Discard its results. Record again if the tests changed.");
         }
         if (!record) hook.report(Path.of(args[2]));
         if (results.getFailCount() != 0) System.exit(1);
