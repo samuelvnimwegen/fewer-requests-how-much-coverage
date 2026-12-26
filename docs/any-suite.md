@@ -75,6 +75,10 @@ sent directly to the API or find every encoded link.
 Use your own test data on a shared remote API. Changes by others during a run
 can change the answers and the tests that pass.
 
+## Recording Rails tests
+
+For Rails tests that call the application directly, see [Minitest and RSpec](rails.md).
+
 ## Recording a pytest suite
 
 ### When the client calls the app directly or uses an aiohttp test server

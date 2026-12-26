@@ -1,0 +1,118 @@
+# frozen_string_literal: true
+
+require "active_support"
+require "json"
+require "base64"
+
+module LessTests
+  PID = Process.pid
+  DIR = ENV.fetch("LESSTESTS_RUBY_RUN")
+  LIST = File.join(DIR, "pick")
+  PICK = File.readlines(LIST, chomp: true, encoding: "UTF-8") if File.exist?(LIST)
+
+  def self.now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC, :nanosecond)
+  end
+
+  def self.check(condition = true)
+    return if condition && Process.pid == PID && Thread.current == Thread.main
+
+    File.write(File.join(DIR, "invalid"), "1")
+    raise "LessTests needs serial tests and requests on the main thread"
+  end
+
+  def self.complete
+    check(!@current)
+    File.write(File.join(DIR, "complete"), "1")
+  end
+
+  def self.write(file, **row)
+    File.open(File.join(DIR, "#{file}.jsonl"), "a") { |f| f.puts(JSON.generate(row)) }
+  end
+
+  def self.start(id)
+    check(!@current)
+    @current = id
+    @start = now
+  end
+
+  def self.finish(id, outcome)
+    check(@current == id)
+    write("marks", test: id, start_ns: @start, end_ns: now, outcome: outcome)
+    @current = nil
+  end
+
+  module Integration
+    def process(...)
+      LessTests.check
+      status = super
+      # Rack::Test has already buffered the response. Leave both streams alone.
+      input = request.get_header("rack.input")
+      body = input.respond_to?(:string) ? input.string : request.get_header("RAW_POST_DATA")
+      if !body && request.content_length.to_i > 0
+        File.write(File.join(DIR, "invalid"), "1")
+        raise "LessTests cannot read a streaming request"
+      end
+      LessTests.write("exchanges", ns: LessTests.now, method: request.method,
+                      target: request.original_fullpath, status: response.status,
+                      request_body: Base64.strict_encode64(body.to_s),
+                      answer_body: Base64.strict_encode64(response.body))
+      status
+    end
+  end
+
+  module Cases
+    def run
+      id = "#{self.class.name}##{name}"
+      LessTests.start(id)
+      result = super
+      LessTests.finish(id, result.skipped? ? "skipped" : result.passed? ? "passed" : "failed")
+      result
+    end
+  end
+
+  module Selection
+    def runnable_methods
+      available = super
+      PICK.filter_map do |id|
+        owner, method = id.split("#", 2)
+        method if owner == name && available.include?(method)
+      end
+    end
+  end
+
+  module Examples
+    def self.example_started(event)
+      LessTests.start("rspec##{event.example.id}")
+    end
+
+    def self.example_finished(event)
+      outcome = event.example.execution_result.status
+      LessTests.finish("rspec##{event.example.id}", outcome == :pending ? "skipped" : outcome.to_s)
+    end
+  end
+end
+
+unless defined?(LessTests::PICK)
+  ActiveSupport.on_load(:action_dispatch_integration_test) do
+    ActionDispatch::Integration::Session.prepend(LessTests::Integration)
+  end
+end
+
+if ARGV.shift == "rspec"
+  require "rspec/core"
+  RSpec.configuration.reporter.register_listener(LessTests::Examples, :example_started, :example_finished)
+  paths = defined?(LessTests::PICK) ? LessTests::PICK.map { |id| id.delete_prefix("rspec#") } : ARGV.dup
+  ARGV.clear
+  status = RSpec::Core::Runner.run(["--order", "defined", *paths])
+  LessTests.complete
+  exit(RSpec.world.non_example_failure ? 2 : status)
+else
+  require "minitest/autorun"
+  Minitest.after_run { LessTests.complete }
+  Minitest::Test.prepend(LessTests::Cases)
+  Minitest::Test.singleton_class.prepend(LessTests::Selection) if defined?(LessTests::PICK)
+  files = ARGV.dup
+  ARGV.replace(["--seed", "1"])
+  files.each { |file| require File.expand_path(file) }
+end

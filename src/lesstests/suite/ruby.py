@@ -1,0 +1,140 @@
+"""Record Rails integration tests or check an ordered repair list."""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lesstests.privacy import private_file, write_private
+from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
+
+
+class RailsTests:
+    """Run the project's Minitest or RSpec suite in one Ruby process."""
+
+    def __init__(self, framework: str, files: list[str]) -> None:
+        """Keep the original file order for discovery."""
+        self.framework = framework
+        self.files = files
+
+    def _invoke(self, folder: Path) -> int:
+        script = Path(__file__).with_name("plugin") / "lesstests.rb"
+        command = ["bundle", "exec", "ruby", "-Itest", "-Ispec", str(script), self.framework, *self.files]
+        env = dict(os.environ, RAILS_ENV="test", PARALLEL_WORKERS="1", LESSTESTS_RUBY_RUN=str(folder))
+        return subprocess.run(command, env=env, check=False).returncode
+
+    def _tests(self, ids: list[str]) -> None:
+        if not ids or len(ids) != len(set(ids)):
+            raise ValueError("Expected a nonempty list of unique Rails test ids.")
+        for test in ids:
+            owner, _, name = test.partition("#")
+            if not owner or not name or test.strip() != test or test.splitlines() != [test]:
+                raise ValueError("Expected one Rails test id per line.")
+            if (owner == "rspec") != (self.framework == "rspec"):
+                raise ValueError("Check the Rails framework and test ids.")
+            if owner == "rspec" and not re.fullmatch(r"[^-].*\.rb\[\d+(?::\d+)*\]", name):
+                raise ValueError("Expected an RSpec file with one example id.")
+
+    def _results(self, folder: Path) -> tuple[SuiteJoin, int]:
+        code = self._invoke(folder)
+        if (folder / "invalid").exists():
+            raise ValueError("Unsupported Rails run. Check for parallel tests, background requests or streaming input.")
+        if not (folder / MARKS).exists():
+            raise ValueError("No Rails tests completed. Check the test files and log.")
+        if not (folder / "complete").exists():
+            raise ValueError("Rails stopped before the end of the run.")
+        join = SuiteJoin.read(folder / MARKS)
+        self._tests([mark.test for mark in join.marks])
+        end = -1
+        for mark in join.marks:
+            if mark.start_ns < end or mark.end_ns < mark.start_ns:
+                raise ValueError("Overlapping Rails tests. Use serial execution.")
+            if mark.outcome not in {"passed", "failed", "skipped"}:
+                raise ValueError("Unknown Rails test outcome.")
+            end = mark.end_ns
+        if code not in (0, 1) or bool(code) != any(mark.outcome == "failed" for mark in join.marks):
+            raise ValueError("Rails exit status and results disagree. Check the test log.")
+        return join, code
+
+    def record(self, output: Path) -> int:
+        """Join integration requests with the running test.
+
+        Returns:
+            The framework exit code.
+
+        Raises:
+            ValueError: If the suite made no integration requests.
+        """
+        output.mkdir(parents=True, exist_ok=False)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            join, code = self._results(folder)
+            if not (folder / EXCHANGES).exists():
+                raise ValueError("No Rails integration requests recorded.")
+            for name in (MARKS, EXCHANGES):
+                with (folder / name).open("rb") as source, private_file(output / name) as target:
+                    shutil.copyfileobj(source, target.buffer)
+        _, count = join.write(output)
+        print(f"Recorded {count} requests in {len(join.marks)} Rails tests.")
+        return code
+
+    def run(self, ids: list[str], report: Path) -> int:
+        """Verify the exact test list before publishing a JUnit report.
+
+        Returns:
+            The framework exit code.
+
+        Raises:
+            ValueError: If the executed ids or their order changed.
+        """
+        self._tests(ids)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            write_private(folder / "pick", "".join(f"{test}\n" for test in ids))
+            join, code = self._results(folder)
+        if [mark.test for mark in join.marks] != ids:
+            raise ValueError("Rails ran a different list or order. Check files and test discovery.")
+        suite = ET.Element("testsuite")
+        for mark in join.marks:
+            owner, _, name = mark.test.partition("#")
+            case = ET.SubElement(suite, "testcase", classname=owner, name=name)
+            if mark.outcome != "passed":
+                ET.SubElement(case, "skipped" if mark.outcome == "skipped" else "failure")
+        with private_file(report) as file:
+            ET.ElementTree(suite).write(file, encoding="unicode")
+        return code
+
+
+def main() -> int:
+    """Record or check a Rails suite.
+
+    Returns:
+        The framework exit code.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", type=Path, help="record into a new folder")
+    mode.add_argument("--file", type=Path, help="run these Rails ids in order")
+    parser.add_argument("--report", type=Path, help="write the verified JUnit XML")
+    parser.add_argument("--rspec", action="store_true", help="use request specs instead of Minitest")
+    parser.add_argument("files", nargs="+", help="Rails integration test files")
+    args = parser.parse_args()
+    runner = RailsTests("rspec" if args.rspec else "minitest", args.files)
+    try:
+        if args.out:
+            if args.report:
+                parser.error("--report needs --file")
+            return runner.record(args.out)
+        if not args.report:
+            parser.error("--file needs --report")
+        return runner.run(args.file.read_text(encoding="utf-8").splitlines(), args.report)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
