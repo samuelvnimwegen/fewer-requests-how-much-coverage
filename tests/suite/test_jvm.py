@@ -60,6 +60,15 @@ def test_listener_uses_the_cache_and_packages_just_its_own_classes(
         assert archive.namelist() == [f"lesstests/{name}.class", f"META-INF/services/{service}"]
 
 
+def test_gradle_script_keeps_the_names_of_spock_features() -> None:
+    script = (SUPPORT / "lesstests.gradle").read_text()
+
+    # Groovy's replaceFirst reads a pattern, and a hash is a plain character there.
+    assert "filter.includeTestsMatching(id.replaceFirst('#', '.'))" in script
+    assert ".replace('#'" not in script
+    assert "[descriptor, descriptor.parent].find" in script
+
+
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
 def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Fork.java"
