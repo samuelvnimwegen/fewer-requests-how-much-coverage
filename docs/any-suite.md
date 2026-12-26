@@ -182,6 +182,7 @@ The reader needs complete percent escapes and named pairs, with at most 4096 pai
 
 For multipart forms it counts the name of each field and adds a path like `.photo[file]` for a file upload.
 File names, contents and other multipart values add no items. The recording still contains raw bytes, so keep it private.
+The first boundary can follow up to 1 KiB of preamble ending in CRLF.
 The reader expects CRLF boundaries, a closing delimiter and at most 1024 parts with up to 8 KiB of headers per part.
 
 For a readback, both statuses must be in the 200s. The POST path must not end in a numeric id.

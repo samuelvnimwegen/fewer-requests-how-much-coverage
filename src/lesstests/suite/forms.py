@@ -21,9 +21,13 @@ class SuiteRequest(Request):
         if self.request_json is not None:
             return super().fields
         data = self.exchange.request.body.data
-        if data.startswith(b"--") and b"\r\n" in data[:74]:
+        # Include the two dashes after at most 1 KiB of preamble without copying the upload.
+        offset = 0
+        if not data.startswith(b"--") and (end := data.find(b"\r\n--", 0, 1024 + 2)) >= 0:
+            offset = end + 2
+        if data.startswith(b"--", offset) and b"\r\n" in data[offset : offset + 74]:
             try:
-                return self._parts(data)
+                return self._parts(data, offset)
             except (MessageError, ValueError, RecursionError, IndexError):
                 return []
         if (
@@ -43,14 +47,14 @@ class SuiteRequest(Request):
         return [("." + name.translate(self._escape), value) for name, value in pairs]
 
     @classmethod
-    def _parts(cls, data: bytes) -> list[tuple[str, Any]]:
-        boundary = data[:74].partition(b"\r\n")[0]
+    def _parts(cls, data: bytes, offset: int) -> list[tuple[str, Any]]:
+        boundary = data[offset : offset + 74].partition(b"\r\n")[0]
         if not re.fullmatch(rb"--[a-zA-Z0-9'()+_,./:=?-]{1,70}", boundary):
             return []
         fields = []
         parser = BytesHeaderParser(policy=policy.default)
         marker = b"\r\n" + boundary
-        start = len(boundary) + 2
+        start = offset + len(boundary) + 2
         for _ in range(1024):
             # Search past the upload without copying it into the header parser.
             end = data.find(b"\r\n\r\n", start, start + 8196)

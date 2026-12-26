@@ -88,3 +88,16 @@ def test_multipart_large_upload_still_contributes_its_name_and_file_presence() -
 def test_multipart_no_partial_items_on_a_bad_later_header() -> None:
     invalid = _part(b"main", b"data") + b"--xyz\r\nWrong: value\r\n\r\nmore\r\n--xyz--\r\n"
     assert _pick(invalid).families(["0"]) == {"operation": 1, "status": 1}
+
+
+@pytest.mark.parametrize("preamble", [b"\r\n", b"Multipart upload\r\n\r\n"])
+def test_multipart_can_start_after_a_short_preamble(preamble: bytes) -> None:
+    body = preamble + _part(b"photo", b"binary", True) + b"--xyz--\r\n"
+    picker = _pick(body)
+    assert {item[2] for item in picker.target.items if item[0] == "fields"} == {".photo", ".photo[file]"}
+
+
+def test_multipart_requires_a_boundary_line_near_the_start() -> None:
+    body = _part(b"photo", b"binary", True) + b"--xyz--\r\n"
+    for prefix in (b"text", b"x" * 1024 + b"\r\n"):
+        assert _pick(prefix + body).families(["0"]) == {"operation": 1, "status": 1}
