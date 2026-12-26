@@ -63,22 +63,22 @@ class JUnitReport:
 
     path: Path
 
-    def _cases(self) -> Iterator[tuple[str, str, bool]]:
+    def _cases(self) -> Iterator[tuple[str, str, str]]:
         paths = self.path.glob("TEST-*.xml") if self.path.is_dir() else [self.path]
         for path in paths:
             with path.open("rb") as stream:
                 for _, element in ET.iterparse(stream):
                     if element.tag == "testcase":
-                        red = any(element.find(kind) is not None for kind in ("failure", "error", "skipped"))
-                        yield element.get("classname") or "", element.get("name") or "", red
+                        outcome = next((k for k in ("error", "skipped", "failure") if element.find(k) is not None), "")
+                        yield element.get("classname") or "", element.get("name") or "", outcome
                     # Clearing drops output text but leaves the child tag for the enclosing testcase.
                     element.clear()
 
-    def red(self, tests: list[str], ids: IdStyle) -> set[str] | None:
+    def red(self, tests: list[str], ids: IdStyle, *, strict: bool = False) -> set[str] | None:
         """Read which of the tests did not pass: a failure, an error or a skip.
 
         A skip counts, since the picked tests all passed in the full suite. One that is skipped alone lost
-        something, such as a test it depends on.
+        something, such as a test it depends on. Strict mode rejects skips, errors and extra tests.
 
         Returns:
             The red tests, or None when the report is missing, broken or lacks one of the tests.
@@ -86,7 +86,10 @@ class JUnitReport:
         wanted = {test: ids.case(test) for test in tests}
         failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
         try:
-            for class_name, name, red in self._cases():
+            for class_name, name, outcome in self._cases():
+                if strict and outcome in {"skipped", "error"}:
+                    return None
+                red = bool(outcome)
                 key = class_name, name
                 if isinstance(ids, JUnitIds) and key not in failed:
                     # Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
@@ -94,6 +97,8 @@ class JUnitReport:
                     if red and key not in failed and self.path.is_dir():
                         # A failing shared fixture can have its own entry outside the selected methods.
                         return None
+                if strict and key not in failed:
+                    return None
                 if key in failed:
                     failed[key] = failed[key] or red
         except (OSError, ET.ParseError):
@@ -121,6 +126,7 @@ class CommandRunner:
     max_runs: int | None = None
     runs: int = 0
     environment: dict[str, str] | None = None
+    strict: bool = False
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -172,7 +178,7 @@ class CommandRunner:
         Returns:
             The red tests or None for an unusable report.
         """
-        return JUnitReport(report).red(tests, self.ids)
+        return JUnitReport(report).red(tests, self.ids, strict=self.strict)
 
     def _shell(self, command: str, log: IO[str]) -> int | None:
         """Run one shell command in its own process group and wait for it.

@@ -1,0 +1,215 @@
+import gzip
+import json
+import shlex
+import sys
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+
+import pytest
+
+from lesstests.cli import main
+from lesstests.record.proxy import Address
+from lesstests.repair.runner import JUnitReport, PytestIds
+from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.replay import Probe, Replay
+
+
+def test_edits_group_repeated_fields_without_damaging_siblings() -> None:
+    data = b'[{"a":1, "b":2, "c":3}, {"b":4, "a":5, "c":6}]'
+    call = Call("one", "GET", "/x?command=open", 200, answer_body=gzip.compress(data))
+    status, empty, values, missing = Probe.groups(0, "GET /x", call)
+    assert status.changes[0].command == "open"
+    assert len(values.changes) == len(missing.changes) == 3
+    for group, expected in [
+        (empty, []),
+        (values, [{"a": 2, "b": 3, "c": 4}, {"b": 5, "a": 6, "c": 7}]),
+        (missing, [{}, {}]),
+        (Probe(0, missing.changes[:2]), [{"c": 3}, {"c": 6}]),
+    ]:
+        response = group.apply(call.exchange)
+        assert response and json.loads(response.body.data) == expected
+    assert missing.apply(Call("one", "GET", "/x?command=open", 200, answer_body=b'{"a":3}').exchange) is None
+
+
+def test_sorted_query_body_and_sequence() -> None:
+    with Replay() as replay:
+        replay.calls = [Call("one", "POST", "/x?b=1&a=&b=2", 201, b"abc", b"ok")]
+        connection = HTTPConnection("127.0.0.1", replay.port, timeout=3)
+        try:
+            for path, body, expected in [
+                ("/x?b=2&a=&b=1", b"abc", 201),
+                ("/x?a=&b=1&b=2", b"abd", 502),
+                ("/x?b=1&b=2", b"abc", 502),
+                ("/x?b=2&a=&b=2", b"abc", 502),
+            ]:
+                replay.reset()
+                connection.request("POST", path, body)
+                answer = connection.getresponse()
+                assert answer.status == expected
+                answer.read()
+                assert replay.diverged == (expected == 502)
+            replay.reset()
+            for code in (201, 502):
+                connection.request("POST", "/x?b=1&a=&b=2", b"abc")
+                answer = connection.getresponse()
+                assert answer.status == code
+                answer.read()
+            assert replay.diverged
+        finally:
+            connection.close()
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_upstream_preserves_real_headers_and_checks_status(chunked: bool) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("X-Test", "present")
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"a\r\nplain text\r\n0\r\n\r\n" if chunked else b"plain text")
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server, Replay(Address("127.0.0.1", server.server_port)) as replay:
+        thread = Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        connection = HTTPConnection("127.0.0.1", replay.port, timeout=3)
+        try:
+            call = Call("one", "GET", "/x", 200, answer_body=b"plain text")
+            replay.calls = [call, Call("one", "GET", "/x", 201)]
+            replay.probe = list(Probe.groups(0, "GET /x", call))[1]
+            connection.request("GET", "/x")
+            answer = connection.getresponse()
+            assert answer.getheader("X-Test") == "present"
+            assert answer.read() == b""
+            connection.request("GET", "/x")
+            assert connection.getresponse().status == 502
+            assert replay.diverged
+        finally:
+            connection.close()
+            server.shutdown()
+            thread.join()
+
+
+@pytest.mark.parametrize("tag", ["skipped", "error"])
+def test_strict_report_leaves_out_errors_or_skips(tmp_path: Path, tag: str) -> None:
+    report = JUnitReport(tmp_path / "report.xml")
+    report.path.write_text(f'<testcase classname="a" name="test"><{tag}/></testcase>')
+    assert report.red(["a.py::test"], PytestIds(), strict=True) is None
+    assert report.red(["a.py::test"], PytestIds()) == {"a.py::test"}
+
+
+def test_cli_isolates_a_checked_field(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("""
+import json, os, urllib.request
+
+def test_one():
+    with urllib.request.urlopen(os.environ['BASE'] + '/x') as response:
+        assert json.load(response)['b'] == 2
+""")
+    test = "test_api.py::test_one"
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording([test], {test: "passed"}, [Call(test, "GET", "/x", 200, answer_body=b'{"a":1,"b":2}')]).save(path)
+    out = tmp_path / "result"
+    command = shlex.quote(sys.executable) + " -m pytest -q {tests} --junitxml={report}"
+    main(
+        [
+            "looks",
+            "--run",
+            command,
+            "--cwd",
+            str(tmp_path),
+            "--recording",
+            str(path),
+            "--out",
+            str(out),
+            "--url-env",
+            "BASE",
+        ]
+    )
+    result = json.loads((out / "looks.json").read_text())
+    row = result["tests"][test]
+    assert result["runs"] == 9
+    assert row["untried"] == 0
+    assert row["outcomes"] == {"passed": 2}
+    assert [(c["change"], c["path"]) for c in row["checks"]] == [
+        ("status", []),
+        ("wrong value.number", ["b"]),
+        ("missing field", ["b"]),
+    ]
+    assert "wrong value.number" in (out / "looks.md").read_text()
+
+
+def test_divergence_instability_and_limits(tmp_path: Path) -> None:
+    (tmp_path / "runner.py").write_text("""
+import os, sys, json, pathlib, http.client
+test = pathlib.Path(sys.argv[1]).read_text().strip().split('#')[1]
+c = http.client.HTTPConnection('127.0.0.1', int(os.environ['API_PORT']))
+c.request('GET', '/start' if test != 'random' else '/random')
+answer = c.getresponse()
+data = json.load(answer)
+failed = answer.status != 200
+if test == 'carry':
+    c.request('GET', '/item/' + str(data.get('id')))
+    failed |= c.getresponse().status != 200
+if test == 'unstable':
+    marker = pathlib.Path('marker')
+    failed = marker.exists()
+    marker.touch()
+tag = '<failure/>' if failed else ''
+pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{tag}</testcase>')
+""")
+    tests = ["T#" + t for t in ("random", "unstable", "carry", "stable", "excluded", "none")]
+    calls = [Call(t, "GET", "/start", 200, answer_body=b'{"id":7}') for t in tests[:-1]]
+    calls.insert(3, Call("T#carry", "GET", "/item/7", 200))
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording(tests, dict.fromkeys(tests, "passed") | {"T#excluded": "skipped"}, calls).save(path)
+    command = shlex.quote(sys.executable) + " runner.py {file} {report}"
+    out = tmp_path / "out"
+    main(
+        [
+            "looks",
+            "--run",
+            command,
+            "--cwd",
+            str(tmp_path),
+            "--recording",
+            str(path),
+            "--out",
+            str(out),
+            "--ids",
+            "junit",
+            "--max-runs",
+            "12",
+        ]
+    )
+    result = json.loads((out / "looks.json").read_text())
+    assert result["runs"] == 12
+    rows = result["tests"]
+    assert rows["T#random"]["reason"] == "unchanged replay: replay diverged"
+    assert rows["T#unstable"]["reason"] == "unchanged replay: failed"
+    assert rows["T#excluded"]["reason"] == "did not pass"
+    assert rows["T#none"]["reason"] == "no requests"
+    assert rows["T#carry"]["outcomes"] == {"replay diverged": 2}
+    assert [c["change"] for c in rows["T#carry"]["checks"]] == ["status"]
+    assert rows["T#carry"]["untried"] == 1
+    assert rows["T#stable"]["untried"] == 1
+
+
+def test_compressed_empty_body_does_not_get_an_empty_body_edit() -> None:
+    call = Call("one", "GET", "/x", 200, answer_body=gzip.compress(b""))
+    assert [g.changes[0].change for g in Probe.groups(0, "GET /x", call)] == ["status"]
+
+
+def test_a_passing_group_needs_one_run_for_many_fields() -> None:
+    from lesstests.suite.looks import Evidence
+
+    call = Call("one", "GET", "/x", 200, answer_body=json.dumps(dict.fromkeys(range(50), 0)).encode())
+    status, values, fields = Probe.groups(0, "GET /x", call)
+    row = Evidence("one")
+    for run, probe in enumerate((status, values, fields), 1):
+        row.record(probe, "passed", run)
+    assert row.counts == {"passed": 1, "passed together": 100}
+    assert not row.groups and not row.checks
