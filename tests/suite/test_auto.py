@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -139,3 +140,16 @@ def test_a_mixed_suite_still_picks_and_repairs_but_exits_one(
     assert Path("my run/pick/cover.txt").read_text() == "test counter.py::test_reset\n"
     assert Path("my run/checked/repaired.txt").read_text() == "test counter.py::test_reset\n"
     assert json.loads(Path("my run/checked/repair.json").read_text())["green"]
+
+
+@pytest.mark.parametrize("repair", [False, True])
+def test_auto_preserves_recorded_failures_when_launcher_returns_zero(project: list[str], repair: bool) -> None:
+    tests = ["test counter.py::test_reset", "test counter.py::test_second_increment"]
+    launcher = f"import pytest\npytest.main({tests!r})"
+    options = ["--repair", f"{shlex.quote(sys.executable)} -m pytest {{tests}} --junitxml={{report}}"] if repair else []
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, *options, "--", sys.executable, "-c", launcher])
+    assert stopped.value.code == 1
+    assert Path("my run/pick/cover.txt").read_text() == "test counter.py::test_reset\n"
+    if repair:
+        assert json.loads(Path("my run/checked/repair.json").read_text())["green"]
