@@ -390,3 +390,27 @@ def test_a_failed_warmup_stops_the_service(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="warmup failed"):
         benchmark.run(tmp_path, rounds=1)
     benchmark._service.stop.assert_called_once()
+
+
+def test_retries_after_resume_keep_every_failed_attempt_and_report(tmp_path: Path) -> None:
+    benchmark, runner, _ = _bench(tmp_path)
+    failures = iter(range(1, 5))
+
+    def timed(tests: list[JavaTest], name: str) -> SuiteRun:
+        if len(tests) == 4 and (attempt := next(failures, None)):
+            reports = tmp_path / name
+            reports.mkdir(parents=True, exist_ok=True)
+            (reports / "console.log").write_text(str(attempt))
+            return SuiteRun(dict.fromkeys(tests, Outcome.ERROR), float(attempt), finished=False)
+        return runner.run_suite(tests, name)
+
+    benchmark._runner = Mock()
+    benchmark._runner.run_suite.side_effect = timed
+    assert not benchmark.run(tmp_path, 1, warmup=0)[0].started
+    assert all(run.started for run in benchmark.run(tmp_path, 1, warmup=0))
+    assert Benchmark.repeated(tmp_path) == 4
+    for attempt in range(1, 5):
+        failed = tmp_path / "runs" / "failed" / f"round-1-original-attempt-{attempt}.json"
+        assert json.loads(failed.read_text())["seconds"] == attempt
+        report = tmp_path / "testng" / f"round-1-original-failed-{attempt}" / "console.log"
+        assert report.read_text() == str(attempt)
