@@ -100,6 +100,10 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
 | `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
 
+If no passing test has a request, `reduce` exits with an error and writes no pick.
+It removes pick lists named in the previous `reduction.json`, the order, the summary
+and the tool's report. Check the proxy address and the test marks.
+
 When reusing an output folder, `reduce` removes obsolete pick lists named in the previous
 `reduction.json` and replaces the previous reduction report. Use a separate folder to keep both runs.
 

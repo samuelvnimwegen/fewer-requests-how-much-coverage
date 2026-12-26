@@ -75,8 +75,8 @@ class SuitePicker:
         return Counter(item[0] for item in self.traffic.of(tests).items)
 
     @staticmethod
-    def _retire(out: Path, current: set[str]) -> None:
-        """Remove obsolete lists named by the previous reduction and its optional report.
+    def retire(out: Path, current: set[str]) -> None:
+        """Remove obsolete picks and the old report. With no replacement, remove the order and summary too.
 
         Raises:
             ValueError: If the previous summary cannot be read.
@@ -100,6 +100,9 @@ class SuitePicker:
                 if stream.readline(64).strip() == b"# REST API test reduction":
                     for name in ("report.md", "report.html", "limits.json"):
                         (out / name).unlink(missing_ok=True)
+        if not current:
+            (out / "order.txt").unlink(missing_ok=True)
+            summary.unlink()
 
     def reduce(self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False) -> dict[str, Any]:
         """Pick at every budget and write one list per budget, the run order and `reduction.json`.
@@ -109,7 +112,7 @@ class SuitePicker:
         """
         out.mkdir(parents=True, exist_ok=True)
         picks = [self.pick(budget) for budget in budgets]
-        self._retire(out, {pick.budget for pick in picks})
+        self.retire(out, {pick.budget for pick in picks})
         for pick in picks:
             (out / f"{pick.budget.rstrip('%')}.txt").write_text("".join(f"{test}\n" for test in pick.tests), "utf-8")
         recorded = self.recording.tests

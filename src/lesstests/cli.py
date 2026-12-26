@@ -744,7 +744,7 @@ class ReduceCommand:
         """Write one list of test ids per budget and print the summary.
 
         Raises:
-            SystemExit: If the input is missing fields from the joined recording.
+            SystemExit: If the recording lacks required fields or no passing test has a request.
         """
         from lesstests.select.selection import CoverBudget
         from lesstests.suite.layout import SuiteRecording
@@ -757,6 +757,8 @@ class ReduceCommand:
         picker = SuitePicker(recording)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
+            picker.retire(args.out, set())
+            raise SystemExit(1)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
         print(ReductionReport(summary).markdown())
 
