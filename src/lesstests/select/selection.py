@@ -224,8 +224,9 @@ class CoverageSelector:
         integrality = np.concatenate([np.ones(tests), np.zeros(items)])
         bounds = Bounds(0, 1)
 
+        options = {"mip_rel_gap": 0.0}
         most_items = np.concatenate([np.zeros(tests), -np.ones(items)])
-        first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds)
+        first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds, options=options)
         if not first.success:
             raise RuntimeError(f"The coverage program failed: {first.message}")
         reachable = round(-first.fun)
@@ -234,7 +235,13 @@ class CoverageSelector:
             np.concatenate([np.zeros(tests), np.ones(items)]).reshape(1, -1), reachable, np.inf
         )
         fewest_requests = np.concatenate([np.asarray(matrix.requests, dtype=float), np.zeros(items)])
-        second = milp(fewest_requests, constraints=[*constraints, keep_items], integrality=integrality, bounds=bounds)
+        second = milp(
+            fewest_requests,
+            constraints=[*constraints, keep_items],
+            integrality=integrality,
+            bounds=bounds,
+            options=options,
+        )
         if not second.success:
             raise RuntimeError(f"The request program failed: {second.message}")
         return sorted(test for test, chosen in zip(matrix.tests, second.x[:tests], strict=True) if chosen > 0.5)
