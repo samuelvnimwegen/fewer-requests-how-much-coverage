@@ -10,14 +10,17 @@ from lesstests.http.exchange import Headers
 
 
 class Upload:
-    """Copies a body to the API in its own thread, so the API sees it as it arrives."""
+    """Copies a body to the API in its own thread, so the API can answer before the body ends."""
 
-    def __init__(self, parts: Iterator[bytes | None], start: bytes, trailers: Callable[[], Headers]) -> None:
+    def __init__(
+        self, parts: Iterator[bytes | None], start: bytes, client: socket.socket, trailers: Callable[[], Headers]
+    ) -> None:
         """Take over a body after its first bytes. The trailers are known once the parts end."""
         self.data = bytearray(start)
         self.error: Exception | None = None
         self.complete = False
         self._parts = parts
+        self._client = client
         self._trailers = trailers
         self._chunked = False
 
@@ -64,10 +67,26 @@ class Upload:
             except OSError:
                 self._api = None
 
+    def ended(self, seconds: float) -> bool:
+        """Wait a moment for the end of the body.
+
+        Returns:
+            True if nothing more is read from the client.
+        """
+        self._thread.join(seconds)
+        return not self._thread.is_alive()
+
     def finish(self) -> None:
-        """Wait until the client sent everything or left."""
+        """Read on after the answer until the client is done, or until the API hangs up."""
         if self._thread.ident is None:
             self._thread.start()
-        self._thread.join()
+        while not self.ended(0.02) and self._api is not None and not select.select([self._api], [], [], 0.05)[0]:
+            pass
+        if not self.ended(0):
+            # Unread data would reset the connection before the client reads the answer (RFC 9112, 9.6).
+            for how, seconds in ((socket.SHUT_WR, 2), (socket.SHUT_RDWR, None)):
+                with contextlib.suppress(OSError):
+                    self._client.shutdown(how)
+                self._thread.join(seconds)
         if self._open is not None:
             self._open.close()

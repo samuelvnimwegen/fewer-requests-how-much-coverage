@@ -82,8 +82,61 @@ def test_an_early_refusal_of_a_large_upload_reaches_the_test() -> None:
         client.sendall(_head(b"Content-Length: %d\r\n" % len(body)))
         client.sendall(body)
         assert _until(client, b"no").startswith(b"HTTP/1.1 413")
+        assert client.recv(10) == b""
         [(status, _)] = _rows(log)
     assert status == 413
+
+
+def test_an_answer_comes_back_while_the_test_still_sends() -> None:
+    received = []
+
+    def api(connection: socket.socket) -> None:
+        _until(connection, b"\r\n\r\n")
+        connection.sendall(_answer(b"401 Unauthorized"))
+        received.append(_until(connection, b"end"))
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(b"Content-Length: 8\r\n") + b"start")
+        assert _until(client, b"no").startswith(b"HTTP/1.1 401")
+        client.sendall(b"end")
+        assert _rows(log) == [(401, b"startend")]
+    assert b"".join(received).endswith(b"end")
+
+
+def test_a_client_that_gives_up_after_an_early_answer_is_recorded() -> None:
+    def api(connection: socket.socket) -> None:
+        _until(connection, b"\r\n\r\n")
+        connection.sendall(_answer(b"401 Unauthorized"))
+        while connection.recv(100):
+            pass
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(b"Content-Length: 8\r\n") + b"start")
+        assert _until(client, b"no").startswith(b"HTTP/1.1 401")
+        client.close()
+        assert _rows(log) == [(401, b"start")]
+
+
+def test_both_sides_can_stream_at_the_same_time() -> None:
+    def api(connection: socket.socket) -> None:
+        data = _until(connection, b"\r\n\r\n")
+        connection.sendall(b"HTTP/1.1 200 OK\r\n" + CHUNKED + b"\r\n")
+        for part in (b"one", b"two"):
+            data += b"" if part in data else _until(connection, part)
+            connection.sendall(b"3\r\n" + part.upper() + b"\r\n")
+        _until(connection, b"0\r\nX-Sum: 9\r\n\r\n")
+        connection.sendall(b"0\r\n\r\n")
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(CHUNKED, b"Trailer: X-Sum\r\n"))
+
+        # Node sends the end of a chunk together with the next one.
+        for part in (b"3\r\none", b"\r\n3\r\ntwo"):
+            client.sendall(part)
+            _until(client, part[-3:].upper())
+        client.sendall(b"\r\n0\r\nX-Sum: 9\r\n\r\n")
+        _until(client, b"0\r\n\r\n")
+        assert _rows(log) == [(200, b"onetwo")]
 
 
 def test_the_api_sees_a_slow_upload_as_it_arrives() -> None:
