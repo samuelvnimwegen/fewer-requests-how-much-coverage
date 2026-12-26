@@ -14,3 +14,20 @@ It records open number limits separately. It also reads the signed ranges of `in
 A field with ambiguous rules has a skip reason. Examples include a reference cycle, `oneOf`,
 `anyOf`, a pattern, an unfamiliar format and a list whose items must be unique.
 The reader considers only nonnull scalar replacements. A listed null alone gives no replacement.
+
+## Values to try
+
+`ValueDomain.edges()` returns the distinct allowed values at the limits or in the list.
+An open number bound moves to the next representable number inside. Integer and multiple
+bounds use the first or last allowed multiple. The tool checks the decimal value it will send.
+For example, the multiples of 0.1 between 0.11 and 0.39 give 0.2 and 0.3.
+String lengths count Unicode code points. Text is cut or padded with `a`, up to 8192 characters.
+
+Without bounds, the probes are 0 and 1, the empty string, or both booleans.
+`random()` draws one allowed value with a seed. It returns None if it finds no safe draw.
+`off_points()` checks the other side of a documented limit. A field without limits has no
+proven invalid value. The separate fallback probes for undocumented values carry no claim
+of validity and the boundary command does not use them.
+
+A `WirePlan` identifies each request by position and operation, and each replacement by
+its query name and occurrence, path name or JSON body path. It can be saved as JSON.
