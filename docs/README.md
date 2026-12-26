@@ -15,6 +15,9 @@ Use a fresh private folder for each run. If you have an OpenAPI file, start with
 `lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
 For FastAPI, you can save `/openapi.json` from your app first.
 
+Once the setup of your guide is done, [one `auto` command](commands.md#suite-wrappers)
+can record, pick and check for most runners. The separate steps give you more control.
+
 | What do you use? | First step | Guide |
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](pytest.md#local-http-server) |

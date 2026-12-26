@@ -1,6 +1,6 @@
 # Rails integration tests and request specs
 
-Run in the project root with Bundler, the project's test dependencies, a prepared test database and the Python environment that has lesstests. The Ruby script runs through `bundle exec ruby`. The app needs no changes. It sees requests made through `ActionDispatch::Integration::Session`, including each redirect that the test follows. Calls the app sends to other services through HTTP clients stay out.
+Run in the project root with Bundler, the project's test dependencies, a prepared test database and the Python environment that has lesstests. The Ruby script runs through `bundle exec ruby`. The app needs no changes. It sees requests made through `ActionDispatch::Integration::Session`, including each redirect that the test follows. Calls the app sends to other services through HTTP clients stay out. [One `auto` command](commands.md#suite-wrappers) can replace the steps below.
 
 ## Minitest
 

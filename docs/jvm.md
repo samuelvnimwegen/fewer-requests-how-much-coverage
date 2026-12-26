@@ -117,8 +117,14 @@ For direct reruns remove the proxy options and `-Dapi.url`. I used
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
 and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
-Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
-folder and run one of the two commands this prints. For TestNG use `--runner testng`.
+Run the tests once to put the jars in the Maven or Gradle cache. For TestNG use
+`--runner testng`. One command can record, pick and check.
+
+```bash
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
+```
+
+To take the steps by hand, use a fresh folder and run one of the two commands this prints.
 
 ```bash
 lesstests watch --runner junit --in-process --out run
@@ -141,7 +147,7 @@ reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
   same request. If a filter or controller throws and MockMvc returns no result, `join`
-  counts one unanswered request. It gives the test no items for that request.
+  counts one unanswered request. See [how it counts](any-suite.md#the-items).
   For GET with no query string, I encode the MockMvc parameters as a query.
 * WebTestClient works with a controller or a server. The agent reads Spring's own saved
   bytes after the test. A call through MockMvcWebTestClient counts only once.

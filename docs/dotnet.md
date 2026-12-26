@@ -17,6 +17,7 @@ If a helper calls `factory.CreateDefaultClient(new AuthHandler())`, use
 `LessTests.MarkAttribute.Client(factory, new AuthHandler())` with the same handlers.
 The recording then holds the requests as those handlers send them.
 Use ordinary buffered HTTP bodies. The hook reads both bodies into memory. Avoid streaming.
+After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 
 ```sh
 python -m lesstests.suite.dotnet --record run

@@ -9,6 +9,7 @@ immediately after the `@endpoint` assignment.
 if Code.ensure_loaded?(LessTests), do: apply(LessTests, :install, [__MODULE__])
 ```
 
+After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 The Python helper loads the hook. An ordinary `mix test` leaves the endpoint
 alone. Choose files that use this ConnCase and the usual ConnTest verbs.
 

@@ -215,8 +215,8 @@ When a test owns a request with a known method and target, a missing answer
 still counts for the operation, query and recorded request fields. A full cover
 keeps at least one passing test for each such operation with `no answer`.
 A 502 from the API is an answer. A 502 that the proxy sends because it could
-not reach the API is not. Old recordings keep their original picks. Record
-again if the file has only a count and no request rows for these calls.
+not reach the API is not. A file made by an older version can hold only a count
+of these calls. Record again to give them items.
 `gaps` gives no credit for a response, even a default one.
 `looks` cannot replay a recording with a request that has no answer.
 
@@ -404,6 +404,7 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
 * By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. The number of tests is rounded to the nearest whole number, with halves up and at least one test.
   For example, 50 percent of 5 tests keeps 3 and 25 percent of 5 keeps 1. Both use the selectors of `select`.
+* A percentage below the size of `cover` leaves items out. There is no proof that such a short list finds more faults than a random list of the same size. Use `cover` if you can.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
 | File in `--out` | What it holds |
