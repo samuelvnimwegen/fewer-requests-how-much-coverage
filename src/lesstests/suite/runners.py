@@ -3,12 +3,14 @@
 import os
 import re
 import shlex
+import sys
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from lesstests.privacy import message
 from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
 from lesstests.suite.jvm import Listener
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
@@ -111,18 +113,54 @@ class PytestSuite(Suite):
 
         Returns:
             The command for the selected node ids.
+        """
+        return _literal(self._launcher()) + " {tests} --junitxml={report}"
+
+    def _launcher(self) -> list[str]:
+        """Find the start of the pytest options.
+
+        Returns:
+            The arguments up to and including pytest.
 
         Raises:
             ValueError: If a custom launcher needs an explicit repair command.
         """
         start = 2 if Path(self.command[0]).name == "uv" and self.command[1:2] == ["run"] else 0
+        if len(self.command) > start and Path(self.command[start]).name in {"pytest", "py.test"}:
+            return self.command[: start + 1]
         if self.command[start + 1 : start + 3] == ["-m", "pytest"]:
-            launcher = self.command[: start + 3]
-        elif len(self.command) > start and Path(self.command[start]).name in {"pytest", "py.test"}:
-            launcher = self.command[: start + 1]
-        else:
-            raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
-        return _literal(launcher) + " {tests} --junitxml={report}"
+            return self.command[: start + 3]
+        raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
+
+    def explain_missing(self, code: int) -> None:
+        """Explain the first unusable pytest check without replaying recording plugins."""
+        reasons = {4: "command line usage error", 5: "no tests collected or selected"}
+        if code in reasons:
+            print(f"The first repair run exited with pytest code {code} ({reasons[code]}).", file=sys.stderr)
+        options: list[str] = []
+        valued = {"-m", "-c", "-p", "-o", "--ds", "--rootdir", "--confcutdir", "--import-mode", "--override-ini"}
+        args = iter(self.command[len(self._launcher()) :])
+        for arg in args:
+            if arg == "--":
+                break
+            if arg == "-k":
+                next(args, None)
+            elif arg in valued:
+                options.extend([arg, next(args, "")])
+            elif (
+                arg.partition("=")[0] in valued
+                or arg[:2] in valued
+                or arg in {"--reuse-db", "--nomigrations", "--no-migrations"}
+            ):
+                options.append(arg)
+        if options:
+            previous = '"$PYTEST_ADDOPTS "' if os.environ.get("PYTEST_ADDOPTS") else ""
+            assignment = "PYTEST_ADDOPTS=" + previous + shlex.quote(shlex.join(options))
+            print("Default repair drops pytest options. Move the ones you need before lesstests auto.", file=sys.stderr)
+            if message(assignment) == assignment and assignment.isprintable():
+                print(assignment, file=sys.stderr)
+            else:
+                print("Check your pytest setup options for private values before reusing them.", file=sys.stderr)
 
 
 @dataclass(frozen=True)

@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
@@ -134,6 +134,7 @@ class CommandRunner:
     environment: dict[str, str] | None = None
     strict: bool = False
     explain_missing: bool = field(default=False, kw_only=True)
+    first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -190,7 +191,10 @@ class CommandRunner:
                 return None
             if self.explain_missing and not report.exists():
                 self._explain(log, "The runner wrote no report. Check --run and the report path.")
-        return self.result(report, tests, code)
+        red = self.result(report, tests, code)
+        if red is None and self.runs == 1 and self.first_missing:
+            self.first_missing(code)
+        return red
 
     def _timeout(self, log: IO[str], name: str) -> None:
         unit = "second" if self.timeout == 1 else "seconds"

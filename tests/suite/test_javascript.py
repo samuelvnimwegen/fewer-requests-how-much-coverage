@@ -843,3 +843,26 @@ exports.createVitest = async () => ({
     env = dict(os.environ, SETTING=setting)
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
     assert result.returncode and b"Select only Node test projects" in result.stderr
+
+
+def test_auto_keeps_node_startup_error_without_a_second_log_error(
+    node: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text("""
+console.error("The test server could not start.");
+require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS,
+    '{"test":"mocha#a/b","start_ns":1,"end_ns":2,"outcome":"skipped"}\\n');
+process.exitCode = 1;
+""")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", "--in-process", "--out", "run", "--repair", "--", "mocha", "api.js"])
+    error = capfd.readouterr().err
+    assert "test server could not start" in error
+    assert "marks.jsonl" not in error
+    assert stopped.value.code == 1
+    assert not Path("run/pick").exists()
+    with pytest.raises(ValueError):
+        SuiteJoin.read(Path("run/marks.jsonl"))

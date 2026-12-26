@@ -72,6 +72,11 @@ class AutoRun:
         code = self._record(suite, before)
         joined = self.upstream is None and isinstance(suite, PytestSuite)
         marks = self.out / (LAYOUT if joined else MARKS)
+        if code and isinstance(suite, NodeSuite):
+            # The helper already printed the runner error and left the log unfinished.
+            status = self.out / f"{MARKS}.status"
+            if status.is_file() and status.read_bytes() == b"started\n":
+                return code
         if code and (not suite.test_failure(code) or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code
@@ -103,6 +108,8 @@ class AutoRun:
         print(f"Pick saved in {kept}")
         if runner is None:
             return code
+        if isinstance(suite, PytestSuite) and not repair:
+            runner.first_missing = suite.explain_missing
         study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
         try:
             result = study.repair(checked)
