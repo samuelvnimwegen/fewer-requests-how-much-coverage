@@ -172,7 +172,9 @@ def test_watch_distinguishes_missing_answers_from_server_errors(
                 for name in names:
                     start = time.time_ns()
                     with closing(HTTPConnection(host, watch.port, timeout=4)) as client:
-                        client.request("POST", "/" + name, b"sent", {"X-Private": "omit-me"})
+                        client.request(
+                            "POST", "/" + name, b"sent", {"X-Private": "omit-me", "Content-Encoding": "deflate"}
+                        )
                         response = client.getresponse()
                         assert response.status == 502
                         response.read()
@@ -187,7 +189,10 @@ def test_watch_distinguishes_missing_answers_from_server_errors(
     assert "omit-me" not in (tmp_path / "exchanges.jsonl").read_text()
     suite = SuiteJoin(marks).run_folder(tmp_path)
     assert suite.unanswered == 3
-    assert suite.calls == [Call(name, "POST", "/" + name, 502 if name == "server" else None, b"sent") for name in names]
+    assert suite.calls == [
+        Call(name, "POST", "/" + name, 502 if name == "server" else None, b"sent", codings=("deflate", ""))
+        for name in names
+    ]
     assert SuitePicker(suite).pick(CoverBudget()).tests == names
 
 

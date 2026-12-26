@@ -18,14 +18,14 @@ class Display:
         calls = recording.calls if recording is not None else []
         for call in source if source is not None else calls:
             self._pairs(call.query)
-            for body in (call.request_body, call.answer_body):
+            for body, coding in zip((call.request_body, call.answer_body), call.codings, strict=True):
                 if not body:
                     continue
-                value = Call.json_of(body)
+                value = Call.json_of(body, coding)
                 if value is not None:
                     self._json(value)
                 else:
-                    self._pairs(parse_qsl(Call.plain(body).decode("utf-8", "replace")))
+                    self._pairs(parse_qsl(Call.plain(body, coding).decode("utf-8", "replace")))
 
         self.values.discard("")
         number = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")

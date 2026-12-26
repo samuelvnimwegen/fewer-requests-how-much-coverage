@@ -42,6 +42,18 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
 | `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. Invalid base64 stops the command. |
+| `codings` | Optional pair of fixed labels for the request and response. An empty label means no declared coding. |
+
+The proxy records coding labels without changing `Accept-Encoding`. HTTPX, Werkzeug and Django test clients
+can also save labels when the transport exposes them. The file keeps the original body bytes.
+For `br`, install the optional `Brotli` package with bounded decoding support in the tool's environment.
+The reader accepts complete Brotli streams up to 8 MiB after decompression. It never guesses Brotli on older files.
+It still recognizes gzip by its signature on files without labels.
+
+If a coding is unknown or decoding fails, both readers use valid UTF-8 bytes as they are.
+A nonempty body with a known but unreadable coding adds no field items. The summary and `reduction.json`
+count such bodies by label, including `deflate`, `zstd`, `stacked` for several codings and `other` for unknown ones.
+This count cannot identify an encoding the recorder never saw.
 
 * Headers are omitted. URLs and bodies can still hold secrets, such as a password sent to a login. Keep recordings private.
 * Setup and cleanup count for the test they ran under. The setup of a fixture shared by a module counts for the first test that asked for it, and its cleanup for the last test of that module.

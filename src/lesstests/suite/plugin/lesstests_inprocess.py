@@ -20,9 +20,10 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import TestWindow, private_file, sources, valid_id
+    from .lesstests_marks import TestWindow, coding, private_file, sources, valid_id
 else:
     valid_id = import_module("lesstests_marks").valid_id
+    coding = import_module("lesstests_marks").coding
     sources = import_module("lesstests_marks").sources
     TestWindow = import_module("lesstests_marks").TestWindow
     private_file = import_module("lesstests_marks").private_file
@@ -39,6 +40,8 @@ class Request:
     status: int | None = None
     answer: bytearray = field(default_factory=bytearray)
     complete: bool = False
+    sent: str = ""
+    received: str = ""
 
     def row(self) -> dict[str, Any]:
         """Encode the same fields as a joined call.
@@ -47,6 +50,7 @@ class Request:
             The call as a JSON object.
         """
         return {
+            **({"codings": [self.sent, self.received]} if self.sent or self.received else {}),
             "test": self.owner.test if self.owner else None,
             "method": self.method,
             "target": self.target,
@@ -268,6 +272,7 @@ class Recorder:
         @wraps(handle_async)
         async def asgi(transport: Any, request: Any) -> Any:
             call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            call.sent = coding(getattr(request, "headers", {}).get("Content-Encoding"))
             stream = request.stream
             sent = bytearray()
 
@@ -285,6 +290,7 @@ class Recorder:
                 request.stream = stream
                 call.body = getattr(request, "_content", bytes(sent))
             call.status = response.status_code
+            call.received = coding(getattr(response, "headers", {}).get("Content-Encoding"))
             # This transport has already buffered the response. Leave HTTPX's stream flags untouched.
             source = response.stream
             if isinstance(parts := getattr(source, "_body", None), (list, tuple)):
@@ -321,11 +327,13 @@ class Recorder:
             if request.url.scheme in ("ws", "wss"):
                 return handle(transport, request)
             call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            call.sent = coding(getattr(request, "headers", {}).get("Content-Encoding"))
             try:
                 response = handle(transport, request)
             finally:
                 call.body = getattr(request, "_content", b"")
             call.status = response.status_code
+            call.received = coding(getattr(response, "headers", {}).get("Content-Encoding"))
             stream = response.stream
             if isinstance(data := getattr(stream, "_stream", None), bytes):
                 call.answer.extend(data)
@@ -377,7 +385,9 @@ class Recorder:
         elif isinstance(payload := getattr(stream, "_FakePayload__content", None), BytesIO):
             # Django's FakePayload starts at the end and rewinds on its first read.
             body = payload.getvalue()
-        return self.start(env.get("REQUEST_METHOD", env.get("method", "GET")), target, body)
+        call = self.start(env.get("REQUEST_METHOD", env.get("method", "GET")), target, body)
+        call.sent = coding(env.get("HTTP_CONTENT_ENCODING"))
+        return call
 
     def webtest(self, patch: pytest.MonkeyPatch, module: Any) -> None:
         """Observe one TestApp dispatch. Following a redirect dispatches another request."""
@@ -440,6 +450,8 @@ class Recorder:
             call = self.environ(environ)
             source, status, headers = handle(instance, environ, buffered=buffered)
             call.status = int(status.split()[0])
+            if hasattr(headers, "get"):
+                call.received = coding(headers.get("Content-Encoding"))
             if isinstance(source, (list, tuple)):
                 call.answer.extend(b"".join(source))
                 call.complete = True
@@ -469,6 +481,7 @@ class Recorder:
 
         def observe(call: Request, response: Any) -> Any:
             call.status = response.status_code
+            call.received = coding(getattr(response, "headers", {}).get("Content-Encoding"))
             if response.streaming:
                 wrap = call.async_chunks if getattr(response, "is_async", False) else call.chunks
                 response.streaming_content = wrap(response.streaming_content)
@@ -660,6 +673,7 @@ class Recorder:
 
         def finish(call: Request, response: Any) -> Any:
             call.status = response.status_code
+            call.received = coding(getattr(response, "headers", {}).get("Content-Encoding"))
             # NinjaResponse already consumed any stream, including async response chunks.
             call.answer.extend(response.content)
             call.complete = True

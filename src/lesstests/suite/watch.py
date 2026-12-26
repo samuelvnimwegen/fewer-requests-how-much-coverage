@@ -17,7 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
-from lesstests.http.exchange import Exchange, HttpRequest
+from lesstests.http.exchange import Exchange, Headers, HttpRequest
 from lesstests.privacy import message as safe_message
 from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
@@ -25,7 +25,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import SERVICE, Call, SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import LogStatus, valid_id
+from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -91,9 +91,20 @@ class ArrivalLog(ExchangeLog):
                 pending["request"] = request
 
     @staticmethod
+    def _coding(headers: Headers) -> str:
+        """Classify all content encoding headers in order.
+
+        Returns:
+            A safe label for the body.
+        """
+        return coding(",".join(v for k, v in headers.pairs if k.lower() == "content-encoding"))
+
+    @staticmethod
     def _prepare_error(row: dict[str, object]) -> None:
         """Replace the pending request with just its method, target and encoded body."""
         if isinstance(request := row.pop("request", None), HttpRequest):
+            if label := ArrivalLog._coding(request.headers):
+                row["codings"] = [label, ""]
             row.update(
                 method=request.method, target=request.target, request_body=base64.b64encode(request.body.data).decode()
             )
@@ -108,6 +119,9 @@ class ArrivalLog(ExchangeLog):
             "request_body": base64.b64encode(exchange.request.body.data).decode("ascii"),
             "answer_body": base64.b64encode(exchange.response.body.data).decode("ascii"),
         }
+        labels = [self._coding(exchange.request.headers), self._coding(exchange.response.headers)]
+        if any(labels):
+            row["codings"] = labels
         if exchange.sent_ns is not None:
             row["sent_ns"] = exchange.sent_ns
         self._line(row)
