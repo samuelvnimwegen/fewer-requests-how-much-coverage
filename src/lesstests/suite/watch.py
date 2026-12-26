@@ -160,9 +160,12 @@ class SuiteJoin:
         """Keep the marks in the order the tests started.
 
         Raises:
-            ValueError: If two tests ran at the same time.
+            ValueError: If a test ends before it starts or two tests ran at the same time.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        for mark in self.marks:
+            if mark.end_ns < mark.start_ns:
+                raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
         for first, second in pairwise(self.marks):
             if second.start_ns < first.end_ns:
                 raise ValueError(f"Tests {first.test!r} and {second.test!r} overlap. Run the suite serially.")
