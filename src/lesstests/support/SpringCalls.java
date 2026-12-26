@@ -55,26 +55,46 @@ public final class SpringCalls {
         return URLEncoder.encode(text, StandardCharsets.UTF_8);
     }
 
+    public static synchronized void startMvc(Object request) {
+        // A failed async dispatch must not keep the provisional status of its first dispatch.
+        calls.computeIfAbsent(request, key -> new SpringCalls()).status = 0;
+    }
+
+    private void readMvc(Object request) throws ReflectiveOperationException {
+        method = (String) get(request, "getMethod");
+        target = (String) get(request, "getRequestURI");
+        String query = (String) get(request, "getQueryString");
+        if (query == null && "GET".equals(method)) {
+            // MockMvc's param method can set parameters without a query string.
+            StringJoiner params = new StringJoiner("&");
+            ((Map<?, ?>) get(request, "getParameterMap")).forEach((name, values) -> {
+                for (String value : (String[]) values) params.add(encode(name.toString()) + "=" + encode(value));
+            });
+            if (params.length() > 0) query = params.toString();
+        }
+        if (query != null) target += "?" + query;
+        upload = (byte[]) get(request, "getContentAsByteArray");
+    }
+
+    private String unanswered(Object request) {
+        try {
+            readMvc(request);
+        } catch (Exception error) {
+            warn(error);
+        }
+        String fields = method == null || target == null ? "" : ",\"method\":" + quote(method)
+                + ",\"target\":" + quote(target) + ",\"request_body\":\"" + body(upload) + "\"";
+        return "{\"ns\":" + time + ",\"error\":\"No MockMvc result\"" + fields + "}\n";
+    }
+
     public static synchronized void mvc(Object result) {
         try {
             Object request = get(result, "getRequest");
             Object response = get(result, "getResponse");
             // Async dispatch uses the same request twice. Keep its final response.
             SpringCalls call = calls.computeIfAbsent(request, key -> new SpringCalls());
-            call.method = (String) get(request, "getMethod");
-            call.target = (String) get(request, "getRequestURI");
-            String query = (String) get(request, "getQueryString");
-            if (query == null && "GET".equals(call.method)) {
-                // MockMvc's param method can set parameters without a query string.
-                StringJoiner params = new StringJoiner("&");
-                ((Map<?, ?>) get(request, "getParameterMap")).forEach((name, values) -> {
-                    for (String value : (String[]) values) params.add(encode(name.toString()) + "=" + encode(value));
-                });
-                if (params.length() > 0) query = params.toString();
-            }
-            if (query != null) call.target += "?" + query;
+            call.readMvc(request);
             call.status = (int) get(response, "getStatus");
-            call.upload = (byte[]) get(request, "getContentAsByteArray");
             call.answer = (byte[]) get(response, "getContentAsByteArray");
             call.incomplete = (boolean) get(request, "isAsyncStarted")
                     || request.getClass().getName().contains("Multipart");
@@ -246,8 +266,10 @@ public final class SpringCalls {
     static synchronized void flush() {
         String path = System.getenv("LESSTESTS_MARKS");
         if (path == null) return;
-        for (SpringCalls call : calls.values()) {
-            if (call.status > 0) SuiteMark.append(Path.of(path).resolveSibling("exchanges.jsonl"), call.row());
+        for (Map.Entry<Object, SpringCalls> entry : calls.entrySet()) {
+            SpringCalls call = entry.getValue();
+            String row = call.status > 0 ? call.row() : call.unanswered(entry.getKey());
+            SuiteMark.append(Path.of(path).resolveSibling("exchanges.jsonl"), row);
         }
         calls.clear();
     }

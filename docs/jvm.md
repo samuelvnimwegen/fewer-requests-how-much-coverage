@@ -133,7 +133,9 @@ Use the [Maven or Gradle repair command](#check-the-pick) without the agent. Kee
 reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
-  same request. For GET with no query string, I encode the MockMvc parameters as a query.
+  same request. If a filter or controller throws and MockMvc returns no result, `join`
+  counts one unanswered request. It gives the test no items for that request.
+  For GET with no query string, I encode the MockMvc parameters as a query.
 * WebTestClient works with a controller or a server. The agent reads Spring's own saved
   bytes after the test. A call through MockMvcWebTestClient counts only once.
 * I ran REST Assured 5.5.5 on a random port with Apache HttpCore 4.4.16. The agent
@@ -142,6 +144,6 @@ reading each response in its test.
 * A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
   upload or a request that cannot be read twice. The recorder warns about known gaps
   and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
-  the bytes available. Requests that fail before a result exists can be absent.
+  the bytes available. WebTestClient and REST Assured can miss calls that fail before a result exists.
 * The agent uses internal client methods and fields. If a method it needs is missing,
   it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
