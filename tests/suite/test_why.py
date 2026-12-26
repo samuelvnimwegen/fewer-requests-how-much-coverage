@@ -124,3 +124,14 @@ def test_pick_hash_covers_the_exact_recording_bytes(tmp_path: Path) -> None:
     summary = json.loads((tmp_path / "reduction.json").read_text())
     assert summary["recording_sha256"] == hashlib.sha256(raw).hexdigest()
     main(["why", "a", "--recording", str(source), "--pick", str(tmp_path)])
+
+
+def test_why_summarizes_the_decision_before_the_first_request(
+    pick: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["why", "dropped", *pick])
+    top = capsys.readouterr().out.split("1. GET")[0]
+    assert "2 requests" in top and "Kept tests cover every recorded item" in top
+    main(["why", "caseE", *pick])
+    top = capsys.readouterr().out.split("1. GET")[0]
+    assert "Items unique to this test in the pick: 2" in top

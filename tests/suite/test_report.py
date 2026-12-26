@@ -198,3 +198,10 @@ def test_readable_reports_are_private_even_when_replacing_a_public_copy(tmp_path
     SuitePicker(_suite()).reduce([CoverBudget()], tmp_path, report=True)
     for name in ("report.md", "report.html"):
         assert (tmp_path / name).stat().st_mode & 0o777 == 0o600
+
+
+def test_report_shows_how_to_check_the_pick_before_long_tables(tmp_path: Path) -> None:
+    SuitePicker(_suite()).reduce([CoverBudget()], tmp_path, report=True)
+    for name in ("report.md", "report.html"):
+        top = (tmp_path / name).read_text().split("Tests outside the pool")[0]
+        assert "lesstests why" in top and "lesstests repair" in top

@@ -1235,6 +1235,8 @@ class ReduceCommand:
         except RuntimeError as error:
             raise SystemExit(f"reduce: {error}") from error
         print(ReductionReport(summary).markdown())
+        if args.report:
+            print("See report.html or report.md in the output folder. Run lesstests repair to check the pick.")
 
 
 class WhyCommand:
