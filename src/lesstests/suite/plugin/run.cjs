@@ -18,6 +18,14 @@ function checkFiles(files) {
   }
 }
 
+function distinct(args, kind = "test") {
+  const files = args.map(file => fs.realpathSync(file));
+  if (!files.length || new Set(files).size !== files.length || files.some(file => !fs.statSync(file).isFile())) {
+    throw Error("Pass distinct " + kind + " files after --");
+  }
+  return files;
+}
+
 function writePrivate(path, text, flag = "w") {
   const fd = fs.openSync(path, flag, 0o600);
   try {
@@ -104,7 +112,6 @@ async function run(runner, args, workers) {
       }
       return launch("@playwright/test/cli", flags, ["test"]);
     }
-    default: throw new Error("Unknown runner " + runner);
   }
 }
 
@@ -201,13 +208,10 @@ async function main() {
   }
   const empty = file && !fs.readFileSync(file, "utf8").trim();
   let inputs = args;
-  if (!empty && runner === "node") inputs = args.map(file => fs.realpathSync(file));
-  if (!empty && runner === "bun") inputs = require("./bun-run.cjs").inputs(args);
-  if (!empty && runner === "deno") inputs = require("./deno-run.cjs").inputs(args);
+  if (!empty && runner === "node") inputs = distinct(args);
+  if (!empty && runner === "bun") inputs = distinct(args, "Bun test");
+  if (!empty && runner === "deno") inputs = require("./deno-run.cjs").inputs(args, distinct);
   if (["bun", "deno"].includes(runner) && (daily || urls)) throw Error("Use " + runner + " without --daily or --urls.");
-  if (runner === "node" && !empty && (!inputs.length || new Set(inputs).size !== inputs.length)) {
-    throw Error("Pass distinct test files after --");
-  }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = "";
@@ -220,7 +224,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest", "node", "bun", "deno"].includes(runner)) throw new Error("Use mocha, jest, vitest, node, bun or deno in process");
+    if (runner === "playwright") throw new Error("Use mocha, jest, vitest, node, bun or deno in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);

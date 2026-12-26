@@ -2,14 +2,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
-exports.inputs = function (args) {
-  const files = args.map(file => fs.realpathSync(file));
-  if (!files.length || new Set(files).size !== files.length || files.some(file => !fs.statSync(file).isFile())) {
-    throw Error("Pass distinct Bun test files after --");
-  }
-  return files;
-};
-
 exports.run = function (files, results) {
   let status = 0;
   for (const file of files) {
