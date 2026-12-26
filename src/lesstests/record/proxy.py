@@ -273,15 +273,22 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if upload is not None:
                 upload.finish()
             return
-        if upload is not None:
+        if upload is None:
+            self._deliver(log, Exchange(request, response, sent_ns))
+        elif upload.ended(0.05):
+            self._deliver(log, Exchange(self._request(Body(bytes(upload.data))), response, sent_ns))
             upload.finish()
-            self.close_connection = self.close_connection or not upload.complete
-            request = self._request(Body(bytes(upload.data)))
-        self._deliver(log, Exchange(request, response, sent_ns))
+        else:
+            # The API answered early. The test may wait for that before it sends the rest, so the row comes last.
+            self._deliver(log, Exchange(request, response, sent_ns), keep=False)
+            upload.finish()
+            self._keep(Exchange(self._request(Body(bytes(upload.data))), response, sent_ns))
+        if upload is not None and not upload.complete:
+            self.close_connection = True
 
-    def _deliver(self, log: "ExchangeLog", exchange: Exchange) -> None:
+    def _deliver(self, log: "ExchangeLog", exchange: Exchange, *, keep: bool = True) -> None:
         fault = self._proxy.fault
-        response = self._keep(exchange)
+        response = self._keep(exchange) if keep else exchange.response
         if self._abandoned:
             self.close_connection = True
             return
@@ -309,6 +316,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         self.send_response_only(response.status, response.reason)
         if matched:
             self.send_header("X-Lesstests-Execution", matched.receipt)
+        if response.status >= 200:
+            self._send_early_close()
         if self.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
             for key, value in response.headers.without(*HOP_BY_HOP).pairs:
                 self.send_header(key, value)
@@ -478,6 +487,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         else:
             connection.endheaders(data or None)
 
+    def _send_early_close(self) -> None:
+        """Keep a client from sending its next request into the rest of an unfinished upload."""
+        if self._upload is not None and not self._upload.ended(0):
+            self.send_header("Connection", "close")
+
     def _relay(self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray) -> bytes:
         """Forward available data while keeping a copy for the recording.
 
@@ -511,6 +525,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self._stream.stop()
         self._ending = b""
         self.send_response_only(answer.status, answer.reason)
+        self._send_early_close()
         for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
             self.send_header(key, value)
         if answer.chunked:
@@ -571,7 +586,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             data += part or b""
             if self._patience is not None and (part is None or len(data) > 65536):
                 self._patience = None
-                self._upload = Upload(parts, bytes(data), lambda: self._trailers)
+                self._upload = Upload(parts, bytes(data), self.connection, lambda: self._trailers)
                 break
         return bytes(data)
 
