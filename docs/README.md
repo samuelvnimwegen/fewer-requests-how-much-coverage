@@ -43,6 +43,7 @@ can record, pick and check for most runners. The separate steps give you more co
 | Robot Framework with RequestsLibrary | `python -m lesstests.suite.robot --control 7702 -- tests` after watch | [Small demo suites](robot.md) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](control.md#go-run-with-go-12612) |
 | Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](rust.md) |
+| Rust axum tests with `oneshot` | `python -m lesstests.suite.rust --install src/lesstests.rs` | [The layer](rust.md#axum-without-a-port) |
 | Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](any-suite.md#recording-several-apis-in-one-run) |
 | pytest with containers on Linux | For an API in Docker Compose, set `API_PORT`, then `docker compose up -d --wait --no-build --pull never api` | [Containers](containers.md) |
 | Fixed HTTP address | `lesstests watch --listen 7700 --upstream 7701 --out run` | [Proxy settings](fixed-address.md) |
