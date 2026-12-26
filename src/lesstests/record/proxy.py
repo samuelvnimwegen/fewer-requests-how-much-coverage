@@ -2,6 +2,7 @@
 
 import contextlib
 import http.client
+import selectors
 import socket
 import ssl
 import threading
@@ -90,6 +91,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """Keep the console quiet, the recording holds every exchange."""
 
     def _forward(self) -> None:
+        self._ending: bytes | None = None
+        self._write_error: OSError | None = None
         fault = self._proxy.fault
         token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
         log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
@@ -109,13 +112,22 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             response = self._send_upstream(request)
         except (OSError, http.client.HTTPException) as error:
             log.fail(f"{self._label()}: {error}")
-            self.send_error(502, "Upstream service unreachable")
+            if self._ending is None:
+                self.send_error(502, "Upstream service unreachable")
+            else:
+                # The client already has a status line. Close without pretending the body is complete.
+                self.close_connection = True
             return
         exchange = Exchange(request, response, sent_ns)
         response = self._keep(exchange)
         matched = fault if fault and fault.execution and fault.hit and fault.hit.exchange is exchange else None
         try:
-            self._send_response(response, matched)
+            if self._write_error is not None:
+                raise self._write_error
+            if self._ending is not None:
+                self.wfile.write(self._ending)
+            else:
+                self._send_response(response, matched)
         except OSError as error:
             log.fail(f"{self._label()}: response write failed: {error}")
             self.close_connection = True
@@ -211,6 +223,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             connection.putheader("Content-Length", str(len(request.body.data)))
         connection.endheaders(request.body.data or None)
         forward = self._send_response
+        trailers = bytearray()
 
         class UpstreamResponse(http.client.HTTPResponse):
             def begin(self) -> None:
@@ -229,11 +242,92 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self.headers = initial
                 raise http.client.HTTPException("Too many informational replies")
 
+            def _read_and_discard_trailer(self) -> None:
+                # Keep the trailer fields that http.client normally discards after the last chunk.
+                for name, value in http.client.parse_headers(self.fp).items():
+                    trailers.extend(f"{name}: {value}\r\n".encode("latin-1"))
+
         connection.response_class = UpstreamResponse
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
-            body = b"" if request.method == "HEAD" or answer.status in (204, 304) else answer.read()
+            if request.method == "HEAD" or answer.status in (101, 204, 304):
+                body = b""
+            elif self._proxy.fault is not None or self.request_version != "HTTP/1.1":
+                body = answer.read()
+            else:
+                body = self._relay(answer, headers, trailers)
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
+
+    def _relay(self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray) -> bytes:
+        """Forward available data while keeping a copy for the recording.
+
+        Returns:
+            The full body without chunk framing.
+
+        Raises:
+            IncompleteRead: If the service ends a fixed length answer early.
+            HTTPException: If a stream breaks after the client got its status line.
+        """
+        # Keep the usual buffered path for a reply that fits in the first read. This also lets us
+        # report an immediate disconnect as a 502 before committing the status to the client.
+        first = b""
+        if answer.length is not None and answer.headers.get_content_type() != "text/event-stream":
+            if not answer.length:
+                return b""
+            first = answer.read1(65536)
+            if not answer.length:
+                return first
+            if not first:
+                raise http.client.IncompleteRead(first, answer.length)
+            with selectors.DefaultSelector() as selector:
+                selector.register(answer.fp, selectors.EVENT_READ)
+                if selector.select(0.02) and not answer.fp.peek(1):
+                    raise http.client.IncompleteRead(first, answer.length)
+
+        self._ending = b""
+        self.send_response_only(answer.status, answer.reason)
+        for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
+            self.send_header(key, value)
+        if answer.chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+            for key, value in headers.pairs:
+                if key.lower() == "trailer":
+                    self.send_header(key, value)
+        elif answer.length is None:
+            self.send_header("Connection", "close")
+        else:
+            self.send_header("Content-Length", str(answer.length + len(first)))
+        try:
+            self.end_headers()
+        except OSError as error:
+            self._write_error = error
+        data = bytearray(first)
+        self._write_part(first)
+        try:
+            while answer.length != 0 and (part := answer.read1(65536)):
+                data.extend(part)
+                # Record before sending the final bytes that release a waiting test.
+                if answer.length == 0:
+                    self._ending = part
+                elif answer.chunked:
+                    self._write_part(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                else:
+                    self._write_part(part)
+        except OSError as error:
+            raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
+        if answer.length:
+            raise http.client.IncompleteRead(bytes(data), answer.length)
+        if answer.chunked:
+            self._ending = b"0\r\n" + bytes(trailers) + b"\r\n"
+        return bytes(data)
+
+    def _write_part(self, data: bytes) -> None:
+        # A client may stop after one event. Finish reading a finite reply for the recording.
+        if data and self._write_error is None:
+            try:
+                self.wfile.write(data)
+            except OSError as error:
+                self._write_error = error
 
     def _read_body(self) -> bytes:
         if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":

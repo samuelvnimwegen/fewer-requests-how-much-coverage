@@ -45,6 +45,7 @@ lesstests join --run runs/meili
 | `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
 | `suite.jsonl` | `join` | The layout above |
 
+* The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory and records it when the answer ends, even if the client stopped reading. An endless event stream has no complete recording. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
 * A request belongs to the test that was running when its answer came back. A test runs from before its first fixture to after its last cleanup.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
