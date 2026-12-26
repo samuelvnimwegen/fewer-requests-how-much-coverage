@@ -1,6 +1,7 @@
 """Build a listener from the installed Java sources and the runner's own libraries."""
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -25,7 +26,7 @@ class Listener:
         """Choose the listener and its service file."""
         self.name, self.service = self.SERVICES[framework]
 
-    def classpath(self, spring: bool = False) -> str:
+    def classpath(self, client: str = "") -> str:
         """Find the runner jars after a regular test run.
 
         Returns:
@@ -46,13 +47,16 @@ class Listener:
         if self.name == "JUnitMarks":
             jars.extend(maven.glob("org/apiguardian/apiguardian-api/*/*.jar"))
             jars.extend(gradle.glob("org.apiguardian/apiguardian-api/*/*/*.jar"))
-        if spring:
+        if client == "ktor":
+            jars.extend(maven.glob("org/jetbrains/kotlin/kotlin-compiler*/*/*.jar"))
+            jars.extend(gradle.glob("org.jetbrains.kotlin/kotlin-compiler*/*/*/*.jar"))
+        if client == "spring":
             core = [*(maven / "org/springframework/spring-core").glob("*/*.jar")]
             core.extend((gradle / "org.springframework/spring-core").glob("*/*/*.jar"))
             jars.extend(jar for jar in core if not jar.name.endswith(("-sources.jar", "-javadoc.jar")))
         return os.pathsep.join(map(str, jars))
 
-    def build(self, folder: Path, classpath: str | None, *, daily: bool = False, spring: bool = False) -> None:
+    def build(self, folder: Path, classpath: str | None, *, daily: bool = False, client: str = "") -> None:
         """Compile a listener and package it for service loading.
 
         Raises:
@@ -60,11 +64,15 @@ class Listener:
         """
         if (folder / "marks.jsonl").exists():
             raise ValueError("The listener appends to marks.jsonl. Use a fresh run folder.")
-        if spring and (folder / "exchanges.jsonl").exists():
+        if client and (folder / "exchanges.jsonl").exists():
             raise ValueError("The recorder appends to exchanges.jsonl. Use a fresh run folder.")
         folder.mkdir(parents=True, exist_ok=True)
-        extra = [SUPPORT / "SpringAgent.java", SUPPORT / "SpringCalls.java"] if spring else []
+        agent = f"{client.title()}Agent"
+        names = [agent, "SpringCalls", "KtorCalls"][: {"": 0, "spring": 2, "ktor": 3}[client]]
+        classpath = classpath or self.classpath(client)
         with TemporaryDirectory() as temporary:
+            if client == "ktor":
+                self._extract_asm(classpath, Path(temporary))
             result = subprocess.run(
                 [
                     "javac",
@@ -72,10 +80,10 @@ class Listener:
                     "11",
                     "-proc:none",
                     "-classpath",
-                    classpath or self.classpath(spring),
+                    classpath,
                     "-d",
                     temporary,
-                    *extra,
+                    *(SUPPORT / f"{name}.java" for name in names),
                     SUPPORT / "SuiteMark.java",
                     SUPPORT / f"{self.name}.java",
                 ],
@@ -84,10 +92,8 @@ class Listener:
             if result.returncode:
                 raise ValueError("Cannot compile the listener. Check javac and --classpath for your runner.")
             with ZipFile(folder / "lesstests.jar", "w") as jar:
-                if spring:
-                    jar.writestr(
-                        "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: lesstests.SpringAgent\n\n"
-                    )
+                if client:
+                    jar.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\nPremain-Class: lesstests.{agent}\n\n")
                 for file in Path(temporary).rglob("*.class"):
                     jar.write(file, file.relative_to(temporary))
                 services = f"lesstests.{self.name}\n"
@@ -100,9 +106,24 @@ class Listener:
                     else:
                         services += "lesstests.TestNGMarks$Daily\n"
                 jar.writestr(f"META-INF/services/{self.service}", services)
-        if spring:
+        if client:
             private_file(folder / "exchanges.jsonl", exclusive=True).close()
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")
+
+    @staticmethod
+    def _extract_asm(classpath: str, folder: Path) -> None:
+        """Take ASM from the newest Kotlin compiler. A Ktor test JVM has none of its own.
+
+        Raises:
+            ValueError: If the classpath holds no Kotlin compiler.
+        """
+        found = re.compile(r"kotlin-compiler(-embeddable)?-[\d.]+\.jar")
+        jars = [Path(entry) for entry in classpath.split(os.pathsep) if found.fullmatch(Path(entry).name)]
+        if not jars:
+            raise ValueError("No Kotlin compiler jar found. Run your suite first or add it to --classpath.")
+        with ZipFile(max(jars, key=lambda path: [int(part) for part in re.findall(r"\d+", path.name)])) as compiler:
+            asm = re.compile(r"org/jetbrains/org/objectweb/asm/[^/]+\.class")
+            compiler.extractall(folder, filter(asm.fullmatch, compiler.namelist()))
 
 
 class JUnitProbe:

@@ -41,7 +41,7 @@ public final class SpringCalls {
         return method.invoke(instance);
     }
 
-    private static Object field(Object owner, String name) throws ReflectiveOperationException {
+    static Object field(Object owner, String name) throws ReflectiveOperationException {
         Field field = owner.getClass().getDeclaredField(name);
         field.setAccessible(true);
         return field.get(owner);
@@ -227,7 +227,7 @@ public final class SpringCalls {
         System.err.println("lesstests: could not read exchange (" + error.getClass().getSimpleName() + ")");
     }
 
-    private static String quote(String text) {
+    static String quote(String text) {
         StringBuilder json = new StringBuilder("\"");
         for (char c : text.toCharArray()) {
             if (c < 32) json.append(String.format("\\u%04x", (int) c));
@@ -239,7 +239,7 @@ public final class SpringCalls {
         return json.append('"').toString();
     }
 
-    private static String body(byte[] data) {
+    static String body(byte[] data) {
         return data == null ? "" : Base64.getEncoder().encodeToString(data);
     }
 
