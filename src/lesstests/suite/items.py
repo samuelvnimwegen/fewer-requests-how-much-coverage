@@ -88,9 +88,10 @@ class TrafficItems:
     An item starts with the name of its family, like `("status", "GET /pets/{id}", "404")`.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(self, recording: SuiteRecording, checks: dict[str, frozenset[Item]] | None = None) -> None:
         """Learn the route shapes from the whole recording."""
         self.recording = recording
+        self.checks = checks or {}
         self.shapes = RouteShapes.learn(recording.calls)
 
     @cached_property
@@ -100,7 +101,7 @@ class TrafficItems:
         modes: dict[Item, set[str]] = defaultdict(set)
         for test, calls in self.recording.by_test.items():
             requests = [Request(call.exchange, self.shapes.operation(call)) for call in calls]
-            found[test] = set()
+            found[test] = set(self.checks.get(test, ()))
             for name, family in (STAND_INS | FAMILIES).items():
                 for item in family.items(requests):
                     if name == "modes":
