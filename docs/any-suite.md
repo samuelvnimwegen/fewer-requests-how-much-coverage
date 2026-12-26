@@ -1,7 +1,7 @@
 # Suites of any framework
 
 Start with the [quick start](quick-start.md) for a working example. This page explains the recording format and how to use your own suite. You need no API description or RESTCov.
-For PHPUnit tests that call the application directly, see [Laravel and Symfony](php.md).
+For PHPUnit or Pest tests that call the application directly, see [Laravel and Symfony](php.md).
 
 ## Keep the run private
 
