@@ -69,16 +69,21 @@ class JUnitReport:
             The red tests, or None when the report is missing, broken or lacks one of the tests.
         """
         try:
-            cases = list(ET.parse(self.path).getroot().iter("testcase"))
+            with self.path.open("rb") as stream:
+                wanted = {test: ids.case(test) for test in tests}
+                failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
+                for _, element in ET.iterparse(stream):
+                    if element.tag == "testcase":
+                        key = (element.get("classname") or "", element.get("name") or "")
+                        if key in failed:
+                            failed[key] = failed[key] or any(
+                                element.find(kind) is not None for kind in ("failure", "error", "skipped")
+                            )
+                    # Clearing drops output text but leaves the child tag for the enclosing testcase.
+                    element.clear()
         except (OSError, ET.ParseError):
             return None
-        failed: dict[tuple[str, str], bool] = {}
-        for case in cases:
-            key = (case.get("classname") or "", case.get("name") or "")
-            red = any(case.find(kind) is not None for kind in ("failure", "error", "skipped"))
-            failed[key] = failed.get(key, False) or red
-        wanted = {test: ids.case(test) for test in tests}
-        if any(key not in failed for key in wanted.values()):
+        if None in failed.values():
             return None
         return {test for test, key in wanted.items() if failed[key]}
 
@@ -121,11 +126,13 @@ class CommandRunner:
         listed, report = run / "tests.txt", run / "report.xml"
         listed.write_text("".join(f"{test}\n" for test in tests), encoding="utf-8")
         report.unlink(missing_ok=True)
-        marks = {
-            "tests": shlex.join(tests),
-            "file": shlex.quote(str(listed.resolve())),
-            "report": shlex.quote(str(report.resolve())),
-        }
+        marks: dict[str, str] = {}
+        if "{tests}" in self.command:
+            marks["tests"] = shlex.join(tests)
+        if "{file}" in self.command:
+            marks["file"] = shlex.quote(str(listed.resolve()))
+        if "{report}" in self.command:
+            marks["report"] = shlex.quote(str(report.resolve()))
 
         # One pass, so a test id that holds the text of a mark is never filled in itself.
         command = re.sub(r"\{(tests|file|report)\}", lambda match: marks[match.group(1)], self.command)

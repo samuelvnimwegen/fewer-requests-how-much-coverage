@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from lesstests.subject import service as services
 from lesstests.subject.service import ContainerSpec, DatabaseService, DockerService, PostgresSpec, RemoteService
 from lesstests.subject.subjects import PETSTORE
 
@@ -55,10 +56,31 @@ def docker(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     return calls
 
 
+class Clock:
+    def __init__(self) -> None:
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return sum(self.sleeps)
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        assert len(self.sleeps) < 10
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    clock = Clock()
+    monkeypatch.setattr(services, "time", clock)
+    return clock
+
+
 SPEC = ContainerSpec(image="petstore", port=8080, health_path="/health", env={"BASE": "/v2"})
 
 
-def test_start_replaces_the_container_and_waits_for_a_200(health_port: int, docker: list[tuple[str, ...]]) -> None:
+def test_start_replaces_the_container_and_waits_for_a_200(
+    health_port: int, docker: list[tuple[str, ...]], clock: Clock
+) -> None:
     ANSWERS.extend([503, 503])
     DockerService(SPEC, health_port, "lesstests-test").start()
     assert docker == [
@@ -66,13 +88,15 @@ def test_start_replaces_the_container_and_waits_for_a_200(health_port: int, dock
         ("run", "-d", "--name", "lesstests-test", "-e", "BASE=/v2", "-p", f"127.0.0.1:{health_port}:8080", "petstore"),
     ]
     assert HITS == ["/health"] * 3
+    assert clock.sleeps == [0.25, 0.25]
 
 
-def test_reset_restarts_and_waits_again(health_port: int, docker: list[tuple[str, ...]]) -> None:
+def test_reset_restarts_and_waits_again(health_port: int, docker: list[tuple[str, ...]], clock: Clock) -> None:
     ANSWERS.append(503)
     DockerService(SPEC, health_port, "lesstests-test").reset()
     assert docker == [("restart", "-t", "1", "lesstests-test")]
     assert len(HITS) == 2
+    assert clock.sleeps == [0.25]
 
 
 def test_stop_removes_the_container(docker: list[tuple[str, ...]]) -> None:
@@ -86,9 +110,10 @@ def _free_port() -> int:
         return probe.getsockname()[1]
 
 
-def test_a_service_that_never_answers_times_out(docker: list[tuple[str, ...]]) -> None:
+def test_a_service_that_never_answers_times_out(docker: list[tuple[str, ...]], clock: Clock, refused_port: int) -> None:
     with pytest.raises(TimeoutError):
-        DockerService(SPEC, _free_port(), "lesstests-test", ready_timeout=0.5).start()
+        DockerService(SPEC, refused_port, "lesstests-test", ready_timeout=0.5).start()
+    assert clock.sleeps == [0.25, 0.25]
 
 
 def _status(url: str, body: dict[str, object] | None = None) -> int:
@@ -151,7 +176,9 @@ class FakeDocker:
         return [call for call in self.calls if call[0] != "exec"]
 
 
-def test_a_database_service_fills_the_databases_once_and_keeps_a_template_of_each(health_port: int) -> None:
+def test_a_database_service_fills_the_databases_once_and_keeps_a_template_of_each(
+    health_port: int, clock: Clock
+) -> None:
     docker = FakeDocker(not_ready=2)
     DatabaseService(APP, DATABASE, health_port, "lt", docker=docker).start()
 
@@ -168,7 +195,8 @@ def test_a_database_service_fills_the_databases_once_and_keeps_a_template_of_eac
     assert app[-3:] == ("-p", f"127.0.0.1:{health_port}:8080", "fineract")
     assert {"--network", "DB=db", "--add-host=h:host-gateway"} <= set(app)
     assert docker.plain()[5:] == [("stop", "-t", "2", "lt"), ("start", "lt")]
-    assert [call for call in docker.calls if "pg_isready" in call] != []
+    assert len([call for call in docker.calls if "pg_isready" in call]) == 3
+    assert clock.sleeps == [0.5, 0.5]
     assert docker.sql() == [
         'CREATE DATABASE "tenants"',
         'CREATE DATABASE "default"',

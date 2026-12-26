@@ -2,7 +2,6 @@ import argparse
 import base64
 import json
 import os
-import socket
 import subprocess
 import sys
 import urllib.error
@@ -85,11 +84,9 @@ def test_a_watch_writes_every_exchange_with_its_time_and_no_header(api: Address,
     assert "secret" not in text
 
 
-def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path) -> None:
+def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path, refused_port: int) -> None:
     """Requirement: A request with no answer leaves a line, and the join counts it and keeps it out of the layout."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        dead = Address("127.0.0.1", probe.getsockname()[1])
+    dead = Address("127.0.0.1", refused_port)
     with Watch(Address("127.0.0.1", 0), dead, tmp_path) as watch, pytest.raises(urllib.error.HTTPError):
         urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets")
     (row,) = [json.loads(line) for line in (tmp_path / "exchanges.jsonl").read_text().splitlines()]

@@ -1,11 +1,15 @@
 """Server code coverage with JaCoCo: the agent in the server container, its dumps, and counting groups of dumps."""
 
 import fnmatch
+import hashlib
+import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
 import xml.etree.ElementTree as ElementTree
+import zipfile
 from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -14,6 +18,79 @@ from uuid import uuid4
 
 from lesstests.subject.lane import Lane
 from lesstests.subject.service import ContainerSpec
+
+
+@dataclass(frozen=True, slots=True)
+class _CoverageHelper:
+    """Cache only the compiled counter. Each job still runs in a new JVM."""
+
+    source: Path
+    cli: Path
+
+    def command(self) -> list[str]:
+        """Find the compiler next to the selected Java launcher.
+
+        Returns:
+            The compiled command, or the source command without a usable JDK layout or writable cache.
+        """
+        original = ["java", "-cp", str(self.cli), str(self.source)]
+        java = shutil.which("java")
+        if not java:
+            return original
+        try:
+            launcher = Path(java).resolve()
+            compiler = launcher.with_name("javac")
+            release = launcher.parent.parent / "release"
+            source, cli = self.source.read_bytes(), self.cli.read_bytes()
+            key = hashlib.sha256(os.fsencode(launcher))
+            for data in (release.read_bytes(), compiler.read_bytes(), source, cli):
+                key.update(hashlib.sha256(data).digest())
+            root = os.environ.get("XDG_CACHE_HOME")
+            base = Path(root) if root and Path(root).is_absolute() else Path.home() / ".cache"
+            cache = base / "lesstests" / "jacoco"
+            if os.pathsep in str(cache):
+                return original
+            jar = cache / f"{key.hexdigest()}.jar"
+            if not self._ready(jar):
+                self._compile(compiler, source, cli, jar)
+        except OSError:
+            return original
+        return [str(launcher), "-cp", os.pathsep.join((str(jar), str(self.cli))), self.source.stem]
+
+    def _ready(self, jar: Path) -> bool:
+        """Check the main class and the integrity of all entries.
+
+        Returns:
+            Whether the cached jar is complete.
+        """
+        try:
+            with zipfile.ZipFile(jar) as archive:
+                return f"{self.source.stem}.class" in archive.namelist() and archive.testzip() is None
+        except (FileNotFoundError, zipfile.BadZipFile):
+            return False
+
+    def _compile(self, compiler: Path, source: bytes, cli: bytes, jar: Path) -> None:
+        """Compile the exact bytes in the key and publish the finished jar in one rename.
+
+        Raises:
+            RuntimeError: If compilation fails.
+        """
+        jar.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.TemporaryDirectory(dir=jar.parent) as folder:
+            build = Path(folder)
+            (build / self.source.name).write_bytes(source)
+            (build / self.cli.name).write_bytes(cli)
+            command = [str(compiler), "-proc:none", "-cp", self.cli.name, self.source.name]
+            result = subprocess.run(command, cwd=build, capture_output=True, text=True, errors="replace")
+            if result.returncode:
+                raise RuntimeError(f"The coverage helper failed to compile:\n{result.stderr[-4000:]}")
+            partial = build / "helper.jar"
+            with zipfile.ZipFile(partial, "w") as archive:
+                for path in build.glob("*.class"):
+                    archive.write(path, path.name)
+            if not self._ready(partial):
+                raise RuntimeError("The coverage helper compiler produced no usable classes")
+            partial.replace(jar)
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,7 +156,7 @@ class JaCoCo:
         Raises:
             RuntimeError: If the helper fails.
         """
-        command = ["java", "-cp", str(self.cli), str(self.HELPER), "count", str(job), str(out)]
+        command = [*_CoverageHelper(self.HELPER, self.cli).command(), "count", str(job), str(out)]
         result = subprocess.run(command, capture_output=True, text=True, errors="replace")
         if result.returncode != 0:
             raise RuntimeError(f"The coverage helper failed on {job}:\n{result.stderr[-4000:]}")
