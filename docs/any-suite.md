@@ -24,6 +24,36 @@ One JSON lines file. The first line is the head, and every other line is one req
 * Setup and cleanup count for the test they ran under. The setup of a fixture shared by a module counts for the first test that asked for it, and its cleanup for the last test of that module.
 * Any runner can write this file. It needs the requests with their arrival times, which a proxy in front of the API gives for any language, and the start and end time of every test.
 
+## Recording an HTTPS API
+
+Point the tests at `http://127.0.0.1:7700`. Keep the listener on this machine.
+Only the connection from the proxy to the API uses TLS.
+
+```sh
+lesstests watch --listen 7700 --upstream https://api.example.com/base --out run
+```
+
+A call to `/pets?limit=1` goes to `/base/pets?limit=1` on the API. The recording
+keeps the path the test sent. Use a URL without credentials, query or fragment.
+The proxy sets Host and uses the upstream DNS name for SNI. It checks the
+certificate and hostname against the system trust roots. For a private CA, pass
+`--upstream-ca test-ca.pem` to use that PEM trust bundle instead. The API must
+accept HTTP/1.1. A failed TLS handshake gives a 502 and a recording error.
+
+The proxy leaves redirects, cookies and bodies unchanged. Watch for warnings
+on stderr. Following an absolute link to the real host skips the proxy, so
+those requests are lost. A root relative link that already includes the base
+can repeat it. Secure or Domain cookies may never return over local HTTP.
+Check the client behaviour before trusting the pick.
+
+The warnings look for absolute locations, links to the API host in common
+headers and literal URLs in bodies, including escaped JSON slashes. The proxy
+checks up to 8 MiB after gzip or deflate decompression. It cannot see traffic
+sent directly to the API or find every encoded link.
+
+Use your own test data on a shared remote API. Changes by others during a run
+can change the answers and the tests that pass.
+
 ## Recording a pytest suite
 
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.

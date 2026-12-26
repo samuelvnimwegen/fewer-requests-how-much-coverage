@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
+from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
@@ -330,11 +331,23 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The connection, not yet connected.
         """
         server = cast("_ProxyServer", self.server)
-        return _HttpConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
+        upstream = server.upstream
+        if isinstance(upstream, HttpsUpstream):
+            return _HttpsConnection(upstream.host, upstream.port, timeout=server.timeout, context=upstream.context)
+        return _HttpConnection(upstream.host, upstream.port, timeout=server.timeout)
 
     def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
+        upstream = cast("_ProxyServer", self.server).upstream
         connection = self._connect()
         try:
+            if isinstance(upstream, HttpsUpstream):
+                try:
+                    response = self._talk(connection, upstream.request(request), extra=extra)
+                except (OSError, http.client.HTTPException) as error:
+                    upstream.failed(error)
+                    raise
+                upstream.check(response)
+                return response
             return self._talk(connection, request, extra=extra)
         finally:
             connection.close()
@@ -548,7 +561,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
 
 class _ProxyServer(_LoggingServer):
-    def __init__(self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float) -> None:
+    def __init__(self, listen: Address, upstream: Address | HttpsUpstream, log: "ExchangeLog", timeout: float) -> None:
         super().__init__(listen, _ForwardingHandler, log)
         self.upstream = upstream
         self.timeout = timeout
@@ -832,7 +845,11 @@ class RecordingProxy(Proxy):
     """
 
     def __init__(
-        self, listen: Address, upstream: Address, timeout: float = 60.0, fault: ProxyFault | None = None
+        self,
+        listen: Address,
+        upstream: Address | HttpsUpstream,
+        timeout: float = 60.0,
+        fault: ProxyFault | None = None,
     ) -> None:
         """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
         super().__init__(listen, fault)

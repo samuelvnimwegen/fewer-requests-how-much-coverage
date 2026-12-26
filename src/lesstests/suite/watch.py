@@ -17,6 +17,7 @@ from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
+from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
@@ -98,7 +99,7 @@ class Watch:
     def __init__(
         self,
         listen: Address,
-        upstream: Address,
+        upstream: Address | HttpsUpstream,
         folder: Path,
         workers: int = 0,
         url_env: str = "API_URL",
