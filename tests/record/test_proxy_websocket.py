@@ -120,6 +120,7 @@ def test_both_sides_can_send_much_at_the_same_time() -> None:
         sender.start()
         assert _exactly(connection, size) == b"c" * size
         sender.join()
+        connection.sendall(b"!")
 
     with (
         _api(serve) as api,
@@ -132,6 +133,9 @@ def test_both_sides_can_send_much_at_the_same_time() -> None:
         sender.start()
         assert _exactly(client, size) == b"a" * size
         sender.join()
+
+        # Leaving the block stops the proxy, which cuts bytes that are still on their way.
+        assert _exactly(client, 1) == b"!"
 
 
 def test_the_end_of_a_connection_goes_on_as_it_was() -> None:
