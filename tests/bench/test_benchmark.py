@@ -390,3 +390,20 @@ def test_a_failed_warmup_stops_the_service(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="warmup failed"):
         benchmark.run(tmp_path, rounds=1)
     benchmark._service.stop.assert_called_once()
+
+
+def test_resuming_preserves_submillisecond_differences_in_paired_runs(tmp_path: Path) -> None:
+    benchmark, runner, _ = _bench(tmp_path)
+
+    def measured(tests: list[JavaTest], name: str) -> SuiteRun:
+        result = runner.run_suite(tests, name)
+        return SuiteRun(result.outcomes, 1.0 + len(tests) / 10000)
+
+    benchmark._runner = Mock()
+    benchmark._runner.run_suite.side_effect = measured
+    first = benchmark.run(tmp_path, rounds=5, warmup=0)
+    resumed = benchmark.run(tmp_path, rounds=5, warmup=0)
+    report = BenchReport(_plan(), first).markdown()
+    assert "Select against Original: faster in 5 of 5 rounds" in report
+    assert BenchReport(_plan(), resumed).markdown() == report
+    assert resumed == first
