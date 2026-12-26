@@ -56,7 +56,7 @@ class HarImport:
                         outcomes[test] = "passed"
         except (AttributeError, KeyError, TypeError) as error:
             raise ValueError("Expected HAR pages and entries with a request and response") from error
-        return SuiteRecording(list(outcomes), outcomes, calls)
+        return SuiteRecording(list(outcomes), outcomes, calls, unanswered=self.unanswered)
 
     def _call(self, test: str, request: dict[str, Any], response: dict[str, Any]) -> Call | None:
         """Read one HTTP exchange, excluding headers and the URL authority.

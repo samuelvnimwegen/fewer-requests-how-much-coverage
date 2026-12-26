@@ -170,6 +170,7 @@ class SuiteRecording:
     outcomes: dict[str, str]
     calls: list[Call]
     unowned: int = 0
+    unanswered: int = 0
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -194,7 +195,10 @@ class SuiteRecording:
     @property
     def head(self) -> dict[str, Any]:
         """The first line of the layout, before the calls."""
-        return {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
+        head = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
+        if self.unanswered:
+            head["unanswered"] = self.unanswered
+        return head
 
     def write_head(self, file: TextIO, count: int) -> None:
         """Declare how many owned requests follow, including when join spooled them to disk."""
@@ -227,7 +231,8 @@ class SuiteRecording:
         """
         with path.open(encoding="utf-8") as file:
             source = SuiteFile(file)
-            return cls(source.head.tests, source.head.outcomes, list(source), source.head.unowned)
+            head = source.head
+            return cls(head.tests, head.outcomes, list(source), head.unowned, head.unanswered)
 
 
 class SuiteFile:
@@ -257,7 +262,10 @@ class SuiteFile:
             raise ValueError(f"{file.name} needs a list of test ids, each on one line")
         if len(set(tests)) != len(tests):
             raise ValueError(f"{file.name} has duplicate test ids in the head")
-        self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], int(raw.get("unowned", 0)))
+        unanswered = raw.get("unanswered", 0)
+        if type(unanswered) is not int or unanswered < 0:
+            raise ValueError(f"{file.name} needs a nonnegative unanswered count")
+        self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], int(raw.get("unowned", 0)), unanswered)
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
 
@@ -328,3 +336,52 @@ class SuiteFile:
                         cache.clear()
                         self._remember = False
         self._cache = cache if self._remember else None
+
+
+class SuiteParts:
+    """Read several recordings as one while checking each file on its own."""
+
+    def __init__(self, parts: list[SuiteFile], same_api: bool) -> None:
+        """Combine the heads in argument order.
+
+        Raises:
+            ValueError: If two parts use the same test id.
+        """
+        self.parts = parts
+        self.same_api = same_api
+        self.requests: Counter[str] = Counter()
+        tests = [test for part in parts for test in part.head.tests]
+        if len(set(tests)) != len(tests):
+            raise ValueError("Found duplicate test ids across recordings. Use distinct ids for each part.")
+        outcomes = {t: part.head.outcomes[t] for part in parts for t in part.head.tests if t in part.head.outcomes}
+        self.head = SuiteRecording(
+            tests, outcomes, [], sum(p.head.unowned for p in parts), sum(p.head.unanswered for p in parts)
+        )
+
+    def __iter__(self) -> Iterator[Call]:
+        """Keep services distinct across all parts.
+
+        Yields:
+            Calls in recording order.
+
+        Raises:
+            ValueError: If unnamed calls might refer to different APIs.
+        """
+        named = set[bool]()
+        origins = set[tuple[str, str]]()
+        for part in self.parts:
+            for call in part:
+                named.add(bool(call.service))
+                if not call.service:
+                    if not self.same_api:
+                        raise ValueError("Use --same-api only for parts of one API, or record with service names.")
+                    url = urlsplit(call.target)
+                    if url.netloc:
+                        origins.add((url.scheme, url.netloc))
+                if len(named) > 1 or len(origins) > 1:
+                    raise ValueError("Use consistent service names for all calls when combining different APIs.")
+                yield call
+        self.requests = Counter({t: n for p in self.parts for t, n in p.requests.items()})
+
+
+type SuiteSource = SuiteFile | SuiteParts

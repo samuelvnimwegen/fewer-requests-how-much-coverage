@@ -20,7 +20,7 @@ from lesstests.select.selection import (
 from lesstests.suite.daily import DailyItems
 from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet, TrafficItems
-from lesstests.suite.layout import SuiteFile, SuiteRecording
+from lesstests.suite.layout import SuiteParts, SuiteRecording, SuiteSource
 from lesstests.suite.openapi import OpenApiRoutes
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ class SuitePicker:
     def __init__(
         self,
         recording: SuiteRecording,
-        source: SuiteFile | None = None,
+        source: SuiteSource | None = None,
         *,
         checks: "CheckedAnswers | None" = None,
         openapi: OpenApiRoutes | None = None,
@@ -128,6 +128,7 @@ class SuitePicker:
             raise ValueError("The solver needs a positive finite number of seconds")
         self.solver_seconds = solver_seconds
         self.recording = recording
+        self.parts = [p.head.tests for p in source.parts] if isinstance(source, SuiteParts) else []
         self.display = Display(recording, source) if source is not None else None
         self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
@@ -227,6 +228,8 @@ class SuitePicker:
             raise ValueError(f"Cannot read {summary} of an earlier run. Remove it or use another folder") from error
         if not isinstance(previous, dict) or not isinstance(previous.get("picks"), dict):
             return
+        if previous.get("parts"):
+            raise ValueError("Earlier picks cover multiple parts. Use an empty output folder.")
         for label in previous["picks"].keys() - current:
             # A saved label is data. Only a budget can name an output file.
             if re.fullmatch(r"cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%", label):
@@ -278,6 +281,16 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if self.parts:
+            summary.update(parts=len(self.parts), unanswered=self.recording.unanswered)
+            selected = {pick.budget.rstrip("%"): set(pick.tests) for pick in picks}
+            for number, tests in enumerate(self.parts, 1):
+                folder = out / f"part-{number}"
+                folder.mkdir()
+                write_private(folder / "order.txt", "".join(f"{test}\n" for test in tests))
+                for label, kept in selected.items():
+                    text = "".join(f"{test}\n" for test in tests if test in kept)
+                    write_private(folder / f"{label}.txt", text)
         if self.checks is not None:
             summary["observed_checks"] = self.families(self.tests)["check"]
         if isinstance(self.traffic.shapes, OpenApiRoutes):
@@ -325,6 +338,10 @@ class ReductionReport:
             ]
         else:
             lines.insert(1, "Even 100% of recorded traffic items can miss assertions.")
+        if "parts" in self.summary:
+            lines.insert(
+                1, f"{self.summary['parts']} parts, {self.summary['unanswered']} unanswered requests recorded."
+            )
         if unowned := self.summary.get("unowned"):
             subject = "request belongs" if unowned == 1 else "requests belong"
             lines.insert(1, f"{unowned} {subject} to no test. Requests from suite setup run again with every pick.")

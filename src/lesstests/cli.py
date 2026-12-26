@@ -1075,7 +1075,8 @@ class ReduceCommand:
         self.add_pick_options(parser)
         parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
         parser.add_argument("--solver-seconds", type=float, help="time limit per solver call, unlimited by default")
-        parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
+        parser.add_argument("--recording", type=Path, action="append", required=True, help="repeat for suite parts")
+        parser.add_argument("--same-api", action="store_true", help="confirm that unnamed parts test one API")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
         parser.add_argument("--keep", type=Path, help="test ids to include in every pick, one per line")
         parser.add_argument(
@@ -1119,8 +1120,10 @@ class ReduceCommand:
             SystemExit: For missing fields, an empty pool or a solver without a usable result.
             ValueError: If a base path has no description.
         """
+        from contextlib import ExitStack
+
         from lesstests.select.selection import CoverBudget
-        from lesstests.suite.layout import SuiteFile, SuiteRecording
+        from lesstests.suite.layout import SuiteFile, SuiteParts, SuiteRecording, SuiteSource
         from lesstests.suite.openapi import OpenApiRoutes
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
@@ -1128,12 +1131,19 @@ class ReduceCommand:
         if args.base_path is not None and not args.openapi:
             raise ValueError("--base-path needs --openapi")
 
-        def pick(recording: SuiteRecording, source: SuiteFile | None = None) -> SuitePicker:
+        paths = args.recording
+        args.recording = paths[0] if len(paths) == 1 else None
+        if args.recording is not None and args.same_api:
+            raise ValueError("--same-api needs multiple recordings")
+
+        def pick(recording: SuiteRecording, source: SuiteSource | None = None) -> SuitePicker:
             calls = source if source is not None else recording.calls
             checks = None
             if args.looks:
                 from lesstests.suite.checks import CheckedAnswers
 
+                if isinstance(source, SuiteParts):
+                    raise ValueError("--looks needs one recording")
                 checks = CheckedAnswers.read(args.looks, args.recording, recording, source)
             routes = OpenApiRoutes.load(args.openapi, calls, args.base_path) if args.openapi else None
             return SuitePicker(
@@ -1146,7 +1156,14 @@ class ReduceCommand:
             )
 
         try:
-            if args.recording.is_file():
+            if args.recording is None:
+                if args.out.exists() and any(args.out.iterdir()):
+                    raise ValueError("Use an empty output folder for multiple recordings.")
+                with ExitStack() as stack:
+                    parts = [SuiteFile(stack.enter_context(path.open(encoding="utf-8"))) for path in paths]
+                    combined = SuiteParts(parts, args.same_api)
+                    picker = pick(combined.head, combined)
+            elif args.recording.is_file():
                 with args.recording.open(encoding="utf-8") as file:
                     source = SuiteFile(file, remember=True)
                     picker = pick(source.head, source)

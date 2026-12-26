@@ -58,6 +58,7 @@ def test_an_http_error_is_an_answer_but_a_missing_answer_fails_the_whole_page(tm
     recording = capture.read(_write(tmp_path, ["expected", "lost", "drop"], entries))
     assert recording.outcomes == {"expected": "passed", "lost": "failed", "drop": "failed"}
     assert capture.unanswered == 2
+    assert recording.unanswered == 2
     assert [call.status for call in recording.calls] == [404, 200]
 
 

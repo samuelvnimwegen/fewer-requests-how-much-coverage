@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
 
 from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, ReadbackState, Request
-from lesstests.suite.layout import SuiteFile, SuiteRecording
+from lesstests.suite.layout import SuiteRecording, SuiteSource
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
 
@@ -93,7 +93,7 @@ class TrafficItems:
     def __init__(
         self,
         recording: SuiteRecording,
-        source: SuiteFile | None = None,
+        source: SuiteSource | None = None,
         checks: dict[str, frozenset[Item]] | None = None,
         openapi: OpenApiRoutes | None = None,
     ) -> None:

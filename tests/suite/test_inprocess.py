@@ -95,6 +95,7 @@ def test_direct_transport_keeps_test_owners_and_raw_chunks(tmp_path: Path, worke
     first, last = "test_api.py::test_a", "test_api.py::test_b"
     assert suite.outcomes == {first: "passed", last: "passed"}
     assert suite.unowned == (workers or 1)
+    assert suite.unanswered == 1
     assert "1 unanswered" in result.stdout
     for test, targets in (
         (first, ["/setup", "/%2F?a=b%20c", "/cleanup"] if workers else ["/setup", "/%2F?a=b%20c"]),

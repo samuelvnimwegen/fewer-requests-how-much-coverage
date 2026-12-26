@@ -7,7 +7,7 @@ from typing import Any, Self
 from urllib.parse import unquote
 
 from lesstests.coverage.traffic_values import Traffic
-from lesstests.suite.layout import Call, SuiteFile
+from lesstests.suite.layout import Call, SuiteSource
 
 GROUPED = ("{id}", "{uuid}", "{tok}")
 VERSION = re.compile(r"v[0-9]+(?:\.[0-9]+)*(?:(?:alpha|beta)[0-9]*)?", re.IGNORECASE)
@@ -65,7 +65,7 @@ class RouteShapes:
         return tuple(cls._group(part) for part in cls._raw(call))
 
     @classmethod
-    def learn(cls, calls: list[Call] | SuiteFile) -> Self:
+    def learn(cls, calls: list[Call] | SuiteSource) -> Self:
         """Learn the variables from the root down, so a variable found at one depth shapes the parents below it.
 
         Returns:
