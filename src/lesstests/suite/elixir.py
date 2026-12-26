@@ -55,10 +55,13 @@ class PhoenixTests:
                 # The hook refuses such a request, so the test that sent it is the next one to fail.
                 failed = [e[1] for e in events[number:] if isinstance(e, list) and e[0] == "failed"]
                 raise ValueError(NO_OWNER.format(failed[0] if failed else "no test failed on it"))
+
+            # ExUnit reports a result on its own time, so the next test may already be inside a request.
+            late = isinstance(event, list) and event[0] != "owner" and event[1:] != owners[-1:]
             if pending and isinstance(event, dict) and owners and event.get("test") == owners[-1]:
                 calls.append(Call.from_dict(event))
                 pending = False
-            elif pending:
+            elif pending and not late:
                 raise ValueError("Incomplete Phoenix request or uncertain owner.")
             elif event == "request":
                 pending = True
