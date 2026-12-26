@@ -1963,11 +1963,13 @@ class LooksCommand:
                     command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
                 )
                 study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
-                study.run(args.recording, args.out)
+                warning = study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from lesstests join.") from error
+        if warning:
+            raise SystemExit(warning)
 
 
 class RepairCommand:

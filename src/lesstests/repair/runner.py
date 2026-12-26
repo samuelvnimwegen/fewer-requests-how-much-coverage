@@ -88,6 +88,18 @@ class JUnitReport:
                     # Clearing drops output text but leaves the child tag for the enclosing testcase.
                     element.clear()
 
+    def stopped(self) -> bool:
+        """Tell if a readable report holds an error or a skip.
+
+        Returns:
+            False also when the report is missing or broken.
+        """
+        try:
+            # The list reads to the end, so an error before a broken part does not count.
+            return any([outcome in {"error", "skipped"} for _, _, outcome in self._cases()])
+        except (OSError, ET.ParseError):
+            return False
+
     def red(self, tests: list[str], ids: IdStyle, *, strict: bool = False) -> set[str] | None:
         """Read which of the tests did not pass: a failure, an error or a skip.
 
@@ -145,6 +157,7 @@ class CommandRunner:
     runs: int = 0
     environment: dict[str, str] | None = None
     strict: bool = False
+    stopped: bool = field(default=False, init=False)
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
     prefix: str = field(default="", kw_only=True)
@@ -174,6 +187,7 @@ class CommandRunner:
             if other != test:
                 raise ValueError(f"The JUnit report cannot distinguish {other!r} from {test!r}. Use unique names.")
         self.runs += 1
+        self.stopped = False
         run = self.folder / f"run-{self.runs:03d}"
         run.mkdir(mode=0o700, parents=True, exist_ok=True)
         listed, report = run / "tests.txt", run / "report.xml"
@@ -233,6 +247,7 @@ class CommandRunner:
             The red tests or None for an unusable report.
         """
         red = JUnitReport(report).red(tests, self.ids, strict=self.strict)
+        self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
             print(
                 f"The command ended with code {code} although all requested tests passed. "
