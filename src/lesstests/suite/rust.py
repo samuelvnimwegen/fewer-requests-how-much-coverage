@@ -108,6 +108,8 @@ class RustTests:
         Raises:
             ValueError: If the ids or results do not match the test target.
         """
+        if port is not None:
+            self.mark(port, "begin", "")
         names = self.discover()
         ids = list(names) if selected is None else selected
         if not ids or len(set(ids)) != len(ids) or set(ids) - names.keys():
@@ -130,6 +132,8 @@ class RustTests:
         if report is not None:
             with private_file(report) as output:
                 ET.ElementTree(suite).write(output, encoding="unicode")
+        if port is not None:
+            self.mark(port, "done", "")
         return suite.find("testcase/failure") is None
 
 

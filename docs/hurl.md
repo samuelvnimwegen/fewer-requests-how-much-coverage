@@ -44,6 +44,7 @@ Use no directories or repeated paths. Stop if a control call fails.
 
 ```sh
 set -eu
+curl -fsS --data-raw '' "$CONTROL/begin"
 for file do
     test -f "$file"
     curl -fsS --data-raw "#$file" "$CONTROL/start"
@@ -54,6 +55,7 @@ for file do
     fi
     curl -fsS --data-raw "#$file" "$CONTROL/$outcome"
 done
+curl -fsS --data-raw '' "$CONTROL/done"
 ```
 
 ```sh

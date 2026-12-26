@@ -25,6 +25,7 @@ class Control:
             raise ValueError("Use a port from 0 to 65535 for --control.")
         self.path = path
         self.port = port
+        self._phase = "manual"
         self._active: tuple[str, int] | None = None
         self._attempts: list[dict[str, object]] = []
         self._marks: dict[str, dict[str, object]] = {}
@@ -84,6 +85,9 @@ class Control:
         self._server.server_close()
         if not self._error and self._active:
             self._error = f"Test {self._active[0]!r} has no end mark."
+        if self._phase == "running":
+            reason = self._error or "The runner did not finish."
+            self._error = f"{reason} Record the full suite again."
         if self._error or not self._marks:
             message = self._error or "No test marks received on the control port."
             self._invalidate(message)
@@ -95,13 +99,15 @@ class Control:
                     file.write(json.dumps(mark) + "\n")
             pending.replace(self.path)
 
-    def receive(self, event: str, data: bytes) -> str:
+    def receive(self, event: str, data: bytes | None) -> str:
         """Process callbacks serially and keep the first error for the whole run.
 
         Returns:
             An empty string on success or the reason the run cannot be joined.
         """
-        if not self._error:
+        if data is None and not self._error:
+            self._error = "Send a complete body with a content length."
+        if data is not None and not self._error:
             try:
                 self._error = self._mark(event, data.decode("utf-8"))
             except UnicodeDecodeError:
@@ -109,6 +115,20 @@ class Control:
         return self._error
 
     def _mark(self, event: str, test: str) -> str:
+        if self._phase == "done":
+            return "The recording already finished."
+        if event in ("/begin", "/done") and test:
+            return "Send an empty body with a content length for run boundaries."
+        if event == "/begin":
+            if self._phase != "manual" or self._active or self._marks:
+                return "Begin once before the first test."
+            self._phase = "running"
+            return ""
+        if event == "/done":
+            if self._phase != "running" or self._active or not self._marks:
+                return "Finish only after begin and all test outcomes."
+            self._phase = "done"
+            return ""
         if not test or test != test.strip() or len(test.splitlines()) != 1 or "\x00" in test:
             return "Send one nonempty test id without surrounding whitespace."
         if event in ("/start", "/retry"):
@@ -155,13 +175,13 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(403, "Use the printed loopback address from the test runner")
             return
         lengths = self.headers.get_all("Content-Length", [])
-        data = b""
+        data = None
         if len(lengths) == 1 and "Transfer-Encoding" not in self.headers:
             length = lengths[0]
             if len(length) <= 5 and length.isascii() and length.isdecimal() and int(length) <= 65536:
                 data = self.rfile.read(int(length))
                 if len(data) != int(length):
-                    data = b""
+                    data = None
         error = server.control.receive(self.path, data)
         if error:
             self.send_error(400, error)
