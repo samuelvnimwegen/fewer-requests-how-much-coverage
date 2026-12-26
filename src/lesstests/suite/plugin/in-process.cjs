@@ -1,7 +1,10 @@
 const dc = require("node:diagnostics_channel");
 const fs = require("node:fs");
+const { performance } = require("node:perf_hooks");
+const { setTimeout, clearTimeout } = require("node:timers");
 const { AsyncLocalStorage, AsyncResource } = require("node:async_hooks");
 
+const uploadWait = 250;
 const serving = new AsyncLocalStorage();
 
 // Mocha can construct the app before it constructs its reporter.
@@ -42,6 +45,10 @@ exports.start = function (now) {
   const fetches = new WeakMap();
   const pending = new Set();
   const output = process.env.LESSTESTS_EXCHANGES;
+  const waiting = new Set();
+  function flush() {
+    for (const publish of waiting) publish();
+  }
   function observe(name, handler) {
     dc.subscribe(name, handler);
     subscriptions.push(() => dc.unsubscribe(name, handler));
@@ -53,10 +60,29 @@ exports.start = function (now) {
     const url = new URL(request.url);
     const row = { ns: now(), method: request.method, target: url.pathname + url.search };
     const readers = new Set();
+    let timer, deadline;
     function finish(error) {
+      if (!pending.has(finish) || timer) return;
+      // Preserve a synchronous throw or rejection while the clone finishes in the background.
+      if (row.request_body === undefined && !row.incomplete_upload) {
+        deadline = performance.now() + uploadWait;
+        waiting.add(publish);
+        timer = setTimeout(publish, uploadWait);
+        upload.then(() => publish(error));
+      } else publish(error);
+    }
+    function publish(error) {
       if (!pending.delete(finish)) return;
-      if (error) row.error = error;
+      clearTimeout(timer);
+      waiting.delete(publish);
+      if (!waiting.size) process.off("exit", flush);
       for (const reader of readers) reader.cancel().catch(() => {});
+      if (row.request_body === undefined) row.incomplete_upload = true;
+      if (!row.status) row.error = error || "No HTTP response from fetch handler";
+      else if (row.answer_body === undefined) {
+        if (row.incomplete_upload) row.incomplete = true;
+        else row.error = error || "Incomplete fetch answer";
+      }
       fs.appendFileSync(output, JSON.stringify(row) + "\n");
     }
     async function body(message) {
@@ -66,6 +92,8 @@ exports.start = function (now) {
       const chunks = [];
       try {
         while (true) {
+          // A stream of immediately resolved reads can starve the timer.
+          if (timer && performance.now() >= deadline) return publish();
           const { value, done } = await reader.read();
           if (done) return Buffer.concat(chunks).toString("base64");
           chunks.push(Buffer.from(value));
@@ -77,12 +105,12 @@ exports.start = function (now) {
     pending.add(finish);
     const upload = body(request).then(sent => {
       row.request_body = sent;
-    }, () => finish("Incomplete fetch upload"));
+    }, () => { row.incomplete_upload = true; });
     function answered(response) {
       if (!pending.has(finish)) return;
       if (!response?.status) return finish("No HTTP response from fetch handler");
       row.status = response.status;
-      Promise.all([upload, body(response)]).then(([, received]) => {
+      body(response).then(received => {
         row.answer_body = received;
         finish();
       }, () => finish("Incomplete fetch answer"));
@@ -156,7 +184,10 @@ exports.start = function (now) {
     if (!injected) copy(response, "end", answer);
     function finish(error) {
       if (!pending.delete(finish)) return;
-      row.request_body = Buffer.concat(upload).toString("base64");
+      const complete = injected ? !payload?.read || request.readableEnded :
+        call.request ? call.request.writableEnded : request.complete;
+      if (complete) row.request_body = Buffer.concat(upload).toString("base64");
+      else row.incomplete_upload = true;
       if (error) row.error = error;
       else {
         row.status = response.statusCode;
@@ -166,17 +197,12 @@ exports.start = function (now) {
     }
     pending.add(finish);
     response.once("close", () => finish("Response closed early"));
-    response.once("finish", () => {
-      if (injected) {
-        if (payload?.read && !request.readableEnded) return finish("Incomplete injection upload");
-      } else if (call.request ? !call.request.writableEnded : !request.complete) {
-        return finish("Incomplete upload");
-      }
-      finish();
-    });
+    response.once("finish", () => finish());
   });
   return () => {
     for (const unsubscribe of subscriptions) unsubscribe();
     for (const finish of pending) finish("Request still open at the end of the run");
+    // A runner can force an exit before the last clone or its timer settles.
+    if (waiting.size) process.once("exit", flush);
   };
 };

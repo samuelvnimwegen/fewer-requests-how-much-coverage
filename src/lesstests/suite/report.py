@@ -20,7 +20,7 @@ from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet
 from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
-from lesstests.suite.pick import Pick, SuitePicker
+from lesstests.suite.pick import Pick, ReductionReport, SuitePicker
 
 FAMILIES = {
     "operation": "Operation",
@@ -201,6 +201,8 @@ class PickReport:
                 "These are changes that made a test fail. See looks.md for gaps and excluded tests. "
                 "A failure can come from setup or parsing. The minimum loss for each family considers it alone."
             )
+        if self.picker.automatic:
+            doc.text(ReductionReport.upload_notice(self.picker.traffic.incomplete_uploads.total()))
         if self.picker.no_requests:
             doc.text(self.picker.no_request_notice)
         self._excluded()
@@ -213,7 +215,7 @@ class PickReport:
                 doc.text(pick.warning)
             if pick.only_keep is not None:
                 doc.text(
-                    f"This pick keeps {pick.only_keep} of {len(self.picker.required_tests)} listed tests "
+                    f"This pick keeps {pick.only_keep} of {len(self.picker.listed)} listed tests "
                     "only because of --keep. The comparison uses the pick without the list at this budget. "
                     "Ties can give other picks. All limits below include the listed tests."
                 )
@@ -401,6 +403,8 @@ class PickExplanation:
             print(f"Outside the pool ({reason})", self._cell(test))
         else:
             print("Kept" if kept else "Dropped", self._cell(test))
+        if test in self.picker.automatic:
+            print("Every pick keeps this test because it has an incomplete upload.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):
             status = call.status if call.status is not None else "no answer"
             print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), status)

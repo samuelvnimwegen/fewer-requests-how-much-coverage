@@ -85,6 +85,8 @@ class Looks:
         if self.replay.upstream and not self.replay.upstream.port:
             raise ValueError("Set --upstream to the API port, from 1 to 65535.")
         self.recording = SuiteRecording.load(path)
+        if any(call.incomplete_upload for call in self.recording.calls):
+            raise ValueError("looks cannot replay an incomplete upload.")
         if any(call.status is None for call in self.recording.calls):
             raise ValueError("looks cannot replay a request without an answer.")
         if any(call.service for call in self.recording.calls):

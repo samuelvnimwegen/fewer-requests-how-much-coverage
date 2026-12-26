@@ -38,6 +38,7 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
 | `unanswered` | How many requests had no answer, including ones without a known owner or target. Older files may omit this count. |
 | `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. |
+| `incomplete_upload` | Optional. If true, the recorder could not copy the full upload. The request body is empty and every pick keeps the passing test. |
 | `test` | The test that was running when the proxy received the request |
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
