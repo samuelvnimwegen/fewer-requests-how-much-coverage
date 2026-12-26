@@ -3,10 +3,12 @@
 import base64
 import gzip
 import json
+import os
 import zlib
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from io import UnsupportedOperation
 from pathlib import Path
 from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -180,6 +182,7 @@ class SuiteFile:
             ValueError: If the file has no head.
         """
         self.file = file
+        self._initial = self._version()
         line = next((line for line in iter(file.readline, "") if line.strip()), None)
         if line is None:
             raise ValueError(f"{file.name} holds no head line")
@@ -188,6 +191,15 @@ class SuiteFile:
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
 
+    def _version(self) -> tuple[int, int, int] | None:
+        if not self.file.seekable():
+            return None
+        try:
+            info = os.fstat(self.file.fileno())
+        except UnsupportedOperation:
+            return None
+        return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     def __iter__(self) -> Iterator[Call]:
         """Read and count requests in file order.
 
@@ -195,7 +207,7 @@ class SuiteFile:
             One call at a time.
 
         Raises:
-            ValueError: If a request names an unknown test.
+            ValueError: If the file changed during reading or a request names an unknown test.
         """
         if self.start is not None:
             self.file.seek(self.start)
@@ -205,6 +217,8 @@ class SuiteFile:
                 call = Call.from_dict(json.loads(line))
                 self.requests[call.test] += 1
                 yield call
+        if self._version() != self._initial:
+            raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
         unknown = self.requests.keys() - self.head.by_test.keys()
         if unknown:
             raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")

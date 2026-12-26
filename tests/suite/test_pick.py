@@ -167,3 +167,33 @@ def test_streamed_reports_match_grouped_calls_when_owners_alternate(tmp_path: Pa
     assert {file.name: file.read_bytes() for file in actual.iterdir()} == {
         file.name: file.read_bytes() for file in expected.iterdir()
     }
+
+
+@pytest.mark.parametrize("change", ["truncate", "outcome", "during"])
+def test_reduce_refuses_a_recording_that_changes_while_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from lesstests.suite.layout import SuiteFile
+
+    path, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    _recording().save(path)
+    original = SuiteFile.__iter__
+    passes = 0
+
+    def changed(source: SuiteFile):
+        nonlocal passes
+        passes += 1
+        if passes == 3 and change == "truncate":
+            path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:2]))
+        if passes == 2 and change == "outcome":
+            path.write_bytes(path.read_bytes().replace(b'"t::wide": "passed"', b'"t::wide": "failed"'))
+        for index, call in enumerate(original(source)):
+            if change == "during" and passes == 1 and index == 0:
+                path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:2]))
+            yield call
+
+    monkeypatch.setattr(SuiteFile, "__iter__", changed)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(path), "--out", str(out)])
+    assert stopped.value.code == 2
+    assert not out.exists()
