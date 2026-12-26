@@ -4,6 +4,20 @@ For an installed wheel, run `lesstests` directly. The examples below use `uv run
 
 ## A full run
 
+Follow the [Java setup](setup.md#what-to-install) first. PetStore needs the
+[local Docker image](setup.md#petstore) and the Maven test project
+from the reproduction package of Besjes et al. Point `--project` at
+`projects/petstore` in that package. Look for `pom.xml`,
+`specification-petstore.json` and `src/test/java/generations/single_agent/`.
+Keep the output outside that folder. For concurrent runs, choose a free
+[lane](setup.md#parallel-runs) with `LESSTESTS_LANE` and a separate output folder.
+
+Set the path to the RESTCov script in the shell that runs these commands.
+
+```bash
+export LESSTESTS_RESTCOV=/path/to/RESTCov/restcov.py
+```
+
 PetStore, with Merge:
 
 ```bash
@@ -12,6 +26,15 @@ uv run lesstests coverage --recording runs/petstore-single
 uv run lesstests select --recording runs/petstore-single
 uv run lesstests merge --recording runs/petstore-single --out runs/petstore-single-merge
 uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
+```
+
+For a first check, use `--rounds 1`. Bench still runs its Original warmup.
+To benchmark without rewriting any tests, replace the last two commands with
+the following pair.
+
+```bash
+uv run lesstests plan --recording runs/petstore-single --out runs/petstore-single-plan
+uv run lesstests bench --plan runs/petstore-single-plan --rounds 1
 ```
 
 VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
@@ -37,7 +60,9 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--subject` | `petstore` (the default), `vampi`, `restful-booker`, `google-drive` or `fineract` |
 | `--suite` | `single-agent` or `multi-agent`, `evomaster` for PetStore, VAmPI and Restful Booker, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
+| `--compact-testng` | Zip the TestNG report of each passing test |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
+| `--jacoco` | Folder with `jacocoagent.jar` and `jacococli.jar`. You can also set `LESSTESTS_JACOCO` |
 | `--app-memory-mib` | Caps the application container in MiB, with no extra swap allowance |
 | `--database-memory-mib` | Caps the separate Postgres container in MiB, with no extra swap allowance |
 | `--test-heap-mib` | Sets the maximum heap of each test JVM in MiB, including JUnit discovery |
@@ -52,6 +77,18 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
 * The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Use lane zero because the tests cannot use the TestNG proxy listener. Merge and `fault-run` do not work on this suite.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
+
+## coverage
+
+```bash
+uv run lesstests coverage --recording runs/petstore-single
+```
+
+This reads the saved request logs and the API description named in the recording.
+Use `--restcov /path/to/RESTCov/restcov.py` if `LESSTESTS_RESTCOV` is unset.
+The seven RESTCov criteria go into `coverage/coverage.json`. The printed full
+suite total also includes the [parameter values](#parameter-values-the-eighth-criterion)
+in `coverage/parameter-values.json` when available.
 
 ## rerun
 
@@ -87,7 +124,19 @@ Every policy resets before the first test. For `after-writes` and `after-unsafe`
 Compares two runs of the same tests, such as two `rerun` folders, test by test.
 
 ```bash
-uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare.json
+uv run lesstests compare --base runs/petstore-single --other runs/single-writes --out compare.json
+```
+
+That uses the recording and the [rerun above](#rerun). The seed shuffles
+the order and the reset policy changes too. To keep the order the same and measure
+which fields change even under the same policy, run the reference policy twice
+with the same seed. Each rerun needs a fresh folder. A missing or empty
+input makes `compare` stop with `No records in` and the folder names.
+
+```bash
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every --policy every-test --seed 1
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every-2 --policy every-test --seed 1
+uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare-noise.json
 ```
 
 A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in the same answer of the test and in every item of a list. A field that is noisy in the first answer still counts in the second. A test whose outcome or calls differ between the two noise runs is listed as unstable.
@@ -118,6 +167,10 @@ uv run lesstests join --run runs/meili
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
 | `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+For the default budget study, look in `selection/report.md` for the comparison
+and `selection/selection.json` for the test IDs in each version. Both files
+are inside the recording folder.
 
 ### Parameter values, the eighth criterion
 
@@ -313,6 +366,10 @@ The file is checked when it is read. The command stops and names what is wrong w
 
 ## merge
 
+Check `merges.json` in the output folder for the attempts and the accepted
+tests. If none were accepted, Select + Merge can have the same tests as Select.
+The plan still works with `bench`.
+
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
 
 ## plan
@@ -322,6 +379,19 @@ The file is checked when it is read. The command stops and names what is wrong w
 ## bench
 
 `bench --plan` reads a folder of `merge` or `plan`. `--merge` still works.
+
+In the plan or merge folder, `plan.md` gives the predictions and
+`bench/report.md` gives the measured results with the default output path.
+Record runs tests in isolation. Bench runs each version as a suite, so its
+outcomes, requests and coverage can differ.
+
+Both `merge` and `plan` pick the Select row from the recording. You can run
+either without first running the budget study with `select`.
+
+The “Value items kept” column in the plan counts observed values of documented
+query and header parameters. It skips blank query values, path IDs and body
+fields. This count can include values with no enum or boolean restriction,
+so it can differ from the parameter value count in `coverage`.
 
 | Option | What it does |
 |---|---|
@@ -344,7 +414,7 @@ uv run lesstests faults --recording runs/petstore-single --out runs/families.jso
 | Option | What it does |
 |---|---|
 | `--recording` | Read the saved tests and the API description named in the recording |
-| `--out` | Write one JSON row per family with the IDs of all tests that received a matching response |
+| `--out` | Write a JSON array with one entry per family and the IDs of all tests that received a matching response |
 | `--kept` | Read one kept test ID per line and print how many families lost every receiver |
 
 ## fault-plan
