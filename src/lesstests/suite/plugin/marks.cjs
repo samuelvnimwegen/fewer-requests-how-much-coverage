@@ -162,7 +162,7 @@ class Marks {
       return;
     }
     const lines = [...this.rows, ...this.omitted].map(row =>
-      JSON.stringify({ ...row, source: this.sources.get(row.test) }) + "\n");
+      JSON.stringify({ ...row, project: this.project, source: this.sources.get(row.test) }) + "\n");
     fs.appendFileSync(process.env.LESSTESTS_MARKS, lines.join(""), { mode: 0o600 });
   }
 }

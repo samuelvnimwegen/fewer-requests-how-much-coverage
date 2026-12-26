@@ -829,6 +829,38 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults:[{nam
     assert (tmp_path / "marks.status").read_text() == "started\n"
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_jest_refuses_one_test_file_in_two_projects(node: str, tmp_path: Path, both: bool) -> None:
+    modules = tmp_path / "node_modules"
+    (modules / "jest-environment-node").mkdir(parents=True)
+    (modules / "jest-environment-node/index.js").write_text("exports.TestEnvironment = class {};")
+    (modules / "jest/bin").mkdir(parents=True)
+    (modules / "jest/bin/jest.js").write_text("""
+const Environment = require(process.argv.find(arg => arg.startsWith("--env=")).slice(6));
+for (const id of process.argv.includes("both") ? ["a", "b"] : ["a"]) {
+  const config = { globalConfig: { projects: ["a", "b"] }, projectConfig: { id } };
+  const env = new Environment(config, { testPath: "api.test.js" });
+  const test = { name: "read", errors: [] };
+  const rootDescribeBlock = { children: [test] };
+  for (const name of ["run_start", "run_describe_start", "test_started", "test_done",
+                      "run_describe_finish", "run_finish"]) {
+    env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+  }
+}
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+const results = JSON.stringify({ testResults: [{ name: "api.test.js" }] });
+if (report) require("node:fs").writeFileSync(report.slice(13), results);
+""")
+    (tmp_path / "pick").write_text("jest#api.test.js/read@1\n")
+    for mode in (["--marks", "marks"], ["--file", "pick"]):
+        command = [node, Watch.plugin_folder() / "run.cjs", "jest", *mode, "--", *["both"] * both]
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == both, result.stderr
+        assert ("Jest ran api.test.js in more than one project" in result.stderr) == both
+    if not both:
+        assert len(SuiteJoin.read(tmp_path / "marks").marks) == 1
+
+
 def test_vitest_reused_worker_writes_each_file_once(node: str, tmp_path: Path) -> None:
     for source in ("marks.cjs", "vitest.mjs"):
         shutil.copy(Watch.plugin_folder() / source, tmp_path)
