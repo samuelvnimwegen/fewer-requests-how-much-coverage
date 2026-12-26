@@ -1,5 +1,6 @@
 """Route shapes learned from recorded traffic, for a suite with no API description."""
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Self
@@ -9,6 +10,7 @@ from lesstests.coverage.traffic_values import Traffic
 from lesstests.suite.layout import Call
 
 GROUPED = ("{id}", "{uuid}", "{tok}")
+VERSION = re.compile(r"v[0-9]+(?:\.[0-9]+)*(?:(?:alpha|beta)[0-9]*)?", re.IGNORECASE)
 
 
 @dataclass(slots=True)
@@ -18,6 +20,7 @@ class RouteShapes:
     A segment is a variable when one of three rules holds. `Traffic` groups it, as a number, a uuid or a long
     mixed token. Its text was sent or answered as a string value somewhere in the recording. Or it shares an
     inner child that is a word with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`.
+    Version markers and the words immediately before them stay fixed.
     A seen value under three or more different raw parents is a word of the API, like `search`.
     """
 
@@ -43,6 +46,8 @@ class RouteShapes:
 
     @staticmethod
     def _group(part: str) -> str:
+        if VERSION.fullmatch(part):
+            return part
         literal = RouteShapes._literal(part)
         return Traffic.segments(literal)[0] if literal else ""
 
@@ -73,11 +78,15 @@ class RouteShapes:
         shapes = cls()
         for depth in range(max((len(path) for path in paths), default=0)):
             children: dict[tuple[str, ...], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+            fixed: set[tuple[tuple[str, ...], str]] = set()
             raw_parents: dict[tuple[tuple[str, ...], str], set[tuple[str, ...]]] = defaultdict(set)
             for path in paths:
                 if len(path) > depth:
                     parent = tuple(shapes.shaped(path[:depth]))
-                    raw_parents[parent, path[depth]].add(path[:depth])
+                    part = path[depth]
+                    raw_parents[parent, part].add(path[:depth])
+                    if VERSION.fullmatch(part) or (len(path) > depth + 1 and VERSION.fullmatch(path[depth + 1])):
+                        fixed.add((parent, part))
 
                     # Only an inner child counts, one with children of its own. A shared leaf proves nothing,
                     # and neither does a grouped child: `/pets/1/tags` and `/owners/2/pets` share only `{id}`.
@@ -89,7 +98,7 @@ class RouteShapes:
                 for kid, below in kids.items():
                     shared = any(counts[child] > 1 for child in below)
                     named = kid in seen and len(raw_parents[parent, kid]) < 3
-                    if kid and kid not in GROUPED and (named or shared):
+                    if kid and kid not in GROUPED and (parent, kid) not in fixed and (named or shared):
                         shapes.variable.add((parent, kid))
         return shapes
 

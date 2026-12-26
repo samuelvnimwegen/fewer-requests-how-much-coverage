@@ -104,3 +104,31 @@ def test_literal_markers_and_non_utf8_octets_are_distinct_values() -> None:
 def test_a_name_below_different_numbered_parents_is_still_a_variable() -> None:
     calls = [Call("a", "GET", f"/orgs/{n}/members/alice?name=alice", 200) for n in (1, 2, 3)]
     assert RouteShapes.learn(calls).operation(calls[0]) == "GET /orgs/{id}/members/{name}"
+
+
+def test_a_shared_version_does_not_merge_two_resources() -> None:
+    paths = ["/users/v1", "/books/v1", "/users/v1/alice", "/books/v1/7"]
+    calls = [Call("a", "GET", path, 200) for path in paths]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == [
+        "GET /users/v1",
+        "GET /books/v1",
+        "GET /users/v1/alice",
+        "GET /books/v1/{id}",
+    ]
+
+
+def test_version_and_prefix_words_are_not_ids_when_a_query_repeats_them() -> None:
+    calls = [Call("a", "GET", f"/api/{version}/pets?area=api&version={version}", 200) for version in ("v1.0", "v2.0")]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == ["GET /api/v1.0/pets", "GET /api/v2.0/pets"]
+
+
+def test_sibling_versions_with_the_same_inner_word_stay_distinct() -> None:
+    calls = [Call("a", "GET", f"/api/{version}/pets/1", 200) for version in ("v1", "v2", "v2beta1")]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == [
+        "GET /api/v1/pets/{id}",
+        "GET /api/v2/pets/{id}",
+        "GET /api/v2beta1/pets/{id}",
+    ]
