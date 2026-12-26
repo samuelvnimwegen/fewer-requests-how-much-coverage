@@ -144,3 +144,14 @@ def test_no_keep_matches_the_old_solver_even_with_repeated_recorded_ids() -> Non
     picker = SuitePicker(recording)
     assert picker.pick(CoverBudget()).requests == 1
     assert picker.pick(Budget(1)).requests == 2
+
+
+def test_keep_distinguishes_ids_that_differ_only_in_outer_spaces(tmp_path: Path) -> None:
+    args = _command(tmp_path, "same \n")
+    names = ["same", "same "]
+    SuiteRecording(names, dict.fromkeys(names, "passed"), [Call(test, "GET", "/x", 200) for test in names]).save(
+        tmp_path / "suite.jsonl"
+    )
+    cli.main([*args, "--budgets", "cover", "50"])
+    for label in ("cover", "50"):
+        assert (tmp_path / "picks" / f"{label}.txt").read_text() == "same \n"
