@@ -91,10 +91,10 @@ Newest first.
 
 | Version | Date | Status | PDF |
 |---|---|---|---|
-| 1.3 | 22 November 2026 | Will be sent to Prof. Demeyer | [Scope v1.3](versions/v1.3/Scope_Samuel_van_Nimwegen_v1.3.pdf) |
-| 1.2 | 12 November 2026 | Reviewed, replaced by 1.3 | [Scope v1.2](versions/v1.2/Scope_Samuel_van_Nimwegen_v1.2.pdf) |
-| 1.1 | 20 October 2026 | Reviewed, replaced by 1.2 | [Scope v1.1](versions/v1.1/Scope_Samuel_van_Nimwegen_v1.1.pdf) |
-| 1.0 | 29 September 2026 | Reviewed, replaced by 1.1 | [Scope v1.0](versions/v1.0/Scope_Samuel_van_Nimwegen_v1.0.pdf) |
+| 1.3 | 22 November 2026 | Will be sent to Prof. Demeyer | [Scope v1.3](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/main/versions/v1.3/Scope_Samuel_van_Nimwegen_v1.3.pdf) |
+| 1.2 | 12 November 2026 | Reviewed, replaced by 1.3 | [Scope v1.2](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/main/versions/v1.2/Scope_Samuel_van_Nimwegen_v1.2.pdf) |
+| 1.1 | 20 October 2026 | Reviewed, replaced by 1.2 | [Scope v1.1](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/main/versions/v1.1/Scope_Samuel_van_Nimwegen_v1.1.pdf) |
+| 1.0 | 29 September 2026 | Reviewed, replaced by 1.1 | [Scope v1.0](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/main/versions/v1.0/Scope_Samuel_van_Nimwegen_v1.0.pdf) |
 
 ## What changed in 1.3
 
@@ -131,7 +131,7 @@ I rewrote the scope after the first review and went through every comment in the
 
 ## Data and replication
 
-Use the Python environment in the [replication guide](replication/README.md) to count the local suites.
+Use the Python environment in the [replication guide](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/main/replication/README.md) to count the local suites.
 
 ```bash
 python replication/scripts/audit.py scope
