@@ -1162,7 +1162,7 @@ class ReduceCommand:
     @staticmethod
     def add_pick_options(parser: argparse.ArgumentParser) -> None:
         """Offer documented routes and a detailed report for the pick lists."""
-        parser.add_argument("--openapi", help="OpenAPI or Swagger file, loopback URL or upstream path with auto")
+        parser.add_argument("--openapi", help="file or loopback URL, also upstream path or app with auto")
         parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
