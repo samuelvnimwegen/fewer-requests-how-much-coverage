@@ -1,5 +1,7 @@
 # Commands
 
+For an installed wheel, run `lesstests` directly. The examples below use `uv run` from a source checkout. Start with the [quick start](quick-start.md) for a pytest suite.
+
 ## A full run
 
 PetStore, with Merge:
@@ -221,7 +223,7 @@ It prints the requests per place, the share that hooks around a test sent and on
 A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
 
 ```bash
-uv run lesstests repair --order runs/vault/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
+uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
     --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
     --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
 ```
