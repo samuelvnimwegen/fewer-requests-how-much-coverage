@@ -425,3 +425,88 @@ def test_the_rename_leaves_imports_and_annotations_of_the_same_name_alone() -> N
     source = "package g;\nimport org.testng.annotations.Test;\npublic class Test {\n  @Test public void a() {}\n}\n"
     fixed = ClassNameFromFile().fix(Path("Foo.java"), source)
     assert fixed == source.replace("public class Test", "public class Foo")
+
+
+def test_one_parse_per_suite_including_retries_and_repeated_classes(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    report = tmp_path / "testng-results.xml"
+    report.write_text("""<testng-results>
+        <class name="A">
+            <test-method name="x" status="SKIP"/>
+            <test-method name="y" status="FAIL" is-config="true"/>
+            <test-method name="y" status="PASS"/>
+        </class>
+        <class name="B"><test-method name="x" status="FAIL"/></class>
+        <class name="A"><test-method name="x" status="PASS"/><test-method name="z"/></class>
+        <class name="B"><test-method name="x" status="UNKNOWN"/></class>
+    </testng-results>""")
+    tests = [JavaTest.from_id(name) for name in ("B.x", "A.x", "A.y", "A.z", "C.x", "B.x")]
+    with patch.object(ET, "parse", wraps=ET.parse) as parse:
+        results = TestNgLauncher().outcomes(tmp_path, tests)
+        parse.assert_called_once_with(report)
+    assert list(results) == tests[:-1]
+    assert list(results.values()) == [Outcome.FAILED, Outcome.SKIPPED, Outcome.PASSED, Outcome.ERROR, Outcome.ERROR]
+    report.write_text("<truncated>")
+    assert TestNgLauncher().outcomes(tmp_path, []) == {}
+    with pytest.raises(ET.ParseError):
+        TestNgLauncher().outcomes(tmp_path, tests)
+    report.unlink()
+    assert TestNgLauncher().outcomes(tmp_path, tests) == dict.fromkeys(tests, Outcome.ERROR)
+
+
+def test_only_successful_solo_reports_are_packed_on_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from zipfile import ZipFile
+
+    code = 0
+
+    def fake_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        reports = Path(command[command.index("-d") + 1])
+        (reports / "testng-results.xml").write_text(SUITE_RESULTS)
+        for name in [*TestNgLauncher.SITE, "evidence.json", "custom.js"]:
+            (reports / name).write_text(name)
+        return subprocess.CompletedProcess(command, code, "out", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    runner = JvmRunner(_project(tmp_path), tmp_path)
+    test = JavaTest("generations.Files", "list")
+    folder = tmp_path / test.id
+    runner.run(test)
+    assert (folder / "index.html").exists()
+    runner.compact_testng = True
+    assert runner.run(test).outcome is Outcome.PASSED
+    with ZipFile(folder / "testng-site.zip") as archive:
+        for name in TestNgLauncher.SITE:
+            assert archive.read(name) == name.encode()
+            assert not (folder / name).exists()
+    assert (folder / "testng-results.xml").read_text() == SUITE_RESULTS
+    assert (folder / "console.log").read_text() == "out"
+    assert (folder / "evidence.json").read_text() == "evidence.json"
+    assert (folder / "custom.js").read_text() == "custom.js"
+    runner.run_suite([test], "suite")
+    assert (tmp_path / "suite" / "index.html").exists()
+    failed = JavaTest("generations.Files", "create")
+    assert runner.run(failed).outcome is Outcome.FAILED
+    assert (tmp_path / failed.id / "index.html").exists()
+    code = 1
+    runner.run(test)
+    assert (folder / "index.html").exists()
+    assert not (folder / "testng-site.zip").exists()
+
+
+def test_an_unknown_layout_or_a_conflicting_archive_is_left_alone(tmp_path: Path) -> None:
+    for name in TestNgLauncher.SITE:
+        (tmp_path / name).write_text(name)
+    index = tmp_path / "index.html"
+    index.unlink()
+    index.symlink_to(tmp_path / "passed.png")
+    TestNgLauncher.archive_site(tmp_path)
+    site = tmp_path / "testng-site.zip"
+    assert not site.exists()
+    assert index.is_symlink()
+    index.unlink()
+    index.write_text("index")
+    site.write_text("mine")
+    TestNgLauncher.archive_site(tmp_path)
+    assert site.read_text() == "mine"
+    assert index.read_text() == "index"

@@ -183,6 +183,9 @@ class RecordCommand:
         parser.add_argument("--out", type=Path, required=True, help="the recording folder")
         parser.add_argument("--only", help="record only the tests whose id matches this regular expression")
         parser.add_argument(
+            "--compact-testng", action="store_true", help="zip the TestNG site of each passing test after recording"
+        )
+        parser.add_argument(
             "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
         )
         JaCoCoOption.add_argument(parser)
@@ -210,6 +213,7 @@ class RecordCommand:
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
+        runner.compact_testng = args.compact_testng
         reset = subject.reset_policy
         recorder = Recorder(
             suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
