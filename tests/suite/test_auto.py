@@ -90,6 +90,24 @@ def test_no_proxy_traffic_explains_which_variable_to_read(
     assert not Path("my run/pick").exists()
 
 
+def test_auto_names_passing_tests_whose_request_it_never_saw(
+    project: list[str], refused_port: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("test_refused.py").write_text(
+        f"""import socket
+import pytest
+
+def test_refused():
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", {refused_port}))
+"""
+    )
+    cli.main([*project, *PYTEST, "test counter.py", "test_refused.py"])
+    output = capsys.readouterr().out
+    assert "1 passing test with no recorded request stayed out of the pool and pick." in output
+    assert "test_refused.py::test_refused" in output
+
+
 def test_auto_handles_runner_errors_and_missing_marks(project: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli.main([*project, "--", sys.executable, "-c", "raise SystemExit(17)"])

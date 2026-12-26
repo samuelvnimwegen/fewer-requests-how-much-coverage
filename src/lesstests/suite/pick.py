@@ -5,6 +5,7 @@ import heapq
 import json
 import math
 import re
+import reprlib
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
@@ -238,6 +239,14 @@ class SuitePicker:
             f"{count} passing {subject} with no recorded request stayed out of the pool and pick. "
             "Check the address if you expected API calls."
         )
+
+    @property
+    def no_request_examples(self) -> str:
+        """The notice followed by up to three short names that are safe to print."""
+        display = self.display or Display(self.recording)
+        short = reprlib.Repr(maxstring=80)
+        examples = ", ".join(short.repr(display.cell(test, "Test")) for test in self.no_requests[:3])
+        return f"{self.no_request_notice} {examples}"
 
     @property
     def target(self) -> ItemSet:
