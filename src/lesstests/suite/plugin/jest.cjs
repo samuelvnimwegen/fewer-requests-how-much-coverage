@@ -4,6 +4,7 @@ const { TestEnvironment } = require(require.resolve("jest-environment-node", { p
 module.exports = class extends TestEnvironment {
   marks = new Marks(this.global?.process.env);
   failed = new Set();
+  bodies = new Map();
 
   constructor(config, context) {
     super(config, context);
@@ -17,6 +18,11 @@ module.exports = class extends TestEnvironment {
       const names = [...titles, child.name];
       if (child.type === "describeBlock") this.collect(child, names);
       else if (!this.marks.select(child, this.file, names)) child.mode = "skip";
+      else if (child.concurrent) {
+        // Jest 29 calls every concurrent body before the first test starts. Give it an empty one until then.
+        this.bodies.set(child, child.fn);
+        child.fn = async () => {};
+      }
     }
   }
 
@@ -27,6 +33,7 @@ module.exports = class extends TestEnvironment {
         this.marks.applyDaily(test => { test.mode = "skip"; });
         break;
       case "run_describe_start": this.marks.enter(describeBlock); break;
+      case "test_start": if (this.bodies.has(test)) test.fn = this.bodies.get(test); break;
       case "test_started": this.marks.start(test); break;
       case "test_skip":
       case "test_todo": this.marks.end(test, "skipped"); break;
