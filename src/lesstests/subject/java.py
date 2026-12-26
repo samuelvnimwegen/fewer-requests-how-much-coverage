@@ -491,13 +491,25 @@ class MavenProject:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
         Raises:
-            CompileError: If Maven fails.
+            CompileError: If Maven fails or builds tests only in child modules.
         """
         ProjectCopy(self.source, self.workdir, self.overlays, ("target", ".git")).make()
         command = ["mvn", "-q", "-B", "test-compile", "dependency:build-classpath", "-Dmdep.outputFile=classpath.txt"]
         result = subprocess.run(command, cwd=self.workdir, capture_output=True, text=True, errors="replace")
         if result.returncode != 0:
             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
+        if not any(self.test_roots[0].rglob("*.class")):
+            # The copy had no target folders before Maven ran, so these tests belong to modules it just built.
+            modules = sorted(
+                str(root.parent.parent.relative_to(self.workdir))
+                for root in self.workdir.glob("*/**/target/test-classes")
+                if any(root.rglob("*.class"))
+            )
+            if modules:
+                raise CompileError(
+                    "Maven compiled tests in child modules only. Give --project a module that builds on its own. "
+                    f"Modules with tests: {', '.join(modules)}"
+                )
         if self.helpers:
             self._java_helpers.compile("javac", self._project_classpath)
 
