@@ -179,6 +179,8 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
 
 A failed Go replay writes its JUnit report before exiting with code 1.
 Repair reads that report to find the failed tests.
+A panic ends the whole Go process. The tests after it count as failed, so repair
+can look for a dropped test that prevented the panic.
 
 Mark all selected leaf tests and wrap every dispatch you want counted.
 The hook uses the full test name, including subtests.

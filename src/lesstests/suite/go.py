@@ -170,13 +170,34 @@ class GoTests:
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
             seen = pick.with_suffix(".seen")
-            if not seen.exists() or seen.read_text(encoding="utf-8").splitlines() != self.names:
+            entered = seen.read_text(encoding="utf-8").splitlines() if seen.exists() else []
+            short = 0 < len(entered) < len(self.names) and entered == self.names[: len(entered)]
+            if result.returncode and short:
+                self._stopped(events, result.returncode, entered, path)
+                return result.returncode
+            if entered != self.names:
                 GoTests._show(events)
                 raise ValueError(
                     "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
                 )
             self.report(events, result.returncode, path, serial=serial is not None)
             return result.returncode
+
+    def _stopped(self, events: Iterable[str], code: int, entered: list[str], path: Path) -> None:
+        """Report a panic, which ends the whole Go process. Repair can then look for a missing earlier test.
+
+        Raises:
+            ValueError: If the last test that started did not fail.
+        """
+        results = GoTests([f"go#{name}" for name in entered])._results(events, code)
+        last = entered[-1]
+        if results[last] != "fail":
+            raise ValueError("Go stopped before the end of the test list without a failed test. Check the test log.")
+        late = len(self.names) - len(entered)
+        tests = "test" if late == 1 else "tests"
+        print(f"{last} failed and Go stopped there. {late} later {tests} did not run and count as failed.")
+        outcomes = {"pass": "passed", "skip": "skipped"}
+        JUnitReport(path).write((f"go#{name}", outcomes.get(results.get(name, ""), "failed")) for name in self.names)
 
     def _results(
         self, events: Iterable[str], code: int, recording: bool = False, serial: bool = False
