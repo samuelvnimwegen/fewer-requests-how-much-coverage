@@ -578,6 +578,60 @@ test.after(() => server.close());
     assert join.unowned == 0
 
 
+def test_node_in_process_records_a_websocket(node: str, tmp_path: Path) -> None:
+    """Requirement: A server that answers on the raw socket still leaves one row per request."""
+    (tmp_path / "api.cjs").write_text(r"""
+const test = require("node:test"), assert = require("node:assert/strict");
+const http = require("node:http"), { createHash } = require("node:crypto");
+const inner = () => new Promise(done => http.get(url("/inner"), res => res.resume().on("end", done)));
+const server = http.createServer((req, res) => res.end("ok"));
+const url = path => "http://127.0.0.1:" + server.address().port + path;
+server.on("upgrade", async (req, socket) => {
+  if (req.url === "/gone") return socket.destroy();
+  if (req.url === "/refused") return socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\nno");
+  if (req.url === "/ws") await inner();
+  const key = req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n");
+  const accept = createHash("sha1").update(key).digest("base64");
+  socket.write("Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept);
+  socket.write("\r\n\r\n");
+  socket.write(Buffer.from([0x81, 2, 0x68, 0x69]));
+  socket.on("error", () => {}).on("data", () => socket.end());
+});
+test.before(() => new Promise(done => server.listen(0, "127.0.0.1", done)));
+test.after(() => { server.close(); server.closeAllConnections(); });
+const ask = path => new Promise(done => {
+  const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Key": "a" };
+  const req = http.get(url(path), { headers });
+  req.on("upgrade", (res, socket) => { socket.on("close", () => done(res.statusCode)).end("bye"); });
+  req.on("response", res => res.resume().on("end", () => done(res.statusCode)));
+  req.on("error", () => done(0));
+});
+test("http client", async () => {
+  await fetch(url("/pets"));
+  assert.equal(await ask("/ws"), 101);
+});
+test("built in client", async () => {
+  const socket = new WebSocket(url("/chat").replace("http", "ws"));
+  const first = new Promise((done, fail) => { socket.onmessage = e => done(e.data); socket.onerror = fail; });
+  assert.equal(await first, "hi");
+  socket.close();
+});
+test("refusals", async () => assert.deepEqual([await ask("/refused"), await ask("/gone")], [401, 0]));
+""")
+    folder = tmp_path / "run"
+    subprocess.run([*_node_test(node), "--in-process", folder, "--", "api.cjs"], cwd=tmp_path, check=True, timeout=60)
+    join = SuiteJoin.read(folder / "marks.jsonl")
+    calls = [(call.target, call.status, call.answer_body) for call in join.run_folder(folder).calls]
+    assert calls == [
+        ("/pets", 200, b"ok"),
+        ("/ws", 101, b""),
+        ("/chat", 101, b""),
+        ("/refused", 401, b"no"),
+        ("/gone", None, b""),
+    ]
+
+
 def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "bad.cjs").write_text('require("node:test")("bad", {concurrency: true}, () => {});')
