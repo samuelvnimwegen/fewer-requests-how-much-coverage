@@ -5,7 +5,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from http import HTTPStatus
 from threading import Lock
-from urllib.parse import urlsplit
 
 from lesstests.faults.faults import FaultFamily, JsonDocument, ResponseFaults
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
@@ -137,11 +136,15 @@ class Replay(Proxy):
 
     @staticmethod
     def _matches(call: Call, request: HttpRequest) -> bool:
-        expected, actual = urlsplit(call.target), urlsplit(request.target)
+        def parts(target: str) -> tuple[str, list[str]]:
+            # Only an absolute HTTP URL has a host. A path can start with two slashes.
+            origin = _ForwardingHandler._origin_form(target)
+            path, _, query = origin.partition("#")[0].partition("?")
+            return path, sorted(query.split("&"))
+
         return (
             request.method == call.method
-            and expected.path == actual.path
-            and sorted(expected.query.split("&")) == sorted(actual.query.split("&"))
+            and parts(call.target) == parts(request.target)
             and Call.plain(request.body.data) == Call.plain(call.request_body)
         )
 
