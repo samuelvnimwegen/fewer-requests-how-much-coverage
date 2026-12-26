@@ -1,4 +1,4 @@
-"""Record Rails integration tests or check an ordered repair list."""
+"""Record Rails integration tests or Rack::Test calls, or check an ordered repair list."""
 
 import argparse
 import os
@@ -16,15 +16,19 @@ from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 class RailsTests:
     """Run the project's Minitest or RSpec suite in one Ruby process."""
 
-    def __init__(self, framework: str, files: list[str]) -> None:
-        """Keep the original file order for discovery."""
+    def __init__(self, framework: str, files: list[str], *, rack: bool = False) -> None:
+        """Keep the original file order for discovery. With rack also record direct Rack::Test calls."""
         self.framework = framework
         self.files = files
+        self.rack = rack
 
     def _invoke(self, folder: Path) -> int:
         script = Path(__file__).with_name("plugin") / "lesstests.rb"
         command = ["bundle", "exec", "ruby", "-Itest", "-Ispec", str(script), self.framework, *self.files]
         env = dict(os.environ, RAILS_ENV="test", PARALLEL_WORKERS="1", LESSTESTS_RUBY_RUN=str(folder))
+        env.pop("LESSTESTS_RUBY_RACK", None)
+        if self.rack:
+            env |= {"RACK_ENV": "test", "LESSTESTS_RUBY_RACK": "1"}
         return subprocess.run(command, env=env, check=False).returncode
 
     def _tests(self, ids: list[str]) -> None:
@@ -76,12 +80,13 @@ class RailsTests:
             folder = Path(temp)
             join, code = self._results(folder)
             if not (folder / EXCHANGES).exists():
-                raise ValueError("No Rails integration requests recorded.")
+                hint = "Check the test files." if self.rack else "Add --rack if the tests use Rack::Test."
+                raise ValueError(f"No Rails integration requests recorded. {hint}")
             for name in (MARKS, EXCHANGES):
                 with (folder / name).open("rb") as source, private_file(output / name) as target:
                     shutil.copyfileobj(source, target.buffer)
         _, count = join.write(output)
-        print(f"Recorded {count} requests in {len(join.marks)} Rails tests.")
+        print(f"Recorded {count} requests in {len(join.marks)} {'Ruby' if self.rack else 'Rails'} tests.")
         if join.unanswered:
             print(f"{join.unanswered} with no answer. See {EXCHANGES}.")
         return code
@@ -118,9 +123,10 @@ def main() -> int:
     mode.add_argument("--file", type=Path, help="run these Rails ids in order")
     parser.add_argument("--report", type=Path, help="write the verified JUnit XML")
     parser.add_argument("--rspec", action="store_true", help="use request specs instead of Minitest")
+    parser.add_argument("--rack", action="store_true", help="also record Rack::Test calls, as in Sinatra or Grape")
     parser.add_argument("files", nargs="+", help="Rails integration test files")
     args = parser.parse_args()
-    runner = RailsTests("rspec" if args.rspec else "minitest", args.files)
+    runner = RailsTests("rspec" if args.rspec else "minitest", args.files, rack=args.rack)
     try:
         if args.out:
             if args.report:

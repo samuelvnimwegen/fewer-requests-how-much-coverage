@@ -1,4 +1,7 @@
+import base64
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -127,3 +130,79 @@ def test_rspec_fail_fast_can_finish_without_running_every_selected_example(
     with pytest.raises(ValueError, match="RSpec stopped early"):
         RailsTests("rspec", ["api_spec.rb"]).record(tmp_path / "run")
     assert not (tmp_path / "run/suite.jsonl").exists()
+
+
+RACK_TEST = """
+require "rack/test"
+require "minitest"
+class PetsTest < Minitest::Test
+  include Rack::Test::Methods
+  def self.test_order = :alpha
+  # The app reads the input and changes the path, as a mounted app does.
+  def app
+    lambda do |env|
+      sent = env["rack.input"]&.read.to_s
+      path = env["PATH_INFO"]
+      env["PATH_INFO"] = "/changed"
+      raise "broken" if path == "/broken"
+      [path == "/none" ? 404 : 200, {"content-type" => "text/plain"}, [path + sent]]
+    end
+  end
+  def test_1get
+    get "/pets", "name" => "Tom"
+    assert_equal "/pets", last_response.body
+  end
+  def test_2add
+    post "/pets", '{"name":"Tom"}', "CONTENT_TYPE" => "application/json"
+    get "/none"
+    assert_equal 404, last_response.status
+  end
+  def test_3raise
+    assert_raises(RuntimeError) { get "/broken" }
+  end
+end
+"""
+
+
+def _has_rack() -> bool:
+    command = ["ruby", "-e", 'require "rack/test"; require "minitest"']
+    return shutil.which("ruby") is not None and not subprocess.run(command, capture_output=True, check=False).returncode
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_rack_calls_are_recorded_and_repaired_without_rails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "bundle").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    (tmp_path / "bundle").chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    (tmp_path / "pets_test.rb").write_text(RACK_TEST)
+    monkeypatch.chdir(tmp_path)
+    runner = RailsTests("minitest", ["pets_test.rb"], rack=True)
+    assert runner.record(tmp_path / "run") == 0
+    head, *calls = map(json.loads, (tmp_path / "run/suite.jsonl").read_text().splitlines())
+    ids = ["PetsTest#test_1get", "PetsTest#test_2add", "PetsTest#test_3raise"]
+    assert (head["tests"], head["unanswered"]) == (ids, 1)
+    assert [(call["method"], call["target"], call["status"]) for call in calls] == [
+        ("GET", "/pets?name=Tom", 200),
+        ("POST", "/pets", 200),
+        ("GET", "/none", 404),
+        ("GET", "/broken", None),
+    ]
+    assert base64.b64decode(calls[1]["request_body"]) == b'{"name":"Tom"}'
+    assert base64.b64decode(calls[1]["answer_body"]) == b'/pets{"name":"Tom"}'
+    assert runner.run(ids[1:], tmp_path / "report.xml") == 0
+
+
+@pytest.mark.parametrize(("rack", "hint"), [(False, "Add --rack"), (True, "Check the test files")])
+def test_a_run_without_requests_names_the_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rack: bool, hint: str
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        assert (env.get("LESSTESTS_RUBY_RACK"), env.get("RACK_ENV")) == (("1", "test") if rack else (None, None))
+        return _rails(command, env=env, check=check)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("RUN_MODE", "no_calls")
+    monkeypatch.delenv("RACK_ENV", raising=False)
+    monkeypatch.setenv("LESSTESTS_RUBY_RACK", "1")
+    with pytest.raises(ValueError, match=hint):
+        RailsTests("minitest", ["api.rb"], rack=rack).record(tmp_path / "run")

@@ -26,10 +26,26 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.ruby --rspec --file {file} --report {report} spec/requests/*_spec.rb'
 ```
 
+## Sinatra, Grape and other Rack apps
+
+Tests that use `Rack::Test::Methods` call the app without Rails. Add `--rack` to the recording
+and to the command in `--run`. It works with Minitest and with `--rspec`.
+
+```sh
+python -m lesstests.suite.ruby --rack --rspec --out run spec/api/*_spec.rb
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out checked \
+  --run 'python -m lesstests.suite.ruby --rack --rspec --file {file} --report {report} spec/api/*_spec.rb'
+```
+
+The recorder sees the calls of `get`, `post`, `request` and the other methods of Rack::Test.
+In a Rails project it records these next to the integration requests, and each request only once.
+A test that calls `app.call(env)` or `Rack::MockRequest` itself is not recorded.
+
 ## Limits
 
 The launcher sets `RAILS_ENV=test` and `PARALLEL_WORKERS=1` for recording and repair. Keep the tests and requests on the main thread. The recorder refuses work it sees in another process or thread and rejects overlapping tests. Use one runner per suite. The repair command checks the actual list and order before writing XML. A skip or pending example counts as red in a pick.
 
 The recorder writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns the framework exit code. If the Rack app raises, the recorder saves the method, target and buffered request body and raises the same error again. A test that catches the error still owns that request. Its status in `suite.jsonl` is `null`, so a pick can cover the missing answer separately from a normal response. Requests between tests are counted as unowned. The recorder uses the buffered request and response. Use ordinary Rack test input. It cannot safely read a custom stream. It omits headers, but URLs, bodies and test names can contain private data. Keep the recording private.
 
-I checked Rails 7.2, Minitest 5 and rspec-rails 7.1. Controller tests, browser tests and direct Rack calls use other paths.
+I checked Rails 7.2, Minitest 5 and rspec-rails 7.1. Controller tests, browser tests and `app.call` use other paths.
