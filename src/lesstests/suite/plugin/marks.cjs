@@ -9,7 +9,7 @@ let offset = measure();
 let last = 0;
 
 // Bracket a millisecond change. A pause between clock reads can spoil a sample.
-function measure() {
+function sample() {
   let left = ticks(), ms = wall();
   let best = 0.1, result;
   for (let i = 0, changes = 0; i < 100000 && changes < 3; i++) {
@@ -25,13 +25,22 @@ function measure() {
     left = before;
     ms = next;
   }
-  if (result === undefined) throw new Error("Cannot align the worker clock with the proxy. Retry the run.");
   return result;
 }
 
+function measure() {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+    const result = sample();
+    if (result !== undefined) return result;
+  }
+}
+
 function now() {
+  if (offset === undefined) return 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) offset = measure();
+    if (offset === undefined) return 0;
     const before = wall(), ns = Math.round((ticks() + offset) * 1e6);
     if (ns >= before * 1e6 && ns < (wall() + 1) * 1e6) {
       if (ns < last - 100000) throw new Error("The system clock moved backwards. Retry the run.");
@@ -103,6 +112,12 @@ class Marks {
     const seen = new Set(this.rows.map(row => row.test));
     for (const [test, id] of this.ids) {
       if (!seen.has(id)) this.end(test, "skipped");
+    }
+    // Finish the tests, but refuse the recording if any boundary lacked a clock.
+    if (offset === undefined && !this.pick) {
+      const error = "Cannot align the worker clock with the proxy. Record again.";
+      fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n");
+      return;
     }
     fs.appendFileSync(process.env.LESSTESTS_MARKS, this.rows.map(row => JSON.stringify(row) + "\n").join(""));
   }

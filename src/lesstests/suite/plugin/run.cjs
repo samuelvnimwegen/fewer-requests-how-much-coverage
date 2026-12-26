@@ -34,7 +34,8 @@ async function run(runner, args) {
 function results(marks, status) {
   const cases = new Map();
   for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
-    const { test, outcome } = JSON.parse(line);
+    const { test, outcome, error } = JSON.parse(line);
+    if (error) throw new Error(error);
     cases.set(test, outcome);
   }
   // An error outside a test must never give repair a green report.

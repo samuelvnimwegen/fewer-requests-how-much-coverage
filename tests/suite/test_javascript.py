@@ -77,19 +77,47 @@ assert.throws(() => marks.start(11), /clock moved backwards/);
     subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
 
 
-def test_worker_rejects_an_unmeasurable_clock(node: str) -> None:
+def test_worker_retries_a_slow_clock_sample(node: str) -> None:
     script = r"""
 const assert = require("node:assert/strict");
 let elapsed = 0;
 const { performance } = require("node:perf_hooks");
-Object.defineProperty(performance, "now", { value: () => elapsed += 2 });
-require("node:vm").runInNewContext = () => () => elapsed;
-assert.throws(() => {
-  const Marks = require(process.argv[1]);
-  new Marks().start("test");
-}, /clock/);
+Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < 20 ? 2 : 0.01 });
+require("node:vm").runInNewContext = () => () => Math.floor(elapsed);
+const Marks = require(process.argv[1]);
+const marks = new Marks();
+marks.start("test");
+assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
     subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+
+
+def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
+    jest = tmp_path / "node_modules/jest/bin/jest.js"
+    jest.parent.mkdir(parents=True)
+    jest.write_text(r"""
+const fs = require("node:fs");
+let elapsed = 0;
+const { performance } = require("node:perf_hooks");
+Object.defineProperty(performance, "now", { value: () => elapsed += 2 });
+require("node:vm").runInNewContext = () => () => elapsed;
+const Marks = require(require("node:path").join(process.argv.find(arg => arg.startsWith("--env=")).slice(6),
+  "..", "marks.cjs"));
+const marks = new Marks();
+marks.select(1, "api.js", ["test"]);
+marks.start(1);
+fs.writeFileSync("ran", "yes");
+marks.end(1, "passed");
+marks.write();
+fs.writeFileSync("finished", "yes");
+""")
+    marks = tmp_path / "marks.jsonl"
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
+    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    assert (tmp_path / "ran").read_text() == (tmp_path / "finished").read_text() == "yes"
+    assert attempt.returncode == 1 and b"clock" in attempt.stderr
+    with pytest.raises((OSError, ValueError)):
+        SuiteJoin.read(marks)
 
 
 def test_worker_ignores_fake_timers_installed_before_the_reporter(node: str) -> None:
