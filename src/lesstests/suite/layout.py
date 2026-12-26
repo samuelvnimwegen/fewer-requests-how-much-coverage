@@ -30,9 +30,16 @@ class Call:
     answer_body: bytes = b""
 
     @property
+    def raw_path(self) -> str:
+        """The path as sent, including leading and encoded slashes."""
+        if self.target.startswith("/"):
+            return self.target.partition("?")[0].partition("#")[0]
+        return urlsplit(self.target).path
+
+    @property
     def path(self) -> str:
         """The decoded path without its query."""
-        return unquote(urlsplit(self.target).path)
+        return unquote(self.raw_path)
 
     @property
     def query(self) -> list[tuple[str, str]]:
