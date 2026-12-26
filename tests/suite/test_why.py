@@ -135,3 +135,29 @@ def test_why_summarizes_the_decision_before_the_first_request(
     main(["why", "caseE", *pick])
     top = capsys.readouterr().out.split("1. GET")[0]
     assert "Items unique to this test in the pick: 2" in top
+
+
+@pytest.mark.parametrize("tail", [b"", b"\r\n--part--\r\n", b"\r\n--part--\r\nepilogue", b"\r\n--part\r\ncut"])
+def test_multipart_credentials_are_hidden_even_in_partial_forms(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], tail: bytes
+) -> None:
+    body = (
+        b'--part\r\nContent-Disposition: form-data; name="note"\r\n\r\nvisible\r\n'
+        b'--part\r\nContent-Disposition: form-data;\r\n name="access-token"\r\nContent-Type: text/plain\r\n\r\n'
+        b"hiddenvalue" + tail
+    )
+    tests = ["case-hiddenvalue", "case-visible"]
+    calls = [Call(test, "POST", "/hiddenvalue?command=hiddenvalue", 200, body) for test in tests]
+    source = tmp_path / "suite.jsonl"
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(source)
+    args = ["--recording", str(source)]
+    main(["reduce", *args, "--out", str(tmp_path), "--report"])
+    for name in ("report.md", "report.html"):
+        assert "hiddenvalue" not in (tmp_path / name).read_text()
+    args += ["--pick", str(tmp_path)]
+    main(["why", tests[0], *args])
+    assert "hiddenvalue" not in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["why", "case-", *args])
+    error = capsys.readouterr().err
+    assert "hiddenvalue" not in error and "case-visible" in error

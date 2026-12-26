@@ -38,7 +38,23 @@ class Display:
             if CREDENTIAL.fullmatch(name) and value:
                 self._remember(value)
 
+    def _multipart(self, data: bytes) -> None:
+        """Hide credential parts even when a missing delimiter rules out counting the form."""
+        for header in re.finditer(rb"(?im)^content-disposition:[^\n]*(?:\n[ \t][^\n]*)*", data):
+            name = re.search(rb'(?i);\s*name\s*=\s*"?([^";\s]+)', header[0])
+            if not name or not CREDENTIAL.fullmatch(name[1].decode("utf-8", "replace")):
+                continue
+            end = data.find(b"\r\n\r\n", header.start(), header.start() + 8196)
+            if end < 0:
+                continue
+            start = end + 4
+            stop = data.find(b"\r\n--", start)
+            value = data[start : stop if stop >= 0 else None].decode("utf-8", "replace")
+            self._remember(value)
+
     def _form(self, data: bytes) -> None:
+        if data.startswith(b"--") or b"\r\n--" in data:
+            self._multipart(data)
         # ASCII separators cannot split a UTF-8 character. Decode only values with a credential name.
         for field in data.split(b"&"):
             name, _, value = field.partition(b"=")
