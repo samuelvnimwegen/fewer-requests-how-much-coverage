@@ -102,10 +102,14 @@ class RepairLoop:
         Returns:
             The smallest working set found, or an empty list if no trial worked.
         """
-        seen: dict[frozenset[str], bool] = {}
+        original = frozenset(items)
+        seen: dict[tuple[bool, frozenset[str]], bool] = {}
 
         def works(subset: list[str]) -> bool:
-            key = frozenset(subset)
+            # For a trial leaving out just one test, remember that test instead of the whole remaining suite.
+            chosen = frozenset(subset)
+            omitted = len(chosen) > len(original) // 2
+            key = (omitted, original - chosen if omitted else chosen)
             if key not in seen:
                 seen[key] = self.green(red, subset, repair)
             return seen[key]
@@ -119,7 +123,7 @@ class RepairLoop:
                 repair.repaired, repair.added = True, list(items)
                 continue
             if parts > 2:
-                rests = ([test for test in items if test not in part] for part in cut)
+                rests = ([test for test in items if test not in part] for part in map(set, cut))
                 rest = next((rest for rest in rests if works(rest)), None)
                 if rest is not None:
                     items, parts = rest, max(parts - 1, 2)
