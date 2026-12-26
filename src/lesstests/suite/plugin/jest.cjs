@@ -27,8 +27,16 @@ module.exports = class extends (node.TestEnvironment ?? node) {
     }
   }
 
-  handleTestEvent({ name, test, describeBlock, hook }, state) {
+  handleTestEvent({ name, test, describeBlock, hook, runtimeGlobals }, state) {
     switch (name) {
+      case "setup":
+        // Jest 27 calls a concurrent body while it loads the file. Make it a plain test there.
+        if (!node.TestEnvironment) {
+          const { test } = runtimeGlobals;
+          const only = Object.assign(test.only.bind(null), test.concurrent.only);
+          test.concurrent = Object.assign(test.bind(null), test.concurrent, { only });
+        }
+        break;
       case "run_start":
         this.collect(state.rootDescribeBlock, []);
         this.marks.applyDaily(test => { test.mode = "skip"; });

@@ -337,6 +337,35 @@ emit("run_finish");
     assert left.start_ns == left.end_ns and left.outcome == "skipped"
 
 
+def test_jest_27_does_not_call_a_concurrent_body_while_loading(node: str, tmp_path: Path) -> None:
+    """Requirement: Jest 27 calls these bodies before any test starts, so another test would own the requests."""
+    (tmp_path / "node_modules/jest-environment-node").mkdir(parents=True)
+    (tmp_path / "node_modules/jest-environment-node/index.js").write_text("module.exports = class {};")
+    script = """
+const assert = require("node:assert");
+const called = [], tests = [];
+const test = (name, fn, timeout) => tests.push({ name, fn, timeout });
+test.only = (name, fn) => tests.push({ name, fn, only: true });
+const early = add => (name, fn, timeout) => { const answer = fn(); add(name, () => answer, timeout); };
+test.concurrent = Object.assign(early(test), { skip: "skip", each: "each" });
+test.concurrent.only = Object.assign(early(test.only), { each: "only each" });
+
+const Environment = require(process.argv[1]);
+const env = new Environment({}, { testPath: "api.test.js" });
+env.handleTestEvent({ name: "setup", runtimeGlobals: { test } }, {});
+test.concurrent("one", () => called.push("one"), 50);
+test.concurrent.only("two", () => called.push("two"));
+assert.deepEqual(called, []);
+for (const { fn } of tests) fn();
+assert.deepEqual(called, ["one", "two"]);
+assert.ok(tests[0].timeout === 50 && tests[1].only);
+const { concurrent } = test;
+assert.deepEqual([concurrent.skip, concurrent.each, concurrent.only.each], ["skip", "each", "only each"]);
+"""
+    env = dict(os.environ, LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "jest.cjs"], cwd=tmp_path, check=True, env=env)
+
+
 @pytest.mark.parametrize(
     ("version", "refused"), [("20.20.2", True), ("22.11.0", True), ("23.1.0", True), ("22.12.0", False)]
 )
