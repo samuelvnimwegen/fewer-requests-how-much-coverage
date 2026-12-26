@@ -41,6 +41,41 @@ def _empty(name: str) -> None:
     print(f"Warning: No requests recorded for service {name}. Check the test client URL.", file=sys.stderr)
 
 
+class WallClock:
+    """Notice when the system clock moves back, since the test runner reads the same clock."""
+
+    def __init__(self) -> None:
+        """Compare the system clock with one that never moves back."""
+        self._checked = time.monotonic_ns()
+        self._earliest, _ = self._offset()
+
+    @staticmethod
+    def _offset() -> tuple[int, int]:
+        """Read both clocks. The thread can pause between two readings, so keep the closest pair.
+
+        Returns:
+            The smallest and largest possible difference in nanoseconds.
+        """
+        pairs: list[tuple[int, int]] = []
+        for _ in range(3):
+            before, wall, after = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+            pairs.append((wall - after, wall - before))
+        return min(pairs, key=lambda pair: pair[1] - pair[0])
+
+    def moved_back(self) -> bool:
+        """Check the time since the last call. Some systems correct a clock slowly, by up to 0.05%.
+
+        Returns:
+            Whether the clock went back in one step.
+        """
+        checked = time.monotonic_ns()
+        slow = (checked - self._checked) // 2000
+        earliest, latest = self._offset()
+        back = latest + slow < self._earliest
+        self._checked, self._earliest = checked, earliest
+        return back
+
+
 class ArrivalLog(ExchangeLog):
     """Writes every exchange to a file when its answer is back, with the time on this machine's clock.
 
@@ -54,6 +89,7 @@ class ArrivalLog(ExchangeLog):
         """Share one file and lock across all proxy ports."""
         super().__init__()
         self._control = control
+        self._clock = None if control else WallClock()
         self._pending = pending
         self._status = status
         self._file = file
@@ -135,6 +171,11 @@ class ArrivalLog(ExchangeLog):
             row["answered"] = True
         self._line(row)
 
+    def _check_clock(self) -> None:
+        if self._clock and self._clock.moved_back():
+            error = "The system clock moved back during the run, so requests can belong to another test. Record again."
+            self._file.write(self._status.record(json.dumps({"unsupported": error}) + "\n"))
+
     def _line(self, row: dict[str, object]) -> None:
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
@@ -143,6 +184,7 @@ class ArrivalLog(ExchangeLog):
                 if pending and "error" in row:
                     self._prepare_error(pending)
                     row = pending | row
+                self._check_clock()
                 self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
 
     def finish_service(self) -> None:
@@ -154,6 +196,7 @@ class ArrivalLog(ExchangeLog):
     def close(self) -> None:
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
+            self._check_clock()
             for row in self._pending.values():
                 self._prepare_error(row)
                 line = json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n"
