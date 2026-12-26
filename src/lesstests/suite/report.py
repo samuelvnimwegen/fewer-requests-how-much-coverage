@@ -14,7 +14,7 @@ import numpy as np
 from scipy.optimize import Bounds, milp
 
 from lesstests.coverage.traffic import Item
-from lesstests.select.selection import CoverageMatrix, CoverageSelector, SmallestCover
+from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import Pick, SuitePicker
@@ -180,6 +180,12 @@ class PickReport:
         limits: dict[str, Any] = {}
         for pick in self.picks:
             doc.text(f"Pick at {pick.budget}" if pick.budget != "cover" else "Smallest cover", 2)
+            if pick.only_keep is not None:
+                doc.text(
+                    f"This pick keeps {pick.only_keep} of {len(self.picker.required_tests)} listed tests "
+                    "only because of --keep. The comparison uses the pick without the list at this budget. "
+                    "Ties can give other picks. All limits below include the listed tests."
+                )
             if pick.budget != "cover":
                 limits[pick.budget] = self._budget(pick)
             self._dropped(pick)
@@ -260,6 +266,7 @@ class PickReport:
         size = len(pick.tests)
         missing = sorted(self.target - self.picker.traffic.of(pick.tests).items)
         minimum = self._cover_size
+        fixed = len(self.picker.required_tests)
         doc.text(
             f"This pick keeps {size} of {len(self.picker.tests)} tests. Keeping every item takes {minimum} tests. "
             f"This pick loses {len(missing)} items."
@@ -277,14 +284,15 @@ class PickReport:
             if family not in self.limits:
                 subset = {
                     test: ItemSet(frozenset(item for item in reached.items if item[0] == family))
-                    for test, reached in self.picker.per_test.items()
+                    for test, reached in self.picker.remaining.per_test.items()
                 }
                 self.limits[family] = FamilyLimit(subset, self.picker.requests)
             limit = self.limits[family]
             lost = total - pick.items[family]
-            forced = limit.lost(size)
-            rows.append([label, total, limit.minimum, forced, lost])
-            families[family] = {"total": total, "tests_for_all": limit.minimum, "minimum_loss": forced, "lost": lost}
+            forced = limit.lost(size - fixed)
+            needed = fixed + limit.minimum
+            rows.append([label, total, needed, forced, lost])
+            families[family] = {"total": total, "tests_for_all": needed, "minimum_loss": forced, "lost": lost}
         if rows:
             doc.table(["Item", "Total", "Tests for all", "Minimum loss", "Actual loss"], rows)
         if missing:
@@ -297,4 +305,5 @@ class PickReport:
         for pick in self.picks:
             if pick.budget == "cover":
                 return len(pick.tests)
-        return len(SmallestCover().select(self.picker.per_test, self.picker.requests, self.picker.target))
+        fixed = len(self.picker.required_tests)
+        return fixed + len(self.picker.remaining.choose(CoverBudget(), self.picker.requests, fixed))

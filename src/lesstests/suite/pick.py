@@ -24,6 +24,7 @@ class Pick:
     tests: list[str]
     requests: int
     items: Counter[str]
+    only_keep: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the pick into JSON friendly counts.
@@ -31,7 +32,40 @@ class Pick:
         Returns:
             The number of tests and requests, and the kept items per family.
         """
-        return {"tests": len(self.tests), "requests": self.requests, "items": dict(sorted(self.items.items()))}
+        counts = {"tests": len(self.tests), "requests": self.requests, "items": dict(sorted(self.items.items()))}
+        if self.only_keep is not None:
+            counts["only_keep"] = self.only_keep
+        return counts
+
+
+@dataclass(frozen=True)
+class RemainingItems:
+    """The tests still available and the items the required tests leave open."""
+
+    per_test: dict[str, ItemSet]
+    tests: list[str]
+
+    def choose(self, budget: Budget | CoverBudget, requests: dict[str, int], fixed: int) -> list[str]:
+        """Fill the remaining places without giving credit twice for an item.
+
+        Returns:
+            The additional tests.
+
+        Raises:
+            ValueError: If the listed tests and remaining checks do not fit the budget.
+        """
+        if isinstance(budget, CoverBudget):
+            target = ItemSet(frozenset(item for reached in self.per_test.values() for item in reached.items))
+            return SmallestCover().select(self.per_test, requests, target)
+        size = budget.size(len(self.tests) + fixed)
+        if fixed > size:
+            raise ValueError(
+                f"{budget.label} allows {size} test{'s' if size != 1 else ''} but --keep requires {fixed} tests. "
+                "Use a larger budget or cover."
+            )
+        matrix = CoverageMatrix(self, requests, self.tests)
+        required = frozenset(item for item in matrix.items if item[0] == "check")
+        return CoverageSelector().select(matrix, size - fixed, required=required)
 
 
 class SuitePicker:
@@ -42,9 +76,18 @@ class SuitePicker:
     """
 
     def __init__(
-        self, recording: SuiteRecording, checks: "CheckedAnswers | None" = None, openapi: OpenApiRoutes | None = None
+        self,
+        recording: SuiteRecording,
+        checks: "CheckedAnswers | None" = None,
+        openapi: OpenApiRoutes | None = None,
+        *,
+        required_tests: frozenset[str] = frozenset(),
     ) -> None:
-        """Read the items and build the pool."""
+        """Read the items and build the pool.
+
+        Raises:
+            ValueError: If a listed test is outside the pool or the pool has ambiguous ids with a keep list.
+        """
         self.recording = recording
         self.traffic = TrafficItems(recording, checks.per_test if checks else None, openapi)
         self.checks = checks
@@ -52,6 +95,29 @@ class SuitePicker:
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
         self.requests = {test: counts[test] for test in self.tests}
+        self.required_tests = required_tests
+        invalid = []
+        for test in sorted(required_tests.difference(self.tests)):
+            if test not in recording.by_test:
+                reason = "unknown test"
+            elif not recording.passed(test):
+                reason = recording.outcomes.get(test, "unknown outcome")
+            else:
+                reason = "no request"
+            invalid.append(f"{test!r} ({reason})")
+        if invalid:
+            raise ValueError("Cannot include these --keep entries in the passing pool: " + ", ".join(invalid))
+        self.pool = self.remaining = RemainingItems(self.per_test, self.tests)
+        if required_tests:
+            if len(self.tests) != len(self.per_test):
+                raise ValueError("The recording repeats a test id in the pool. Use unique ids with --keep.")
+            covered = self.traffic.of(list(required_tests)).items
+            remaining = {
+                test: ItemSet(reached.items - covered)
+                for test, reached in self.per_test.items()
+                if test not in required_tests
+            }
+            self.remaining = RemainingItems(remaining, list(remaining))
 
     @property
     def target(self) -> ItemSet:
@@ -64,15 +130,16 @@ class SuitePicker:
         Returns:
             The pick. Both selectors break a tie by the fewest requests.
         """
-        if isinstance(budget, CoverBudget):
-            chosen = SmallestCover().select(self.per_test, self.requests, self.target)
-        else:
-            matrix = CoverageMatrix(self, self.requests, self.tests)
-            required = frozenset(item for item in matrix.items if item[0] == "check") if self.checks else frozenset()
-            chosen = CoverageSelector().select(matrix, budget.size(len(self.tests)), required=required)
+        chosen = self.remaining.choose(budget, self.requests, len(self.required_tests))
+        chosen.extend(self.required_tests)
         kept = set(chosen)
         in_order = [test for test in self.recording.tests if test in kept]
-        return Pick(budget.label, in_order, sum(self.requests[test] for test in chosen), self.families(chosen))
+        only_keep = None
+        if self.required_tests:
+            usual = self.pool.choose(budget, self.requests, 0)
+            only_keep = len(self.required_tests.difference(usual))
+        requests = sum(self.requests[test] for test in chosen)
+        return Pick(budget.label, in_order, requests, self.families(chosen), only_keep)
 
     def families(self, tests: list[str]) -> Counter[str]:
         """Count the items some tests reach, per family.
@@ -142,6 +209,8 @@ class SuitePicker:
             summary["observed_checks"] = self.families(self.tests)["check"]
         if isinstance(self.traffic.shapes, OpenApiRoutes):
             summary["routes"] = self.traffic.shapes.summary()
+        if self.required_tests:
+            summary["required_tests"] = len(self.required_tests)
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
         if report:
             from lesstests.suite.report import PickReport
@@ -184,6 +253,13 @@ class ReductionReport:
             )
         if "routes" in self.summary:
             lines.extend(OpenApiRoutes.report(self.summary["routes"]))
+        if "required_tests" in self.summary:
+            lines.append("")
+            for budget, pick in self.summary["picks"].items():
+                lines.append(
+                    f"{budget} includes {pick['only_keep']} of {self.summary['required_tests']} listed tests "
+                    "only because of --keep. The comparison uses the pick without the list."
+                )
         return "\n".join(lines) + "\n"
 
     @staticmethod

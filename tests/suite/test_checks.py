@@ -116,3 +116,35 @@ def test_openapi_and_observed_checks_are_both_in_the_report(tmp_path: Path) -> N
         assert "3 calls from OpenAPI (1 to 3)" in content
         assert "1 call from the guess (4)" in content
         assert "2 observed checks" in content
+
+
+def test_listed_test_covers_its_check_and_leaves_one_place_for_the_other(tmp_path: Path) -> None:
+    source, looks, data = _fixture(tmp_path)
+    rows = data["tests"]
+    rows["plain"] = rows["wide"]
+    rows["wide"] = {"reason": "", "checks": []}
+    looks.write_text(json.dumps(data))
+    keep = tmp_path / "keep.txt"
+    keep.write_text("plain\n")
+    out = tmp_path / "picks"
+    args = [
+        "reduce",
+        "--recording",
+        str(source),
+        "--out",
+        str(out),
+        "--keep",
+        str(keep),
+        "--looks",
+        str(looks),
+        "--report",
+        "--budgets",
+    ]
+    main([*args, "67"])
+    assert (out / "67.txt").read_text() == "plain\nchecked\n"
+    with pytest.raises(SystemExit):
+        main([*args, "33"])
+    rows["checked"]["checks"] = []
+    looks.write_text(json.dumps(data))
+    main([*args, "33"])
+    assert (out / "33.txt").read_text() == "plain\n"

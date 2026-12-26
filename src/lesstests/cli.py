@@ -950,9 +950,31 @@ class ReduceCommand:
         parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument("--keep", type=Path, help="test ids to include in every pick, one per line")
         parser.add_argument(
             "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
         )
+
+    @staticmethod
+    def _keep(path: Path, out: Path) -> frozenset[str]:
+        """Read the list and guard it against being replaced by the reduction.
+
+        Returns:
+            The distinct ids.
+
+        Raises:
+            ValueError: If the list is empty or aliases an output file.
+        """
+        tests = frozenset(RepairCommand.ids(path))
+        if not tests:
+            raise ValueError(f"--keep file {path} has no test ids.")
+        if out.is_dir():
+            for file in out.iterdir():
+                output = file.name in {"reduction.json", "report.md", "report.html", "limits.json"}
+                pick = re.fullmatch(r"(?:order|cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?)\.txt", file.name)
+                if (output or pick) and file.is_file() and file.samefile(path):
+                    raise ValueError(f"--keep file {path} is also a reduction output. Use another folder.")
+        return tests
 
     @staticmethod
     def add_pick_options(parser: argparse.ArgumentParser) -> None:
@@ -979,6 +1001,7 @@ class ReduceCommand:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        required_tests = self._keep(args.keep, args.out) if args.keep else frozenset()
         checks = None
         if args.looks:
             from lesstests.suite.checks import CheckedAnswers
@@ -987,7 +1010,7 @@ class ReduceCommand:
         if args.base_path is not None and not args.openapi:
             raise ValueError("--base-path needs --openapi")
         routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path) if args.openapi else None
-        picker = SuitePicker(recording, checks, routes)
+        picker = SuitePicker(recording, checks, routes, required_tests=required_tests)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
