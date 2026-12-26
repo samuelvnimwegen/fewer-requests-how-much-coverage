@@ -250,7 +250,11 @@ def test_missing_cancel_hook_invalidates_the_whole_run(tmp_path: Path) -> None:
     asm = tmp_path / "org/springframework/asm"
     asm.mkdir(parents=True)
     stubs = {
-        "Opcodes": "interface Opcodes { int ASM9=9, ACC_STATIC=8, ALOAD=25, ARETURN=176, DUP=89, INVOKESTATIC=184; }",
+        "Opcodes": """
+            interface Opcodes {
+                int ASM9=9, ACC_STATIC=8, ALOAD=25, ARETURN=176, DUP=89, DUP2=92, POP=87, INVOKESTATIC=184;
+            }
+        """,
         "ClassReader": """
             class ClassReader {
                 public ClassReader(byte[] b) {}

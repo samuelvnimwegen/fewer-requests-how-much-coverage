@@ -41,10 +41,14 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
         ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
         reader.accept(new ClassVisitor(ASM9, writer) {
             private boolean found;
+            private boolean dispatch;
 
             @Override
             public void visitEnd() {
                 if (!found) SpringCalls.unsupported(name + "." + (target.equals("<init>") ? "doOnCancel" : target));
+                if (target.equals("applyDefaultResultActions") && !dispatch) {
+                    SpringCalls.unsupported(name + ".perform.doFilter");
+                }
                 super.visitEnd();
             }
 
@@ -52,6 +56,24 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
             public MethodVisitor visitMethod(int flags, String method, String descriptor, String signature,
                                              String[] errors) {
                 MethodVisitor original = super.visitMethod(flags, method, descriptor, signature, errors);
+                if (target.equals("applyDefaultResultActions") && method.equals("perform")) {
+                    return new MethodVisitor(ASM9, original) {
+                        @Override
+                        public void visitMethodInsn(int opcode, String owner, String called, String desc, boolean itf) {
+                            if (owner.equals("org/springframework/mock/web/MockFilterChain") && called.equals("doFilter")
+                                    && (desc.equals("(Ljakarta/servlet/ServletRequest;Ljakarta/servlet/ServletResponse;)V")
+                                    || desc.equals("(Ljavax/servlet/ServletRequest;Ljavax/servlet/ServletResponse;)V"))) {
+                                // Copy the request below the response without consuming either argument.
+                                super.visitInsn(DUP2);
+                                super.visitInsn(POP);
+                                super.visitMethodInsn(INVOKESTATIC, "lesstests/SpringCalls", "startMvc",
+                                        "(Ljava/lang/Object;)V", false);
+                                dispatch = true;
+                            }
+                            super.visitMethodInsn(opcode, owner, called, desc, itf);
+                        }
+                    };
+                }
                 if (!target.equals(method) || (flags & ACC_STATIC) != 0) return original;
                 if (method.equals("execute") && (!descriptor.startsWith("(Lorg/apache/http/HttpRequest;")
                         || !descriptor.endsWith(")Lorg/apache/http/HttpResponse;"))) return original;
