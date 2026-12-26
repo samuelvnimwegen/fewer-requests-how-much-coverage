@@ -1,8 +1,11 @@
 """Read reviewed plans without importing a runner or the coverage solver."""
 
+import hashlib
 import json
 import re
+import time
 from pathlib import Path
+from urllib.parse import unquote
 
 
 class DailyPlan:
@@ -21,8 +24,10 @@ class DailyPlan:
             self.dropped: dict[str, list[str]] = plan["dropped"]
             if (
                 plan["version"] != 1
-                or not isinstance(self.recorded, int)
+                or type(self.recorded) is not int
+                or self.recorded < 0
                 or not isinstance(self.sources, dict)
+                or not self.sources
                 or not isinstance(self.dropped, dict)
                 or any(value is not None and not re.fullmatch("[a-f0-9]{64}", value) for value in self.sources.values())
                 or any(
@@ -36,3 +41,65 @@ class DailyPlan:
                 raise ValueError(f"Invalid daily plan {path}")
         except (KeyError, TypeError) as error:
             raise ValueError(f"Invalid daily plan {path}") from error
+
+    @staticmethod
+    def _file(test: str) -> Path:
+        if "::" in test:
+            return Path(test.partition("::")[0])
+        runner, _, title = test.partition("#")
+        if runner in {"jest", "mocha", "vitest"} and "/" in title:
+            return Path(unquote(title.partition("/")[0]))
+        if title:
+            return Path(runner.replace(".", "/") + ".class")
+        return Path(test)
+
+    @staticmethod
+    def _digest(path: Path) -> str | None:
+        try:
+            if not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
+                return None
+            with path.open("rb") as file:
+                return hashlib.file_digest(file, "sha256").hexdigest()
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def stale(self, current: set[str] | None) -> bool:
+        """Check the files without importing tests or starting a runner.
+
+        Returns:
+            True when no omissions remain or at least half have been lost.
+        """
+        files: dict[Path, str | None] = {}
+        gone = set()
+        missing = set()
+        changed = set()
+        unknown = set()
+        for test, expected in self.sources.items():
+            if current is not None and test not in current:
+                gone.add(test)
+                continue
+            path = self._file(test)
+            if path not in files:
+                files[path] = self._digest(path)
+            if files[path] is None:
+                missing.add(test)
+            elif expected is None:
+                unknown.add(test)
+            elif files[path] != expected:
+                changed.add(test)
+        unavailable = gone | missing | changed | unknown
+        lost = {test for test, owners in self.dropped.items() if not unavailable.isdisjoint([test, *owners])}
+        restored = sum(test in changed or not changed.isdisjoint(self.dropped[test]) for test in lost - gone - missing)
+        total = len(self.dropped)
+        stale = len(lost) * 2 >= total
+        age = max(0, int(time.time()) - self.recorded) // 86400
+        removals = f"{len(gone)} gone, " if current is not None else ""
+        hashes = f"{len(unknown)} without hashes, " if unknown else ""
+        verdict = "Record again." if stale else "Keep the plan."
+        print(
+            f"{age}d old, {len(self.sources)} recorded, {removals}{len(missing)} in missing files, "
+            f"{hashes}{len(changed)} changed or possibly removed, {len(lost)} of {total} "
+            f"({len(lost) / max(total, 1):.0%}) planned omissions lost, "
+            f"{restored} ({restored / max(total, 1):.0%}) affected by edits. {verdict}"
+        )
+        return stale

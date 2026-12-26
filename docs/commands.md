@@ -392,6 +392,8 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 [Save covered tests to leave out on each push](daily.md) with
 `lesstests daily --run run --kept run/checked/repaired.txt --out daily.json`.
 Record with `LESSTESTS_SOURCES=1` first.
+Use [`lesstests daily --check daily.json`](daily.md#check-whether-to-record-again)
+to check a saved plan offline.
 
 ## daily-jvm
 

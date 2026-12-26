@@ -976,16 +976,35 @@ class DailyCommand:
     """Save exclusions for future suite runs."""
 
     name = "daily"
-    help = "save covered tests to leave out while their files and covering tests stay unchanged"
+    help = "save covered tests to leave out or check a saved plan without running tests"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Declare the run folder, kept list and new plan file."""
-        parser.add_argument("--run", type=Path, required=True, help="recording folder made with LESSTESTS_SOURCES=1")
-        parser.add_argument("--kept", type=Path, required=True, help="cover.txt or repaired.txt from this run")
-        parser.add_argument("--out", type=Path, required=True, help="new JSON file for the daily run")
+        """Declare the export and offline check options."""
+        mode = parser.add_mutually_exclusive_group(required=True)
+        mode.add_argument("--run", type=Path, help="recording folder made with LESSTESTS_SOURCES=1")
+        mode.add_argument("--check", type=Path, help="check the saved plan against local files")
+        parser.add_argument("--current", type=Path, help="optional list of current test ids for --check")
+        parser.add_argument("--kept", type=Path, help="cover.txt or repaired.txt from this run")
+        parser.add_argument("--out", type=Path, help="new JSON file for the daily run")
 
     def run(self, args: argparse.Namespace) -> None:
-        """Export the exclusions and explain how many tests they cover."""
+        """Export the exclusions or check whether enough remain useful.
+
+        Raises:
+            SystemExit: When a new recording is recommended.
+            ValueError: For incompatible options.
+        """
+        if args.check:
+            from lesstests.suite.daily_plan import DailyPlan
+
+            if args.kept or args.out:
+                raise ValueError("--check does not take --kept or --out.")
+            current = set(RepairCommand.ids(args.current)) if args.current else None
+            if DailyPlan(args.check).stale(current):
+                raise SystemExit(1)
+            return
+        if not args.kept or not args.out or args.current:
+            raise ValueError("--run needs --kept and --out. Only --check takes --current.")
         from lesstests.suite.daily import DailyPick
 
         plan = DailyPick(args.run, RepairCommand.ids(args.kept))
