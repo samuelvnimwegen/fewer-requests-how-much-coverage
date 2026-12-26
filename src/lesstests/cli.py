@@ -1220,6 +1220,16 @@ class ReduceCommand:
                 picker = pick(SuiteRecording.load(args.recording))
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        missing = (
+            picker.recording.unanswered - picker.traffic.unanswered - sum(picker.recording.incomplete_requests.values())
+        )
+        if missing > 0:
+            noun = "request belongs" if missing == 1 else "requests belong"
+            print(
+                f"{missing} unanswered {noun} to no passing test. "
+                "Join the run again if an older version wrote this recording.",
+                file=sys.stderr,
+            )
         if picker.no_requests:
             import reprlib
 

@@ -19,7 +19,9 @@ import pytest
 from lesstests import cli
 from lesstests.record import proxy
 from lesstests.record.proxy import Address
+from lesstests.select.selection import CoverBudget
 from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.pick import SuitePicker
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 SUITE = """
@@ -110,6 +112,8 @@ def test_plain_connect_refuses_tls_and_the_next_tunnel_joins_normally(api: Addre
     join = SuiteJoin([Mark("pets", 0, answer["ns"] + 1, "passed")])
     recording = join.recording(exchanges)
     assert [(call.test, call.target) for call in recording.calls] == [("pets", "/pets")]
+    assert SuitePicker(recording).automatic == {"pets"}
+    assert SuitePicker(recording).pick(CoverBudget()).tests == ["pets"]
     assert join.unanswered == 1
 
 

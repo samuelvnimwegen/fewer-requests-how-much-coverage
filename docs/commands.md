@@ -486,6 +486,12 @@ lesstests reduce --recording run/suite.jsonl --out pick
 
 `reduce` picks from a recording of a suite in any framework. An API description is optional. Its options, input file and output are on [Suites of any framework](any-suite.md).
 
+A request can fail before its method, target or whole answer is known. An example is a TLS tunnel, which the
+proxy cannot read. `join` then counts it for the passing test that sent it, in `incomplete_requests` in the head
+of `suite.jsonl`. Every pick keeps these tests, also when they have no other request. `looks` skips them.
+Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
+Older versions refuse a recording with this field and ask for an update.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```

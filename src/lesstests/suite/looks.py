@@ -106,6 +106,9 @@ class Looks:
             ready: deque[Evidence] = deque()
             sizes: dict[tuple[str, str, bytes], int] = {}
             for row in rows:
+                if row.test in self.recording.incomplete_requests:
+                    row.reason = "incomplete request"
+                    continue
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:
                     row.reason = "did not pass" if calls else "no requests"
