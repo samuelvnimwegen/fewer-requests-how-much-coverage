@@ -202,6 +202,22 @@ class RepairLoop:
         self.repairs.append(repair)
         return repair
 
+    def find_report(self) -> Repair:
+        """Add dropped tests back until the kept list gives a usable report, whichever test ended the run.
+
+        Returns:
+            The smallest set of dropped tests found. The kept tests themselves can still be red.
+        """
+        # The empty name stands for the whole list. It is never red and has every dropped test as a candidate.
+        repair = Repair("", [test for test in self.plan if test not in self.kept])
+        try:
+            if repair.candidates:
+                self._restore(repair.test, repair)
+        except OutOfRuns:
+            repair.finished = False
+        self.kept.update(repair.added)
+        return repair
+
     def repair_all(self, reds: Iterable[str], *, flaky: Iterable[str] = ()) -> list[Repair]:
         """Repair every red test in plan order without letting known intermittent failures veto a trial.
 

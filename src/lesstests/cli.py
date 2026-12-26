@@ -2046,7 +2046,7 @@ class RepairCommand:
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
         print(RepairReport(summary).markdown())
-        trials = sum(repair["runs"] for repair in summary["repairs"])
+        trials = summary.get("report_runs", 0) + sum(repair["runs"] for repair in summary["repairs"])
         count = summary["repaired"]
         saving = ", no reduction after repair" if count == len(order) else ""
         print(
