@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader
@@ -264,7 +265,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 # The client already has a status line. Close without pretending the body is complete.
                 self.close_connection = True
             return
-        exchange = Exchange(request, response, sent_ns)
+        self._deliver(log, Exchange(request, response, sent_ns))
+
+    def _deliver(self, log: "ExchangeLog", exchange: Exchange) -> None:
+        fault = self._proxy.fault
         response = self._keep(exchange)
         if self._abandoned:
             self.close_connection = True
@@ -278,7 +282,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             else:
                 self._send_response(response, matched)
         except OSError as error:
-            log.fail(f"{self._label()}: response write failed: {error}", sent_ns, answered=True)
+            log.fail(f"{self._label()}: response write failed: {error}", exchange.sent_ns, answered=True)
             self.close_connection = True
             return
         if matched:
@@ -435,22 +439,20 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def _send_body(self, connection: http.client.HTTPConnection, request: HttpRequest) -> None:
         """Send the body framed the way the test sent it, since some APIs refuse chunks or need a length."""
         data = request.body.data
-        if request.headers.get("Transfer-Encoding") is not None:
+        length = request.headers.get("Content-Length")
+        chunked = request.headers.get("Transfer-Encoding") is not None
+        if chunked:
             connection.putheader("Transfer-Encoding", "chunked")
-            if self._trailers.pairs:
-                connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
+            if self.headers.get("Trailer"):
+                connection.putheader("Trailer", ", ".join(self.headers.get_all("Trailer", [])))
+        elif data or length is not None:
+            connection.putheader("Content-Length", str(len(data)))
+        if chunked:
             connection.endheaders()
-            if data:
-                connection.send(f"{len(data):x}\r\n".encode())
-                connection.send(data)
-                connection.send(b"\r\n")
-            connection.send(b"0\r\n")
-            for name, value in self._trailers.pairs:
-                connection.send(f"{name}: {value}\r\n".encode("latin-1"))
-            connection.send(b"\r\n")
+            part = b"%x\r\n%s\r\n" % (len(data), data) if data else b""
+            lines = "".join(f"{name}: {value}\r\n" for name, value in self._trailers.pairs)
+            connection.send(part + b"0\r\n" + lines.encode("latin-1") + b"\r\n")
         else:
-            if data or request.headers.get("Content-Length") is not None:
-                connection.putheader("Content-Length", str(len(data)))
             connection.endheaders(data or None)
 
     def _relay(self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray) -> bytes:
@@ -534,29 +536,36 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self._write_error = error
 
     def _read_body(self) -> bytes:
+        return b"".join(self._body_parts())
+
+    def _body_parts(self) -> Iterator[bytes]:
+        """Yield the body as it arrives.
+
+        Raises:
+            ValueError: If the framing is broken or unclear, or the client stops too early.
+        """
         encodings = self.headers.get_all("Transfer-Encoding")
         if encodings:
             if len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
                 raise ValueError("Unsupported transfer encoding")
-            return self._read_chunked()
+            yield from self._chunks()
+            return
         values = ",".join(self.headers.get_all("Content-Length", ["0"])).split(",")
         lengths = {value.strip() for value in values}
         length = lengths.pop()
         if lengths or not length.isascii() or not length.isdecimal():
             raise ValueError("Invalid content length")
-        return self._read_exact(int(length))
+        yield from self._exact(int(length))
 
-    def _read_exact(self, size: int) -> bytes:
-        data = bytearray()
-        while len(data) < size:
-            part = self.rfile.read(min(size - len(data), 65536))
+    def _exact(self, left: int) -> Iterator[bytes]:
+        while left:
+            part = cast(BufferedReader, self.rfile).read1(min(left, 65536))
             if not part:
                 raise ValueError("Incomplete request body")
-            data.extend(part)
-        return bytes(data)
+            left -= len(part)
+            yield part
 
-    def _read_chunked(self) -> bytes:
-        data = bytearray()
+    def _chunks(self) -> Iterator[bytes]:
         while True:
             line = self.rfile.readline().partition(b";")[0].strip()
             if not line or line.strip(b"0123456789abcdefABCDEF"):
@@ -567,8 +576,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self._trailers = self._declared_trailers()
                 else:
                     self._skip_trailers()
-                return bytes(data)
-            data += self._read_exact(size)
+                return
+            yield from self._exact(size)
             if self.rfile.readline(2) != b"\r\n":
                 raise ValueError("Missing chunk terminator")
 
