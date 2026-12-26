@@ -1,26 +1,51 @@
 """Draw response fault families and the tests that received them."""
 
+import json
 import random
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
+from dataclasses import asdict, dataclass
 from itertools import islice, pairwise
 from pathlib import Path
 from statistics import median
-from typing import Self
+from typing import Any, Self
 
 from lesstests.faults.faults import FaultFamily
 from lesstests.faults.inventory import FaultInventory
-from lesstests.faults.run import FaultPlan as _SavedFaultPlan
-from lesstests.faults.run import FaultTrial
+from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import Outcome
 
 
-class FaultPlan(_SavedFaultPlan):
-    """Give each kind and each operation within it a turn."""
+@dataclass(slots=True)
+class FaultTrial:
+    """A family and the tests chosen from its receivers."""
 
-    __slots__ = ()
+    family: FaultFamily
+    tests: list[str]
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the trial into JSON friendly data.
+
+        Returns:
+            The family with its rule and the chosen tests.
+        """
+        return {"family": self.family.to_dict(), "tests": self.tests}
+
+
+@dataclass(slots=True)
+class FaultPlan:
+    """The sampled families, healthy outcomes and costs used for a run."""
+
+    recording: str
+    seed: int
+    test_limit: int
+    population: dict[str, int]
+    trials: list[FaultTrial]
+    inventory: dict[str, int]
+    reset_seconds: float | None
+    times: dict[str, float]
 
     @staticmethod
     def _rounds(groups: list[Iterator[FaultFamily]], rng: random.Random) -> Iterator[FaultFamily]:
@@ -85,3 +110,69 @@ class FaultPlan(_SavedFaultPlan):
         reset = median(gaps) if gaps else None
         times = {r.test.id: r.seconds for r in records}
         return cls(str(recording.folder.resolve()), seed, limit, dict(population), trials, counts, reset, times)
+
+    def report(self, first: int | None = None) -> dict[str, Any]:
+        """Return the cost of a plan prefix.
+
+        Returns:
+            The sampling frame and estimate.
+        """
+        trials = self.trials[:first]
+        pairs = [t for trial in trials for t in trial.tests]
+        runs = 2 * len(pairs)
+        jvm = 2 * sum(self.times[t] for t in pairs)
+        return {
+            "seed": self.seed,
+            "test_limit": self.test_limit,
+            "interpretation": "Not caught by the sampled tests leaves other receivers unknown.",
+            "inventory": self.inventory,
+            "excluded_without_passing_error_free_receiver": {
+                k: n - self.population.get(k, 0) for k, n in self.inventory.items()
+            },
+            "eligible": self.population,
+            "sampled": dict(Counter(t.family.kind for t in trials)),
+            "inventory_total": sum(self.inventory.values()),
+            "eligible_total": sum(self.population.values()),
+            "families": len(trials),
+            "fault_pairs": len(pairs),
+            "healthy_controls": len(pairs),
+            "seconds_per_reset": self.reset_seconds,
+            "cost_basis": "One control and one fault per pair before exclusions or repeat checks on catches.",
+            "estimated_seconds": None if self.reset_seconds is None else jvm + runs * self.reset_seconds,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Turn the plan into JSON friendly data.
+
+        Returns:
+            The plan as a dict, with each rule under the key of its kind.
+        """
+        return {**asdict(self), "trials": [trial.to_dict() for trial in self.trials]}
+
+    def save(self, path: Path) -> None:
+        """Write the plan with its short report."""
+        data = {**self.to_dict(), "report": self.report(), "first_20": self.report(20)}
+        path.write_text(json.dumps(data, indent=1))
+
+    @classmethod
+    def load(cls, path: Path) -> Self:
+        """Return the saved plan.
+
+        Returns:
+            The ordered schedule.
+        """
+        text = path.read_text(encoding="utf-8")
+        raw = json.loads(text)
+        raw.pop("report")
+        raw.pop("first_20")
+
+        rows = raw["trials"]
+
+        # Only the content of a rule is read with exact numbers. Every other value is read as before.
+        if any("rule" in row["family"] for row in rows):
+            exact = json.loads(text, parse_float=CaseRule.exact, parse_constant=CaseRule.exact)
+            for row, precise in zip(rows, exact["trials"], strict=True):
+                if "rule" in row["family"]:
+                    row["family"]["rule"] = precise["family"]["rule"]
+        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in rows]
+        return cls(**raw)
