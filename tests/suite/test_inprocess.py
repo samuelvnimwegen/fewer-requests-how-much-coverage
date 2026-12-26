@@ -93,6 +93,7 @@ def test_direct_transport_keeps_test_owners_and_raw_chunks(tmp_path: Path, worke
     assert suite.outcomes == {first: "passed", last: "passed"}
     assert suite.unowned == (workers or 1)
     assert "1 unanswered" in result.stdout
+    assert "docs/any-suite.md#unread-flask-responses" not in result.stdout
     for test, targets in (
         (first, ["/setup", "/%2F?a=b%20c", "/cleanup"] if workers else ["/setup", "/%2F?a=b%20c"]),
         (last, ["/setup", "/b", "/cleanup"] if workers else ["/b", "/cleanup"]),
@@ -150,6 +151,7 @@ def test_stream():
     result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 streams not read to the end" in result.stdout
+    assert "docs/any-suite.md#unread-flask-responses" in result.stdout
     assert "0 unanswered" in result.stdout
     assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == [
         Call("test_app.py::test_stream", "GET", "/data", 200, b"", b"abc"),
