@@ -2,8 +2,9 @@
 
 Use one Cargo package and one integration target with the standard Rust test
 harness. The tests must call a real HTTP port. For axum tests that call the app
-with Tower `oneshot`, see [axum without a port](#axum-without-a-port). Calls through
-Actix `test::call_service` or the Rocket local client cannot be recorded.
+with Tower `oneshot`, see [axum without a port](#axum-without-a-port). For Actix
+`test::call_service`, see [Actix Web without a port](#actix-web-without-a-port).
+Calls through the Rocket local client cannot be recorded.
 
 Run from the package folder. Here `tests/api.rs` reads its base URL from
 `API`. Replace `api` and `API` with the target and setting your tests use.
@@ -102,3 +103,22 @@ Only apps with the layer record requests. If the last line counts passing tests 
 recorded request, look there for an app without the layer. The layer reads both bodies into memory while
 recording, so avoid endless streams. A handler that panics leaves a request without
 an answer. Outside a recording the layer passes each request on unchanged.
+
+## Actix Web without a port
+
+This needs actix-web 4.9 or newer. Copy the layer with
+`python -m lesstests.suite.rust --install src/lesstests.rs --actix` and declare it as above.
+Add it as the last `wrap` of the app in the tests or in the helper that builds it.
+The commands for recording and repair are the same as for axum.
+
+```rust
+let app = test::init_service(
+    App::new().configure(routes).wrap(actix_web::middleware::from_fn(crate::lesstests::record)),
+).await;
+```
+
+This records `test::call_service`, `test::call_and_read_body`, `test::try_call_service` and
+the JSON helper. If a middleware returns an error, the recording holds the answer a real
+server would send. The answer has a boxed body, so a helper that names the exact body
+type must use `impl MessageBody` instead. A streamed answer reaches the test in one piece
+during a recording.

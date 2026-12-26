@@ -8,7 +8,7 @@ import pytest
 from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite.control import Control
 from lesstests.suite.layout import SuiteRecording
-from lesstests.suite.rust import RustTests
+from lesstests.suite.rust import RustTests, main
 from lesstests.suite.watch import SuiteJoin
 
 
@@ -242,12 +242,32 @@ def test_unit_tests_of_a_binary_or_library_can_be_chosen(
     assert RustTests.build(target, kind) == RustTests(name, Path("/tests"))
 
 
-def test_the_layer_is_copied_once(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("option", "framework"), [([], "axum"), (["--actix"], "actix_web")])
+def test_the_layer_is_copied_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    option: list[str],
+    framework: str,
+) -> None:
     target = tmp_path / "lesstests.rs"
-    RustTests.install(target)
-    assert "pub async fn record" in target.read_text()
-    with pytest.raises(FileExistsError):
-        RustTests.install(target)
+    monkeypatch.setattr("sys.argv", ["rust", "--install", str(target), *option])
+    main()
+    source = target.read_text()
+    assert f"use {framework}::" in source and "pub async fn record" in source and "impl Drop for Row" in source
+    with pytest.raises(SystemExit):
+        main()
+    assert "File exists" in capsys.readouterr().err
+    assert target.read_text() == source
+
+
+def test_actix_is_only_a_choice_for_install(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.argv", ["rust", "--lib", "--record", "suite.jsonl", "--actix"])
+    with pytest.raises(SystemExit):
+        main()
+    assert "Use --actix with --install." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

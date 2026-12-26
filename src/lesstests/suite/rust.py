@@ -105,11 +105,12 @@ class RustTests:
     mark = staticmethod(Control.send)
 
     @staticmethod
-    def install(target: Path) -> None:
-        """Copy the recording layer into the tests."""
-        source = Path(__file__).with_name("plugin") / "lesstests.rs"
+    def install(target: Path, framework: str = "axum") -> None:
+        """Copy the recording layer for `axum` or `actix` into the tests."""
+        folder = Path(__file__).with_name("plugin")
+        source = [(folder / f"lesstests_{part}.rs").read_text(encoding="utf-8") for part in (framework, "row")]
         with target.open("x", encoding="utf-8") as file:
-            file.write(source.read_text(encoding="utf-8"))
+            file.writelines(source)
 
     def _one(self, name: str, log: Path | None = None) -> str:
         """Run one test in its own process. The layer appends its requests to the log.
@@ -209,12 +210,15 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--control", type=int, help="local control port from watch")
     mode.add_argument("--file", type=Path, help="ordered list of Rust test ids")
-    mode.add_argument("--record", type=Path, help="record axum calls without a port in a new suite.jsonl")
+    mode.add_argument("--record", type=Path, help="record calls without a port in a new suite.jsonl")
     mode.add_argument("--install", type=Path, metavar="FILE", help="create the recording layer, as src/lesstests.rs")
     parser.add_argument("--report", type=Path, help="JUnit XML path for repair")
+    parser.add_argument("--actix", action="store_true", help="install the layer for Actix Web and not for axum")
     args = parser.parse_args()
     if (args.file is None) != (args.report is None):
         parser.error("Use --file and --report together for repair.")
+    if args.actix and args.install is None:
+        parser.error("Use --actix with --install.")
     if args.control is not None and not 1 <= args.control <= 65535:
         parser.error("Use the printed control port from 1 to 65535.")
     kind = "test" if args.test else "bin" if args.bin else "lib"
@@ -222,7 +226,7 @@ def main() -> None:
         parser.error("Name one Cargo target with --test, --bin or --lib. Only --install needs none.")
     try:
         if args.install is not None:
-            RustTests.install(args.install)
+            RustTests.install(args.install, "actix" if args.actix else "axum")
             return
         selected = args.file.read_text("utf-8").splitlines() if args.file is not None else None
         tests = RustTests.build(args.test or args.bin, kind)
