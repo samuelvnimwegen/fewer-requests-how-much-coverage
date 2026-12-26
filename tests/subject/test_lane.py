@@ -5,6 +5,7 @@ import pytest
 
 from lesstests.coverage.jacoco import AgentCoverage, JaCoCo
 from lesstests.record.proxy import RecordingProxy
+from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.subject.lane import Lane
 from lesstests.subject.service import DatabaseService, DockerService
@@ -92,6 +93,7 @@ def test_env_file_cannot_send_a_lane_to_another_port(monkeypatch: pytest.MonkeyP
 
 def test_live_subject_moves_only_local_proxy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("LESSTESTS_LANE", "1")
+    monkeypatch.setattr(CertificateAuthority, "java_truststore", lambda self, path, password: path)
     subject = replace(GOOGLE_DRIVE, ca_folder=tmp_path / "ca")
     connection = subject.connect(dict.fromkeys(subject.required_env, "dummy"))
     assert connection.settings.properties["lesstests.proxy.port"] == "8189"
