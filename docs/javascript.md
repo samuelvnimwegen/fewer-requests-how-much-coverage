@@ -280,6 +280,8 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
+* Use Jest 30.2 or newer for a file with both `test.concurrent` and plain tests. Jest 30.0 and 30.1 run them at the same time, so `join` refuses the recording. Jest 29.7 works.
+* A test that timed out can keep running and send more requests. They count for the test that runs at that moment. Give the slow test more time and record again.
 
 ### Other JavaScript runners
 

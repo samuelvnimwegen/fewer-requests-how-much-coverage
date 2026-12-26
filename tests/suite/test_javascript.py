@@ -832,6 +832,44 @@ for (const filepath of ["one.js", "two.js"]) {
     assert len(marks.read_text().splitlines()) == 2
 
 
+def test_jest_starts_a_concurrent_test_inside_its_own_window(node: str, tmp_path: Path) -> None:
+    """Jest 29 starts every concurrent body before the first test and only waits for it later."""
+    modules = tmp_path / "node_modules/jest-environment-node"
+    modules.mkdir(parents=True)
+    (modules / "index.js").write_text("exports.TestEnvironment = class {};")
+    script = """
+const env = new (require(process.argv[1]))({}, { testPath: "api.test.js" });
+const now = () => (performance.timeOrigin + performance.now()) * 1e6;
+let started;
+const plain = { name: "plain", errors: [], fn: async () => {} };
+const slow = { name: "slow", errors: [], concurrent: true, fn: async () => { started = now(); } };
+const rootDescribeBlock = { children: [plain, slow] };
+const emit = (name, test) =>
+  env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+(async () => {
+  emit("run_start");
+  emit("run_describe_start");
+  const early = slow.fn();
+  slow.fn = () => early;
+  for (const test of [plain, slow]) {
+    emit("test_start", test);
+    emit("test_started", test);
+    await test.fn();
+    emit("test_done", test);
+  }
+  emit("run_describe_finish");
+  emit("run_finish");
+  console.log(started);
+})();
+"""
+    marks = tmp_path / "marks"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    command = [node, "-e", script, Watch.plugin_folder() / "jest.cjs"]
+    started = float(subprocess.check_output(command, cwd=tmp_path, env=env, text=True))
+    slow = SuiteJoin.read(marks).marks[1]
+    assert slow.start_ns <= started < slow.end_ns
+
+
 def test_jest_rejects_a_second_json_destination_before_launch(node: str, tmp_path: Path) -> None:
     command = [node, Watch.plugin_folder() / "run.cjs", "jest", "--marks", "marks", "--", "--json", "--outputFile=x"]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
