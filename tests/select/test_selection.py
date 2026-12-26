@@ -184,3 +184,28 @@ def test_traffic_items_count_in_the_budget_program_and_in_its_cover() -> None:
     passing = CoverageMatrix(coverage, requests, [_test("green"), _test("other")], traffic)
     assert passing.items == plain.items
     assert CoverBudget().pick(passing, coverage, requests) == [_test("green"), _test("other")]
+
+
+def test_prerequisites_change_the_optimum_instead_of_growing_the_pick() -> None:
+    candidates = _sets({"dependent": {"a", "b"}, "setup": set(), "other": {"a", "b"}})
+    requests = {_test("dependent"): 1, _test("setup"): 1, _test("other"): 3}
+    target = CoverageSet.union(candidates.values())
+    needs = [(_test("dependent"), _test("setup"))]
+    assert SmallestCover().select(candidates, requests, target, requires=needs) == [_test("other")]
+    matrix = CoverageMatrix(SuiteCoverage(candidates, target, {}), requests, candidates, requires=needs)
+    assert CoverageSelector().select(matrix, 1) == [_test("other")]
+
+
+def test_empty_item_budget_cannot_keep_a_dependent_without_its_setup() -> None:
+    matrix = _matrix({"expensive": set(), "cheap": set(), "other": set()}, {"expensive": 8, "cheap": 1, "other": 2})
+    matrix.requires = [(_test("cheap"), _test("expensive"))]
+    assert CoverageSelector().select(matrix, 1) == [_test("other")]
+
+
+def test_partial_traffic_target_keeps_the_prerequisite_even_when_it_has_no_items() -> None:
+    candidates = _sets({"root": set(), "child": set(), "other": {"a"}})
+    root, child, other = _test("root"), _test("child"), _test("other")
+    traffic = TrafficCoverage({"fields": {("x",): {child}, ("y",): {other}}})
+    target = CoverageSet.union(candidates.values())
+    chosen = SmallestCover().select(candidates, dict.fromkeys(candidates, 1), target, traffic, 0.75, [(child, root)])
+    assert chosen == sorted([root, child, other])
