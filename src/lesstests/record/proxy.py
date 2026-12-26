@@ -2,6 +2,7 @@
 
 import contextlib
 import http.client
+import selectors
 import socket
 import ssl
 import threading
@@ -96,7 +97,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         sent_ns = time.time_ns()
         try:
             body = self._read_body()
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, OverflowError) as error:
             log.fail(f"{self._label()}: unreadable request body: {error}")
 
             # The rest of a broken body is still on the connection, so it can't carry another request.
@@ -217,23 +218,43 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def _read_body(self) -> bytes:
         if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
             return self._read_chunked()
-        length = int(self.headers.get("Content-Length") or 0)
-        return self.rfile.read(length) if length else b""
+        length = self.headers.get("Content-Length", "0").strip()
+        if not length.isascii() or not length.isdecimal():
+            raise ValueError("Invalid content length")
+        return self._read_exact(int(length))
+
+    def _read_exact(self, size: int) -> bytes:
+        data = bytearray()
+        while len(data) < size:
+            part = self.rfile.read(min(size - len(data), 65536))
+            if not part:
+                raise ValueError("Incomplete request body")
+            data.extend(part)
+        return bytes(data)
 
     def _read_chunked(self) -> bytes:
         data = bytearray()
         while True:
-            size = int(self.rfile.readline().split(b";")[0].strip(), 16)
+            line = self.rfile.readline().partition(b";")[0].strip()
+            if not line or line.strip(b"0123456789abcdefABCDEF"):
+                raise ValueError("Invalid chunk size")
+            size = int(line, 16)
             if size == 0:
                 self._skip_trailers()
                 return bytes(data)
-            data += self.rfile.read(size)
-            self.rfile.readline()
+            data += self._read_exact(size)
+            if self.rfile.readline(2) != b"\r\n":
+                raise ValueError("Missing chunk terminator")
 
     def _skip_trailers(self) -> None:
-        """Read the trailer headers up to the blank line, so the next request on the connection starts clean."""
-        while self.rfile.readline() not in (b"\r\n", b"\n", b""):
-            pass
+        """Read the trailer headers up to the blank line, so the next request starts clean.
+
+        Raises:
+            ValueError: If the upload ends before the blank line.
+        """
+        while (line := self.rfile.readline()) != b"\r\n":
+            if not line:
+                raise ValueError("Incomplete chunk trailers")
 
 
 class _ProxyServer(_LoggingServer):
@@ -309,6 +330,19 @@ class _TunnelHandler(_ForwardingHandler):
         context = self._intercepting.upstream_context
         return http.client.HTTPSConnection(self._host, self._port, timeout=60, context=context)
 
+    @staticmethod
+    def _stale(connection: http.client.HTTPConnection) -> bool:
+        """Check the idle socket before sending anything the service could act on.
+
+        Returns:
+            True if the connection closed or has unexpected data after a complete response.
+        """
+        if connection.sock is None or connection.sock.fileno() < 0:
+            return True
+        with selectors.DefaultSelector() as selector:
+            selector.register(connection.sock, selectors.EVENT_READ)
+            return bool(selector.select(0))
+
     def _send_upstream(self, request: HttpRequest) -> HttpResponse:
         """Reuse one upstream connection per tunnel, so every request doesn't pay for a new TLS handshake.
 
@@ -316,10 +350,13 @@ class _TunnelHandler(_ForwardingHandler):
             The answer.
 
         Raises:
-            RemoteDisconnected: If a fresh connection closes before it answers.
-            ConnectionResetError: If a fresh connection is reset.
-            BrokenPipeError: If a fresh connection breaks while sending.
+            RemoteDisconnected: If a write or a fresh connection closes before it answers.
+            ConnectionResetError: If a write or a fresh connection is reset.
+            BrokenPipeError: If a write or a fresh connection breaks while sending.
         """
+        if self._open is not None and self._stale(self._open):
+            self._open.close()
+            self._open = None
         reused = self._open is not None
         if self._open is None:
             self._open = self._connect()
@@ -328,10 +365,10 @@ class _TunnelHandler(_ForwardingHandler):
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
             self._open.close()
             self._open = None
-            if not reused:
+            if not reused or request.method not in ("GET", "HEAD", "OPTIONS"):
                 raise
 
-            # The host closed an idle connection before reading the request, so one fresh try is safe.
+            # The service may have applied a write before disconnecting. Only retry reads.
             self._open = self._connect()
             return self._talk(self._open, request)
 
