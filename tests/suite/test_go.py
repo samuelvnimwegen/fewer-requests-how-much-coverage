@@ -97,12 +97,27 @@ def test_an_old_go_command_gets_the_needed_version(tmp_path: Path, monkeypatch: 
 
     monkeypatch.setattr(subprocess, "run", run)
     path = tmp_path / "out"
-    with pytest.raises(ValueError, match=r"Go 1\.17 or newer"):
+    with pytest.raises(ValueError, match=r"Go 1\.18 or newer"):
         if mode == "record":
             GoTests.record(path, ".")
         else:
             GoTests(["go#TestA"]).run(path)
     assert not path.exists()
+
+
+def test_a_different_list_names_the_go_version_that_can_select_several_subtests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: Go 1.17 reads the bar between two paths as part of one name and runs one of them."""
+
+    def run(command: list[str], *, env: dict[str, str], **_: object) -> subprocess.CompletedProcess[bytes]:
+        Path(env["LESSTESTS_GO_PICK"]).with_suffix(".seen").write_text("TestA/one\n")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(ValueError, match=r"Use Go 1\.18 or newer"):
+        GoTests(["go#TestA/one", "go#TestA/two"]).run(tmp_path / "out")
+    assert not (tmp_path / "out").exists()
 
 
 @pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")

@@ -120,3 +120,11 @@ def test_deno_checks_inputs_before_opening_marks(deno: list[str]) -> None:
     assert result.returncode
     assert Path("saved").read_text() == "keep\n"
     assert not Path("saved.status").exists()
+
+
+def test_an_old_deno_names_the_needed_version(deno: list[str]) -> None:
+    """Requirement: Deno before 2.4 has no --preload and stops before any test."""
+    script = "#!/usr/bin/env node\nconsole.error(\"unexpected argument '--preload'\"); process.exit(1);\n"
+    Path("deno").write_text(script)
+    result = subprocess.run([*deno, "--in-process", "run", "--", "api.ts"], timeout=10, capture_output=True, text=True)
+    assert result.returncode and "Deno 2.4 or newer" in result.stderr

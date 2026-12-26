@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -50,7 +51,10 @@ class RailsTests:
         join = SuiteJoin.read(folder / MARKS)
         if self.framework == "rspec" and (folder / "complete").read_text() != str(len(join.marks)):
             raise ValueError("RSpec stopped early. Record the full suite again without fail_fast.")
-        self._tests([mark.test for mark in join.marks])
+        ids = [mark.test for mark in join.marks]
+        if twice := [test for test, runs in Counter(ids).items() if runs > 1]:
+            raise ValueError(f"{twice[0]} ran twice. Turn retries off and record again.")
+        self._tests(ids)
         end = -1
         for mark in join.marks:
             if mark.start_ns < end or mark.end_ns < mark.start_ns:

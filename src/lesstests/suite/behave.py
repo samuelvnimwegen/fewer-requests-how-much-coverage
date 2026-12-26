@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 from lesstests.suite.serial_cases import SerialCases
 
+RUNNER = "behave.runner:Runner"
+
 
 class BehaveCases(SerialCases):
     """Run Behave serially, with one id per scenario or example row."""
@@ -54,7 +56,10 @@ class BehaveCases(SerialCases):
             ValueError: If the runner is not a serial Behave run.
         """
         config = import_module("behave.configuration").Configuration(args)
-        if getattr(config, "jobs", None) != 1 or config.dry_run or config.runner != "behave.runner:Runner":
+
+        # Behave 1.2.6 has only the serial runner and no settings for it.
+        jobs, runner = getattr(config, "jobs", 1), getattr(config, "runner", RUNNER)
+        if jobs != 1 or config.dry_run or runner != RUNNER:
             raise ValueError("Use the default Behave runner with one job and no dry run.")
         scenario = import_module("behave.model").Scenario
         original = scenario.run

@@ -1,6 +1,6 @@
 # Behave REST scenarios
 
-I ran small public demos with Behave 1.3.3. Install lesstests in the project's
+I ran small public demos with Behave 1.3.3 and a small suite with 1.2.6. Install lesstests in the project's
 Python environment. Use the default serial runner without BehaveX. Start
 [watch with a control port](control.md) and keep all output private.
 

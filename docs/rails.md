@@ -28,8 +28,8 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
 
 ## Limits
 
-The launcher sets `RAILS_ENV=test` and `PARALLEL_WORKERS=1` for recording and repair. Keep the tests and requests on the main thread. The recorder refuses work it sees in another process or thread and rejects overlapping tests. Use one runner per suite. The repair command checks the actual list and order before writing XML. A skip or pending example counts as red in a pick.
+The launcher sets `RAILS_ENV=test` and `PARALLEL_WORKERS=1` for recording and repair. Keep the tests and requests on the main thread. The recorder refuses work it sees in another process or thread and rejects overlapping tests. Use one runner per suite. Turn off `minitest-retry`, since a second run of a test stops the recording. With `rspec-retry` a test owns the requests of all its attempts. The repair command checks the actual list and order before writing XML. A skip or pending example counts as red in a pick.
 
 The recorder writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns the framework exit code. If the Rack app raises, the recorder saves the method, target and buffered request body and raises the same error again. A test that catches the error still owns that request. Its status in `suite.jsonl` is `null`, so a pick can cover the missing answer separately from a normal response. Requests between tests are counted as unowned. The recorder uses the buffered request and response. Use ordinary Rack test input. It cannot safely read a custom stream. It omits headers, but URLs, bodies and test names can contain private data. Keep the recording private.
 
-I checked Rails 7.2, Minitest 5 and rspec-rails 7.1. Controller tests, browser tests and direct Rack calls use other paths.
+I checked Rails 7.2, Minitest 5 and rspec-rails 7.1. A small suite also gave the right pick with RSpec 3.10 and Minitest 5.15 on Action Pack 6.1, and RSpec 3.13 and Minitest 6.1 on Action Pack 8.1. Controller tests, browser tests and direct Rack calls use other paths.

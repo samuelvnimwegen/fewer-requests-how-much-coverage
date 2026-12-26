@@ -72,7 +72,7 @@ class GoTests:
         text = "".join(json.loads(line).get("Output", "") for line in events)
         print(text, end="")
         if "flag provided but not defined: -shuffle" in text:
-            raise ValueError("The installed Go is too old. Use Go 1.17 or newer. The go line in go.mod can stay.")
+            raise ValueError("The installed Go is too old. Use Go 1.18 or newer. The go line in go.mod can stay.")
 
     @staticmethod
     def _overlay(path: Path, extra: list[Path]) -> str:
@@ -179,7 +179,8 @@ class GoTests:
             if entered != tests.names:
                 GoTests._show(events)
                 raise ValueError(
-                    "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
+                    "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial. "
+                    "Go 1.17 cannot select several subtests. Use Go 1.18 or newer."
                 )
             tests.report(events, result.returncode, path, serial=fixed)
             return result.returncode

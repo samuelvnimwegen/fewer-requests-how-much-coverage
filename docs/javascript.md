@@ -55,8 +55,9 @@ lesstests join --run run
 Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
 
 * I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
-  I also ran Jest 29.7.0, Vitest 3.2.7 and Mocha 10.8.2 on Node 22.23.5, and Mocha 11.8.2 on Node 24.19.0.
-  Older Node versions can lack the HTTP diagnostics events.
+  I also ran a small suite with Jest 27 to 30, Mocha 9 to 12 and Vitest 1 to 5 on Node 22.23.5,
+  and Mocha 11.8.2 on Node 24 and 26.
+  The recorder needs Node 22.12 or newer and refuses older versions.
 * This records HTTP/1 between a Node client and a server in the same worker, including
   random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
   `inject` uses light-my-request 6.8.4 without a socket. Its internal fields can change.
@@ -106,7 +107,7 @@ complete bodies before using `looks`.
 
 ### Bun test
 
-Use Bun 1.5.0 with Node 22 as the launcher. [Wrap the handler](#requests-sent-straight-to-a-handler)
+Use Bun 1.5 or newer with Node 22 as the launcher. [Wrap the handler](#requests-sent-straight-to-a-handler)
 in your test helper. For Elysia use `app.handle`. Give the launcher the same list of
 individual test files on every run. Run in the project root with lesstests installed.
 
@@ -204,7 +205,7 @@ Keep requests out of module loading since it shares the first test's window.
 
 ### Deno test
 
-Use Deno 2.9.10 and Node 22. In your test helper wrap the function that takes a
+Use Deno 2.4 or newer and Node 22. In your test helper wrap the function that takes a
 Request. For a Fresh app the code looks like this.
 
 ```ts
@@ -253,8 +254,8 @@ options are `--no-check`, `--no-lock` and `--node-modules-dir=none`.
 lesstests watch --listen 7700 --upstream 7701 --out run --runner playwright
 ```
 
-Use Playwright Test with `--last-failed-file` support (tested with 1.66). Set the
-`baseURL` of the `request` fixture to the proxy. The helper runs one worker and
+Use Playwright Test 1.61 or newer (tested with 1.66). Older versions can record but
+cannot rerun a list of tests. Set the `baseURL` of the `request` fixture to the proxy. The helper runs one worker and
 reads the times of the test and its hooks from that worker. It passes Playwright's
 own test ids back through a temporary list for `--last-failed`. Playwright requires
 different titles in the same suite.

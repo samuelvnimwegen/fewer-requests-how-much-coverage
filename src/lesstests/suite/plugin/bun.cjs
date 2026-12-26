@@ -3,6 +3,7 @@ const Marks = require("./marks.cjs");
 const marks = new Marks();
 const seen = new Set();
 
+if (!aroundEach) throw Error("Use Bun 1.5 or newer.");
 aroundEach(async (run, taskContext) => {
   const { task } = taskContext;
   const { id, name, file, result } = task;
