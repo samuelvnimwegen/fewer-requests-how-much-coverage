@@ -18,14 +18,43 @@ class DailyItems:
     """The exact item numbers and test positions of one reduction."""
 
     @staticmethod
-    def available(layout: Path) -> bool:
-        """Check for a joined suite with source hashes.
+    def direct(layout: Path) -> dict[str, Any]:
+        """Read source hashes carried by an in process recording.
+
+        Returns:
+            The direct header or an empty mapping for joined recordings.
+
+        Raises:
+            ValueError: If the sources do not match or two recordings share a folder.
+        """
+        with layout.open(encoding="utf-8") as file:
+            head = json.loads(next((line for line in file if line.strip()), "{}"))
+        if not isinstance(head, dict) or "sources" not in head:
+            return {}
+        if any((layout.parent / name).exists() for name in (MARKS, EXCHANGES)):
+            raise ValueError("Keep the in process recording in a separate folder from marks and exchanges.")
+        if (
+            not isinstance(head["sources"], dict)
+            or list(head["sources"]) != head.get("tests")
+            or type(head.get("recorded")) is not int
+            or head["recorded"] <= 0
+        ):
+            raise ValueError("Invalid in process sources. Record again with LESSTESTS_SOURCES=1.")
+        return head
+
+    @classmethod
+    def available(cls, layout: Path) -> bool:
+        """Check for a suite with source hashes.
 
         Returns:
             Whether the recording can support a daily plan.
         """
         marks = layout.parent / MARKS
-        if layout.name != LAYOUT or not marks.is_file() or not (layout.parent / EXCHANGES).is_file():
+        if layout.name != LAYOUT:
+            return False
+        if cls.direct(layout):
+            return True
+        if not marks.is_file() or not (layout.parent / EXCHANGES).is_file():
             return False
         with marks.open("rb") as file:
             return any(b'"source"' in line for line in file)
@@ -33,7 +62,8 @@ class DailyItems:
     @staticmethod
     def _digest(layout: Path, tests: list[str], rows: dict[str, Any]) -> str:
         digest = hashlib.sha256(json.dumps([tests, rows], sort_keys=True).encode())
-        for path in (layout, layout.parent / MARKS, layout.parent / EXCHANGES):
+        paths = (layout,) if DailyItems.direct(layout) else (layout, layout.parent / MARKS, layout.parent / EXCHANGES)
+        for path in paths:
             with path.open("rb") as file:
                 digest.update(hashlib.file_digest(file, "sha256").digest())
         return digest.hexdigest()
@@ -86,24 +116,32 @@ class DailyPick:
     """A pick for future runs with no request data."""
 
     def __init__(self, folder: Path, kept: list[str], pick: Path | None = None) -> None:
-        """Read the same test windows for both source hashes and request ownership.
+        """Read the source hashes for the recording that supplied the item numbers.
 
         Raises:
             ValueError: If the recording lacks hashes or the pick does not match.
         """
-        join = SuiteJoin.read(folder / MARKS)
-        counts = Counter(mark.test for mark in join.marks)
+        if head := DailyItems.direct(folder / LAYOUT):
+            self.recorded = head["recorded"]
+            sources = head["sources"]
+        else:
+            if not (folder / MARKS).is_file():
+                raise ValueError("Missing marks or in process hashes. Record again with LESSTESTS_SOURCES=1.")
+            try:
+                marks = SuiteJoin.read(folder / MARKS).marks
+            except (TypeError, KeyError) as error:
+                raise ValueError("Invalid marks. Record again.") from error
+            counts = Counter(mark.test for mark in marks)
+            sources = {mark.test: mark.source if counts[mark.test] == 1 else None for mark in marks}
+            self.recorded = marks[0].start_ns // 10**9 if marks else 0
         self.sources = {
-            mark.test: mark.source
-            if counts[mark.test] == 1 and isinstance(mark.source, str) and re.fullmatch("[a-f0-9]{64}", mark.source)
-            else None
-            for mark in join.marks
+            test: value if isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) else None
+            for test, value in sources.items()
         }
         if not any(self.sources.values()):
             raise ValueError("Record again with LESSTESTS_SOURCES=1 using a supported runner.")
         if not kept or set(kept).difference(self.sources):
             raise ValueError("Give a nonempty --kept list from the same recording.")
-        self.recorded = join.marks[0].start_ns // 10**9
         reached = DailyItems.read(pick or folder / "pick", folder, list(self.sources), kept)
         owners = {}
         for test in kept:

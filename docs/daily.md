@@ -29,6 +29,17 @@ the folder from `reduce`, for example `lesstests daily --run run --pick pick --k
 The list must include a complete pick. Repair can add tests. If an older reduction
 lacks the items, run `reduce` again with the same options on the original joined recording.
 
+For a Python client that calls the API in process, record serially in a new
+folder. Keep the name `suite.jsonl`. With `LESSTESTS_SOURCES=1` the first line
+also holds the test file hashes and recording time. Skip `join` and keep the
+recording separate from proxy logs. Check the pick on its own before use.
+
+```bash
+LESSTESTS_SOURCES=1 python -m pytest tests -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
+lesstests reduce --recording run/suite.jsonl --out run/pick
+lesstests daily --run run --kept run/pick/cover.txt --out daily.json
+```
+
 Review `daily.json` before committing it. It holds the recording time, test ids,
 SHA256 hashes of test files and a list of covering ids for each dropped test.
 Even an id can expose a secret in a parameter. Never commit or upload the run
@@ -243,7 +254,9 @@ escape the check. Run the full suite when these change.
 
 Only passing tests with requests and with every recorded item covered can
 be left out, even with a percentage budget. Matching traffic does not prove
-matching assertions. A file hash misses changes in helpers, fixtures, external
+matching assertions. Skipping an earlier test can leave the client or server in a
+different state during the daily run even if every remaining test passes.
+A file hash misses changes in helpers, fixtures, external
 parameter data with the same ids and the API itself. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.

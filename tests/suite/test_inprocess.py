@@ -580,3 +580,123 @@ def test_post():
         Call(test, "GET", "/api/end?key=a%20b", 200, b"", b"answer"),
     ]
     assert "1 unanswered" in result.stdout
+
+
+def test_direct_daily_matches_join_and_detects_stale_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests import cli
+    from lesstests.suite.daily import DailyPick
+
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    source = tmp_path / "test_api.py"
+    source.write_text(
+        SUITE.split("send('/unowned')")[0]
+        + """
+def test_a(): send('/a')
+def test_copy(): send('/a')
+def test_idle(): pass
+"""
+    )
+    direct, joined = tmp_path / "direct", tmp_path / "joined"
+    run = _pytest(
+        tmp_path,
+        "-p",
+        "lesstests_marks",
+        "--lesstests-marks",
+        "joined/marks.jsonl",
+        "--lesstests-in-process",
+        "direct/suite.jsonl",
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+    layout = direct / "suite.jsonl"
+    suite = SuiteRecording.load(layout)
+    marks = SuiteJoin.read(joined / "marks.jsonl").marks
+    times = {mark.test: mark.start_ns for mark in marks}
+    with (joined / "exchanges.jsonl").open("w") as file:
+        for call in suite.calls:
+            row = call.to_dict()
+            row["ns"] = times[row.pop("test")]
+            print(json.dumps(row), file=file)
+    cli.main(["join", "--run", str(joined)])
+    assert SuiteRecording.load(joined / "suite.jsonl") == suite
+    source.write_text(source.read_text() + "\n")
+    for folder in (direct, joined):
+        cli.main(["reduce", "--recording", str(folder / "suite.jsonl"), "--out", str(folder / "pick")])
+    kept = (direct / "pick/cover.txt").read_text().splitlines()
+    plan = DailyPick(direct, kept)
+    proxy = DailyPick(joined, kept)
+    assert plan.sources == proxy.sources
+    assert abs(plan.recorded - proxy.recorded) <= 1
+    assert plan.dropped == proxy.dropped == {next(t for t in suite.tests[:2] if t not in kept): kept}
+    plan.save(direct / "daily.json")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-daily", "direct/daily.json")
+    assert result.returncode == 0, result.stderr
+    assert "3 ran, 0 left out" in result.stdout
+    for path in (layout, direct / "pick/reduction.json", joined / "marks.jsonl", joined / "exchanges.jsonl"):
+        original = path.read_bytes()
+        folder = joined if path.parent == joined else direct
+        path.unlink()
+        with pytest.raises((ValueError, OSError)):
+            DailyPick(folder, kept)
+        path.write_bytes(original.replace(b"/a", b"/b") if path == layout else b"{}")
+        with pytest.raises((ValueError, OSError)):
+            DailyPick(folder, kept)
+        path.write_bytes(original)
+
+
+def test_direct_sources_require_opt_in_and_unique_test_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LESSTESTS_SOURCES", raising=False)
+    (tmp_path / "test_api.py").write_text("def test_one(): pass\ndef test_two(): pass\n")
+    (tmp_path / "conftest.py").write_text("def pytest_collection_modifyitems(items): items.append(items[0])\n")
+    layout = tmp_path / "suite.jsonl"
+    args = ("-p", "lesstests_marks", "--lesstests-in-process", str(layout))
+    assert _pytest(tmp_path, *args).returncode == 0
+    ordinary = json.loads(layout.read_text())
+    from lesstests.suite.daily import DailyPick
+
+    with pytest.raises(ValueError, match="LESSTESTS_SOURCES=1"):
+        DailyPick(tmp_path, ["test_api.py::test_two"])
+    assert "sources" not in ordinary and "recorded" not in ordinary
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    assert _pytest(tmp_path, *args).returncode == 0
+    head = json.loads(layout.read_text())
+    assert head.pop("recorded") > 0
+    sources = head.pop("sources")
+    assert sources["test_api.py::test_one"] is None
+    assert len(sources["test_api.py::test_two"]) == 64
+    assert head == ordinary
+
+
+def test_direct_only_export_binds_the_original_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests import cli
+    from lesstests.suite.daily import DailyPick
+
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_api.py").write_text(
+        SUITE.split("send('/unowned')")[0] + "def test_a(): send('/a')\ndef test_copy(): send('/a')\n"
+    )
+    args = ("-p", "lesstests_marks")
+    record = _pytest(tmp_path, *args, "--lesstests-in-process", "run/suite.jsonl")
+    assert record.returncode == 0
+    run = tmp_path / "run"
+    layout = run / "suite.jsonl"
+    pick = run / "pick"
+    cli.main(["reduce", "--recording", str(layout), "--out", str(pick)])
+    plan = tmp_path / "daily.json"
+    cli.main(["daily", "--run", str(run), "--kept", str(pick / "cover.txt"), "--out", str(plan)])
+    small = _pytest(tmp_path, *args, "--lesstests-daily", str(plan))
+    assert small.returncode == 0 and "1 ran, 1 left out" in small.stdout
+    kept = (pick / "cover.txt").read_text().splitlines()
+    marks = run / "marks.jsonl"
+    marks.touch()
+    with pytest.raises(ValueError, match="separate folder"):
+        DailyPick(run, kept)
+    marks.unlink()
+    lines = layout.read_text().splitlines(keepends=True)
+    head = json.loads(lines[0])
+    head["sources"][kept[0]] = "a" * 64
+    lines[0] = json.dumps(head) + "\n"
+    layout.write_text("".join(lines))
+    with pytest.raises(ValueError, match="stale"):
+        DailyPick(run, kept)

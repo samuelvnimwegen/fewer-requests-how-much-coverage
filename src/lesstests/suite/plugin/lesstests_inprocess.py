@@ -20,8 +20,9 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import TestWindow, private_file
+    from .lesstests_marks import TestWindow, private_file, sources
 else:
+    sources = import_module("lesstests_marks").sources
     TestWindow = import_module("lesstests_marks").TestWindow
     private_file = import_module("lesstests_marks").private_file
 
@@ -83,6 +84,8 @@ class Recorder:
         """Keep requests in dispatch order until the clients finish reading their streams."""
         self.config = config
         self.path = path
+        self.sources: dict[str, str | None] = {}
+        self.recorded = 0
         self.current: TestWindow | None = None
         self.running: dict[str, TestWindow] = {}
         self.workers: dict[str, str] = {}
@@ -94,11 +97,20 @@ class Recorder:
         self.rows: list[dict[str, Any]] = []
         self.unowned = self.unanswered = self.incomplete = 0
 
+    def pytest_collection_finish(self, session: Any) -> None:
+        """Hash test files before execution for a serial daily plan."""
+        if os.getenv("LESSTESTS_SOURCES") == "1" and self.config.getoption("dist", default="no") == "no":
+            self.sources = sources(session.items)
+
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
         if nodeid in self.running:
             self.conflict = nodeid
         self.running[nodeid] = TestWindow(nodeid)
+        if not self.outcomes:
+            self.recorded = self.running[nodeid].start_ns // 10**9
+        elif nodeid in self.outcomes:
+            self.sources.pop(nodeid, None)
         self.outcomes.setdefault(nodeid, None)
         # A controller also receives every worker's start and finish events.
         if hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no":
@@ -167,6 +179,9 @@ class Recorder:
             return
         outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
+        if self.sources and not self.running and session.exitstatus in (0, 1):
+            head["sources"] = {test: self.sources.get(test) for test in outcomes}
+            head["recorded"] = self.recorded
         with private_file(self.path) as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)
