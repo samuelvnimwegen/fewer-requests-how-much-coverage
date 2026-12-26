@@ -211,7 +211,10 @@ class ValueDomain:
         found: list[Edge] = []
         if limits.listed:
             if inside:
-                found.extend(Edge("listed", value) for value in limits.listed)
+                for value in limits.listed:
+                    if self.kind is Kind.INTEGER and isinstance(value, float) and value.is_integer():
+                        value = int(Fraction(str(value)))
+                    found.append(Edge("listed", value))
             elif self.kind is Kind.STRING:
                 longest = max((v for v in limits.listed if isinstance(v, str)), key=len, default="")
                 found.append(Edge("listed", longest + "x"))
