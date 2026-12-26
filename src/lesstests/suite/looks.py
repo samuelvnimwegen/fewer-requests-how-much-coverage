@@ -88,6 +88,8 @@ class Looks:
         self.recording = SuiteRecording.load(path)
         if any(call.incomplete_upload for call in self.recording.calls):
             raise ValueError("looks cannot replay an incomplete upload.")
+        if any(call.status == 101 for call in self.recording.calls):
+            raise ValueError("looks cannot replay a WebSocket.")
         if any(call.status is None for call in self.recording.calls):
             raise ValueError("looks cannot replay a request without an answer.")
         if any(call.service for call in self.recording.calls):
