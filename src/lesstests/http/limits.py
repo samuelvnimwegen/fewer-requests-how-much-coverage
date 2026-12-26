@@ -157,8 +157,9 @@ class Limits:
             raise ValueError
         if not bounds:
             return None, False
-        bound, exclusive = max(bounds)
+        bound, exclusive = max(bounds, key=lambda pair: (Fraction(str(pair[0])), pair[1]))
         if kind == "integer":
+            bound = Fraction(str(bound))
             return sign * (math.floor(bound) + 1 if exclusive else math.ceil(bound)), False
         return sign * bound, exclusive
 
