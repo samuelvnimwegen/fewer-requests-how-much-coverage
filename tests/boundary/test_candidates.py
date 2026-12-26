@@ -114,3 +114,10 @@ def test_a_packed_list_or_a_scalar_in_place_of_a_list_is_not_one_item() -> None:
     record = _record(Exchange(request("POST", "/v2/pet?packed=ab,c&multi=ab", {"names": "ab"}), answer(200, {})))
     candidates = CandidateFinder(API, limits).find([record]).found
     assert [c.place.name for c in candidates if not c.domain.limits.skip] == ["multi"]
+
+
+def test_report_names_distinguish_slashes_in_keys_from_nested_fields() -> None:
+    body = {"a/b": 1, "a": {"b": 2}, "a~1b": 3}
+    record = _record(Exchange(request("POST", "/v2/pet", body), answer(200, {})))
+    candidates = _finder().find([record]).found
+    assert len({candidate.id for candidate in candidates}) == 3
