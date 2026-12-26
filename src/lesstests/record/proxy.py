@@ -386,26 +386,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         connection.putrequest(request.method, request.target, skip_host=True, skip_accept_encoding=True)
         for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
             connection.putheader(key, value)
-        data = request.body.data
+        if connection.sock is None:
+            connection.connect()
 
-        # Some APIs refuse chunks or need a length, so the body goes on framed the way the test sent it.
-        if request.headers.get("Transfer-Encoding") is not None:
-            connection.putheader("Transfer-Encoding", "chunked")
-            if self._trailers.pairs:
-                connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
-            connection.endheaders()
-            if data:
-                connection.send(f"{len(data):x}\r\n".encode())
-                connection.send(data)
-                connection.send(b"\r\n")
-            connection.send(b"0\r\n")
-            for name, value in self._trailers.pairs:
-                connection.send(f"{name}: {value}\r\n".encode("latin-1"))
-            connection.send(b"\r\n")
-        else:
-            if data or request.headers.get("Content-Length") is not None:
-                connection.putheader("Content-Length", str(len(data)))
-            connection.endheaders(data or None)
+        # An API may answer and hang up before it read everything. Its answer is still there to read.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            self._send_body(connection, request)
         forward = self._send_response
         trailers = bytearray()
 
@@ -445,6 +431,27 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             else:
                 body = self._relay(answer, headers, trailers)
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
+
+    def _send_body(self, connection: http.client.HTTPConnection, request: HttpRequest) -> None:
+        """Send the body framed the way the test sent it, since some APIs refuse chunks or need a length."""
+        data = request.body.data
+        if request.headers.get("Transfer-Encoding") is not None:
+            connection.putheader("Transfer-Encoding", "chunked")
+            if self._trailers.pairs:
+                connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
+            connection.endheaders()
+            if data:
+                connection.send(f"{len(data):x}\r\n".encode())
+                connection.send(data)
+                connection.send(b"\r\n")
+            connection.send(b"0\r\n")
+            for name, value in self._trailers.pairs:
+                connection.send(f"{name}: {value}\r\n".encode("latin-1"))
+            connection.send(b"\r\n")
+        else:
+            if data or request.headers.get("Content-Length") is not None:
+                connection.putheader("Content-Length", str(len(data)))
+            connection.endheaders(data or None)
 
     def _relay(self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray) -> bytes:
         """Forward available data while keeping a copy for the recording.
