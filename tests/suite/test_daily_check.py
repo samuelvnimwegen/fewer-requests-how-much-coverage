@@ -20,7 +20,12 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     plan = {
         "version": 1,
         "recorded": int(time.time()) - 3 * 86400,
-        "sources": dict.fromkeys([KEPT, *COPIES], DIGEST),
+        "sources": {
+            name: hashlib.sha256(
+                b"lesstests pytest v2\0" + name.split("::")[0].encode() + b"\0" + bytes.fromhex(DIGEST)
+            ).hexdigest()
+            for name in [KEPT, *COPIES]
+        },
         "dropped": {name: [KEPT] for name in COPIES},
     }
     path = Path("daily.json")

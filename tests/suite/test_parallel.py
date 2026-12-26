@@ -340,7 +340,10 @@ def test_worker_and_controller_ignore_the_attempt_pytest_retries(
     worker = MarkWriter(str(marks), "gw0")
     name = "test_one"
     monkeypatch.setenv("LESSTESTS_SOURCES", "1")
-    worker.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(nodeid=name, path=Path(__file__))]))
+    path = tmp_path / "test_api.py"
+    path.write_text("def test_one(): pass")
+    config = SimpleNamespace(rootpath=tmp_path, pluginmanager=None)
+    worker.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(nodeid=name, path=path, config=config)]))
     for retry in (True, False):
         controller.pytest_runtest_logstart(name)
         worker.pytest_runtest_logstart(name)

@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+from .plugin.lesstests_marks import PytestSources
+
 
 class DailyPlan:
     """The recorded files and the kept tests responsible for each omission."""
@@ -69,6 +71,8 @@ class DailyPlan:
         Returns:
             True when no omissions remain or at least half have been lost.
         """
+        tests = {self._file(test).absolute() for test in self.sources if "::" in test}
+        inputs = PytestSources(Path.cwd(), tests) if tests else None
         files: dict[Path, str | None] = {}
         gone = set()
         missing = set()
@@ -80,7 +84,7 @@ class DailyPlan:
                 continue
             path = self._file(test)
             if path not in files:
-                files[path] = self._digest(path)
+                files[path] = inputs.digest(path.absolute()) if inputs and "::" in test else self._digest(path)
             if files[path] is None:
                 missing.add(test)
             elif expected is None:
@@ -100,6 +104,8 @@ class DailyPlan:
             verdict = "This plan never left out any tests. Run the full suite."
             if unavailable:
                 verdict += " Record again if the suite changed."
+        if tests and len(changed) == len(self.sources):
+            verdict += " Older pytest plans also count all tests as changed."
         print(
             f"{age}d old, {len(self.sources)} recorded, {removals}{len(missing)} in missing files, "
             f"{hashes}{len(changed)} changed or possibly removed, {len(lost)} of {total} "

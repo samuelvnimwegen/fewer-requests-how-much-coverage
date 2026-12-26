@@ -36,20 +36,72 @@ def private_file(path: Path, *, append: bool = False) -> TextIO:
     return stream
 
 
+class PytestSources:
+    """Bind each test file to its fixture chain and the shared test inputs."""
+
+    def __init__(self, root: Path, tests: set[Path], plugins: Any = None) -> None:
+        """Hash shared files once, excluding the paths pytest collected."""
+        self.root, self.tests, self.plugins = root, tests, plugins
+        self.shared: dict[Path | None, Any] = {}
+
+    def _shared(self, folder: Path | None) -> Any:
+        if folder not in self.shared:
+            digest = hashlib.sha256(b"lesstests pytest v2\0")
+            if folder:
+                if folder.resolve() != folder:
+                    raise ValueError("Expected a test folder inside the project.")
+                files = folder.glob("*.py") if folder == self.root else folder.rglob("*")
+                suffixes = {".py", ".json", ".yaml", ".yml", ".csv"}
+                for path in sorted(p for p in files if p.suffix.lower() in suffixes and p not in self.tests):
+                    if path.name != "conftest.py" and not path.is_dir():
+                        digest.update(self._input(path))
+            self.shared[folder] = digest
+        return self.shared[folder].copy()
+
+    def _input(self, path: Path) -> bytes:
+        if not path.resolve().is_relative_to(self.root) or not path.is_file():
+            raise ValueError("Expected a file inside the project.")
+        with path.open("rb") as file:
+            name = path.relative_to(self.root).as_posix().encode()
+            return name + b"\0" + hashlib.file_digest(file, "sha256").digest()
+
+    def digest(self, path: Path) -> str | None:
+        """Include only the ancestor fixtures that pytest loaded when running.
+
+        Returns:
+            The source hash or None if an input could not be read.
+        """
+        try:
+            test = self._input(path)
+            folders = [p for p in reversed(path.parents) if p.is_relative_to(self.root)]
+            suite = next((p for p in folders[1:] if p.name in {"test", "tests"}), None)
+            digest = self._shared(self.root if path.parent == self.root else suite)
+            for folder in folders:
+                conf = folder / "conftest.py"
+                loaded = self.plugins.hasplugin(str(conf)) if self.plugins is not None else conf.is_file()
+                if loaded:
+                    digest.update(self._input(conf))
+            digest.update(test)
+            return digest.hexdigest()
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+
 def sources(items: list[Any]) -> dict[str, str | None]:
     """Hash each test file once, treating duplicate ids and missing files as unknown.
 
     Returns:
         The digest for each unambiguous node id.
     """
+    if not items:
+        return {}
+    config = items[0].config
+    inputs = PytestSources(config.rootpath, {item.path for item in items}, config.pluginmanager)
     files = {}
     found = {}
     for item in items:
         if item.path not in files:
-            try:
-                files[item.path] = hashlib.sha256(item.path.read_bytes()).hexdigest()
-            except OSError:
-                files[item.path] = None
+            files[item.path] = inputs.digest(item.path)
         found[item.nodeid] = files[item.path] if item.nodeid not in found else None
     return found
 

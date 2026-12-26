@@ -9,6 +9,11 @@ from pathlib import Path
 import pytest
 
 from lesstests import cli
+from lesstests.suite.daily_plan import DailyPlan
+
+
+def _pytest_hash(name: str, data: bytes) -> str:
+    return hashlib.sha256(b"lesstests pytest v2\0" + name.encode() + b"\0" + hashlib.sha256(data).digest()).hexdigest()
 
 
 def _pytest(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -73,7 +78,7 @@ def test_daily_tracks_file_at_recording_and_requires_every_covering_test(tmp_pat
     plan = _export(tmp_path, "test_a.py::test_a\ntest_b.py::test_b\ntest_restored.py::test_restored\n", "60")
     assert "private" not in plan.read_text()
     saved = json.loads(plan.read_text())
-    assert saved["sources"]["test_both.py::test_both"] == hashlib.sha256(original).hexdigest()
+    assert saved["sources"]["test_both.py::test_both"] == _pytest_hash("test_both.py", original)
     assert saved["dropped"] == {"test_both.py::test_both": ["test_a.py::test_a", "test_b.py::test_b"]}
     assert saved["recorded"] == rows[0]["start_ns"] // 10**9
     args = ("--lesstests-daily", "daily.json")
@@ -156,7 +161,7 @@ def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp
     path = tmp_path / "test_api.py"
     path.write_text("import pytest\n@pytest.mark.skip\ndef test_kept(): pass\ndef test_copy(): pass\n")
     kept, copy = "test_api.py::test_kept", "test_api.py::test_copy"
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = _pytest_hash("test_api.py", path.read_bytes())
     plan = {
         "version": 1,
         "recorded": int(time.time()) - 172800,
@@ -196,3 +201,113 @@ def test_daily_never_drops_failures_skips_retries_or_unreadable_files(tmp_path: 
             print(json.dumps({"ns": i, "method": "GET", "target": "/x", "status": 200}), file=exchanges)
     plan = json.loads(_export(tmp_path, "ok\n", "25").read_text())
     assert plan["dropped"] == {"copy": ["ok"]}
+
+
+def _plan(root: Path) -> Path:
+    record = _pytest(root, "--lesstests-marks", "marks.jsonl")
+    assert record.returncode == 0, record.stdout + record.stderr
+    marks = [json.loads(row) for row in (root / "marks.jsonl").read_text().splitlines()]
+    sources = {mark["test"]: mark["source"] for mark in marks}
+    dropped = {test: [test.replace("::test_copy", "::test_owner")] for test in sources if test.endswith("::test_copy")}
+    path = root / "plan.json"
+    path.write_text(json.dumps({"version": 1, "recorded": 1, "sources": sources, "dropped": dropped}))
+    return path
+
+
+def test_nested_conftest_affects_only_its_descendants(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for name in ("left", "right"):
+        folder = tmp_path / "tests" / name
+        folder.mkdir(parents=True)
+        (folder / f"test_{name}.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    fixture = tmp_path / "tests/left/conftest.py"
+    fixture.write_text("import pytest\n@pytest.fixture(autouse=True)\ndef login(request): pass\n")
+    plan = _plan(tmp_path)
+    args = ("--lesstests-daily", str(plan))
+    assert "2 ran, 2 left out" in _pytest(tmp_path, *args).stdout
+    assert not DailyPlan(plan).stale(None)
+    fixture.write_text(fixture.read_text().replace("pass", "assert request.node.name != 'test_copy'"))
+    changed = _pytest(tmp_path, *args)
+    assert changed.returncode == 1 and "3 ran, 1 left out, 2 new or changed" in changed.stdout
+    assert DailyPlan(plan).stale(None)
+    fixture.unlink()
+    assert "3 ran, 1 left out, 2 new or changed" in _pytest(tmp_path, *args).stdout
+    (tmp_path / "conftest.py").write_text("# new global fixture")
+    assert "4 ran, 0 left out" in _pytest(tmp_path, *args).stdout
+
+
+@pytest.mark.parametrize("name", ["utils.py", "test_support.py", "row.csv", "data.json", "data.yml", "data.yaml"])
+def test_shared_inputs_include_additions_edits_and_removals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    shared = tests / name
+    plan = _plan(tmp_path)
+    args = ("--lesstests-daily", str(plan))
+    shared.write_text("# new input")
+    assert DailyPlan(plan).stale(None)
+    assert "2 ran, 0 left out" in _pytest(tmp_path, *args).stdout
+    plan = _plan(tmp_path)
+    assert not DailyPlan(plan).stale(None)
+    assert "1 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    shared.write_text("# edited")
+    assert DailyPlan(plan).stale(None)
+    shared.unlink()
+    assert DailyPlan(plan).stale(None)
+
+
+def test_old_pytest_plan_runs_all_tests_even_after_a_fixture_was_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "test_api.py"
+    source.write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    plan = _plan(tmp_path)
+    saved = json.loads(plan.read_text())
+    saved["sources"] = dict.fromkeys(saved["sources"], hashlib.sha256(source.read_bytes()).hexdigest())
+    plan.write_text(json.dumps(saved))
+    result = _pytest(tmp_path, "--lesstests-daily", str(plan))
+    assert "2 ran, 0 left out, 2 new or changed" in result.stdout
+    assert "Older pytest plans" in result.stdout
+    assert DailyPlan(plan).stale(None)
+
+
+def test_pytest_uses_collected_paths_and_only_loaded_conftests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = case*.py\naddopts = --noconftest\n")
+    for name in ("one", "two"):
+        (tests / f"case_{name}.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    fixture = tests / "conftest.py"
+    fixture.write_text("raise AssertionError('ignored')")
+    plan = _plan(tmp_path)
+    fixture.write_text("raise AssertionError('still ignored')")
+    args = ("--lesstests-daily", str(plan))
+    assert "2 ran, 2 left out" in _pytest(tmp_path, *args).stdout
+    case = tests / "case_one.py"
+    case.write_text(case.read_text() + "\n")
+    assert "3 ran, 1 left out, 2 new or changed" in _pytest(tmp_path, *args).stdout
+
+
+@pytest.mark.parametrize("name", ["helper.py", "cases.json"])
+def test_shared_inputs_follow_the_outer_test_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    api = tmp_path / "hc/api/tests"
+    for folder in (api / "v1/tests", tmp_path / "backend/tests"):
+        folder.mkdir(parents=True)
+        (folder / f"test_{folder.parent.name}.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    shared = api / name
+    shared.write_text("{}")
+    plan = _plan(tmp_path)
+    args = ("--lesstests-daily", str(plan))
+    assert not DailyPlan(plan).stale(None)
+    assert "2 ran, 2 left out" in _pytest(tmp_path, *args).stdout
+    shared.write_text('{"value": 1}')
+    assert DailyPlan(plan).stale(None)
+    assert "3 ran, 1 left out, 2 new or changed" in _pytest(tmp_path, *args).stdout
