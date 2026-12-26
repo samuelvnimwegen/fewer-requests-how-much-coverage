@@ -2,17 +2,17 @@
 
 ConnTest calls the endpoint in the test process. From the Mix project root,
 use Python with lesstests installed and put Elixir and Mix on PATH.
-In the shared ConnCase, make this the last line of the quote block in `using do`.
-It must come after `@endpoint` and after `use MyAppWeb, :verified_routes`, which sets
-`@endpoint` again. With the line above it, the run stops with no requests recorded.
+In the shared ConnCase, add this line to the quote block in `using do`.
 
 ```elixir
 if Code.ensure_loaded?(LessTests), do: apply(LessTests, :install, [__MODULE__])
 ```
 
 After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
-The Python helper loads the hook. An ordinary `mix test` leaves the endpoint
-alone. Choose files that use this ConnCase and the usual ConnTest verbs.
+The Python helper loads the hook, which records every request sent through
+`Phoenix.ConnTest`, also one from a helper module or a test file with its own
+`@endpoint`. An ordinary `mix test` does not load it. Choose files that use
+this ConnCase and the usual ConnTest verbs.
 
 ```sh
 python -m lesstests.suite.elixir --out run test/api_web/gatekeeper_test.exs
@@ -22,11 +22,12 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 ```
 
 The recorder sets one case at a time and seed zero. A call needs the owner
-set in the test process. A task calling the wrapper separately, a missing
+set in the test process. A request from another process, a missing
 owner or an unfinished request invalidates the run. An exception that leaves
 the endpoint, as in `assert_error_sent`, is kept as a request without an
-answer. Direct endpoint calls,
-custom dispatch and real ports bypass the wrapper. Check the request count.
+answer. A call straight to the endpoint or a real port is not recorded. A
+request by controller action, such as `get(conn, :index)`, has no route and is
+left out too. Check the request count.
 Use JSON endpoints with ordinary buffered replies. The hook keeps binary
 bodies and encodes ConnTest parameter maps with the Phoenix JSON library.
 It omits headers. URLs and bodies can hold secrets. Keep recordings private.
