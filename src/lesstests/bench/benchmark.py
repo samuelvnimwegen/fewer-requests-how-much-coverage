@@ -214,19 +214,35 @@ class Benchmark:
         Returns:
             The first run that started, or the last attempt when none did.
         """
+        name = self.run_name(version.name, number)
+        saved = out / "runs" / f"{name}.json"
+        if saved.exists():
+            self._archive(out, name, saved)
         run = self._once(version, number, position, out)
-        for attempt in range(1, self.ATTEMPTS):
+        for _ in range(1, self.ATTEMPTS):
             if run.started:
                 break
-            name = self.run_name(version.name, number)
-            failed = out / "runs" / "failed" / f"{name}-attempt-{attempt}.json"
-            failed.parent.mkdir(parents=True, exist_ok=True)
-            failed.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
-            reports = out / "testng" / name
-            if reports.exists():
-                reports.rename(out / "testng" / f"{name}-failed-{attempt}")
+            saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+            self._archive(out, name, saved)
             run = self._once(version, number, position, out)
         return run
+
+    @staticmethod
+    def _archive(out: Path, name: str, saved: Path) -> None:
+        """Move a failed run and its reports aside before a retry, continuing the numbering across resumes."""
+        folder = out / "runs" / "failed"
+        folder.mkdir(parents=True, exist_ok=True)
+        reports = out / "testng" / name
+        attempt = 1
+        while True:
+            failed = folder / f"{name}-attempt-{attempt}.json"
+            target = reports.with_name(f"{name}-failed-{attempt}")
+            if not failed.exists() and not target.exists():
+                break
+            attempt += 1
+        if reports.exists():
+            reports.rename(target)
+        saved.rename(failed)
 
     def _order(self, number: int) -> list[SuiteVersion]:
         versions = self._plan.versions
