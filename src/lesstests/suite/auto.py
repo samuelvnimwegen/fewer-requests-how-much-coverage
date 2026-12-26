@@ -100,23 +100,26 @@ class AutoRun:
             ) from error
         code = self._record(suite, before)
         marks = self.out / MARKS
-        if code:
+        if code and (code != 1 or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
-            if code != 1 or not marks.is_file():
-                return code
+            return code
         recording = self._join(marks)
-        if code or not recording.calls:
-            return code or 1
+        failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
+        if code or failed:
+            print(f"Suite exited with code {code}. {failed} failed tests excluded from the pick.", file=sys.stderr)
+        if not recording.calls:
+            return 1
         picker = SuitePicker(recording)
         if not picker.tests:
-            raise ValueError("No passing test sent a request through the proxy.")
+            print("No passing test sent a request through the proxy.", file=sys.stderr)
+            return 1
         pick = self.out / "pick"
         summary = picker.reduce([budget], pick)
         kept = pick / f"{budget.label.rstrip('%')}.txt"
         print(ReductionReport(summary).markdown())
         print(f"Pick saved in {kept}")
         if runner is None:
-            return 0
+            return code
         study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), Scope(), runner)
         try:
             result = study.repair(checked)
@@ -124,7 +127,7 @@ class AutoRun:
             raise RuntimeError(f"{error}. Check the logs in {runner.folder}.") from error
         print(RepairReport(result).markdown())
         print(f"Checked list saved in {checked / 'repaired.txt'}")
-        return 0 if result["green"] else 1
+        return code if result["green"] else 1
 
     def _record(self, suite: PytestSuite, before: str | None) -> int:
         """Run the full suite through the proxy.

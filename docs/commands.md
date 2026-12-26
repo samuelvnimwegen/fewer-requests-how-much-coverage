@@ -122,10 +122,15 @@ custom launcher or extra flags, give the repair command explicitly, for example
 `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
 The default launcher drops all original arguments, including test paths.
 
-A failed suite keeps its exit code and makes no pick. For a test failure,
-inspect `suite.jsonl` or run [reduce](#reduce) on it separately. No requests
-in tests or a final list that did not pass every check gives exit code 1.
-Ctrl+C stops the runner and exits with 130. Use a new folder to try again.
+When pytest reports failed tests (exit code 1), the command still picks from
+passing tests with requests and runs any requested repair. It returns 1 even
+if the repaired list passes. Higher exit codes stop the run without a pick.
+No requests in passing tests or a final list that fails a check also gives 1.
+
+Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
+sending SIGTERM. After two more seconds it kills any remaining processes in
+the group. A second Ctrl+C skips the wait. The command exits with 130.
+Use a new folder to try again.
 
 ## watch and join
 

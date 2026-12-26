@@ -64,7 +64,7 @@ os.environ["API_PORT"] = str(url.port)
     assert not Path("my run/checked").exists()
 
 
-def test_a_failed_suite_leaves_its_recording_without_repair(project: list[str]) -> None:
+def test_an_all_failed_suite_leaves_its_recording_without_repair(project: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli.main([*project, "--repair", *PYTEST, "test counter.py::test_second_increment"])
     assert stopped.value.code == 1
@@ -107,15 +107,34 @@ def test_interrupt_closes_proxy_and_stops_runner(project: list[str]) -> None:
     script = """import os, signal, time
 from pathlib import Path
 Path('running').write_text(f"{os.getpid()} {os.environ['API_PORT']}")
-os.kill(os.getppid(), signal.SIGINT)
-time.sleep(30)
+try:
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(30)
+except KeyboardInterrupt:
+    Path("teardown").write_text("clean")
 """
     command = [sys.executable, "-m", "lesstests", *project, "--", sys.executable, "-c", script]
     result = subprocess.run(command, timeout=15, capture_output=True)
     assert result.returncode == 128 + signal.SIGINT
     assert b"Traceback" not in result.stderr
+    assert Path("teardown").read_text() == "clean"
     pid, port = map(int, Path("running").read_text().split())
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", port))
+
+
+def test_a_mixed_suite_still_picks_and_repairs_but_exits_one(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(
+            [*project, "--repair", *PYTEST, "test counter.py::test_second_increment", "test counter.py::test_reset"]
+        )
+    assert stopped.value.code == 1
+    assert "1 failed" in (error := capsys.readouterr().err)
+    assert "excluded from the pick" in error
+    assert Path("my run/pick/cover.txt").read_text() == "test counter.py::test_reset\n"
+    assert Path("my run/checked/repaired.txt").read_text() == "test counter.py::test_reset\n"
+    assert json.loads(Path("my run/checked/repair.json").read_text())["green"]

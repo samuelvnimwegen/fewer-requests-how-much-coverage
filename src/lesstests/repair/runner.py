@@ -6,6 +6,7 @@ import re
 import shlex
 import signal
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,8 +182,26 @@ class CommandRunner:
             CommandRunner._stop(process)
             return None
         except KeyboardInterrupt:
-            CommandRunner._stop(process)
+            CommandRunner._interrupt(process)
             raise
+
+    @staticmethod
+    def _interrupt(process: subprocess.Popen[bytes]) -> None:
+        """Give fixtures time to clean up, even if the shell exits before its children."""
+        try:
+            for sig, seconds in ((signal.SIGINT, 10), (signal.SIGTERM, 2)):
+                os.killpg(process.pid, sig)
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    process.poll()
+                    os.killpg(process.pid, 0)
+                    time.sleep(0.05)
+        except ProcessLookupError:
+            process.wait()
+            return
+        except KeyboardInterrupt:
+            pass
+        CommandRunner._stop(process)
 
     @staticmethod
     def _stop(process: subprocess.Popen[bytes]) -> None:
