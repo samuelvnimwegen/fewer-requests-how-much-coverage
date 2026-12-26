@@ -21,15 +21,17 @@ class SuiteRequest(Request):
         if self.request_json is not None:
             return super().fields
         data = self.exchange.request.body.data
-        # Include the two dashes after at most 1 KiB of preamble without copying the upload.
+        # Match the closing line before trusting a boundary in the first 1 KiB.
         offset = 0
-        if not data.startswith(b"--") and (end := data.find(b"\r\n--", 0, 1024 + 2)) >= 0:
-            offset = end + 2
-        if data.startswith(b"--", offset) and b"\r\n" in data[offset : offset + 74]:
-            try:
-                return self._parts(data, offset)
-            except (MessageError, ValueError, RecursionError, IndexError):
-                return []
+        for line in data[: 1024 + 74].split(b"\r\n"):
+            if offset > 1024 or line.lower().startswith(b"content-disposition:"):
+                break
+            if line.startswith(b"--") and data.endswith((b"\r\n" + line + b"--", b"\r\n" + line + b"--\r\n")):
+                try:
+                    return self._parts(data, offset)
+                except (MessageError, ValueError, RecursionError, IndexError):
+                    return []
+            offset += len(line) + 2
         if (
             len(data) > 8 * 1024 * 1024
             or b"=" not in data
@@ -49,11 +51,11 @@ class SuiteRequest(Request):
     @classmethod
     def _parts(cls, data: bytes, offset: int) -> list[tuple[str, Any]]:
         boundary = data[offset : offset + 74].partition(b"\r\n")[0]
-        if not re.fullmatch(rb"--[a-zA-Z0-9'()+_,./:=?-]{1,70}", boundary):
+        if boundary.endswith(b" ") or not re.fullmatch(rb"--[a-zA-Z0-9'()+_,./:=? -]{1,70}", boundary):
             return []
         fields = []
         parser = BytesHeaderParser(policy=policy.default)
-        marker = b"\r\n" + boundary
+        marker = re.compile(rb"\r\n" + re.escape(boundary) + rb"(?=\r\n|--(?:\r\n|\Z))")
         start = offset + len(boundary) + 2
         for _ in range(1024):
             # Search past the upload without copying it into the header parser.
@@ -70,13 +72,11 @@ class SuiteRequest(Request):
             fields.append((path, None))
             if message.get_param("filename", header="content-disposition"):
                 fields.append((path + "[file]", None))
-            index = data.find(marker, end + 4)
-            if index < 0:
+            match = marker.search(data, end + 4)
+            if match is None:
                 return []
-            after = index + len(marker)
+            after = match.end()
             if data.startswith(b"--", after):
                 return fields if len(data) - after <= 4 and data[after:] in (b"--", b"--\r\n") else []
-            if not data.startswith(b"\r\n", after):
-                return []
             start = after + 2
         return []
