@@ -224,3 +224,53 @@ def test_reduce_refuses_a_recording_that_changes_while_reading(
         cli.main(["reduce", "--recording", str(path), "--out", str(out)])
     assert stopped.value.code == 2
     assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "recording",
+    [
+        SuiteRecording(["quiet"], {"quiet": "passed"}, []),
+        SuiteRecording(["red"], {"red": "failed"}, [Call("red", "GET", "/error", 500)]),
+    ],
+)
+def test_reduce_refuses_an_empty_pool_and_retires_old_picks(
+    tmp_path: Path, recording: SuiteRecording, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    args = ["reduce", "--recording", str(source), "--out", str(out), "--report"]
+    _recording().save(source)
+    cli.main([*args, "--budgets", "cover", "50"])
+    personal = out / "notes.txt"
+    personal.write_text("keep this")
+    (out / "reduction.md").write_text("# REST API cover status\n")
+    recording.save(source)
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(args)
+    assert stopped.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err == "No passing test has a request. Check the proxy address and the test marks.\n"
+    assert list(out.iterdir()) == [personal]
+    assert personal.read_text() == "keep this"
+
+
+def test_empty_pool_never_writes_a_pick_in_a_fresh_folder(tmp_path: Path) -> None:
+    source, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    SuiteRecording([], {}, []).save(source)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(source), "--out", str(out)])
+    assert stopped.value.code == 1
+    assert not out.exists()
+
+
+def test_empty_pool_leaves_unrelated_files_alone(tmp_path: Path) -> None:
+    source = tmp_path / "suite.jsonl"
+    SuiteRecording(["quiet"], {"quiet": "passed"}, []).save(source)
+    files = [tmp_path / name for name in ("order.txt", "cover.txt", "reduction.json", "report.md")]
+    for path in files:
+        path.write_text("{}")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(source), "--out", str(tmp_path)])
+    assert stopped.value.code == 1
+    assert all(path.read_text() == "{}" for path in files)

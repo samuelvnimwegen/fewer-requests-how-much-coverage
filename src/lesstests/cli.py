@@ -1007,7 +1007,7 @@ class ReduceCommand:
         """Write one list of test ids per budget and print the summary.
 
         Raises:
-            SystemExit: If the input is missing fields or the solver cannot produce a usable result.
+            SystemExit: For missing fields, an empty pool or a solver without a usable result.
             ValueError: If a base path has no description.
         """
         from lesstests.select.selection import CoverBudget
@@ -1047,6 +1047,8 @@ class ReduceCommand:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
+            picker.retire(args.out, set())
+            raise SystemExit(1)
         try:
             summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
         except RuntimeError as error:
