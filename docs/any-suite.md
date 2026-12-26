@@ -182,8 +182,8 @@ reading each response in its test.
   upload or a request that cannot be read twice. The recorder warns about known gaps
   and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
   the bytes available. Requests that fail before a result exists can be absent.
-* The agent uses internal client methods and fields. Check your counts and any warnings
-  on other versions. It holds bodies in memory until the test ends. Keep the files private.
+* The agent uses internal client methods and fields. If a method it needs is missing,
+  it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
 
 ## The items
 

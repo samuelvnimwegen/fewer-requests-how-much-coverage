@@ -28,6 +28,15 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
     public byte[] transform(ClassLoader loader, String name, Class<?> type, ProtectionDomain domain, byte[] bytes) {
         if (name == null || !METHODS.containsKey(name)) return null;
         String target = METHODS.get(name);
+        try {
+            return instrument(name, target, bytes);
+        } catch (RuntimeException | LinkageError error) {
+            SpringCalls.unsupported(name + "." + target);
+            return null;
+        }
+    }
+
+    private byte[] instrument(String name, String target, byte[] bytes) {
         ClassReader reader = new ClassReader(bytes);
         ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
         reader.accept(new ClassVisitor(ASM9, writer) {
@@ -35,7 +44,7 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
 
             @Override
             public void visitEnd() {
-                if (!found) System.err.println("lesstests: unsupported client method " + name + "." + target);
+                if (!found) SpringCalls.unsupported(name + "." + (target.equals("<init>") ? "doOnCancel" : target));
                 super.visitEnd();
             }
 
@@ -49,7 +58,6 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
                 if (method.equals("applyDefaultResultActions")
                         && !descriptor.equals("(Lorg/springframework/test/web/servlet/MvcResult;)V")) return original;
                 if (method.equals("getExchangeResult") && !descriptor.endsWith("/ExchangeResult;")) return original;
-                found = true;
                 return new MethodVisitor(ASM9, original) {
                     @Override
                     public void visitCode() {
@@ -86,6 +94,7 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
                     }
 
                     private void hook(String method, String descriptor) {
+                        found = true;
                         visitMethodInsn(INVOKESTATIC, "lesstests/SpringCalls", method, descriptor, false);
                     }
                 };

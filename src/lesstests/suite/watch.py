@@ -211,6 +211,8 @@ class SuiteJoin:
                 if not line.strip():
                     continue
                 row = json.loads(line)
+                if "unsupported" in row:
+                    raise ValueError(row["unsupported"])
                 test = self.owner(int(row["ns"]))
                 if "error" in row:
                     self.unanswered += 1

@@ -209,3 +209,76 @@ public class Clients {
     assert (web.target, web.status, web.answer_body) == ("/b?x=1", 200, b"done")
     assert unread.answer_body == b""
     assert partial.answer_body == b"prefix"
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_missing_cancel_hook_invalidates_the_whole_run(tmp_path: Path) -> None:
+    # Feed the actual visitor a constructor whose doOnCancel call has disappeared.
+    asm = tmp_path / "org/springframework/asm"
+    asm.mkdir(parents=True)
+    stubs = {
+        "Opcodes": "interface Opcodes { int ASM9=9, ACC_STATIC=8, ALOAD=25, ARETURN=176, DUP=89, INVOKESTATIC=184; }",
+        "ClassReader": """
+            class ClassReader {
+                public ClassReader(byte[] b) {}
+                public void accept(ClassVisitor v, int flags) {
+                    MethodVisitor m = v.visitMethod(0, "<init>", "()V", null, null);
+                    m.visitCode();
+                    m.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false);
+                    m.visitInsn(177);
+                    v.visitEnd();
+                }
+            }
+        """,
+        "ClassWriter": """
+            class ClassWriter extends ClassVisitor {
+                public static final int COMPUTE_MAXS=1;
+                public ClassWriter(ClassReader reader, int flags) { super(9, null); }
+                public byte[] toByteArray() { return new byte[0]; }
+            }
+        """,
+        "ClassVisitor": """
+            class ClassVisitor {
+                public ClassVisitor(int api, ClassVisitor v) {}
+                public void visitEnd() {}
+                public MethodVisitor visitMethod(int a, String b, String c, String d, String[] e) { return null; }
+            }
+        """,
+        "MethodVisitor": """
+            class MethodVisitor {
+                public MethodVisitor(int api, MethodVisitor v) {}
+                public void visitInsn(int opcode) {}
+                public void visitCode() {}
+                public void visitVarInsn(int opcode, int index) {}
+                public void visitMethodInsn(int opcode, String owner, String method, String desc, boolean itf) {}
+            }
+        """,
+    }
+    for name, stub in stubs.items():
+        (asm / f"{name}.java").write_text(f"package org.springframework.asm; public {stub.strip()}")
+    harness = tmp_path / "Missing.java"
+    harness.write_text("""
+        package lesstests;
+        class Missing {
+            public static void main(String[] args) {
+                String type = "org/springframework/test/web/reactive/server/WiretapConnector$WiretapRecorder";
+                for (int i = 0; i < 2; i++) new SpringAgent().transform(null, type, null, null, new byte[0]);
+            }
+        }
+    """)
+    sources = [SUPPORT / name for name in ("SpringAgent.java", "SpringCalls.java", "SuiteMark.java")]
+    subprocess.run(["javac", "-d", tmp_path, *asm.glob("*.java"), *sources, harness], check=True)
+    marks = tmp_path / "marks.jsonl"
+    marks.write_text('{"test":"Api#one","start_ns":1,"end_ns":4,"outcome":"passed"}\n')
+    (tmp_path / "exchanges.jsonl").write_text('{"ns":2,"method":"GET","target":"/ok","status":200}\n')
+    result = subprocess.run(
+        ["java", "-cp", tmp_path, "lesstests.Missing"],
+        env={**os.environ, "LESSTESTS_MARKS": str(marks)},
+        check=True,
+        capture_output=True,
+    )
+    assert result.stderr.count(b"unsupported client method") == 1
+    assert b"doOnCancel" in result.stderr
+    with pytest.raises(ValueError, match="unsupported client method"):
+        SuiteJoin.read(marks).write(tmp_path)
+    assert not (tmp_path / "suite.jsonl").exists()

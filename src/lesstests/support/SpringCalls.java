@@ -22,7 +22,9 @@ import java.util.concurrent.CompletableFuture;
 /** Keep client data until the test finishes consuming its response. No optional client is required at compile time. */
 public final class SpringCalls {
     private static final Map<Object, SpringCalls> calls = new LinkedHashMap<>();
-    private static final Set<Object> cancelled = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<Object> cancelled =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static boolean unsupported;
     private final long time = SuiteMark.now();
     private String method;
     private String target;
@@ -186,6 +188,17 @@ public final class SpringCalls {
             if (count < 0) ended = true;
             else bytes.write(data, offset, count);
             return count;
+        }
+    }
+
+    static synchronized void unsupported(String method) {
+        if (unsupported) return;
+        unsupported = true;
+        String message = "unsupported client method " + method + ". Discard this recording.";
+        System.err.println("lesstests: " + message);
+        String path = System.getenv("LESSTESTS_MARKS");
+        if (path != null) {
+            SuiteMark.append(Path.of(path).resolveSibling("exchanges.jsonl"), "{\"unsupported\":" + quote(message) + "}\n");
         }
     }
 
