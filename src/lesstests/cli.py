@@ -1215,7 +1215,11 @@ class ReduceCommand:
             print(f"{picker.no_request_notice} {examples}", file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
-            picker.retire(args.out, set())
+            if args.out.is_dir():
+                from lesstests.previous import exclusive_output
+
+                with exclusive_output(args.out):
+                    picker.retire(args.out, set())
             raise SystemExit(1)
         try:
             summary = picker.reduce(

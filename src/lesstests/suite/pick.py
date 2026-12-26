@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lesstests.previous import exclusive_output
 from lesstests.privacy import write_private
 from lesstests.select.selection import (
     Budget,
@@ -263,8 +264,15 @@ class SuitePicker:
         labels = [budget.label for budget in budgets]
         if len(set(labels)) != len(labels):
             raise ValueError(f"Every budget needs its own label, got {', '.join(labels)}")
-        out.mkdir(parents=True, exist_ok=True)
-        picks = [self.pick(budget) for budget in budgets]
+        with exclusive_output(out):
+            return self._write_picks(out, [self.pick(budget) for budget in budgets], report, layout)
+
+    def _write_picks(self, out: Path, picks: list[Pick], report: bool, layout: Path | None) -> dict[str, Any]:
+        """Replace the lists and their reports together under the output lock.
+
+        Returns:
+            The summary of the new picks.
+        """
         self.retire(out, {pick.budget for pick in picks})
         for pick in picks:
             write_private(out / f"{pick.budget.rstrip('%')}.txt", "".join(f"{test}\n" for test in pick.tests))

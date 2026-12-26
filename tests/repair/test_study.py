@@ -220,3 +220,18 @@ def test_repair_uses_all_candidates_when_no_file_matches(tmp_path: Path, other: 
     result = AloneStudy(order, [red], Scope(), run).repair(tmp_path)
     assert runs[2] == order
     assert result["green"] and result["repairs"][0]["added"] == [setup]
+
+
+def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Path) -> None:
+    pytest.importorskip("fcntl")
+    other = AloneStudy(ORDER, ORDER[:2], Scope(), _run, 1)
+
+    def overlap(tests: list[str]) -> set[str]:
+        with pytest.raises(ValueError, match="already writing"):
+            other.repair(tmp_path)
+        return _run(tests)
+
+    AloneStudy(ORDER, ORDER[:1], Scope(), overlap, 1).repair(tmp_path)
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:1]
+    other.repair(tmp_path)
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:2]
