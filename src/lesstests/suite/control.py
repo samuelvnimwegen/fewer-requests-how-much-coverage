@@ -146,4 +146,5 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_error(400, error)
         else:
             self.send_response(204)
+            self.send_header("Connection", "close")
             self.end_headers()
