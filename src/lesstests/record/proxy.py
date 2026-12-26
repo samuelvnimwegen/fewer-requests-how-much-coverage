@@ -33,6 +33,7 @@ from lesstests.privacy import message as safe_message
 from lesstests.record.tls import CertificateAuthority
 from lesstests.record.upload import Upload
 from lesstests.record.upstream import HttpsUpstream, LocalLinks
+from lesstests.record.websocket import WebSocketPipe
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
@@ -161,7 +162,7 @@ class _LoggingServer(ThreadingHTTPServer):
             self.address_family = socket.AF_INET6
         super().__init__((listen.host, listen.port), handler)
         self.log = log
-        self.streams: set[_Stream] = set()
+        self.streams: set[_Stream | WebSocketPipe] = set()
         self.changed = threading.Condition()
         self.stopping = False
         self.fault: ProxyFault | None = None
@@ -348,7 +349,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         """Release a stream after its exchange has been recorded."""
-        self._stream: _Stream | None = None
+        self._stream: _Stream | WebSocketPipe | None = None
         self._accepted = False
         try:
             # The standard server hangs up on an empty line before a request (RFC 9112, 2.2).
@@ -385,7 +386,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         upload = self._upload
         request = self._request(Body(body))
-        if (request.headers.get("Upgrade") or "").strip().lower() == "websocket":
+        if self._websocket and not self._streams:
             log.fail(f"{self._label()}: WebSocket upgrades are not supported", sent_ns)
             self.send_error(501, "WebSocket upgrades are not supported")
             return
@@ -417,6 +418,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         if upload is None:
             self._deliver(log, Exchange(request, response, sent_ns))
+            if isinstance(self._stream, WebSocketPipe):
+                self._stream.run()
+                self.close_connection = True
         elif upload.ended(0.05):
             self._deliver(log, Exchange(self._request(Body(upload.take())), response, sent_ns))
             upload.finish()
@@ -453,9 +457,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         return self._proxy.wire
 
     def _send_status(self, status: int, reason: str, headers: Headers) -> None:
-        """Start an answer. Only a 426 keeps Upgrade, since it names the protocol the API requires."""
+        """Start an answer. Only 101 and 426 keep Upgrade, since it names the next protocol there."""
         self.send_response_only(status, reason)
-        if status == 426 and (upgrade := headers.get("Upgrade")):
+        if status in (101, 426) and (upgrade := headers.get("Upgrade")):
             self.send_header("Upgrade", upgrade)
             self.send_header("Connection", "Upgrade")
 
@@ -594,6 +598,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         remote = isinstance(self.server, _ProxyServer) and isinstance(self.server.upstream, HttpsUpstream)
         return not (remote or self._proxy.buffer_response or isinstance(self.connection, ssl.SSLSocket))
 
+    @property
+    def _websocket(self) -> bool:
+        return (self.headers.get("Upgrade") or "").strip().lower() == "websocket"
+
     def _talk(self, connection: http.client.HTTPConnection, request: HttpRequest, *, extra: bool) -> HttpResponse:
         """Send one request on a connection and read the whole answer.
 
@@ -601,7 +609,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The answer.
 
         Raises:
-            HTTPException: If the API tries to switch protocols.
+            HTTPException: If the API switches protocols without a WebSocket request.
         """
         connection.putrequest(request.method, request.target, skip_host=True, skip_accept_encoding=True)
         for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
@@ -609,6 +617,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if "trailers" in (request.headers.get("TE") or "").lower():
             connection.putheader("TE", "trailers")
             connection.putheader("Connection", "TE")
+        if self._websocket:
+            connection.putheader("Upgrade", self.headers["Upgrade"])
+            for option in ",".join(self.headers.get_all("Connection", [])).split(","):
+                if option.strip().lower() == "upgrade":
+                    connection.putheader("Connection", option.strip())
         if connection.sock is None:
             connection.connect()
 
@@ -623,8 +636,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
             if answer.status == 101:
-                raise http.client.HTTPException("Protocol upgrades are not supported")
-            if request.method == "HEAD" or answer.status in (204, 304):
+                if not self._websocket or self._upload is not None:
+                    raise http.client.HTTPException("Protocol upgrades are not supported")
+
+                # Without its reader the answer cannot close the connection that the WebSocket needs.
+                reader, answer.fp = answer.fp, None  # pyright: ignore[reportAttributeAccessIssue]
+                self._register(WebSocketPipe(self.connection, cast(BufferedReader, self.rfile), upstream, reader))
+                body = b""
+            elif request.method == "HEAD" or answer.status in (204, 304):
                 body = b""
             elif self._proxy.buffer_response:
                 body = answer.read()
@@ -661,6 +680,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if self._upload is not None and not self._upload.ended(0):
             self.send_header("Connection", "close")
 
+    def _register(self, stream: _Stream | WebSocketPipe) -> None:
+        """Let the server end this stream when the recording stops."""
+        with self._proxy.changed:
+            self._stream = stream
+            self._proxy.streams.add(stream)
+            if self._proxy.stopping:
+                stream.stop()
+
     def _relay(
         self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray, upstream: socket.socket
     ) -> bytes:
@@ -686,11 +713,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 if not first or (self._arrived(answer, upstream) and not answer.fp.peek(1)):
                     raise http.client.IncompleteRead(first, answer.length)
 
-        with self._proxy.changed:
-            self._stream = _Stream(self.connection, answer)
-            self._proxy.streams.add(self._stream)
-            if self._proxy.stopping:
-                self._stream.stop()
+        stream = _Stream(self.connection, answer)
+        self._register(stream)
         self._ending = b""
         self._send_status(answer.status, answer.reason, headers)
         self._send_early_close()
@@ -724,13 +748,13 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 else:
                     self._write_part(part)
         except (OSError, http.client.IncompleteRead) as error:
-            if not self._stream.cut:
+            if not stream.cut:
                 raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
         # A length shows that a part is missing. An open stream has no such end, so its row stays normal.
-        if self._stream.cut and answer.length:
+        if stream.cut and answer.length:
             got = len(data)
             raise http.client.HTTPException(f"The answer stopped after {got} of {got + answer.length} bytes")
-        if self._stream.cut or self._stream.deadline is not None or self._write_error is not None:
+        if stream.cut or stream.deadline is not None or self._write_error is not None:
             self._abandoned = True
             return bytes(data)
         if answer.length:
@@ -766,7 +790,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             except OSError as error:
                 self._write_error = error
-                if self._stream is not None:
+                if isinstance(self._stream, _Stream):
                     self._stream.failed = True
 
     def _read_body(self) -> bytes:
