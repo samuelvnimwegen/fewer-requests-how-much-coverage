@@ -297,7 +297,8 @@ class FakeBenchmark:
         return []
 
     @staticmethod
-    def repeated(out: Path) -> int:
+    def repeated(out: Path, rounds: int) -> int:
+        assert rounds >= 1
         return 0
 
     @staticmethod
@@ -1404,3 +1405,70 @@ def test_boundary_explains_skipped_values_in_the_budget_and_report(
     assert data["trials"] == [] and list(data["skipped"].values()) == ["unsupported format"]
     assert "unsupported format" in (out / "report.md").read_text()
     assert len(session.ran) == 1
+
+
+def test_coverage_and_selection_keep_only_current_results(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    args = ["--recording", str(recording.folder), "--restcov", "restcov.py"]
+    cli.main(["coverage", *args])
+    values = recording.folder / "coverage" / "parameter-values.json"
+    assert values.exists()
+    spec = Path(recording.meta()["spec"])
+    spec.rename(tmp_path / "moved.json")
+    cli.main(["coverage", *args])
+    assert not values.exists()
+    for budget in ("50", "25"):
+        cli.main(["select", *args, "--draws", "1", "--budgets", budget])
+    logs = recording.folder / "selection" / "logs"
+    assert (logs / "selected-25-0.tar.gz").exists()
+    assert not (logs / "selected-50-0.tar.gz").exists()
+    assert len(recording.records()) == 4
+
+
+def test_select_does_not_mix_old_budget_logs_with_a_new_study(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _recording(tmp_path / "rec")
+    args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--draws", "1"]
+    for budget in ("50", "25"):
+        cli.main([*args, "--budgets", budget])
+    logs = recording.folder / "selection" / "logs"
+    assert (logs / "selected-25-0.tar.gz").exists()
+    assert not (logs / "selected-50-0.tar.gz").exists()
+
+
+@pytest.mark.parametrize("kind", ["bench", "merge"])
+def test_plan_protects_existing_results_before_changing_metadata(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], kind: str
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "plan"
+    args = ["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)]
+    cli.main(args)
+    saved = out / ("bench/runs/plan.json" if kind == "bench" else "merges.json")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text('{"Original": ["different"]}')
+    original = (out / "meta.json").read_bytes()
+    with pytest.raises(ValueError, match="another --out"):
+        cli.main(args)
+    assert (out / "meta.json").read_bytes() == original
+    assert saved.read_text() == '{"Original": ["different"]}'
+
+
+def test_plan_can_repeat_over_matching_benchmark_without_touching_runs(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "plan"
+    args = ["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)]
+    cli.main(args)
+    versions = json.loads((out / "plan.json").read_text())["versions"]
+    runs = out / "bench/runs"
+    runs.mkdir(parents=True)
+    (runs / "plan.json").write_text(json.dumps({row["name"]: row["tests"] for row in versions}))
+    measured = runs / "round-1-original.json"
+    measured.write_text("measured")
+    cli.main(args)
+    assert measured.read_text() == "measured"
