@@ -118,6 +118,8 @@ class AutoRun:
             return 1
         routes = OpenApiRoutes.load(spec, recording.calls, self.base_path) if spec else None
         picker = SuitePicker(recording, openapi=routes)
+        if picker.no_requests:
+            print(picker.no_request_examples, file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             source = " through the proxy" if self.upstream else ""
             print(f"No passing test sent a request{source}.", file=sys.stderr)

@@ -1228,14 +1228,7 @@ class ReduceCommand:
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         if picker.no_requests:
-            import reprlib
-
-            from lesstests.suite.display import Display
-
-            display = picker.display or Display(picker.recording)
-            short = reprlib.Repr(maxstring=80)
-            examples = ", ".join(short.repr(display.cell(test, "Test")) for test in picker.no_requests[:3])
-            print(f"{picker.no_request_notice} {examples}", file=sys.stdout if picker.tests else sys.stderr)
+            print(picker.no_request_examples, file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
             if args.out.is_dir():
