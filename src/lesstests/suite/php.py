@@ -121,6 +121,9 @@ class PhpTests:
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             _, outcomes, code = self._run(folder)
+            expected = folder / "expected"
+            if not expected.is_file() or expected.read_text() != str(len(outcomes)):
+                raise ValueError("PHPUnit stopped early. Record all selected tests again without stopping on failure.")
             windows = (folder / "windows.jsonl").read_text(encoding="utf-8").splitlines()
             marks = []
             for test, line in zip(outcomes, windows, strict=True):

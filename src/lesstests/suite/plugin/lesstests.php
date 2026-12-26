@@ -15,6 +15,14 @@ final class Recorder
     private static ?int $start = null;
     private static array $pending = [];
 
+    public static function expected(int $count): void
+    {
+        $path = getenv('LESSTESTS_PHP_RUN').'/expected';
+        if (file_put_contents($path, (string) $count) !== strlen((string) $count)) {
+            throw new \RuntimeException('Cannot write the PHPUnit test count');
+        }
+    }
+
     public static function begin(): void
     {
         if (self::$start !== null) {
@@ -87,6 +95,19 @@ if (interface_exists(BeforeTestHook::class)) {
     {
         public function executeBeforeTest(string $test): void
         {
+            // PHPUnit 9 passes only the name to the hook. Read the outer filtered suite once.
+            static $first = true;
+            if ($first) {
+                $first = false;
+                $frames = debug_backtrace(DEBUG_BACKTRACE_PROVIDE_OBJECT | DEBUG_BACKTRACE_IGNORE_ARGS);
+                foreach (array_reverse($frames) as $frame) {
+                    $suite = $frame['object'] ?? null;
+                    if ($suite instanceof \PHPUnit\Framework\TestSuite && $frame['function'] === 'run') {
+                        Recorder::expected(count($suite));
+                        break;
+                    }
+                }
+            }
             Recorder::begin();
         }
 
@@ -104,7 +125,9 @@ if (interface_exists(BeforeTestHook::class)) {
 
         public function trace(\PHPUnit\Event\Event $event): void
         {
-            if ($event instanceof Test\PreparationStarted) {
+            if ($event instanceof \PHPUnit\Event\TestRunner\ExecutionStarted) {
+                Recorder::expected($event->testSuite()->count());
+            } elseif ($event instanceof Test\PreparationStarted) {
                 Recorder::begin();
             } elseif ($event instanceof Test\Prepared) {
                 $this->prepared = true;

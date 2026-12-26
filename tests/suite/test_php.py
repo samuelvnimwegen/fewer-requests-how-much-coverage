@@ -55,6 +55,8 @@ def _phpunit(command: list[str], *, env: dict[str, str], check: bool) -> subproc
         assert Path(command[2].removeprefix("auto_prepend_file=")).is_file()
         folder = Path(env["LESSTESTS_PHP_RUN"])
         assert folder == report.parent
+        if env.get("SELECTED_CASES") != "missing":
+            (folder / "expected").write_text(env.get("SELECTED_CASES", "3"))
         methods = ["testGet", "testGet", env.get("LAST_METHOD", "testAdd")]
         windows = [
             {"method": "Tests\\Api::" + name, "start_ns": i * 10, "end_ns": i * 10 + 5}
@@ -131,6 +133,7 @@ def _pest(command: list[str], *, env: dict[str, str], check: bool) -> subprocess
         assert "LESSTESTS_PHP_RUN" not in env
     else:
         folder = Path(env["LESSTESTS_PHP_RUN"])
+        (folder / "expected").write_text(str(len(ids)))
         windows = []
         calls = []
         for i, test in enumerate(ids):
@@ -261,3 +264,14 @@ def test_pest_keeps_the_failed_example_when_a_laravel_exception_escapes(
     message = capsys.readouterr().out
     assert "3 requests in 4 Pest tests" in message
     assert "1 with no answer" in message
+
+
+@pytest.mark.parametrize("selected", ["4", "missing"])
+def test_phpunit_stopped_before_all_selected_cases_even_when_windows_and_xml_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, selected: str
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _phpunit)
+    monkeypatch.setenv("SELECTED_CASES", selected)
+    with pytest.raises(ValueError, match="PHPUnit stopped early"):
+        PhpTests(["tests/Feature"]).record(tmp_path / "run")
+    assert not (tmp_path / "run/suite.jsonl").exists()
