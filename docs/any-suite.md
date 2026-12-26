@@ -74,6 +74,14 @@ An operation is the method plus a route shape learned from the whole recording. 
 2. Its text was sent or answered as a string value of three or more characters somewhere in the recording. A value that sits under three or more different parents stays a word of the API, like `search`.
 3. It shares an inner child with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`. The shared child must be a word. An id under both, as in `/pets/1/tags` and `/owners/2/pets`, does not count.
 
+A shared lookup path alone does not turn a collection into a variable if the recording
+shows a POST that returned 201 at that collection and a direct child with a number,
+UUID or mixed token. For example, `/books/slug/abc` and `/authors/slug/xyz` can stay
+separate when both collections show creation and item calls. A name seen as a value
+can still group. This rule can split a real variable if a tenant name itself has both
+kinds of calls. It only protects the collection word, so creating issues under
+`/projects/a/issues` and `/projects/b/issues` still allows the project names to group.
+
 Version markers such as `v1`, `v2.0` and `v3beta1` and the word just before them stay fixed. This keeps `/users/v1` and `/books/v1` separate. It can split a route if the word before the version is a tenant name.
 
 The tool splits the path before decoding each segment. It keeps empty segments, including a final slash, so `/files/a%2Fb`, `/files/a/b` and `/files/a/b/` stay distinct.

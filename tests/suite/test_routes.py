@@ -132,3 +132,50 @@ def test_sibling_versions_with_the_same_inner_word_stay_distinct() -> None:
         "GET /api/v2/pets/{id}",
         "GET /api/v2beta1/pets/{id}",
     ]
+
+
+def test_created_collections_with_separate_items_can_share_a_lookup_route() -> None:
+    calls = [
+        Call("a", "POST", "/teams/4/books", 201),
+        Call("a", "GET", "/teams/4/books/17", 200),
+        Call("a", "GET", "/teams/4/books/slug/novel", 200),
+        Call("b", "POST", "/teams/4/authors", 201),
+        Call("b", "GET", "/teams/4/authors/ec38df32-ceda-4cfa-9b4a-1aeb94ad551a", 404),
+        Call("b", "GET", "/teams/4/authors/slug/bob", 200),
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == [
+        "POST /teams/{id}/books",
+        "GET /teams/{id}/books/{id}",
+        "GET /teams/{id}/books/slug/novel",
+        "POST /teams/{id}/authors",
+        "GET /teams/{id}/authors/{uuid}",
+        "GET /teams/{id}/authors/slug/bob",
+    ]
+
+
+def test_creating_items_below_a_variable_keeps_the_variable() -> None:
+    calls = [
+        Call("a", "POST", "/projects/a/issues", 201),
+        Call("a", "GET", "/projects/a/issues/1", 200),
+        Call("b", "POST", "/projects/b/issues", 201),
+        Call("b", "GET", "/projects/b/issues/2", 200),
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert {shapes.operation(call) for call in calls} == {
+        "POST /projects/{name}/issues",
+        "GET /projects/{name}/issues/{id}",
+    }
+
+
+def test_a_named_resource_or_an_unsuccessful_creation_still_groups() -> None:
+    calls = [
+        Call("a", "POST", "/projects/red?name=red", 201),
+        Call("a", "GET", "/projects/red/1", 200),
+        Call("a", "GET", "/projects/red/issues/1", 200),
+        Call("b", "POST", "/projects/blue", 409),
+        Call("b", "GET", "/projects/blue/2", 200),
+        Call("b", "GET", "/projects/blue/issues/2", 200),
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert shapes.operation(calls[0]) == shapes.operation(calls[3]) == "POST /projects/{name}"

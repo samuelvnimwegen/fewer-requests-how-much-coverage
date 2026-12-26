@@ -126,3 +126,15 @@ def test_cover_retains_each_distinct_path_with_the_same_status_and_body() -> Non
     calls = [Call(path, "GET", path, 200) for path in paths]
     picker = SuitePicker(SuiteRecording(paths, dict.fromkeys(paths, "passed"), calls))
     assert picker.pick(CoverBudget()).tests == paths
+
+
+def test_shared_lookups_do_not_let_one_collection_cover_anothers_conflict() -> None:
+    calls = [
+        Call("setup", method, f"/{collection}{suffix}", status)
+        for collection in ("books", "authors")
+        for method, suffix, status in [("POST", "", 201), ("GET", "/1", 200), ("GET", "/slug/abc", 200)]
+    ]
+    calls += [Call(collection, "POST", f"/{collection}", 409) for collection in ("books", "authors")]
+    tests = ["setup", "books", "authors"]
+    recording = SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls)
+    assert SuitePicker(recording).pick(CoverBudget()).tests == tests
