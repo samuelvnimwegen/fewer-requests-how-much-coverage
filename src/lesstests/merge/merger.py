@@ -108,6 +108,10 @@ class JavaTestFile:
         """Read and mask the file."""
         self.path = path
         self.source = MaskedJava(path.read_text(encoding="utf-8"))
+        self._methods: dict[str, list[tuple[re.Match[str], int]]] = defaultdict(list)
+        for owner, match, body in JavaSuite.methods(self.source):
+            if owner == path.stem:
+                self._methods[match.group("name")].append((match, body))
 
     def method(self, name: str) -> TestMethodSource | None:
         """Find a test method that the Merge step can edit.
@@ -116,10 +120,10 @@ class JavaTestFile:
             The method, or None when it is missing, sends more than one helper call, or its maps aren't literal.
         """
         masked = self.source.masked
-        match = next((m for m in JavaSuite.TEST_METHOD.finditer(masked) if m.group("name") == name), None)
-        if match is None:
+        methods = self._methods.get(name, [])
+        if len(methods) != 1:
             return None
-        body_open = masked.index("{", match.end())
+        match, body_open = methods[0]
         body_close = self.source.closing(body_open)
         calls = list(self._HELPER.finditer(masked, body_open, body_close))
         if len(calls) != 1:
