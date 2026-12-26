@@ -119,3 +119,11 @@ def test_the_reduce_command_takes_percentages(tmp_path: Path) -> None:
         "order.txt",
         "reduction.json",
     ]
+
+
+def test_reduce_refuses_two_picks_that_would_write_the_same_file(tmp_path: Path) -> None:
+    budgets = [Budget(0.4999999), Budget(0.5)]
+    assert [budget.size(3) for budget in budgets] == [1, 2]
+    with pytest.raises(ValueError, match="own label"):
+        SuitePicker(_recording()).reduce([*budgets], tmp_path)
+    assert not list(tmp_path.iterdir())

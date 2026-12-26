@@ -78,7 +78,13 @@ class SuitePicker:
 
         Returns:
             The summary that was written.
+
+        Raises:
+            ValueError: If two budgets would write the same file.
         """
+        labels = [budget.label for budget in budgets]
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"Every budget needs its own label, got {', '.join(labels)}")
         out.mkdir(parents=True, exist_ok=True)
         picks = [self.pick(budget) for budget in budgets]
         for pick in picks:

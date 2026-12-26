@@ -13,12 +13,12 @@ One JSON lines file. The first line is the head, and every other line is one req
 
 | Field | What it holds |
 |---|---|
-| `tests` | Every test of the run, in run order, by the id the suite's own runner takes |
+| `tests` | Every test in run order, once per id. The id must fit on one line. |
 | `outcomes` | `passed`, `failed` or `skipped` per test |
 | `unowned` | How many requests were answered while no test was running. They are counted and not kept. |
 | `test` | The test that was running when the request was answered |
 | `target` | The path and query as sent |
-| `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. |
+| `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. Invalid base64 stops the command. |
 
 * Headers are omitted. URLs and bodies can still hold secrets, such as a password sent to a login. Keep recordings private.
 * Setup and cleanup count for the test they ran under. The setup of a fixture shared by a module counts for the first test that asked for it, and its cleanup for the last test of that module.
@@ -86,7 +86,7 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 |---|---|
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
-| `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
+| `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep. Each budget needs a distinct label. |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
 * `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
