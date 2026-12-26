@@ -104,7 +104,7 @@ async function run(runner, args, workers) {
       return process.exitCode || 0;
     }
     case "mocha":
-      // Mocha 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
+      // Mocha up to 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
       return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {

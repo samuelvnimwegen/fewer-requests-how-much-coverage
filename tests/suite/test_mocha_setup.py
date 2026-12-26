@@ -127,3 +127,34 @@ runner.emit("end");
         assert result.returncode == 1
         assert 'Mocha made the test "late" while the suite ran' in result.stderr
     assert (tmp_path / "marks.status").read_text() == "started\n"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+def test_mocha_6_runs_and_keeps_a_retry_with_its_original_test(tmp_path: Path) -> None:
+    """Mocha before 10 has no file extension on its command and Mocha 6 has no retriedTest."""
+    module = tmp_path / "node_modules/mocha/bin/mocha"
+    module.parent.mkdir(parents=True)
+    module.write_text(r"""
+const runner = new (require("node:events").EventEmitter)();
+const make = (title, retry) => ({file: "api.js", titlePath: () => [title], fullTitle: () => title,
+                                 currentRetry: () => retry});
+const first = make("first", 0), flaky = make("flaky", 0), again = make("flaky", 1), stops = make("flaky", 2);
+const suite = runner.suite = { tests: [first, flaky], suites: [] };
+new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+runner.emit("test", first);
+runner.emit("pass", first);
+runner.emit("test", flaky);
+runner.emit("test", again);
+runner.emit("test", stops);
+runner.emit(process.argv.includes("skip") ? "pending" : "pass", stops);
+runner.emit("suite end", suite);
+runner.emit("end");
+""")
+    command = ["node", Watch.plugin_folder() / "run.cjs", "mocha", "--marks"]
+    for marks, options, last in [("passed", [], "passed"), ("skipped", ["--", "skip"], "skipped")]:
+        subprocess.run([*command, marks, *options], cwd=tmp_path, check=True, timeout=15)
+        rows = [(mark.test, mark.outcome) for mark in SuiteJoin.read(tmp_path / marks).marks]
+        flaky = "mocha#api.js/flaky@1"
+        assert rows == [("mocha#api.js/first@1", "passed"), (flaky, "failed"), (flaky, "failed"), (flaky, last)]

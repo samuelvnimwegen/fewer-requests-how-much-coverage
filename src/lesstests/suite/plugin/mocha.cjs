@@ -23,6 +23,10 @@ module.exports = class {
     // Mocha emits test end before afterEach. Close the window at the next boundary.
     let active;
     let outcome;
+
+    // Mocha 6 gives a retry no link to its original. Tests run one by one, so it is the last one that started.
+    let latest;
+    const original = test => test.retriedTest ? test.retriedTest() || test : test.currentRetry() ? latest : test;
     function finish() {
       if (active) marks.end(active, outcome);
       active = undefined;
@@ -46,14 +50,14 @@ module.exports = class {
     });
     runner.on("test", test => {
       finish();
-      active = test.retriedTest() || test;
+      active = latest = original(test);
       if (!marks.ids.has(active)) late ??= active.fullTitle();
       outcome = "failed";
       marks.start(active);
     });
     runner.on("pass", () => { outcome = "passed"; });
     runner.on("pending", test => {
-      if (active === (test.retriedTest() || test)) outcome = "skipped";
+      if (active === original(test)) outcome = "skipped";
       else {
         finish();
         marks.end(test, "skipped");

@@ -55,7 +55,7 @@ lesstests join --run run
 Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
 
 * I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
-  I also ran a small suite with Jest 27 to 30, Mocha 9 to 12 and Vitest 1 to 5 on Node 22.23.5,
+  I also ran a small suite with Jest 27 to 30, Mocha 6.2.3 to 12.0.3 and Vitest 1 to 5 on Node 22.23.5,
   and Mocha 11.8.2 on Node 24 and 26.
   The recorder needs Node 22.12 or newer and refuses older versions.
 * This records HTTP/1 between a Node client and a server in the same worker, including
@@ -189,7 +189,7 @@ projects add the project name to each id. Record them again before using old pic
 lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
 ```
 
-Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
+Use Mocha 6 to 12. The helper turns off parallel mode and supplies a reporter. It waits
 for `afterEach` even though Mocha already reported the test result.
 Create each test when its file loads. A test that a hook adds later gets no id, so the run stops with its name.
 
