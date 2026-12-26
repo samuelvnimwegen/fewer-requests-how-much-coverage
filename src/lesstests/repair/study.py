@@ -41,11 +41,12 @@ class AloneStudy:
         Raises:
             ValueError: If a kept test is not in the order.
         """
-        unknown = set(kept).difference(order)
+        selected = set(kept)
+        unknown = selected.difference(order)
         if unknown:
             raise ValueError(f"The order holds no test named {sorted(unknown)[0]}")
         self.order = order
-        self.kept = [test for test in order if test in set(kept)]
+        self.kept = [test for test in order if test in selected]
         self.scope = scope
         self.run = run
         self.repeats = repeats
