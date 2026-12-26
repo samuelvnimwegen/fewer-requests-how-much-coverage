@@ -150,6 +150,12 @@ exports.start = function (now) {
     }
     sockets.get(key).push(call);
   }
+  function next(socket) {
+    const key = socket?.remotePort + ":" + socket?.localPort;
+    const calls = sockets.get(key);
+    return calls?.length ? calls.shift() : direct.has(key) && { ns: now() };
+  }
+
   // A test can write HTTP to a plain socket. No client event tells about such a request.
   observe("net.client.socket", ({ socket }) => {
     if (serving.getStore()) return;
@@ -182,10 +188,7 @@ exports.start = function (now) {
   observe("http.server.response.created", ({ request, response }) => {
     const injected = request.isLightMyRequest;
     const socket = request.socket;
-    const key = socket?.remotePort + ":" + socket?.localPort;
-    const calls = sockets.get(key);
-    const call = injected ? !serving.getStore() && { ns: now() }
-      : calls?.length ? calls.shift() : direct.has(key) && { ns: now() };
+    const call = injected ? !serving.getStore() && { ns: now() } : next(socket);
     if (!call) return;
     const { ns, upload = [] } = call;
     const row = { ns, method: request.method, target: request.url };
@@ -220,7 +223,7 @@ exports.start = function (now) {
 
   // A WebSocket request gets no response object. The server writes its answer straight to the socket.
   function upgraded(request, socket) {
-    const call = sockets.get(socket.remotePort + ":" + socket.localPort)?.shift();
+    const call = next(socket);
     if (!call) return;
     const row = { ns: call.ns, method: request.method, target: request.url, request_body: "" };
     const { write, end } = socket;

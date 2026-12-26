@@ -761,6 +761,27 @@ test.after(() => { agent.destroy(); server.close(); });
     assert calls[0].request_body == b"hi" and calls[0].status == 200
 
 
+def test_node_in_process_sees_a_websocket_opened_on_a_plain_socket(node: str, tmp_path: Path) -> None:
+    """Requirement: A WebSocket client of the project's own must not leave a test without its call."""
+    (tmp_path / "raw.cjs").write_text(r"""
+const test = require("node:test"), http = require("node:http"), net = require("node:net");
+const server = http.createServer((req, res) => res.end("ok"));
+const raw = path => new Promise(done => net.connect(server.address().port).on("close", done).on("data", () => {}).end(
+  "GET " + path + " HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"));
+server.on("upgrade", async (req, socket) => {
+  if (req.url === "/chat") await raw("/inner");
+  socket.end("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+});
+test.before(() => new Promise(done => server.listen(0, "127.0.0.1", done)));
+test.after(() => server.close());
+test("chat", () => raw("/chat"));
+""")
+    folder = tmp_path / "run"
+    subprocess.run([*_node_test(node), "--in-process", folder, "--", "raw.cjs"], cwd=tmp_path, check=True, timeout=30)
+    calls = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder).calls
+    assert [(call.test, call.target, call.status) for call in calls] == [("node#raw.cjs/chat@1", "/chat", 101)]
+
+
 def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "bad.cjs").write_text('require("node:test")("bad", {concurrency: true}, () => {});')
