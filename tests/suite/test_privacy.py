@@ -290,6 +290,8 @@ def test_display_decodes_labelled_form_before_matching_names(monkeypatch: pytest
     from lesstests.http.coding import Brotli
     from lesstests.suite.display import Display
 
-    monkeypatch.setattr(Brotli, "read", staticmethod(lambda data: b"%74oken=example%2Bvalue" if data == b"br" else None))
+    monkeypatch.setattr(
+        Brotli, "read", staticmethod(lambda data: b"%74oken=example%2Bvalue" if data == b"br" else None)
+    )
     call = Call("login", "POST", "/x", 200, b"br", codings=("br", ""))
     assert Display(SuiteRecording([], {}, [call])).cell("example+value", "Command") == "(hidden)"
