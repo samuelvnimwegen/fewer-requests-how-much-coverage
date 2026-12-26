@@ -32,6 +32,8 @@ If the tests call a Python app without opening a socket, record them in the pyte
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
 Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
+The same command works with Tornado's default client and a Tornado HTTP server started
+in the test process. The server can choose a fresh local port for each test.
 
 ```bash
 python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
@@ -45,7 +47,13 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.
-  A followed redirect gives another request. Network clients and websockets are outside this recording.
+  A followed redirect gives another request. Other network clients and websockets are outside this recording.
+* Tornado's `AsyncHTTPTestCase.fetch`, `http_server_client` and `jp_fetch` use the default
+  `SimpleAsyncHTTPClient`. The plugin checks the server port and records calls to `localhost`,
+  `127.0.0.1` or `::1`. It copies upload and response chunks as they pass the client, including
+  the body of each redirect before Tornado drops it. An HTTP error such as 404 has a row
+  even when `fetch` raises. A connection that fails before the response finishes counts as
+  unanswered. The curl client and servers in another process are outside this recording.
 * Both recording modes only list tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
