@@ -1,0 +1,28 @@
+# Behave REST scenarios
+
+I ran small public demos with Behave 1.3.3. Install lesstests in the project's
+Python environment. Use the default serial runner without BehaveX. Start
+[watch with a control port](control.md) and keep all output private.
+
+```sh
+lesstests watch --listen 7700 --upstream 7701 --out run --control 7702
+```
+
+In another terminal set the URL your steps read. Keep all Behave options and
+feature paths after `--`. The helper leaves your `environment.py` in place.
+
+```sh
+API_URL=http://127.0.0.1:7700 python -m lesstests.suite.behave --control 7702 -- features
+# Stop watch with Ctrl+C before joining.
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+API_URL=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+  --run 'python -m lesstests.suite.behave --file {file} --report {report} -- features'
+```
+
+Each id names the feature path and the line of the scenario or example row.
+Keep files, arguments and working directory unchanged. Use distinct source lines.
+The helper wraps each scenario attempt, including its hooks and cleanup. Only the
+final attempt owns requests. Suite, feature and rule hooks run outside these
+windows and count as unowned. Discard a run on callback or runner errors.
+Add [a reset command](commands.md#repair) for state that survives between runs.
