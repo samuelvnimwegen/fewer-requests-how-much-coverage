@@ -87,6 +87,10 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
   `join` counts these as unanswered. A connection that never reaches a server leaves no row.
   Keep the files private.
 
+Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
+When a runner reports an ordinary exit code, the launcher cannot tell a crash inside a worker from a test failure.
+Check the runner output before joining.
+
 ### Jest
 
 ```bash

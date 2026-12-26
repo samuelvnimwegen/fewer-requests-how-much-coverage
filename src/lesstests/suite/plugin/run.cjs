@@ -8,6 +8,7 @@ async function run(runner, args) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
     if (result.error) throw result.error;
+    if (result.signal) throw new Error("Runner interrupted by " + result.signal);
     return result.status ?? 1;
   }
   switch (runner) {
@@ -64,6 +65,23 @@ function report(marks, file, xml, status) {
   fs.writeFileSync(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");
 }
 
+function begin(log, fresh) {
+  if (fresh && fs.existsSync(log)) throw new Error("Use a fresh recording folder.");
+  const flag = fresh ? "wx" : "w";
+  fs.writeFileSync(log + ".status", "started\n", { flag });
+  fs.writeFileSync(log, "", { flag });
+}
+
+async function finish(log) {
+  let count = 0;
+  const hash = require("node:crypto").createHash("sha256");
+  for await (const chunk of fs.createReadStream(log)) {
+    hash.update(chunk);
+    for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) count++;
+  }
+  fs.appendFileSync(log + ".status", "complete " + count + " " + hash.digest("hex") + "\n");
+}
+
 async function main() {
   const { positionals: [runner, ...args], values: { marks, file, report: xml, "in-process": direct } } = parseArgs({
     allowPositionals: true,
@@ -80,7 +98,7 @@ async function main() {
     if (!["mocha", "jest", "vitest"].includes(runner)) throw new Error("Use mocha, jest or vitest in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
-    fs.writeFileSync(log, "", { flag: "wx" });
+    begin(log, true);
     process.env.LESSTESTS_EXCHANGES = log;
   }
   const temp = file && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
@@ -89,10 +107,18 @@ async function main() {
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
     process.env.LESSTESTS_RUNNER = runner;
-    fs.writeFileSync(output, "", { flag: direct ? "wx" : "w" });
+    if (file) fs.writeFileSync(output, "");
+    else begin(output, !!direct);
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
     const status = await run(runner, args);
     if (file) report(output, file, xml, status);
+    else {
+      if (status && !fs.readFileSync(output, "utf8").split("\n").some(line => line && JSON.parse(line).outcome === "failed")) {
+        throw new Error("The runner failed outside a test. Record again after checking its output.");
+      }
+      if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
+      await finish(output);
+    }
     process.exitCode = status;
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });

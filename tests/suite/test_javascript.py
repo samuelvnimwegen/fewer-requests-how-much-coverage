@@ -314,3 +314,34 @@ fastify.inject("/test", () => fastify.inject("/again", () => {
     recording = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
     assert [call.target for call in recording.calls] == ["/test", "/again"]
     assert all(call.request_body == b"hi" and call.answer_body == b"onetwo" for call in recording.calls)
+
+
+def test_a_killed_runner_leaves_unfinished_marks_and_exchanges(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text(r"""
+const fs = require("node:fs");
+const row = {test:"a", start_ns:1, end_ns:3, outcome:process.env.CRASH === "exit" ? "passed" : "failed"};
+fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify(row) + "\n");
+fs.appendFileSync(process.env.LESSTESTS_EXCHANGES, '{"ns":2,"error":"closed"}\n');
+if (process.env.CRASH === "kill") process.kill(process.pid, "SIGKILL");
+process.exitCode = 1;
+""")
+    for crash in ("", "kill", "exit"):
+        folder = tmp_path / (crash or "red")
+        args = [node, Watch.plugin_folder() / "run.cjs", "mocha", "--in-process", folder]
+        result = subprocess.run(args, cwd=tmp_path, env=dict(os.environ, CRASH=crash), check=False, capture_output=True)
+        assert result.returncode == 1
+        marks, exchanges = folder / "marks.jsonl", folder / "exchanges.jsonl"
+        if crash:
+            with pytest.raises(ValueError, match="interrupted"):
+                SuiteJoin.read(marks)
+            with pytest.raises(ValueError, match="interrupted"):
+                SuiteJoin([]).recording(exchanges)
+        else:
+            join = SuiteJoin.read(marks)
+            join.write(folder)
+            assert join.unanswered == 1
+            exchanges.write_text("")
+            with pytest.raises(ValueError, match="exchanges.jsonl"):
+                join.write(folder)
