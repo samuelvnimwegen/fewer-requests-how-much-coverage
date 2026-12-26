@@ -41,8 +41,6 @@ call in the recording.
 ```bash
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'lesstests postman --collection pets.json --kept {file} --checks run/checks.json --report {report}' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 lesstests postman --collection pets.json --kept checked/repaired.txt --export smaller.json &&
 npx newman run smaller.json
 ```

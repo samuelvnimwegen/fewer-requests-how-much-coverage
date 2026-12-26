@@ -80,6 +80,8 @@ class RailsTests:
                     shutil.copyfileobj(source, target.buffer)
         _, count = join.write(output)
         print(f"Recorded {count} requests in {len(join.marks)} Rails tests.")
+        if join.unanswered:
+            print(f"{join.unanswered} with no answer. See {EXCHANGES}.")
         return code
 
     def run(self, ids: list[str], report: Path) -> int:

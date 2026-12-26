@@ -1,0 +1,67 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fake_runner import FAKE_RUNNER
+
+from lesstests import cli
+
+
+def _repair(folder: Path, order: list[str], command: str, *options: str) -> None:
+    (folder / "order").write_text("\n".join(order))
+    (folder / "kept").write_text("t.py::needs_setup\n")
+    cli.main(
+        [
+            "repair",
+            "--order",
+            str(folder / "order"),
+            "--kept",
+            str(folder / "kept"),
+            "--out",
+            str(folder),
+            "--run",
+            command,
+            *options,
+        ]
+    )
+
+
+@pytest.mark.parametrize(("setup", "verdict"), [(False, "NOT green"), (True, "unverified")])
+def test_bad_final_verdict_stops_scripts_after_writing_evidence(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], setup: bool, verdict: str
+) -> None:
+    script = tmp_path / "run.py"
+    script.write_text(FAKE_RUNNER)
+    order = ["t.py::setup"] if setup else []
+    order.append("t.py::needs_setup")
+    with pytest.raises(SystemExit) as stopped:
+        _repair(tmp_path, order, f"{sys.executable} {script} {{file}} {{report}}", "--max-runs", "3")
+    assert stopped.value.code == 1
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == order
+    assert json.loads((tmp_path / "repair.json").read_text())["green"] is False
+    output = capsys.readouterr().out
+    assert verdict in output
+    assert (
+        "3 starts, 1 trial run, 2 of 2 tests kept" if setup else "2 starts, 0 trial runs, 1 of 1 tests kept"
+    ) in output
+    assert "no reduction after repair" in output
+
+
+@pytest.mark.parametrize(
+    ("command", "reason"),
+    [
+        ("echo started && sleep 10", "timed out after 0.25 seconds"),
+        ("echo started", "no report"),
+    ],
+)
+def test_stopped_and_missing_reports_explain_the_difference(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, reason: str
+) -> None:
+    with pytest.raises(SystemExit, match="usable report"):
+        _repair(tmp_path, ["t.py::needs_setup"], command, "--timeout", "0.25", "--repeats", "1")
+    log = (tmp_path / "runs/run-001/output.txt").read_text()
+    assert log.startswith("started\n")
+    for message in (capsys.readouterr().err, log):
+        assert reason in message
+        assert ("--timeout" in message) == ("sleep" in command)

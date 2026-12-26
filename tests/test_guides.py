@@ -48,3 +48,11 @@ def test_both_entry_points_offer_the_same_client_choices_before_the_first_run() 
     for name in ["pytest", "javascript", "jvm", "postman", "php", "rails", "dotnet", "control", "fixed-address"]:
         assert any(f"]({name}.md" in line for line in rows)
     assert "--pest" in docs and "contributors.md" in docs
+
+
+def test_start_pages_cover_supported_setups_and_guides_use_repair_exit_status() -> None:
+    docs = (DOCS / "README.md").read_text()
+    for name in ["Tornado", "Pest", "--service", "containers.md", "fixed-address.md"]:
+        assert any(name in line for line in docs.splitlines() if line.startswith("|"))
+    for guide in ["javascript", "jvm", "postman", "hurl", "karate"]:
+        assert "sys.exit(not json.load" not in (DOCS / f"{guide}.md").read_text()

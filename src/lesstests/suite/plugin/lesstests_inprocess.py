@@ -90,6 +90,7 @@ class Recorder:
         self.outcomes: dict[str, str | None] = {}
         self.pending: set[str] = set()
         self.requests: list[Request] = []
+        self._tornado_sockets: WeakSet[Any] = WeakSet()
         self._webtest: ContextVar[dict[str, Any] | None] = ContextVar("webtest", default=None)
         self.rows: list[dict[str, Any]] = []
         self.unowned = self.unanswered = self.incomplete = 0
@@ -475,6 +476,91 @@ class Recorder:
         patch.setattr(reader, "feed_data", feed_data)
         patch.setattr(protocol, "_handle_request", dispatch)
 
+    def tornado_server(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Remember the sockets of Tornado HTTP servers in this process."""
+        add = module.HTTPServer.add_sockets
+
+        @wraps(add)
+        def listen(server: Any, sockets: Any) -> None:
+            add(server, sockets)
+            self._tornado_sockets.update(server._sockets.values())
+
+        patch.setattr(module.HTTPServer, "add_sockets", listen)
+
+    def _tornado_target(self, url: str) -> str | None:
+        try:
+            parts = urlsplit(url)
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+        except ValueError:
+            return None
+        if parts.scheme not in ("http", "https") or parts.hostname not in ("localhost", "127.0.0.1", "::1"):
+            return None
+        for sock in self._tornado_sockets:
+            try:
+                address = sock.getsockname()
+            except OSError:
+                continue
+            if not isinstance(address, tuple) or address[1] != port:
+                continue
+            if parts.hostname == "localhost" or address[0] in (parts.hostname, "0.0.0.0", "::"):
+                return (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        return None
+
+    def tornado_client(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Observe each simple client connection before Tornado drops redirect and streamed bodies."""
+        connection = getattr(module, "_HTTPConnection", None)
+        if connection is None or not all(hasattr(connection, name) for name in ("run", "data_received", "finish")):
+            return
+        run = connection.run
+        receive = connection.data_received
+        finish = connection.finish
+
+        @wraps(run)
+        async def dispatch(client: Any) -> None:
+            request = client.request
+            # WebSocket connections have no HTTP client.
+            if client.client is None or (target := self._tornado_target(request.url)) is None:
+                return await run(client)
+            call = self.start(request.method, target, request.body or b"")
+            client._lesstests_call = call
+            producer = request.body_producer
+            if producer is None:
+                return await run(client)
+            body = bytearray()
+
+            def upload(write: Any) -> Any:
+                def send(chunk: bytes) -> Any:
+                    result = write(chunk)
+                    body.extend(chunk)
+                    return result
+
+                return producer(send)
+
+            # This is the per-dispatch proxy, so a shared HTTPRequest stays unchanged.
+            request.body_producer = upload
+            try:
+                await run(client)
+            finally:
+                request.body_producer = producer
+                call.body = bytes(body)
+
+        @wraps(receive)
+        def data_received(client: Any, chunk: bytes) -> Any:
+            if call := getattr(client, "_lesstests_call", None):
+                call.answer.extend(chunk)
+            return receive(client, chunk)
+
+        @wraps(finish)
+        def complete(client: Any) -> None:
+            if call := getattr(client, "_lesstests_call", None):
+                call.status = client.code
+                call.complete = True
+            return finish(client)
+
+        patch.setattr(connection, "run", dispatch)
+        patch.setattr(connection, "data_received", data_received)
+        patch.setattr(connection, "finish", complete)
+
     def ninja(self, patch: pytest.MonkeyPatch, client: Any) -> None:
         """Observe Django Ninja after routing, when the client has built the request."""
         if not hasattr(getattr(client, "TestClient", None), "_call"):
@@ -585,6 +671,8 @@ def install(config: Any, output: str) -> None:
         recorder.werkzeug(patch, werkzeug.Client)
     if django := _optional("django.test.client"):
         recorder.django(patch, django)
+    ClientImport(config, patch, "tornado.httpserver", recorder.tornado_server)
+    ClientImport(config, patch, "tornado.simple_httpclient", recorder.tornado_client)
     ClientImport(config, patch, "webtest.app", recorder.webtest)
     ClientImport(config, patch, "ninja.testing.client", recorder.ninja)
     if aiohttp := _optional("aiohttp.test_utils"):

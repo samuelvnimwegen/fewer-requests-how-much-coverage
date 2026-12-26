@@ -32,9 +32,9 @@ For [parallel recording](any-suite.md#parallel-recording), use a separate proxy 
 
 ```bash
 export COUNTER_PORT=$(python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python -m pytest -q test_counter.py
-cat run/pick/cover.txt
-cat run/checked/repaired.txt
+lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python -m pytest -q test_counter.py &&
+    cat run/pick/cover.txt &&
+    cat run/checked/repaired.txt
 ```
 
 Five requests belong to four passing tests. The smallest pick that keeps every
@@ -46,6 +46,9 @@ Without `test_increment`, the second increment gets 1 instead of 2. Repair
 runs the pick twice, tries earlier tests and checks the result twice. Here it
 restores `test_increment` and all three pass. Read `run/checked/repair.json`
 for the outcome of each check. Omit `--repair` to run only the original suite.
+A red or unverified list stops the command with exit code 1. In the original
+1.0.0 wheel, check that `green` is true in `repair.json` yourself. That version
+can return success for a red list.
 
 ## Use your own API
 

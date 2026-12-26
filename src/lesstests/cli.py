@@ -408,6 +408,13 @@ class WatchCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
         parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
+        parser.add_argument(
+            "--service",
+            nargs=3,
+            action="append",
+            metavar=("NAME", "LISTEN", "UPSTREAM"),
+            help="repeat for each API instead of --listen and --upstream",
+        )
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
         parser.add_argument("--upstream", help="API port, host:port or https://host[:port][/base]")
         parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
@@ -432,8 +439,11 @@ class WatchCommand:
         """
         from lesstests.record.proxy import Address
         from lesstests.record.upstream import HttpsUpstream
+        from lesstests.suite.layout import SERVICE
         from lesstests.suite.watch import MARKS, Watch
 
+        if args.service and (args.workers is not None or args.in_process):
+            raise SystemExit("Use --service without --workers or --in-process.")
         if args.in_process:
             from lesstests.suite.jvm import Listener
 
@@ -453,20 +463,30 @@ class WatchCommand:
             )
             print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks")
             return
-        if not args.listen or not args.upstream:
-            raise SystemExit("Set --listen and --upstream for a proxy.")
-        if args.upstream.lower().startswith("https://"):
-            upstream = HttpsUpstream(args.upstream, args.upstream_ca)
-        else:
-            if args.upstream_ca:
-                raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        if args.service and (args.listen is not None or args.upstream is not None):
+            raise SystemExit("Use --service instead of --listen and --upstream.")
+        endpoints: dict[str, tuple[Address, Address | HttpsUpstream]] = {}
+        for name, local, target in args.service or [("", args.listen, args.upstream)]:
+            if not local or not target:
+                raise SystemExit("Set --listen and --upstream for a proxy.")
+            if args.service and (not SERVICE.fullmatch(name) or name in endpoints):
+                raise SystemExit("Use unique service names with letters, digits, underscores or dashes.")
             try:
-                upstream = self.address(args.upstream)
+                listen = self.address(local) if args.service else local
+                upstream = (
+                    HttpsUpstream(target, args.upstream_ca)
+                    if target.lower().startswith("https://")
+                    else self.address(target)
+                )
             except argparse.ArgumentTypeError as error:
                 raise ValueError(str(error)) from error
-        if not upstream.port:
-            raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
-        if args.listen == Address(upstream.host, upstream.port):
+            if not upstream.port:
+                raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
+            endpoints[name] = listen, upstream
+        if args.upstream_ca and not any(isinstance(up, HttpsUpstream) for _, up in endpoints.values()):
+            raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        listeners = {addr for addr, _ in endpoints.values()}
+        if any(Address(up.host, up.port) in listeners for _, up in endpoints.values()):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
         if args.control is not None and args.workers is not None:
             raise SystemExit("Use --control for a serial run without --workers.")
@@ -480,13 +500,28 @@ class WatchCommand:
             from lesstests.suite.jvm import Listener
 
             Listener(args.runner).build(args.out, args.classpath)
+        first, *others = endpoints
         watch = Watch(
-            args.listen, upstream, args.out, args.workers or 0, args.url_env or "API_URL", control=args.control
+            *endpoints[first],
+            args.out,
+            args.workers or 0,
+            args.url_env or "API_URL",
+            control=args.control,
+            service=first,
         )
+        for name in others:
+            watch.add_service(name, *endpoints[name])
 
         def ready() -> None:
-            host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
-            print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if args.service:
+                for name, url in watch.service_urls.items():
+                    print(f"{name}: {url}")
+                print(
+                    f"Point each client at its URL. Calls to other addresses are invisible. Recording into {args.out}."
+                )
+            else:
+                host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
+                print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
             if watch.control_port:
                 print(
                     f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
@@ -650,7 +685,7 @@ class JoinCommand:
         ):
             print(
                 "No HTTP requests recorded. With a proxy, point the test client at --listen and set --upstream "
-                "to the server port. See docs/any-suite.md#java-test-server-ports.",
+                "to the server port. See docs/jvm.md#java-test-server-ports.",
                 file=sys.stderr,
             )
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
@@ -1663,11 +1698,13 @@ class LooksCommand:
 
         parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl written by join")
         parser.add_argument("--out", type=Path, required=True, help="new folder for results and runner logs")
-        parser.add_argument(
-            "--run", required=True, help="as in repair, run {tests} or {file} and write {report} or {reports}"
-        )
+        runner = parser.add_mutually_exclusive_group(required=True)
+        runner.add_argument("--run", help="as in repair, run {tests} or {file} and write {report} or {reports}")
+        runner.add_argument("--junit-classpath", help="run compiled JUnit Jupiter methods directly on this classpath")
         parser.add_argument("--cwd", type=Path, help="folder for the runner")
-        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest")
+        parser.add_argument(
+            "--ids", choices=sorted(ID_STYLES), help="default pytest for --run, junit for compiled tests"
+        )
         parser.add_argument("--max-runs", type=BenchCommand.at_least_one, default=200, help="total run limit (200)")
         parser.add_argument("--timeout", type=float, help="seconds allowed per command")
         parser.add_argument("--upstream", type=WatchCommand.address, help="use a live test API instead of replay")
@@ -1681,17 +1718,30 @@ class LooksCommand:
 
         Raises:
             SystemExit: If a reset command failed or the recording is invalid.
+            ValueError: If compiled tests are given pytest ids.
         """
+        from contextlib import ExitStack
+        from tempfile import TemporaryDirectory
+
         from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.suite.jvm import JUnitProbe
         from lesstests.suite.looks import Looks
         from lesstests.suite.replay import Replay
 
-        runner = CommandRunner(
-            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
-        )
-        study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
         try:
-            study.run(args.recording, args.out)
+            with ExitStack() as stack:
+                command, ids = args.run, args.ids or "pytest"
+                if args.junit_classpath is not None:
+                    if args.ids == "pytest":
+                        raise ValueError("--junit-classpath requires JUnit ids, not --ids pytest.")
+                    folder = Path(stack.enter_context(TemporaryDirectory()))
+                    command = JUnitProbe.command(args.junit_classpath, args.cwd, folder)
+                    ids = "junit"
+                runner = CommandRunner(
+                    command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
+                )
+                study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
+                study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:
@@ -1737,7 +1787,7 @@ class RepairCommand:
         """Write the repaired list and print what was added back.
 
         Raises:
-            SystemExit: If the scope is invalid, the pick is empty or the runner could not check it.
+            SystemExit: If the scope is invalid, the pick is empty or the final checks did not all pass.
         """
         from lesstests.repair.runner import ID_STYLES, CommandRunner
         from lesstests.repair.study import AloneStudy, RepairReport, Scope
@@ -1750,13 +1800,30 @@ class RepairCommand:
         if not kept:
             raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")
         runner = CommandRunner(
-            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+            args.run,
+            args.out / "runs",
+            ID_STYLES[args.ids],
+            args.before,
+            args.cwd,
+            args.timeout,
+            args.max_runs,
+            explain_missing=True,
         )
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:
-            print(RepairReport(study.repair(args.out)).markdown())
+            summary = study.repair(args.out)
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
+        print(RepairReport(summary).markdown())
+        trials = sum(repair["runs"] for repair in summary["repairs"])
+        count = summary["repaired"]
+        saving = ", no reduction after repair" if count == len(order) else ""
+        print(
+            f"{runner.runs} start{'s' if runner.runs != 1 else ''}, {trials} trial run{'s' if trials != 1 else ''}, "
+            f"{count} of {len(order)} tests kept{saving}."
+        )
+        if not summary["green"]:
+            raise SystemExit(1)
 
 
 class BoundaryCommand(RecordingCommand):

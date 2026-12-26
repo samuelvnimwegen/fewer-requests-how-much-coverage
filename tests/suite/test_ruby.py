@@ -98,3 +98,20 @@ def test_rails_rejects_bad_lists_before_launching(
     monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("unexpected launch"))
     with pytest.raises(ValueError):
         RailsTests(framework, ["api.rb"]).run(ids, tmp_path / "report.xml")
+
+
+def test_rails_reports_unanswered_requests_without_inventing_a_response(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        result = _rails(command, env=env, check=check)
+        path = Path(env["LESSTESTS_RUBY_RUN"]) / "exchanges.jsonl"
+        path.write_text(json.dumps({"ns": 1, "error": "Rails request raised"}) + "\n")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    output = tmp_path / "run"
+    assert RailsTests("rspec", ["pets_spec.rb"]).record(output) == 1
+    assert "1 with no answer" in capsys.readouterr().out
+    assert len((output / "suite.jsonl").read_text().splitlines()) == 1
+    assert json.loads((output / "exchanges.jsonl").read_text())["error"] == "Rails request raised"

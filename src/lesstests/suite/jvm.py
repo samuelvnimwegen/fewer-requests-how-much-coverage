@@ -1,6 +1,7 @@
 """Build a listener from the installed Java sources and the runner's own libraries."""
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -102,3 +103,29 @@ class Listener:
         if spring:
             private_file(folder / "exchanges.jsonl", exclusive=True).close()
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")
+
+
+class JUnitProbe:
+    """Prepare a command that runs one compiled JUnit method in a fresh JVM."""
+
+    @staticmethod
+    def command(classpath: str, cwd: Path | None, output: Path) -> str:
+        """Compile the existing launcher once against the project's own JUnit libraries.
+
+        Returns:
+            The shell command for the ordinary repair runner.
+
+        Raises:
+            ValueError: If the classpath is empty or contains a command placeholder.
+        """
+        from lesstests.subject.java import JavaHelpers, JUnitLauncher
+
+        base = (cwd or Path.cwd()).absolute()
+        paths = os.pathsep.join(str(base / entry) for entry in classpath.split(os.pathsep))
+        helpers = JavaHelpers(JUnitLauncher.HELPERS, output.resolve())
+        runtime = helpers.first_on(paths)
+        if not classpath or any(mark in runtime for mark in ("{file}", "{tests}", "{report}", "{reports}")):
+            raise ValueError("Give --junit-classpath a test classpath without command placeholders.")
+        helpers.compile("javac", paths)
+        java = shlex.join(["java", "-cp", runtime, JUnitLauncher.MAIN, "probe"])
+        return java + " {tests} {report}"

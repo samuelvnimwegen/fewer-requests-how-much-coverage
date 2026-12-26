@@ -70,11 +70,17 @@ class OpenApiRoutes:
     """Resolve each recorded call once. Keep distinct services separate even when their paths are identical."""
 
     def __init__(self, routes: list[_Route], calls: list[Call] | SuiteFile) -> None:
-        """Prefer literal paths over templates, even if the literal path does not know this method."""
+        """Prefer literal paths over templates, even if the literal path does not know this method.
+
+        Raises:
+            ValueError: If the recording names services that one description cannot identify.
+        """
         by_depth: dict[int, list[_Route]] = defaultdict(list)
         for route in sorted(routes, key=lambda route: route.rank):
             by_depth[len(route.segments)].append(route)
         documented = {f"{route.method} {route.path}" for route in routes}
+        if any(c.service for c in calls):
+            raise ValueError("A single --openapi file cannot describe named services. Omit --openapi.")
         origins = [None if c.target.startswith("/") else _origin(c.target) for c in calls]
         services = {origin: number for number, origin in enumerate(dict.fromkeys(origins), 1)}
         guesses = RouteShapes.learn(calls)

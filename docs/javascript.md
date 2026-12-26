@@ -20,8 +20,6 @@ lesstests join --run run &&
 lesstests reduce --recording run/suite.jsonl --out pick &&
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'node "$JS" "$RUNNER" --file {file} --report {report} -- "$API_TEST"' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json &&
 node "$JS" "$RUNNER" --daily daily.json -- "$API_TEST"
 ```
@@ -140,8 +138,6 @@ lesstests join --run run
 lesstests reduce --recording run/suite.jsonl --out pick
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --before './reset-api' --run 'node "$JS" "$RUNNER" --file {file} --report {report}' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 ./reset-api &&
 node "$JS" "$RUNNER" --file checked/repaired.txt
 ```

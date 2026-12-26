@@ -20,13 +20,14 @@ It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that var
 on pytest and pass the folder from `reduce` to `daily --pick`. The direct recording
 below writes only the joined file and cannot make a daily plan.
 
-
 ## When the client calls the app directly or uses an aiohttp test server
 
 If the tests call a Python app without opening a socket, record them in the pytest process.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
 Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
+The same command works with Tornado's default client and a Tornado HTTP server started
+in the test process. The server can choose a fresh local port for each test.
 
 The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
 `aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
@@ -49,6 +50,12 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
   The plugin observes uploads through the end of the handler and response chunks before transport compression.
   A file sent directly by the operating system can bypass the writer. Its status is recorded but its
   body can be missing. A missing body of known positive length counts as an unfinished stream.
+* Tornado's `AsyncHTTPTestCase.fetch`, `http_server_client` and `jp_fetch` use the default
+  `SimpleAsyncHTTPClient`. The plugin checks the server port and records calls to `localhost`,
+  `127.0.0.1` or `::1`. It copies upload and response chunks as they pass the client, including
+  the body of each redirect before Tornado drops it. An HTTP error such as 404 has a row
+  even when `fetch` raises. A connection that fails before the response finishes counts as
+  unanswered. The curl client and servers in another process are outside this recording.
 * The direct recording only lists tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
   When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
@@ -75,6 +82,7 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 ## When the client uses a network port
 
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
+If the API or tests run in a container, see [Docker Compose on Linux](containers.md).
 
 ```bash
 # 1. A proxy on the port the tests call. It forwards to the API and writes runs/meili/exchanges.jsonl.
@@ -106,7 +114,6 @@ lesstests join --run runs/meili
 * Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
 * If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
 * For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
-
 
 After joining, [reduce the recording](any-suite.md#reduce) and
 [check the pick](commands.md#repair). Run the checks directly against the API.

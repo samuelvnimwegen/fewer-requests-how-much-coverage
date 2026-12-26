@@ -186,3 +186,37 @@ def test_rejects_ca_for_plain_http_and_missing_ca_path(tmp_path: Path, capsys: p
             cli.main([*args, "--upstream", upstream])
         assert problem in capsys.readouterr().err
     assert not (tmp_path / EXCHANGES).exists()
+
+
+def test_named_https_service_uses_the_shared_ca_and_keeps_raw_targets(
+    api: tuple[str, Path, list[str | None]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from urllib.request import urlopen
+
+    url, ca, names = api
+
+    def serve(watch: Watch, ready: object) -> None:
+        with watch, urlopen(watch.service_urls["tls"] + "/a%2Fb?q=1", data=b"body") as response:
+            assert response.headers["X-Path"] == "/base/a%2Fb?q=1"
+
+    monkeypatch.setattr(Watch, "serve", serve)
+    cli.main(
+        [
+            "watch",
+            "--out",
+            str(tmp_path),
+            "--service",
+            "local",
+            "0",
+            "1",
+            "--service",
+            "tls",
+            "0",
+            url + "/base",
+            "--upstream-ca",
+            str(ca),
+        ]
+    )
+    assert names == ["localhost"]
+    rows = [json.loads(line) for line in (tmp_path / EXCHANGES).read_text().splitlines()]
+    assert [(row["service"], row["target"]) for row in rows if "target" in row] == [("tls", "/a%2Fb?q=1")]

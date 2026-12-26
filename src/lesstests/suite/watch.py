@@ -6,6 +6,7 @@ import json
 import shlex
 import shutil
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -22,7 +23,7 @@ from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
-from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.layout import SERVICE, Call, SuiteRecording
 from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 EXCHANGES = "exchanges.jsonl"
@@ -31,6 +32,12 @@ LAYOUT = "suite.jsonl"
 
 
 Pending = dict[threading.Thread, dict[str, object]]
+
+
+def _empty(name: str) -> None:
+    if not isinstance(name, str) or not SERVICE.fullmatch(name):
+        raise ValueError("Invalid service name.")
+    print(f"Warning: No requests recorded for service {name}. Check the test client URL.", file=sys.stderr)
 
 
 class ArrivalLog(ExchangeLog):
@@ -51,12 +58,16 @@ class ArrivalLog(ExchangeLog):
         self._file = file
         self._write = lock
         self._source: dict[str, object] = {}
+        self.service = ""
+        self.received = False
 
     def listen(self, stack: ExitStack, proxy: RecordingProxy, worker: str | None) -> None:
         """Open a port and identify its worker before the first write."""
         with self._write:
             proxy.log = self
             stack.enter_context(proxy)
+            if self.service:
+                self._source = {"service": self.service}
             if worker is not None:
                 self._source = {"worker": worker, "port": proxy.port}
 
@@ -67,6 +78,7 @@ class ArrivalLog(ExchangeLog):
             The request time in nanoseconds.
         """
         with self._write:
+            self.received = True
             started = self._control.now() if self._control else super().request_time()
             self._pending[threading.current_thread()] = {"ns": started, **self._source}
             return started
@@ -101,6 +113,12 @@ class ArrivalLog(ExchangeLog):
                 self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
                 self._pending.pop(threading.current_thread(), None)
 
+    def finish_service(self) -> None:
+        """Keep empty services in the log so join can repeat the warning."""
+        if self.service and not self.received:
+            self._line({"empty_service": True})
+            _empty(self.service)
+
     def close(self) -> None:
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
@@ -124,6 +142,7 @@ class Watch:
         url_env: str = "API_URL",
         *,
         control: int | None = None,
+        service: str = "",
     ) -> None:
         """Set up the proxy without opening the port yet."""
         self.folder = folder
@@ -137,9 +156,31 @@ class Watch:
         self._control = Control(folder / MARKS, control) if control is not None else None
         self._pending: Pending = {}
         self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
-        self._proxy = RecordingProxy(listen, upstream)
+        self._services: list[tuple[Address, RecordingProxy, ArrivalLog]] = []
+        self.add_service(service, listen, upstream)
+        self._proxy = self._services[0][1]
         self._workers = [RecordingProxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
+
+    def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream) -> None:
+        """Give each proxy its own label and share the log file, clock and lock."""
+        proxy = RecordingProxy(listen, upstream)
+        log = (
+            ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
+            if self._services
+            else self._log
+        )
+        log.service = name
+        proxy.log = log
+        self._services.append((listen, proxy, log))
+
+    @property
+    def service_urls(self) -> dict[str, str]:
+        """The URL for each test client."""
+        return {
+            log.service: f"http://{('[' + addr.host + ']') if ':' in addr.host else addr.host}:{proxy.port}"
+            for addr, proxy, log in self._services
+        }
 
     def __enter__(self) -> Self:
         """Open the port.
@@ -152,7 +193,9 @@ class Watch:
             if self._control:
                 self._control.start()
                 stack.callback(self._control.stop)
-            self._log.listen(stack, self._proxy, "main" if self._workers else None)
+            for _, proxy, log in self._services:
+                stack.callback(log.finish_service)
+                log.listen(stack, proxy, "main" if self._workers else None)
             for index, proxy in enumerate(self._workers):
                 ArrivalLog(self._file, self._lock, self._pending, self._status).listen(stack, proxy, f"gw{index}")
             self._stack = stack.pop_all()
@@ -338,6 +381,9 @@ class SuiteJoin:
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self.unowned = self.unanswered = self.incomplete = 0
         for row in LogStatus.rows(exchanges):
+            if row.get("empty_service"):
+                _empty(row["service"])
+                continue
             if "unsupported" in row:
                 raise ValueError(row["unsupported"])
             test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))

@@ -1,7 +1,9 @@
 import argparse
 import base64
+import http.client
 import json
 import os
+import ssl
 import subprocess
 import sys
 import time
@@ -84,6 +86,31 @@ def test_a_watch_writes_every_exchange_with_its_time_and_no_header(api: Address,
     assert base64.b64decode(row["answer_body"]) == b'{"id": 7}'
     assert row["ns"] > 0
     assert "secret" not in text
+
+
+def test_plain_connect_refuses_tls_and_the_next_tunnel_joins_normally(api: Address, tmp_path: Path) -> None:
+    with Watch(Address("127.0.0.1", 0), api, tmp_path) as watch:
+        tls = http.client.HTTPSConnection("127.0.0.1", watch.port, timeout=3)
+        tls.set_tunnel("localhost", api.port)
+        try:
+            with pytest.raises(ssl.SSLError, match="ACCESS_DENIED"):
+                tls.request("GET", "/secret")
+        finally:
+            tls.close()
+        client = http.client.HTTPConnection("127.0.0.1", watch.port, timeout=3)
+        client.set_tunnel("localhost", api.port)
+        try:
+            client.request("POST", "/pets", body=b"{}")
+            assert client.getresponse().read() == b'{"id": 7}'
+        finally:
+            client.close()
+    exchanges = tmp_path / "exchanges.jsonl"
+    error, answer = map(json.loads, exchanges.read_text().splitlines())
+    assert "plain HTTP" in error["error"] and "TLS" in error["error"]
+    join = SuiteJoin([Mark("pets", 0, answer["ns"] + 1, "passed")])
+    recording = join.recording(exchanges)
+    assert [(call.test, call.target) for call in recording.calls] == [("pets", "/pets")]
+    assert join.unanswered == 1
 
 
 def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path, refused_port: int) -> None:
@@ -194,7 +221,9 @@ def test_join_explains_empty_jvm_traffic(
     cli.main(["join", "--run", str(tmp_path)])
     output = capsys.readouterr()
     assert "0 requests with a test" in output.out
-    assert ("--listen" in output.err and "--upstream" in output.err and "java-test-server-ports" in output.err) is hint
+    assert (
+        "--listen" in output.err and "--upstream" in output.err and "docs/jvm.md#java-test-server-ports" in output.err
+    ) is hint
     assert SuiteRecording.load(tmp_path / "suite.jsonl").tests == ["Api#one"]
 
 

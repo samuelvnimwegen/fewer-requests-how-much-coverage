@@ -13,6 +13,7 @@ require_once getcwd().'/vendor/autoload.php';
 final class Recorder
 {
     private static ?int $start = null;
+    private static array $pending = [];
 
     public static function begin(): void
     {
@@ -24,9 +25,12 @@ final class Recorder
 
     public static function end(string $name): void
     {
-        // PHPUnit 9 includes provider arguments here. Keep only the method.
+        foreach (self::$pending as [$request, $ns]) {
+            self::write('exchanges', ['ns' => $ns, 'error' => 'No RequestHandled event']);
+        }
+        self::$pending = [];
         self::write('windows', [
-            'method' => explode(' ', $name, 2)[0],
+            'method' => $name,
             'start_ns' => self::$start ?? hrtime(true),
             'end_ns' => hrtime(true),
         ]);
@@ -35,7 +39,11 @@ final class Recorder
 
     public static function laravel($app): void
     {
+        $app['events']->listen(\Illuminate\Routing\Events\Routing::class, static function ($event) {
+            self::$pending[spl_object_id($event->request)] = [$event->request, hrtime(true)];
+        });
         $app['events']->listen(RequestHandled::class, static function ($event) {
+            unset(self::$pending[spl_object_id($event->request)]);
             self::exchange($event->request, $event->response);
         });
     }
@@ -84,7 +92,8 @@ if (interface_exists(BeforeTestHook::class)) {
 
         public function executeAfterTest(string $test, float $time): void
         {
-            Recorder::end($test);
+            // PHPUnit 9 includes provider arguments here. Keep only the method.
+            Recorder::end(explode(' ', $test, 2)[0]);
         }
     }
 
@@ -103,7 +112,10 @@ if (interface_exists(BeforeTestHook::class)) {
                 (!$this->prepared && ($event instanceof Test\Skipped || $event instanceof Test\MarkedIncomplete ||
                     $event instanceof Test\Failed || $event instanceof Test\Errored))) {
                 $test = $event->test();
-                Recorder::end($test->className().'::'.$test->methodName());
+                $name = function_exists(__NAMESPACE__.'\\pestName')
+                    ? pestName($test)
+                    : $test->className().'::'.$test->methodName();
+                Recorder::end($name);
                 $this->prepared = false;
             }
         }

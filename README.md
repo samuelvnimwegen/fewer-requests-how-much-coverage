@@ -44,15 +44,19 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](docs/pytest.md#local-http-server) |
 | FastAPI, Flask, Django or aiohttp with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Tornado default client and test server with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](docs/javascript.md#jest-and-supertest-in-one-process) |
 | Jest, Vitest, Mocha, node:test or Playwright | For a separate server, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
 | Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](docs/jvm.md#spring-boot-without-a-proxy) |
 | JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](docs/jvm.md) |
 | Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](docs/postman.md) |
-| PHPUnit with Laravel or Symfony, Pest with Laravel | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature`. For Pest use a build with `--pest` | [PHP](docs/php.md) |
+| PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](docs/php.md) |
+| Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](docs/php.md#pest-with-laravel) |
 | Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](docs/rails.md) |
 | ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](docs/dotnet.md) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](docs/control.md#go-run-with-go-12612) |
+| Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](docs/any-suite.md#recording-several-apis-in-one-run) |
+| pytest with containers on Linux | For an API in Docker Compose, set `API_PORT`, then `docker compose up -d --wait --no-build --pull never api` | [Containers](docs/containers.md) |
 | Fixed HTTP address | `lesstests watch --listen 7700 --upstream 7701 --out run` | [Proxy settings](docs/fixed-address.md) |
 | Hurl, Karate or a custom runner | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Hurl](docs/hurl.md), [Karate](docs/karate.md), [control port](docs/control.md) |
 

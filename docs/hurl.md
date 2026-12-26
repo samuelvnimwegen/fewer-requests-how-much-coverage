@@ -93,8 +93,6 @@ Avoid options that skip entries, disable assertions or save state between files.
 export API=http://127.0.0.1:7701
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --before 'curl -fsS -X POST "$API/reset"' --run 'sh pick.sh {file} {report}' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 cat checked/repaired.txt
 ```
 

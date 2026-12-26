@@ -4,6 +4,20 @@ For an installed wheel, run `lesstests` directly. The examples below use `uv run
 
 ## A full run
 
+Follow the [Java setup](setup.md#what-to-install) first. PetStore needs the
+[local Docker image](setup.md#petstore) and the Maven test project
+from the reproduction package of Besjes et al. Point `--project` at
+`projects/petstore` in that package. Look for `pom.xml`,
+`specification-petstore.json` and `src/test/java/generations/single_agent/`.
+Keep the output outside that folder. For concurrent runs, choose a free
+[lane](setup.md#parallel-runs) with `LESSTESTS_LANE` and a separate output folder.
+
+Set the path to the RESTCov script in the shell that runs these commands.
+
+```bash
+export LESSTESTS_RESTCOV=/path/to/RESTCov/restcov.py
+```
+
 PetStore, with Merge:
 
 ```bash
@@ -12,6 +26,15 @@ uv run lesstests coverage --recording runs/petstore-single
 uv run lesstests select --recording runs/petstore-single
 uv run lesstests merge --recording runs/petstore-single --out runs/petstore-single-merge
 uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
+```
+
+For a first check, use `--rounds 1`. Bench still runs its Original warmup.
+To benchmark without rewriting any tests, replace the last two commands with
+the following pair.
+
+```bash
+uv run lesstests plan --recording runs/petstore-single --out runs/petstore-single-plan
+uv run lesstests bench --plan runs/petstore-single-plan --rounds 1
 ```
 
 VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
@@ -37,7 +60,9 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--subject` | `petstore` (the default), `vampi`, `restful-booker`, `google-drive` or `fineract` |
 | `--suite` | `single-agent` or `multi-agent`, `evomaster` for PetStore, VAmPI and Restful Booker, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
+| `--compact-testng` | Zip the TestNG report of each passing test |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
+| `--jacoco` | Folder with `jacocoagent.jar` and `jacococli.jar`. You can also set `LESSTESTS_JACOCO` |
 | `--app-memory-mib` | Caps the application container in MiB, with no extra swap allowance |
 | `--database-memory-mib` | Caps the separate Postgres container in MiB, with no extra swap allowance |
 | `--test-heap-mib` | Sets the maximum heap of each test JVM in MiB, including JUnit discovery |
@@ -55,6 +80,18 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
 * The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Use lane zero because the tests cannot use the TestNG proxy listener. Merge and `fault-run` do not work on this suite.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
+
+## coverage
+
+```bash
+uv run lesstests coverage --recording runs/petstore-single
+```
+
+This reads the saved request logs and the API description named in the recording.
+Use `--restcov /path/to/RESTCov/restcov.py` if `LESSTESTS_RESTCOV` is unset.
+The seven RESTCov criteria go into `coverage/coverage.json`. The printed full
+suite total also includes the [parameter values](#parameter-values-the-eighth-criterion)
+in `coverage/parameter-values.json` when available.
 
 ## rerun
 
@@ -90,7 +127,19 @@ Every policy resets before the first test. For `after-writes` and `after-unsafe`
 Compares two runs of the same tests, such as two `rerun` folders, test by test.
 
 ```bash
-uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare.json
+uv run lesstests compare --base runs/petstore-single --other runs/single-writes --out compare.json
+```
+
+That uses the recording and the [rerun above](#rerun). The seed shuffles
+the order and the reset policy changes too. To keep the order the same and measure
+which fields change even under the same policy, run the reference policy twice
+with the same seed. Each rerun needs a fresh folder. A missing or empty
+input makes `compare` stop with `No records in` and the folder names.
+
+```bash
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every --policy every-test --seed 1
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every-2 --policy every-test --seed 1
+uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare-noise.json
 ```
 
 A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in the same answer of the test and in every item of a list. A field that is noisy in the first answer still counts in the second. A test whose outcome or calls differ between the two noise runs is listed as unstable.
@@ -176,6 +225,7 @@ When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` fo
 Only a complete new recording appears at the original path.
 
 `watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+See [My tests have a fixed address](fixed-address.md) if you cannot change the URL in the tests.
 
 ```bash
 uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
@@ -212,6 +262,10 @@ The recording and server coverage dumps stay in place.
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
 | `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+For the default budget study, look in `selection/report.md` for the comparison
+and `selection/selection.json` for the test IDs in each version. Both files
+are inside the recording folder.
 
 ### Parameter values, the eighth criterion
 
@@ -458,6 +512,10 @@ The file is checked when it is read. The command stops and names what is wrong w
 
 ## merge
 
+Check `merges.json` in the output folder for the attempts and the accepted
+tests. If none were accepted, Select + Merge can have the same tests as Select.
+The plan still works with `bench`.
+
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
 
 When a merge resumes, each round checks the source of the generated tests before reusing its records. Use a new `--out` if that source changed, if an older round has no source hashes or if the previous plan kept tests that are no longer in the merge.
@@ -475,6 +533,19 @@ When you resume, the old report moves to a `previous-*` folder. Saved runs and c
 stay in place. The report counts failed attempts only for the rounds you requested.
 
 `bench --plan` reads a folder of `merge` or `plan`. `--merge` still works.
+
+In the plan or merge folder, `plan.md` gives the predictions and
+`bench/report.md` gives the measured results with the default output path.
+Record runs tests in isolation. Bench runs each version as a suite, so its
+outcomes, requests and coverage can differ.
+
+Both `merge` and `plan` pick the Select row from the recording. You can run
+either without first running the budget study with `select`.
+
+The “Value items kept” column in the plan counts observed values of documented
+query and header parameters. It skips blank query values, path IDs and body
+fields. This count can include values with no enum or boolean restriction,
+so it can differ from the parameter value count in `coverage`.
 
 | Option | What it does |
 |---|---|
@@ -497,7 +568,7 @@ uv run lesstests faults --recording runs/petstore-single --out runs/families.jso
 | Option | What it does |
 |---|---|
 | `--recording` | Read the saved tests and the API description named in the recording |
-| `--out` | Write one JSON row per family with the IDs of all tests that received a matching response |
+| `--out` | Write a JSON array with one entry per family and the IDs of all tests that received a matching response |
 | `--kept` | Read one kept test ID per line and print how many families lost every receiver |
 
 ## fault-plan
@@ -631,6 +702,28 @@ An XML error, skip or unexpected test makes the result unusable. A failure can s
 parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
+### Compiled JUnit Jupiter tests
+
+Use `--junit-classpath` instead of `--run` to run a compiled project without a build command per change.
+Use a JDK from 17 onwards. Put the test and application classes, resources, dependencies, JUnit Jupiter
+API and engine, and JUnit Platform launcher on the test classpath. For example, with Maven and
+a launcher dependency in the project, run
+
+```bash
+mvn test-compile dependency:build-classpath -Dmdep.outputFile=target/test-path
+lesstests looks --recording run/suite.jsonl --out observed --url-env BASE_URL \
+    --junit-classpath "target/test-classes:target/classes:$(cat target/test-path)"
+```
+
+Use the `Class#method` ids from the [JUnit listener](jvm.md#use-a-proxy).
+Relative paths start at `--cwd` or the current folder. The tool compiles its helper once in a
+temporary folder and starts a fresh JVM per run. It disables parallel Jupiter execution.
+All invocations of a parameterized method count together. A failure only counts if the selected
+method appears on the assertion stack. A skipped row, an abort, a fixture failure, an exception,
+an empty factory or a missing or overloaded method leaves the run unjudged. A dynamic test or
+an asynchronous assertion can lack the method on its stack. Use `--run` if you need a different
+engine, build settings or a custom launcher.
+
 ## repair
 
 When you repeat a repair in the same folder, the earlier result and numbered run folders move
@@ -641,7 +734,8 @@ A pick is made from a recording, so nothing has run it yet. A kept test can need
 ```bash
 uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
     --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
-    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::' &&
+    cat runs/vault/repair/repaired.txt
 ```
 
 | Option | What it does |
@@ -662,7 +756,13 @@ What it does:
 1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that fails only some initial runs does not block a repair trial. It still counts in the final checks.
 2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test passes, it tries smaller groups by halves. It only keeps a group when the target, every added test and the previously passing tests still pass. This can miss a smaller alternative.
 3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
-4. It runs the repaired list twice and says whether it is green. If the checks are incomplete and none showed a failure, the verdict is unverified.
+4. If the list changed, it runs the repaired list twice. Otherwise it uses the first checks again. If the checks are incomplete and none showed a failure, the verdict is unverified.
+
+Use `&&` as above to take the next step only if every final check passed.
+A red or unverified list gives exit code 1. You can still inspect the list and the summary.
+If the initial runs gave no usable result, only the run logs are available.
+A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
+if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
 | File in `--out` | What it holds |
 |---|---|
