@@ -13,6 +13,7 @@ flowchart LR
     suite[Test suite] --> record[Record]
     record --> coverage[Coverage]
     coverage --> select[Select]
+    select --> known[Known bugs]
     coverage --> merge[Merge]
     coverage --> plan[Plan]
     merge --> bench[Bench]
@@ -24,6 +25,7 @@ flowchart LR
 | Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
 | Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
 | Select | `lesstests select` | Builds smaller suites by coverage and compares them with random suites and, on request, Greedy, FAST++ and tied picks. | `select/` |
+| Known bugs | `lesstests known-bugs` | Counts the hand labelled faults each smaller suite of Select keeps. | `labels/` |
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |

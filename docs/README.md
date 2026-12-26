@@ -49,6 +49,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `select/study.py` | Selected against the baselines on a recording, and the report |
 | `select/removal.py` | Removal of whole tests under a request budget, scored by request cases |
 | `cases/` | Request cases, where their values came from, and the cases one recording loses against another |
+| `labels/labels.py` | The labels file: one hand label per test, and the distinct fault a test shows |
+| `labels/study.py` | The labelled faults each saved version of a Select run keeps, and the report |
 | `merge/merger.py` | The Merge step |
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
