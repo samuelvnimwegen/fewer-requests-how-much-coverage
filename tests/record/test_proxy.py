@@ -458,3 +458,46 @@ def test_default_proxy_forwards_fixed_port_targets_to_its_own_backend(
     assert body == f"GET {expected_target} ".encode()
     assert exchanges[0].request.target == expected_target
     assert not errors
+
+
+def test_tunnel_does_not_repeat_a_post_after_the_service_accepts_it(
+    intercepting: InterceptingProxy,
+    authorities: tuple[CertificateAuthority, CertificateAuthority],
+    api_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[bytes] = []
+
+    def accept_then_close(handler: TlsEchoHandler) -> None:
+        writes.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        handler.close_connection = True
+
+    monkeypatch.setattr(TlsEchoHandler, "do_POST", accept_then_close)
+    connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
+    try:
+        assert _ask(connection, "GET", "/")[0] == 200
+        assert _ask(connection, "POST", "/increment", body=b"one")[0] == 502
+    finally:
+        connection.close()
+    assert writes == [b"one"]
+
+
+@pytest.mark.parametrize(
+    "upload",
+    [
+        b"Content-Length: 6\r\n\r\nabc",
+        b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n",
+        b"Transfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n",
+    ],
+)
+def test_incomplete_upload_is_never_sent_as_a_complete_write(upstream: Address, upload: bytes) -> None:
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+    ):
+        client.sendall(b"POST /save HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + upload)
+        client.shutdown(socket.SHUT_WR)
+        assert client.recv(4096).startswith(b"HTTP/1.1 400")
+        exchanges, errors = proxy.log.take()
+    assert not exchanges
+    assert len(errors) == 1
