@@ -1,6 +1,6 @@
 # Recording a pytest suite
 
-[Install the wheel](quick-start.md#install) in your test environment. Follow
+[Install the wheel](quick-start.md#install-in-your-project) in your test environment. Follow
 [these privacy rules](any-suite.md#keep-the-run-private) for all recordings.
 
 ## Local HTTP server
@@ -17,12 +17,13 @@ lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests
 
 **Every push**. Instead start with [the daily recipe](daily.md#make-the-plan-locally).
 It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that variable
-on pytest and pass the folder from `reduce` to `daily --pick`. The direct recording
-below writes only the joined file and cannot make a daily plan.
+on pytest and pass the folder from `reduce` to `daily --pick`.
 
 ## When the client calls the app directly or uses an aiohttp test server
 
-If the tests call a Python app without opening a socket, record them in the pytest process.
+For **every push**, start with [the direct daily recipe](daily.md#direct-pytest-clients).
+For **one run**, check the pick from your project root with a fresh app each time.
+Use `lesstests auto --in-process --out run --repair -- python -m pytest tests`.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
 Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
@@ -32,6 +33,8 @@ in the test process. The server can choose a fresh local port for each test.
 The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
 `aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
 The plugin observes the server, so the client can also be a regular HTTP client.
+
+If you only want to record and reduce, use these commands instead.
 
 ```bash
 python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl

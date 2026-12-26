@@ -1,6 +1,6 @@
 # JavaScript and TypeScript API suites
 
-Use Node 22 and [install lesstests](quick-start.md#install). Install the runner locally.
+Use Node 22 and [install lesstests](quick-start.md#install-in-your-project). Install the runner locally.
 For a single pick, follow the recording steps below. For [every push](daily.md#other-runners-and-limits),
 set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
 
@@ -104,6 +104,25 @@ environments, including per file overrides. Leave out `--outputFile`. The helper
 the Jest JSON report to check that each test file produced marks.
 
 ### Vitest
+
+For Vitest 4.1 and Supertest with an app object, run from the workspace root with the Python
+environment active. This example uses a fresh app and two named Node projects.
+Replace both project names in both commands. For one named project use one `--project` flag.
+For a single unnamed project omit both flags and their names.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+LESSTESTS_SOURCES=1 lesstests auto --in-process --out run --repair -- \
+    npx vitest run --project pets --project owners &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
+node "$JS" vitest --daily daily.json -- --project pets --project owners
+```
+
+On later pushes set `JS` again and run only the last line. Keep the same project
+filters after `--`. Check the `lesstests:` line for the actual number left out.
+
+For a separate server, start the proxy instead.
 
 ```bash
 lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest

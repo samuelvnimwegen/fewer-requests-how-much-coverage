@@ -6,7 +6,10 @@ still match and the same is true of every kept test that covers it.
 
 ## Make the plan locally
 
-Install a [build with the daily command](quick-start.md) in the pytest
+For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
+For Supertest, see [Jest](javascript.md#jest-and-supertest-in-one-process) or [Vitest](javascript.md#vitest).
+
+For a separate HTTP server, [install the wheel](quick-start.md#install-in-your-project) in the pytest
 environment. Run from the project root. Start a clean API on port 8000.
 Tests must read the client port from `API_PORT`. During recording the tool
 sets it to the proxy port. Keep the server on its own port.
@@ -14,7 +17,7 @@ For a persistent API, [reset it before each run](commands.md#auto).
 
 ```bash
 export API_PORT=8000
-LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out run --repair -- python -m pytest tests
+LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out run --repair -- python -m pytest tests &&
 lesstests daily --run run --kept run/checked/repaired.txt --out daily.json
 ```
 
@@ -29,16 +32,24 @@ the folder from `reduce`, for example `lesstests daily --run run --pick pick --k
 The list must include a complete pick. Repair can add tests. If an older reduction
 lacks the items, run `reduce` again with the same options on the original joined recording.
 
-For a Python client that calls the API in process, record serially in a new
-folder. Keep the name `suite.jsonl`. With `LESSTESTS_SOURCES=1` the first line
-also holds the test file hashes and recording time. Skip `join` and keep the
-recording separate from proxy logs. Check the pick on its own before use.
+### Direct pytest clients
+
+[Install the wheel](quick-start.md#install-in-your-project). Start in the project root.
+Use a fresh app for each run. If pytest starts workers from `pytest.ini`, run
+`export PYTEST_ADDOPTS="-n 0"` in this shell first. Keep any other options you need.
+This keeps recording, repair and daily serial. A session login then runs once per
+pytest process. With several workers it can run once on each worker.
 
 ```bash
-LESSTESTS_SOURCES=1 python -m pytest tests -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
-lesstests reduce --recording run/suite.jsonl --out run/pick
-lesstests daily --run run --kept run/pick/cover.txt --out daily.json
+LESSTESTS_SOURCES=1 lesstests auto --in-process --out run --repair -- python -m pytest tests &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
+python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
 ```
+
+On later pushes run only the last line with the same settings. See the
+[GitHub Actions example](#github-actions) for a nightly recording and a daily run.
+For a manual recording, set `LESSTESTS_SOURCES=1` on pytest, keep `run/suite.jsonl` separate
+from proxy logs and skip `join`.
 
 Review `daily.json` before committing it. It holds the recording time, test ids,
 SHA256 hashes of test files and a list of covering ids for each dropped test.
@@ -102,6 +113,11 @@ of lesstests with `daily --check`. The [counter example](../examples/test_counte
 works as `tests/test_counter.py`. Its fixture starts a clean API on `COUNTER_PORT`
 for each run. Tests connect to `API_PORT`, which the recorder changes to the proxy
 port. Replace the server setup for your API. Keep the two jobs in the same project root.
+
+For a direct client, remove the two port variables and replace `--upstream "$API_PORT"`
+with `--in-process`. If pytest starts workers by default, put `PYTEST_ADDOPTS: "-n 0"`
+under the workflow's `env` so both jobs use the same serial setup. Otherwise remove
+the empty `env` block. Run the full suite after changing a login fixture in `conftest.py`.
 
 ```yaml
 name: REST tests
