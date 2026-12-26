@@ -11,10 +11,43 @@ from lesstests import cli
 from lesstests.suite.jvm import SUPPORT, Listener
 from lesstests.suite.watch import SuiteJoin
 
+# The few classes of Ktor that the recorder calls by name.
+STUBS = {
+    "io/ktor/utils/io/ByteChannel": """import java.util.concurrent.*;
+    public class ByteChannel {
+        public final BlockingQueue<Integer> data = new LinkedBlockingQueue<>();
+        public ByteChannel(boolean flush) {}
+        public Throwable getClosedCause() { return null; }
+        public void cancel(Throwable cause) { data.add(-1); }
+    }""",
+    "io/ktor/utils/io/jvm/javaio/BlockingKt": """public class BlockingKt {
+        public static java.io.InputStream toInputStream(io.ktor.utils.io.ByteChannel channel, Object job) {
+            return new java.io.InputStream() {
+                public int read() {
+                    try { return channel.data.take(); } catch (InterruptedException error) { return -1; }
+                }
+                public int read(byte[] chunk, int from, int size) {
+                    int value = read();
+                    chunk[from] = (byte) value;
+                    return value < 0 ? -1 : 1;
+                }
+            };
+        }
+        public static java.io.OutputStream toOutputStream(io.ktor.utils.io.ByteChannel channel) {
+            return new java.io.OutputStream() {
+                public void write(int value) { channel.data.add(value); }
+                public void close() { channel.data.add(-1); }
+            };
+        }
+    }""",
+}
+
 HARNESS = """
 package lesstests;
 
+import io.ktor.utils.io.ByteChannel;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
 
 public class Engine {
@@ -23,25 +56,44 @@ public class Engine {
         Value(Object value) { this.value = value; }
         public Object getValue() { return value; }
     }
+    public static class Service {
+        final Object app;
+        Service(Object app) { this.app = app; }
+        public Service getServer$ktor_server_test_host() { return this; }
+        public Object getApplication() { return app; }
+    }
     public static class Call {
+        final Object app;
         final String uri;
         Value status;
         volatile byte[] _byteContent;
         Object responseChannel;
-        Call(String uri) { this.uri = uri; KtorCalls.start(this); }
+        Call(Object app, String uri) { this.app = app; this.uri = uri; KtorCalls.start(this); }
+        public Object getApplication() { return app; }
         public Call getCall() { return this; }
         public Call getRequest() { return this; }
         public Call getResponse() { return this; }
         public Value getMethod() { return new Value("POST"); }
         public String getUri() { return uri; }
         public Value status() { return status; }
-        Call upload() {
-            KtorCalls.upload(this);
+        Call upload(byte[] data) {
+            ByteChannel body = new ByteChannel(true);
+            ByteChannel server = (ByteChannel) KtorCalls.upload(this, body);
+            try {
+                // A chunk has to reach the server before the client sends the next one.
+                for (int value : data) {
+                    body.data.add(value);
+                    if (server.data.take() != value) throw new AssertionError();
+                }
+            } catch (InterruptedException error) {
+                throw new AssertionError(error);
+            }
+            if (!uri.equals("/unread")) body.data.add(-1);
             return this;
         }
         Call answer(int code, String text) {
             status = new Value(code);
-            responseChannel = new io.ktor.utils.io.Channel();
+            responseChannel = new ByteChannel(true);
             _byteContent = text == null ? null : text.getBytes();
             KtorCalls.answered(this);
             return this;
@@ -58,16 +110,21 @@ public class Engine {
 
     public static void main(String[] args) {
         SuiteMark.afterTest = KtorCalls::flush;
+        Object app = new Object();
+        Object other = new Object();
         SuiteMark.begin();
         test("kinds", () -> {
-            new Call("/ok?q=%2F").answer(200, "made");
-            new Call("/thrown").status = new Value(200);
-            new Call("/cut").answer(200, null);
-            new Call("/upload").upload().answer(201, "");
+            KtorCalls.external(Map.of("https://other", new Service(other)));
+            new Call(app, "/ok?q=%2F").upload("sent".getBytes()).answer(201, "made");
+            new Call(other, "/other").answer(200, "price");
+            new Call(app, "/thrown").upload("kept".getBytes()).status = new Value(200);
+            new Call(app, "/cut").answer(200, null);
+            new Call(app, "/unread").upload("x".getBytes()).answer(401, "");
+            new Call(app, "/socket").upload("frames".getBytes()).status = new Value(101);
         });
         for (String name : List.of("a", "b")) {
             test(name, () -> IntStream.range(0, 200).parallel().forEach(
-                    n -> new Call("/" + name).answer(200, name + n)));
+                    n -> new Call(app, "/" + name).upload((name + n).getBytes()).answer(200, name + n)));
         }
         SuiteMark.finish();
     }
@@ -77,9 +134,13 @@ public class Engine {
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
 def test_ktor_calls_keep_their_owner_across_threads_and_mark_what_is_missing(tmp_path: Path) -> None:
-    sources = [tmp_path / "Engine.java", tmp_path / "Channel.java"]
-    sources[0].write_text(HARNESS)
-    sources[1].write_text("package io.ktor.utils.io; public class Channel {}")
+    sources = []
+    for name, stub in {**STUBS, "lesstests/Engine": HARNESS}.items():
+        path = tmp_path / f"{name}.java"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        package = "" if stub is HARNESS else f"package {str(Path(name).parent).replace('/', '.')};\n"
+        path.write_text(package + stub)
+        sources.append(path)
     support = [SUPPORT / f"{name}.java" for name in ("SuiteMark", "SpringCalls", "KtorCalls")]
     subprocess.run(["javac", "-proc:none", "-d", tmp_path, *support, *sources], check=True)
     marks = tmp_path / "marks.jsonl"
@@ -95,16 +156,18 @@ def test_ktor_calls_keep_their_owner_across_threads_and_mark_what_is_missing(tmp
     assert stat.S_IMODE(exchanges.stat().st_mode) == 0o600
     join = SuiteJoin.read(marks)
     calls = join.run_folder(tmp_path).calls
-    ok, thrown, cut, upload = (call for call in calls if call.test == "Api#kinds")
-    assert (ok.target, ok.status, ok.request_body, ok.answer_body) == ("/ok?q=%2F", 200, b"", b"made")
-    assert (thrown.target, thrown.status) == ("/thrown", None)
+    ok, thrown, cut, unread, socket = (call for call in calls if call.test == "Api#kinds")
+    assert (ok.target, ok.status, ok.request_body, ok.answer_body) == ("/ok?q=%2F", 201, b"sent", b"made")
+    assert (thrown.target, thrown.status, thrown.request_body) == ("/thrown", None, b"kept")
+    assert (socket.target, socket.status, socket.request_body) == ("/socket", None, b"")
     assert (cut.status, cut.answer_body) == (200, b"")
-    assert (upload.status, upload.incomplete_upload, ok.incomplete_upload) == (201, True, False)
-    assert (join.unanswered, join.incomplete, join.unowned) == (1, 2, 0)
+    assert (unread.status, unread.request_body, unread.incomplete_upload) == (401, b"", True)
+    assert (join.unanswered, join.incomplete, join.unowned) == (2, 2, 0)
     for name in ("a", "b"):
         owned = [call for call in calls if call.test == f"Api#{name}"]
         assert {call.target for call in owned} == {f"/{name}"}
         assert {call.answer_body for call in owned} == {f"{name}{n}".encode() for n in range(200)}
+        assert all(call.request_body == call.answer_body for call in owned)
 
 
 def test_ktor_jar_carries_the_newest_asm_of_the_kotlin_compiler(
