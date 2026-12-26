@@ -149,8 +149,8 @@ Custom display names can prevent a match. Check the report before trusting the p
 
 ### Spring Boot without a proxy
 
-I ran Spring Boot 3.5.3 with Spring 6.2.8, JUnit 5.12.2, JDK 21 and Maven
-Surefire 3.5.3. I also ran Gradle 8.12 with JUnit 5.12.2 and TestNG 7.10.2.
+I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
+and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
 Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
 folder and run one of the two commands this prints. For TestNG use `--runner testng`.
 
