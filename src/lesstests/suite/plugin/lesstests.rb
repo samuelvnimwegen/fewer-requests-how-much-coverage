@@ -48,7 +48,7 @@ module LessTests
       previous = less_tests_last_request
       begin
         status = super
-      rescue StandardError
+      rescue Exception # Tests can also catch NotImplementedError. Always raise the original exception again.
         # Rails updates request only after the app returns. Rack already has the current request.
         current = less_tests_last_request
         if current && !current.equal?(previous)

@@ -11,9 +11,12 @@ from lesstests.suite.ruby import RailsTests
 
 
 @pytest.mark.skipif(shutil.which("bundle") is None, reason="needs Bundler and locally installed Rails test gems")
-@pytest.mark.parametrize("framework", ["minitest", "rspec"])
+@pytest.mark.parametrize(
+    ("framework", "exception"),
+    [("minitest", "ArgumentError"), ("rspec", "ArgumentError"), ("minitest", "NotImplementedError")],
+)
 def test_caught_rails_exception_keeps_the_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, framework: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, framework: str, exception: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("BUNDLE_GEMFILE", raising=False)
@@ -27,7 +30,7 @@ require "action_dispatch/testing/integration"
 
 def session
   app = lambda do |env|
-    raise ArgumentError, "missing" if env["REQUEST_METHOD"] == "POST"
+    raise RAISED, "missing" if env["REQUEST_METHOD"] == "POST"
     [200, {"Content-Type"=>"text/plain"}, ["ok"]]
   end
   ActionDispatch::Integration::Session.new(app)
@@ -43,7 +46,7 @@ end
         "minitest": """
 class PetsTest < Minitest::Test
   def test_missing
-    error = assert_raises(ArgumentError) { visit }
+    error = assert_raises(RAISED) { visit }
     assert_equal "missing", error.message
   end
 end
@@ -51,12 +54,12 @@ end
         "rspec": """
 RSpec.describe "requests" do
   it "catches a Rack error" do
-    expect { visit }.to raise_error(ArgumentError, "missing")
+    expect { visit }.to raise_error(RAISED, "missing")
   end
 end
 """,
     }
-    (tmp_path / "pets.rb").write_text(client + examples[framework])
+    (tmp_path / "pets.rb").write_text((client + examples[framework]).replace("RAISED", exception))
     runner = RailsTests(framework, ["pets.rb"])
     output = tmp_path / "run"
     assert runner.record(output) == 0
