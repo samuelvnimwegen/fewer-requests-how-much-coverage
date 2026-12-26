@@ -57,6 +57,7 @@ An ordinary test failure gives exit code 1 after the other tests finish.
 Ignored tests count as skipped. If a process crashes or the name, result
 counts and exit code disagree, discard the run. Keep the default output
 capture. Custom harnesses, nextest and Cargo target runners are outside this recipe.
+I checked Rust 1.70 and 1.101.
 
 Stop `watch` with Ctrl+C. Check the request count after joining. For repair,
 point the tests back at the API. Use [`--before`](commands.md#repair) to

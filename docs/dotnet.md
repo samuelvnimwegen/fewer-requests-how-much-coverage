@@ -41,10 +41,9 @@ Skipped cases leave no mark. Use ordinary namespace, class and method names.
 Repair checks which methods ran. xUnit chooses their order. The client runs
 without the recorder during repair.
 
-I ran .NET SDK 10.0.405 with xUnit 2.9.3 and xunit.runner.visualstudio 4.0.1.
-For the v3 hook I ran .NET SDK 11.0.101 with xunit.v3.mtp-off 4.0.4 and
-xunit.runner.visualstudio 4.0.2. The parallelism attribute depends on the
-xUnit version. I did not check older v3 releases.
+I ran .NET SDK 8.0.428, 9.0.321 and 10.0.405 with xUnit 2.9.3, xunit.v3 3.2.2 and
+xunit.v3.mtp-off 4.0.4, and .NET SDK 11.0.101 with xunit.v3.mtp-off 4.0.4. The parallelism
+attribute depends on the xUnit version. I did not check v3 releases before 3.2.
 
 ## NUnit and MSTest
 
@@ -56,7 +55,8 @@ In MSTest keep the inherited `TestContext` and `IDisposable` implementation.
 
 Give each data row a unique stable name on one line. Repair checks the exact
 rows and their order. A skip after setup keeps its mark. I used VSTest with
-.NET SDK 11.0.101, NUnit 4.4.0 with NUnit3TestAdapter 5.2.0 and MSTest 4.5.3.
+.NET SDK 8, 9, 10 and 11, NUnit 3.14, 4.4, 4.6 and 5.0 and MSTest 3.7 and 4.5.
+The hook needs MSTest 3.7 or newer, since older versions do not tell a test its display name.
 Microsoft.Testing.Platform needs [a switch to VSTest](#microsofttestingplatform).
 
 ## Microsoft.Testing.Platform
