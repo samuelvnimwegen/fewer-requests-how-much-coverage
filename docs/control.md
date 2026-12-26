@@ -152,6 +152,8 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
 
 Omit `--run` to run the package. Mark all selected leaf tests and wrap every
 dispatch you want counted. The hook uses the full test name, including subtests.
+If a handler panics, the hook counts a request without an answer. Your test can
+still recover the original panic. Update an installed hook to get this count.
 The command checks the final Go results and refuses failed runs, missing marks,
 `t.Parallel` and an existing destination. Use serial calls and a fresh recorder
 per request. Recording buffers the upload before calling the handler, so use

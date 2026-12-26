@@ -121,10 +121,18 @@ func lessTestsServeHTTP(t testing.TB, handler http.Handler, w *httptest.Response
 			io.Closer
 		}{bytes.NewReader(body), r.Body}
 	}
-	handler.ServeHTTP(w, r)
-	lessTestsAppend(t, path, map[string]any{
-		"test": "go#" + t.Name(), "method": method, "target": target, "status": w.Code,
+	row := map[string]any{
+		"test": "go#" + t.Name(), "method": method, "target": target,
 		"request_body": base64.StdEncoding.EncodeToString(body),
-		"answer_body":  base64.StdEncoding.EncodeToString(w.Body.Bytes()),
-	})
+	}
+	// Leave a panic untouched so the caller can still recover it.
+	defer func() {
+		if _, ok := row["status"]; !ok {
+			row["error"] = "ServeHTTP did not return"
+		}
+		lessTestsAppend(t, path, row)
+	}()
+	handler.ServeHTTP(w, r)
+	row["status"] = w.Code
+	row["answer_body"] = base64.StdEncoding.EncodeToString(w.Body.Bytes())
 }
