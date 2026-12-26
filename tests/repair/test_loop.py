@@ -260,3 +260,28 @@ def test_several_failing_candidates_can_be_left_out_together() -> None:
     repair = loop.repair_all(["read"])[0]
     assert repair.added == ["write", "setup"]
     assert run(loop.repaired_list()) == set()
+
+
+def test_trying_every_complement_does_not_scan_each_part_for_each_id() -> None:
+    comparisons = 0
+
+    class TestId(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    plan: list[str] = [TestId(str(i)) for i in range(129)]
+    attempts: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        attempts.append(tests)
+        return set() if len(tests) == len(plan) else {plan[-1]}
+
+    repair = RepairLoop(plan, dict.fromkeys(plan, ""), plan[-1:], run).repair(plan[-1])
+    assert repair.added == plan[:-1]
+    assert attempts[-1] == plan[:-2] + plan[-1:]
+    assert len({tuple(attempt) for attempt in attempts}) == len(attempts)
+    assert comparisons < 10 * len(plan)
