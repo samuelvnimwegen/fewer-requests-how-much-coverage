@@ -7,7 +7,7 @@ Start with the [quick start](quick-start.md) for a working example. This page ex
 One JSON lines file. The first line is the head, and every other line is one request.
 
 ```json
-{"tests": ["tests/test_pets.py::test_add", "tests/test_pets.py::test_get"], "outcomes": {"tests/test_pets.py::test_add": "passed", "tests/test_pets.py::test_get": "failed"}, "unowned": 2}
+{"tests": ["tests/test_pets.py::test_add", "tests/test_pets.py::test_get"], "outcomes": {"tests/test_pets.py::test_add": "passed", "tests/test_pets.py::test_get": "failed"}, "unowned": 2, "request_count": 1}
 {"test": "tests/test_pets.py::test_add", "method": "POST", "target": "/pets?dryRun=true", "status": 201, "request_body": "eyJuYW1lIjogInJleCJ9", "answer_body": "eyJpZCI6IDF9"}
 ```
 
@@ -17,6 +17,7 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `outcomes` | `passed`, `failed` or `skipped` per test |
 | `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
 | `test` | The test that was running when the proxy received the request |
+| `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
 | `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. Invalid base64 stops the command. |
 

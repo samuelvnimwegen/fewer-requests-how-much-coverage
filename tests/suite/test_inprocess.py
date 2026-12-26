@@ -1,3 +1,4 @@
+import json
 import os
 import runpy
 import subprocess
@@ -89,6 +90,8 @@ def test_direct_transport_keeps_test_owners_and_raw_chunks(tmp_path: Path, worke
     result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "run/suite.jsonl", "-n", str(workers))
     assert result.returncode == 0, result.stdout + result.stderr
     suite = SuiteRecording.load(tmp_path / "run/suite.jsonl")
+    head = json.loads((tmp_path / "run/suite.jsonl").read_text().splitlines()[0])
+    assert head["request_count"] == len(suite.calls)
     first, last = "test_api.py::test_a", "test_api.py::test_b"
     assert suite.outcomes == {first: "passed", last: "passed"}
     assert suite.unowned == (workers or 1)

@@ -232,6 +232,7 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     head, count = join.write(tmp_path)
     assert layout.read_bytes() == content
     assert head.head == expected.head
+    assert json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])["request_count"] == count
     assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
 
 

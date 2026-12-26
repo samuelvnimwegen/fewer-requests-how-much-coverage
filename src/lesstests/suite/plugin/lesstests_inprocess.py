@@ -152,7 +152,7 @@ class Recorder:
             }
             return
         outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
-        head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned}
+        head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
         with self.path.open("w", encoding="utf-8") as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)

@@ -180,11 +180,26 @@ class SuiteRecording:
         """The first line of the layout, before the calls."""
         return {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
 
+    def write_head(self, file: TextIO, count: int) -> None:
+        """Declare how many owned requests follow, including when join spooled them to disk."""
+        file.write(json.dumps({**self.head, "request_count": count}) + "\n")
+
+    @staticmethod
+    def check_count(head: dict[str, Any], actual: int) -> None:
+        """Check the request count when the writer supplied one.
+
+        Raises:
+            ValueError: If the count is invalid or does not match the number of requests.
+        """
+        expected = head.get("request_count", actual)
+        if type(expected) is not int or expected != actual:
+            raise ValueError(f"Invalid request_count or incomplete recording. Found {actual} requests. Record again.")
+
     def save(self, path: Path) -> None:
         """Write the layout as JSON lines: one head line, then one line per request."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as file:
-            file.write(json.dumps(self.head) + "\n")
+            self.write_head(file, len(self.calls))
             file.writelines(json.dumps(call.to_dict()) + "\n" for call in self.calls)
 
     @classmethod
@@ -214,6 +229,9 @@ class SuiteFile:
         if line is None:
             raise ValueError(f"{file.name} holds no head line")
         raw = json.loads(line)
+        if not isinstance(raw, dict):
+            raise ValueError(f"{file.name} needs a recording head object")
+        self._raw_head = raw
         tests = raw["tests"]
         if not isinstance(tests, list) or any(
             not isinstance(test, str) or not test.strip() or test.splitlines() != [test] for test in tests
@@ -241,7 +259,7 @@ class SuiteFile:
             One call at a time.
 
         Raises:
-            ValueError: If the file changed during reading or a request names an unknown test.
+            ValueError: If the file changed, the request count is wrong or a request names an unknown test.
         """
         if self.start is not None:
             self.file.seek(self.start)
@@ -253,6 +271,7 @@ class SuiteFile:
                 yield call
         if self._version() != self._initial:
             raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
+        SuiteRecording.check_count(self._raw_head, self.requests.total())
         unknown = self.requests.keys() - self.head.by_test.keys()
         if unknown:
             raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")

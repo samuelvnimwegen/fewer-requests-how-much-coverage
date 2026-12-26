@@ -363,7 +363,7 @@ class SuiteJoin:
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT
                 with layout.open("w", encoding="utf-8") as file:
-                    file.write(json.dumps(recording.head) + "\n")
+                    recording.write_head(file, count)
                     shutil.copyfileobj(calls, file)
                 layout.replace(folder / LAYOUT)
         return recording, count
