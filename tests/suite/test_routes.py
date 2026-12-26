@@ -179,3 +179,41 @@ def test_a_named_resource_or_an_unsuccessful_creation_still_groups() -> None:
     ]
     shapes = RouteShapes.learn(calls)
     assert shapes.operation(calls[0]) == shapes.operation(calls[3]) == "POST /projects/{name}"
+
+
+def test_branches_with_more_private_than_shared_words_stay_separate() -> None:
+    calls = [
+        Call("t", "GET", f"/{root}/{group}/1", 422, answer_body=b'["books","authors"]')
+        for root, groups in [("books", ("id", "title", "genre")), ("authors", ("id", "name", "city"))]
+        for group in groups
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert shapes.operation(calls[0]) == "GET /books/id/{id}"
+    assert shapes.operation(calls[3]) == "GET /authors/id/{id}"
+
+
+def test_two_private_words_do_not_beat_two_shared_words() -> None:
+    calls = [
+        Call("t", "GET", f"/{tenant}/{group}/1", 200)
+        for tenant, groups in [("one", ("a", "b", "c", "d")), ("two", ("a", "b"))]
+        for group in groups
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert shapes.operation(calls[0]) == shapes.operation(calls[4]) == "GET /{name}/a/{id}"
+
+
+def test_a_query_value_does_not_hide_a_branch_with_two_unique_inner_words() -> None:
+    calls = [
+        Call("t", "GET", "/v1/books/by-title/alpha?list=books", 200),
+        Call("t", "GET", "/v1/books/by-author/beta", 200),
+    ]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /v1/books/by-title/alpha"
+
+
+def test_repeated_paths_below_one_word_do_not_count_as_two_branches() -> None:
+    calls = [
+        Call("t", "GET", "/teams/blue/users/1?team=blue", 200),
+        Call("t", "GET", "/teams/blue/users/2", 200),
+        Call("t", "GET", "/teams/blue/summary", 200),
+    ]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /teams/{name}/users/{id}"

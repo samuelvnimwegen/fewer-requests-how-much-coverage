@@ -107,7 +107,10 @@ class RouteShapes:
                 # Each set contributes at most once per sibling, even if several paths share that child.
                 counts = Counter(child for below in kids.values() for child in below)
                 for kid, below in kids.items():
-                    shared = any(counts[child] > 1 for child in below)
+                    private = sum(counts[child] == 1 for child in below)
+                    shared = len(below) - private
+                    if private >= 2 and private > shared:
+                        continue
                     named = kid in seen and len(raw_parents[parent, kid]) < 3
                     if kid and kid not in GROUPED and (parent, kid) not in fixed and (named or shared):
                         shapes.variable.add((parent, kid))
