@@ -399,7 +399,7 @@ class WatchCommand:
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
             "--runner",
-            choices=("pytest", "jest", "vitest", "mocha", "playwright"),
+            choices=("pytest", "jest", "vitest", "mocha", "playwright", "node"),
             default="pytest",
             help="show its command",
         )

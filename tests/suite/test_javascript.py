@@ -12,7 +12,7 @@ from lesstests.repair.runner import CommandRunner, JUnitIds
 from lesstests.suite.watch import SuiteJoin, Watch
 
 
-@pytest.mark.parametrize("runner", ["jest", "vitest", "mocha", "playwright"])
+@pytest.mark.parametrize("runner", ["jest", "vitest", "mocha", "playwright", "node"])
 def test_watch_prints_only_the_requested_command(
     runner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -314,3 +314,100 @@ fastify.inject("/test", () => fastify.inject("/again", () => {
     recording = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
     assert [call.target for call in recording.calls] == ["/test", "/again"]
     assert all(call.request_body == b"hi" and call.answer_body == b"onetwo" for call in recording.calls)
+
+
+def _node_test(node: str) -> list[str]:
+    if subprocess.run([node, "-e", "process.exit(+!require('node:module').registerHooks)"]).returncode:
+        pytest.skip("Node lacks module hooks")
+    return [node, str(Watch.plugin_folder() / "run.cjs"), "node"]
+
+
+def test_node_subtests_have_exact_ids_during_repair(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.mjs").write_text(r"""
+import test, { describe, it, afterEach } from "node:test";
+import { appendFileSync } from "node:fs";
+afterEach(() => appendFileSync("ran", "h"));
+describe("a/b", () => {
+  it("same", () => appendFileSync("ran", "a"));
+  it("same", () => appendFileSync("ran", "b"));
+});
+await test("parent", async t => {
+  await t.test("x\n#", () => appendFileSync("ran", "c"));
+  await t.test("x\n#", () => { throw Error("red"); });
+  await t.test("skip", { skip: true }, () => { throw Error("skipped"); });
+});
+""")
+    marks = tmp_path / "marks.jsonl"
+    result = subprocess.run([*command, "--marks", marks, "--", "api.mjs"], cwd=tmp_path)
+    assert result.returncode == 1
+    rows = SuiteJoin.read(marks).marks
+    assert [row.outcome for row in rows] == ["passed", "passed", "passed", "failed", "skipped"]
+    assert len({row.test for row in rows}) == 5
+    assert all(a.end_ns <= b.start_ns for a, b in zip(rows, rows[1:], strict=False))
+    assert "a%2Fb" in rows[0].test and "x%0A%23" in rows[2].test
+    (tmp_path / "ran").unlink()
+    run = shlex.join(command) + " --file {file} --report {report} -- api.mjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)
+    assert runner([rows[1].test, rows[3].test]) == {rows[3].test}
+    assert (tmp_path / "ran").read_text() == "bhhh"
+    assert runner(["node#missing"]) is None
+
+
+def test_node_in_process_uses_worker_times_and_one_file_at_a_time(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.cjs").write_text("""
+const test = require("node:test");
+const server = require("node:http").createServer((req, res) => res.end());
+test.before(() => new Promise(resolve => server.listen(0, "127.0.0.1", resolve)));
+const call = route => fetch("http://127.0.0.1:" + server.address().port + "/" + route);
+test.beforeEach(() => call("before"));
+test("read", () => call("body"));
+test.afterEach(() => call("after"));
+test.after(() => server.close());
+""")
+    folder = tmp_path / "run"
+    subprocess.run([*command, "--in-process", folder, "--", "a.cjs", "b.cjs"], cwd=tmp_path, check=True)
+    join = SuiteJoin.read(folder / "marks.jsonl")
+    one, two = join.marks
+    assert one.test != two.test
+    calls = join.run_folder(folder).calls
+    assert [call.test for call in calls] == [one.test] * 3 + [two.test] * 3
+    assert join.unowned == 0
+
+
+def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "bad.cjs").write_text('require("node:test")("bad", {concurrency: true}, () => {});')
+    result = subprocess.run(
+        [*command, "--marks", "marks.jsonl", "--", "bad.cjs"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode != 0
+    assert "concurrency" in result.stderr
+
+
+def test_node_file_cleanup_cannot_leave_a_green_report(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+test("passed", () => {});
+test.after(() => { throw Error("cleanup failed"); });
+""")
+    marks = tmp_path / "marks.jsonl"
+    assert subprocess.run([*command, "--marks", marks, "--", "api.cjs"], cwd=tmp_path).returncode
+    (row,) = SuiteJoin.read(marks).marks
+    assert row.outcome == "failed"
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)([row.test]) == {row.test}
+
+
+def test_node_broken_file_invalidates_repair_even_with_a_failed_test(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+test("red", () => { throw Error("failed"); });
+throw Error("broken file");
+""")
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)(["node#api.cjs/red@1"]) is None
