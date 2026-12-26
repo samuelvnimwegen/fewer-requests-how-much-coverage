@@ -2,6 +2,7 @@
 
 import json
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -9,7 +10,7 @@ from typing import Self
 
 from lesstests.faults.faults import FaultFamily, ResponseFaults
 from lesstests.http.api import ApiDescription
-from lesstests.record.recording import Recording
+from lesstests.record.recording import RecordedTest, Recording
 
 
 @dataclass(slots=True)
@@ -26,10 +27,19 @@ class FaultInventory:
         Returns:
             The families of documented operations and their receivers.
         """
+        return cls.from_records(recording.records(), api)
+
+    @classmethod
+    def from_records(cls, records: Iterable[RecordedTest], api: ApiDescription) -> Self:
+        """Count receivers in the given recording order.
+
+        Returns:
+            The families of documented operations and their receivers.
+        """
         match = lru_cache(maxsize=8192)(api.match)
         receivers = defaultdict[FaultFamily, set[str]](set)
         tests: set[str] = set()
-        for record in recording.records():
+        for record in records:
             tests.add(record.test.id)
             for exchange in record.exchanges:
                 operation = match(exchange.request.method, exchange.request.target)
