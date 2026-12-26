@@ -85,6 +85,7 @@ class Recorder:
         self.config = config
         self.path = path
         self.sources: dict[str, str | None] = {}
+        self._received_sources = False
         self.recorded = 0
         self.current: TestWindow | None = None
         self.running: dict[str, TestWindow] = {}
@@ -114,8 +115,10 @@ class Recorder:
         )
 
     def pytest_collection_finish(self, session: Any) -> None:
-        """Hash test files before execution for a serial daily plan."""
-        if os.getenv("LESSTESTS_SOURCES") == "1" and self.config.getoption("dist", default="no") == "no":
+        """Hash the collected files before any test runs on this worker."""
+        if os.getenv("LESSTESTS_SOURCES") == "1" and (
+            hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no"
+        ):
             self.sources = sources(session.items)
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
@@ -139,6 +142,8 @@ class Recorder:
             self.conflict = report.nodeid
         if window := self.running.get(report.nodeid):
             window.report(report)
+            if report.outcome == "rerun":
+                self.sources.pop(report.nodeid, None)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Only count attempts that finished and reported a result."""
@@ -162,6 +167,15 @@ class Recorder:
             self.unowned += data["unowned"]
             self.unanswered += data["unanswered"]
             self.incomplete += data["incomplete"]
+            # Every worker collects the whole suite. Keep only hashes all workers agree on.
+            hashes = data.get("sources", {})
+            if not self._received_sources:
+                self.sources = hashes.copy()
+                self._received_sources = True
+            else:
+                for test, digest in self.sources.items():
+                    if hashes.get(test) != digest:
+                        self.sources[test] = None
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: Any) -> None:
@@ -188,6 +202,7 @@ class Recorder:
         if hasattr(self.config, "workeroutput"):
             self.config.workeroutput["lesstests"] = {
                 "rows": self.rows,
+                "sources": self.sources,
                 "unowned": self.unowned,
                 "unanswered": self.unanswered,
                 "incomplete": self.incomplete,

@@ -29,8 +29,10 @@ the folder from `reduce`, for example `lesstests daily --run run --pick pick --k
 The list must include a complete pick. Repair can add tests. If an older reduction
 lacks the items, run `reduce` again with the same options on the original joined recording.
 
-For a Python client that calls the API in process, record serially in a new
-folder. Keep the name `suite.jsonl`. With `LESSTESTS_SOURCES=1` the first line
+For a Python client that calls the API in process, record in a new folder.
+You can [record with pytest-xdist](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
+Run the daily plan serially with `-n 0` if you use xdist.
+Keep the name `suite.jsonl`. With `LESSTESTS_SOURCES=1` the first line
 also holds the test file hashes and recording time. Skip `join` and keep the
 recording separate from proxy logs. Check the pick on its own before use.
 

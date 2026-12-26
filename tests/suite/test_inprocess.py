@@ -704,7 +704,10 @@ def test_direct_sources_require_opt_in_and_unique_test_ids(tmp_path: Path, monke
     assert head == ordinary
 
 
-def test_direct_only_export_binds_the_original_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("workers", [0, 2])
+def test_direct_only_export_binds_the_original_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
+) -> None:
     from lesstests import cli
     from lesstests.suite.daily import DailyPick
 
@@ -714,7 +717,7 @@ def test_direct_only_export_binds_the_original_sources(tmp_path: Path, monkeypat
         SUITE.split("send('/unowned')")[0] + "def test_a(): send('/a')\ndef test_copy(): send('/a')\n"
     )
     args = ("-p", "lesstests_marks")
-    record = _pytest(tmp_path, *args, "--lesstests-in-process", "run/suite.jsonl")
+    record = _pytest(tmp_path, *args, "--lesstests-in-process", "run/suite.jsonl", "-n", str(workers))
     assert record.returncode == 0
     run = tmp_path / "run"
     layout = run / "suite.jsonl"
@@ -722,7 +725,10 @@ def test_direct_only_export_binds_the_original_sources(tmp_path: Path, monkeypat
     cli.main(["reduce", "--recording", str(layout), "--out", str(pick)])
     plan = tmp_path / "daily.json"
     cli.main(["daily", "--run", str(run), "--kept", str(pick / "cover.txt"), "--out", str(plan)])
-    small = _pytest(tmp_path, *args, "--lesstests-daily", str(plan))
+    if workers:
+        refused = _pytest(tmp_path, *args, "--lesstests-daily", str(plan), "-n", str(workers))
+        assert refused.returncode == pytest.ExitCode.USAGE_ERROR and "-n 0" in refused.stderr
+    small = _pytest(tmp_path, *args, "--lesstests-daily", str(plan), "-n", "0")
     assert small.returncode == 0 and "1 ran, 1 left out" in small.stdout
     kept = (pick / "cover.txt").read_text().splitlines()
     marks = run / "marks.jsonl"
@@ -737,6 +743,29 @@ def test_direct_only_export_binds_the_original_sources(tmp_path: Path, monkeypat
     layout.write_text("".join(lines))
     with pytest.raises(ValueError, match="stale"):
         DailyPick(run, kept)
+
+
+def test_xdist_sources_require_agreement_even_after_a_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from lesstests.suite.plugin.lesstests_inprocess import Recorder
+
+    # Simulated workers share the interpreter and must not install global import hooks.
+    monkeypatch.setattr("lesstests.suite.plugin.lesstests_inprocess.ClientImport", lambda config, clients: None)
+    controller = Recorder(SimpleNamespace(), tmp_path / "suite.jsonl")
+    for index, digest in enumerate(["a", "b", "a"]):
+        config = SimpleNamespace(workerinput={}, workeroutput={})
+        worker = Recorder(config, controller.path)
+        worker.sources = {"stable": "s" * 64, "changed": digest * 64, "retry": "r" * 64}
+        if index == 1:
+            worker.pytest_runtest_logstart("retry")
+            worker.pytest_runtest_logfinish("retry")
+            worker.pytest_runtest_logstart("retry")
+            worker.pytest_runtest_logfinish("retry")
+        worker.pytest_sessionfinish(SimpleNamespace(exitstatus=0))
+        node = SimpleNamespace(gateway=SimpleNamespace(id=str(index)), workeroutput=config.workeroutput)
+        controller.pytest_testnodedown(node)
+    assert controller.sources == {"stable": "s" * 64, "changed": None, "retry": None}
 
 
 def test_teardown_retry_cannot_supply_a_daily_omission(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
