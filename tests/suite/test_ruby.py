@@ -138,6 +138,7 @@ require "minitest"
 class PetsTest < Minitest::Test
   include Rack::Test::Methods
   def self.test_order = :alpha
+  def self.run_order = :alpha # The name in Minitest 6.
   # The app reads the input and changes the path, as a mounted app does.
   def app
     lambda do |env|
@@ -145,6 +146,7 @@ class PetsTest < Minitest::Test
       path = env["PATH_INFO"]
       env["PATH_INFO"] = "/changed"
       raise "broken" if path == "/broken"
+      throw :done, "early" if path == "/leave"
       [path == "/none" ? 404 : 200, {"content-type" => "text/plain"}, [path + sent]]
     end
   end
@@ -159,6 +161,9 @@ class PetsTest < Minitest::Test
   end
   def test_3raise
     assert_raises(RuntimeError) { get "/broken" }
+  end
+  def test_4leave
+    assert_equal "early", catch(:done) { get "/leave" }
   end
 end
 """
@@ -179,13 +184,14 @@ def test_rack_calls_are_recorded_and_repaired_without_rails(tmp_path: Path, monk
     runner = RailsTests("minitest", ["pets_test.rb"], rack=True)
     assert runner.record(tmp_path / "run") == 0
     head, *calls = map(json.loads, (tmp_path / "run/suite.jsonl").read_text().splitlines())
-    ids = ["PetsTest#test_1get", "PetsTest#test_2add", "PetsTest#test_3raise"]
-    assert (head["tests"], head["unanswered"]) == (ids, 1)
+    ids = ["PetsTest#test_1get", "PetsTest#test_2add", "PetsTest#test_3raise", "PetsTest#test_4leave"]
+    assert (head["tests"], head["unanswered"]) == (ids, 2)
     assert [(call["method"], call["target"], call["status"]) for call in calls] == [
         ("GET", "/pets?name=Tom", 200),
         ("POST", "/pets", 200),
         ("GET", "/none", 404),
         ("GET", "/broken", None),
+        ("GET", "/leave", None),
     ]
     assert base64.b64decode(calls[1]["request_body"]) == b'{"name":"Tom"}'
     assert base64.b64decode(calls[1]["answer_body"]) == b'/pets{"name":"Tom"}'

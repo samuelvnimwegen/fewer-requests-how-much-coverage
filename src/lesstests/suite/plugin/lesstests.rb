@@ -72,9 +72,10 @@ module LessTests
              request_body: Base64.strict_encode64(input ? input.string : "")}
       begin
         result = super
-      rescue Exception # The test can catch any exception, so always raise it again.
-        LessTests.write("exchanges", ns: LessTests.now, **row, error: "Rack request raised", status: nil)
-        raise
+      ensure # As in Rails, a throw ends a request too.
+        unless result
+          LessTests.write("exchanges", ns: LessTests.now, **row, error: "Rack request ended early", status: nil)
+        end
       end
       LessTests.write("exchanges", ns: LessTests.now, **row, status: last_response.status,
                       answer_body: Base64.strict_encode64(last_response.body))
