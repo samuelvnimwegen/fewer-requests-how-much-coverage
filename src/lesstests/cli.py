@@ -497,6 +497,16 @@ class JoinCommand:
             ) from error
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
+        if (
+            recording.tests
+            and not (owned or recording.unowned or join.unanswered)
+            and (args.run / "lesstests.jar").is_file()
+        ):
+            print(
+                "No HTTP requests recorded. With a proxy, point the test client at --listen and set --upstream "
+                "to the server port. See docs/any-suite.md#java-test-server-ports.",
+                file=sys.stderr,
+            )
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "

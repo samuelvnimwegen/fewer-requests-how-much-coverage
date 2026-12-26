@@ -147,6 +147,47 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 The runner decides the order. Use standard XML names that include the method.
 Custom display names can prevent a match. Check the report before trusting the pick.
 
+### Java test server ports
+
+A test can pass while calling its own server directly. If `join` shows zero requests
+in all three counts, check where the client connects. The listener only marks tests.
+For the proxy example above, the server must listen on 7701 and the client must
+call 7700. Use two free ports and change both examples to match. Add the options
+below to the Maven command that `watch` prints.
+
+**Spring Boot.** In the Spring testing web guide with Boot 4.0.10 and RestTestClient,
+`@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)` ignored
+`-Dserver.port`. I changed `RANDOM_PORT` to `DEFINED_PORT` and used these options.
+
+```bash
+-Dserver.port=7701 '-DargLine=-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts='
+```
+
+**Quarkus.** In the getting started example with Quarkus 4.0.2.1 and REST Assured
+6.3.0 I needed no project edit.
+
+```bash
+-Dquarkus.http.test-port=7701 '-DargLine=-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts='
+```
+
+Both examples clear the Java proxy bypass for localhost. Use these settings only
+when the test JVM sends plain HTTP to this one API. Other clients in the same JVM
+can send traffic to the same proxy, which forwards everything to one server.
+Merge the options into an existing `argLine` if needed.
+
+**Micronaut.** In the first application guide with Micronaut Platform 5.2.0 and
+Netty HttpClient I found no setting that redirected `@Client("/")`. The Netty
+proxy tried CONNECT and got 501. I changed the annotation to
+`@Client("${api.url:/}")` and used these options.
+
+```bash
+-Dmicronaut.server.port=7701 -Dapi.url=http://127.0.0.1:7700
+```
+
+For direct reruns remove the proxy options and `-Dapi.url`. I used
+`-Dserver.port=0` for Spring Boot, `-Dquarkus.http.test-port=0` for Quarkus and
+`-Dmicronaut.server.port=-1` for Micronaut.
+
 ### Spring Boot without a proxy
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
