@@ -242,7 +242,7 @@ class RecordCommand:
             meta["only"] = args.only
         finished = False
         if recording.has_meta and recording.meta().get("finished"):
-            found = ResumeDiscovery.tests(project, built, overlays, suite)
+            found = ResumeDiscovery.tests(project, built, overlays, suite, recording)
             if found is not None:
                 if pattern is not None:
                     found = [test for test in found if pattern.search(test.id)]
