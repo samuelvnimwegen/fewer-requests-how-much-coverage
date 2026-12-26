@@ -15,7 +15,7 @@ from tempfile import TemporaryFile
 from typing import Self
 
 from lesstests.http.exchange import Exchange
-from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
+from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
@@ -83,12 +83,12 @@ class ArrivalLog(ExchangeLog):
 class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
-    def __init__(self, listen: Address, upstream: Address, folder: Path, control: int | None = None) -> None:
-        """Set up the proxy without opening the port yet."""
+    def __init__(self, listen: Address, upstream: Address | None, folder: Path, control: int | None = None) -> None:
+        """Set up a fixed upstream or, with None, a proxy restricted to loopback addresses."""
         self.folder = folder
         self._control = Control(folder / MARKS, control) if control is not None else None
+        self._proxy = LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream)
         self._log = ArrivalLog(folder / EXCHANGES, self._control)
-        self._proxy = RecordingProxy(listen, upstream)
         self._proxy.log = self._log
 
     def __enter__(self) -> Self:

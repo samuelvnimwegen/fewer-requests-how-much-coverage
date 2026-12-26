@@ -405,7 +405,12 @@ class WatchCommand:
             "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
         )
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
-        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument(
+            "--upstream",
+            type=lambda value: None if value == "any-local" else self.address(value),
+            required=True,
+            help="API address or any-local for plain HTTP on changing loopback ports",
+        )
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
 
     def run(self, args: argparse.Namespace) -> None:
@@ -416,7 +421,7 @@ class WatchCommand:
         """
         from lesstests.suite.watch import Watch
 
-        if not args.upstream.port:
+        if args.upstream is not None and not args.upstream.port:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")

@@ -1,7 +1,8 @@
 # My tests have a fixed address
 
-Leave the plain HTTP URL in your tests. If the API chooses a free port, find
-that port before starting `watch` or set the server port yourself. Here it is 7701.
+Leave the plain HTTP URL in your tests. If the server chooses its port at
+run time, see [Changing local ports](#changing-local-ports). For a known API
+port, here 7701, use a fixed upstream.
 
 ```sh
 lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out run
@@ -21,6 +22,7 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | Requests, HTTPX, urllib, Axios on Node and curl | Use the variables above. curl needs lowercase `http_proxy`. |
 | aiohttp | The same variables work only if the session trusts the environment with `trust_env=True`. |
 | Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. |
+| Rust reqwest 0.12.23 | Use the variables above with system proxy support enabled. Clear any conflicting `HTTP_PROXY`. |
 | Java HttpClient, HttpURLConnection and OkHttp | Use `-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts=` in the test JVM. The last option clears the local bypass. |
 | Apache HttpClient 4 and 5 | The Java options worked with `HttpClients.createSystem()`. `createDefault()` ignored them. |
 | Netty | Point the application's `HttpProxyHandler` at `127.0.0.1:7700`. Netty alone ignored the Java options. |
@@ -30,3 +32,25 @@ Use this only for tests that call one API. The proxy sends every request to
 can send CONNECT for plain HTTP. A TLS handshake is refused and counts as
 unanswered. Stop `watch` with Ctrl+C, run `lesstests join --run run` and check
 the request count against the API log. Remove the proxy settings before repair.
+
+## Changing local ports
+
+If each test starts a new server on a free port, start this listener instead.
+Then run the same test command with the proxy settings above.
+
+```sh
+lesstests watch --listen 7700 --upstream any-local --out run
+```
+
+**Use only on a trusted machine.** This lets other local processes reach
+any HTTP service on loopback through the proxy. The listener and destinations
+must use `127.0.0.0/8`, `::1` or `localhost` (always treated as `127.0.0.1`).
+Other host names, remote addresses and requests back to the proxy are refused.
+
+The client must send a full HTTP URL or use CONNECT followed by plain HTTP.
+Calling the proxy directly with just a path gives it no destination.
+Go's default HTTP client bypasses the proxy for loopback even with an empty
+`no_proxy`. Check the recorded count before trusting a pick.
+
+All ports count as one API. To keep two APIs separate, use one
+`--service NAME LISTEN UPSTREAM` per API with known ports.
