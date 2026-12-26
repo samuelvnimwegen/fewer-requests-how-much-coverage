@@ -99,8 +99,9 @@ def test_a_previous_run_is_never_mixed_with_the_next_one(tmp_path: Path) -> None
     assert marks.read_text() == "previous run"
 
 
+@pytest.mark.parametrize("runner", ["junit", "testng"])
 def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], runner: str
 ) -> None:
     def compile_listener(args: list[str], check: bool) -> subprocess.CompletedProcess[str]:
         assert "SpringAgent.java" in [Path(file).name for file in args]
@@ -110,12 +111,21 @@ def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
 
     monkeypatch.setattr(subprocess, "run", compile_listener)
     folder = tmp_path / "run folder"
-    command = ["watch", "--runner", "junit", "--in-process", "--out", str(folder), "--classpath", "spring-core:junit"]
+    command = ["watch", "--runner", runner, "--in-process", "--out", str(folder), "--classpath", "spring-core:junit"]
     cli.main(command)
     with ZipFile(folder / "lesstests.jar") as archive:
         assert b"Premain-Class: lesstests.SpringAgent" in archive.read("META-INF/MANIFEST.MF")
-        assert b"JUnitMarks" in archive.read("META-INF/services/org.junit.platform.launcher.TestExecutionListener")
-    args = shlex.split(capsys.readouterr().out)
+        name, service = Listener.SERVICES[runner]
+        assert name.encode() in archive.read("META-INF/services/" + service)
+    args, gradle = map(shlex.split, capsys.readouterr().out.splitlines())
+    assert gradle == [
+        f"LESSTESTS_MARKS={folder / 'marks.jsonl'}",
+        "./gradlew",
+        "-I",
+        str(folder / "lesstests.gradle"),
+        "test",
+        "--rerun-tasks",
+    ]
     assert f"LESSTESTS_MARKS={folder / 'marks.jsonl'}" in args
     assert "-javaagent:" in " ".join(args)
     exchanges = folder / "exchanges.jsonl"

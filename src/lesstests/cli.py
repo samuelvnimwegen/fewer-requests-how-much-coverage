@@ -402,9 +402,7 @@ class WatchCommand:
             help="show its command",
         )
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
-        parser.add_argument(
-            "--in-process", action="store_true", help="prepare a Spring JUnit recording without a proxy"
-        )
+        parser.add_argument("--in-process", action="store_true", help="prepare a Spring recording without a proxy")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -417,17 +415,20 @@ class WatchCommand:
         if args.in_process:
             from lesstests.suite.jvm import Listener
 
-            if args.runner != "junit" or args.listen or args.upstream:
-                raise SystemExit("Use --in-process with --runner junit and no proxy addresses.")
-            Listener("junit").build(args.out, args.classpath, spring=True)
+            if args.runner not in ("junit", "testng") or args.listen or args.upstream:
+                raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
+            Listener(args.runner).build(args.out, args.classpath, spring=True)
             folder = args.out.resolve()
             jar = folder / "lesstests.jar"
+            marks = shlex.quote(str(folder / MARKS))
+            script = shlex.quote(str(folder / "lesstests.gradle"))
             agent = shlex.quote(f'-DargLine=-javaagent:"{jar}"')
             print(
-                f"LESSTESTS_MARKS={shlex.quote(str(folder / MARKS))} mvn test -DforkCount=1 {agent} "
+                f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 {agent} "
                 f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
                 "-Djunit.jupiter.execution.parallel.enabled=false"
             )
+            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks")
             return
         if not args.listen or not args.upstream:
             raise SystemExit("Set --listen and --upstream for a proxy.")

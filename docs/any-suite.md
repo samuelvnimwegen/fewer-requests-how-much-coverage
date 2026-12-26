@@ -150,25 +150,27 @@ Custom display names can prevent a match. Check the report before trusting the p
 ### Spring Boot without a proxy
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8, JUnit 5.12.2, JDK 21 and Maven
-Surefire 3.5.3. Run the tests once to put the jars in the Maven cache. Then use
-a fresh folder and run the Maven command that this prints.
+Surefire 3.5.3. I also ran Gradle 8.12 with JUnit 5.12.2 and TestNG 7.10.2.
+Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
+folder and run one of the two commands this prints. For TestNG use `--runner testng`.
 
 ```bash
 lesstests watch --runner junit --in-process --out run
 ```
 
-This command exits after building a test agent and the JUnit listener in one jar.
+This command exits after building a test agent and the listener in one jar.
 The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
-as well as the JUnit jars. Keep Surefire's default system class loader. If you already
+as well as the runner jars. Keep Surefire's default system class loader. If you already
 use `argLine`, add the printed `-javaagent` option to your existing options.
-No project edit is needed with the default setup.
+The Gradle init script adds the agent to each test worker when the listener jar
+contains it. No project edit is needed with the default setup.
 
 ```bash
 lesstests join --run run
 lesstests reduce --recording run/suite.jsonl --out pick
 ```
 
-Use the Maven repair command above without the agent. Keep tests serial and finish
+Use the Maven or Gradle repair command above without the agent. Keep tests serial and finish
 reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
