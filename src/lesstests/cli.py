@@ -397,7 +397,13 @@ class WatchCommand:
         )
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
-        parser.add_argument("--runner", choices=("pytest", "jest", "vitest"), default="pytest", help="show its command")
+        parser.add_argument(
+            "--runner",
+            choices=("pytest", "jest", "vitest", "junit", "testng"),
+            default="pytest",
+            help="show its command",
+        )
+        parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -411,10 +417,25 @@ class WatchCommand:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
+        if args.runner in ("junit", "testng"):
+            from lesstests.suite.jvm import Listener
+
+            Listener(args.runner).build(args.out, args.classpath)
         watch = Watch(args.listen, args.upstream, args.out)
 
         def ready() -> None:
             print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if args.runner in ("junit", "testng"):
+                folder = args.out.resolve()
+                marks = shlex.quote(str(folder / MARKS))
+                jar = shlex.quote(str(folder / "lesstests.jar"))
+                script = shlex.quote(str(folder / "lesstests.gradle"))
+                print(
+                    f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 -Dmaven.test.additionalClasspath={jar} "
+                    "-Djunit.jupiter.execution.parallel.enabled=false"
+                )
+                print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks", flush=True)
+                return
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
                 marks = str((args.out / MARKS).resolve())
@@ -1236,7 +1257,9 @@ class RepairCommand:
         parser.add_argument("--kept", type=Path, required=True, help="the picked test ids, one per line")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the repaired list and the runs")
         parser.add_argument(
-            "--run", required=True, help="shell command that runs {tests} or the ids in {file} and writes {report}"
+            "--run",
+            required=True,
+            help="shell command that runs {tests} or the ids in {file} and writes {report} or {reports}",
         )
         parser.add_argument("--before", help="shell command that gives every run a fresh server")
         parser.add_argument("--cwd", type=Path, help="the folder both commands run in")

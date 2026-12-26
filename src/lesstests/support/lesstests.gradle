@@ -1,0 +1,44 @@
+// Use one Test task at a time. The listener jar sits next to the marks file.
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { project ->
+        project.tasks.withType(Test).configureEach { task ->
+            maxParallelForks = 1
+            systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
+            def marks = System.getenv('LESSTESTS_MARKS')
+            def tests = System.getenv('LESSTESTS_TESTS')
+            def output = System.getenv('LESSTESTS_REPORTS')
+            if (marks) {
+                task.classpath = task.classpath + project.files(new File(new File(marks).parentFile, 'lesstests.jar'))
+            }
+            if (tests) {
+                new File(tests).readLines('UTF-8').each { id ->
+                    filter.includeTestsMatching(id.replace('#', '.'))
+                }
+            }
+            if (output) {
+                // Gradle puts display names in its XML. Use the same results with the selectable method names.
+                def cases = []
+                afterTest { descriptor, result ->
+                    cases.add([descriptor.className, descriptor.name, result.resultType.name()])
+                }
+                afterSuite { suite, result ->
+                    if (suite.parent == null) {
+                        new File(output, 'TEST-lesstests.xml').withWriter('UTF-8') { writer ->
+                            new groovy.xml.MarkupBuilder(writer).testsuite {
+                                cases.each { type, method, status ->
+                                    testcase(classname: type, name: method) {
+                                        if (status == 'FAILURE') failure()
+                                        if (status == 'SKIPPED') skipped()
+                                    }
+                                }
+                                if (result.resultType.name() == 'FAILURE' && !cases.any { it[2] == 'FAILURE' }) {
+                                    testcase(name: 'suite') { error() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

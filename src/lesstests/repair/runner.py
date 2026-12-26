@@ -6,8 +6,10 @@ import shlex
 import signal
 import subprocess
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import IO, Protocol
 
 from lesstests.repair.loop import OutOfRuns
@@ -38,7 +40,7 @@ class PytestIds:
 
 
 class JUnitIds:
-    """Ids of the form `Class#method`, as Maven and Gradle take them."""
+    """Ids of the form `Class#method`. The Gradle script changes the hash to a dot."""
 
     def case(self, test: str) -> tuple[str, str]:
         """Split at the hash.
@@ -55,9 +57,20 @@ ID_STYLES: dict[str, IdStyle] = {"pytest": PytestIds(), "junit": JUnitIds()}
 
 @dataclass(frozen=True, slots=True)
 class JUnitReport:
-    """One JUnit XML report file."""
+    """One JUnit XML file or a folder of TEST-*.xml reports."""
 
     path: Path
+
+    def _cases(self) -> Iterator[tuple[str, str, bool]]:
+        paths = self.path.glob("TEST-*.xml") if self.path.is_dir() else [self.path]
+        for path in paths:
+            with path.open("rb") as stream:
+                for _, element in ET.iterparse(stream):
+                    if element.tag == "testcase":
+                        red = any(element.find(kind) is not None for kind in ("failure", "error", "skipped"))
+                        yield element.get("classname") or "", element.get("name") or "", red
+                    # Clearing drops output text but leaves the child tag for the enclosing testcase.
+                    element.clear()
 
     def red(self, tests: list[str], ids: IdStyle) -> set[str] | None:
         """Read which of the tests did not pass: a failure, an error or a skip.
@@ -68,19 +81,19 @@ class JUnitReport:
         Returns:
             The red tests, or None when the report is missing, broken or lacks one of the tests.
         """
+        wanted = {test: ids.case(test) for test in tests}
+        failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
         try:
-            with self.path.open("rb") as stream:
-                wanted = {test: ids.case(test) for test in tests}
-                failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
-                for _, element in ET.iterparse(stream):
-                    if element.tag == "testcase":
-                        key = (element.get("classname") or "", element.get("name") or "")
-                        if key in failed:
-                            failed[key] = failed[key] or any(
-                                element.find(kind) is not None for kind in ("failure", "error", "skipped")
-                            )
-                    # Clearing drops output text but leaves the child tag for the enclosing testcase.
-                    element.clear()
+            for class_name, name, red in self._cases():
+                key = class_name, name
+                if isinstance(ids, JUnitIds) and key not in failed:
+                    # Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
+                    key = class_name, name.partition("(")[0].partition("[")[0]
+                    if red and key not in failed and self.path.is_dir():
+                        # A failing shared fixture can have its own entry outside the selected methods.
+                        return None
+                if key in failed:
+                    failed[key] = failed[key] or red
         except (OSError, ET.ParseError):
             return None
         if None in failed.values():
@@ -92,8 +105,9 @@ class JUnitReport:
 class CommandRunner:
     """Runs a list through a shell command of the user and keeps every run in its own folder.
 
-    The command names its inputs with three marks. `{tests}` becomes the quoted ids, `{file}` a file with one id
-    per line, and `{report}` the path where the command must leave a JUnit XML report.
+    The command names its inputs with four marks. `{tests}` becomes the quoted ids, `{file}` a file with one id
+    per line, and `{report}` the path where the command must leave a JUnit XML report. Use `{reports}` instead
+    for a fresh folder of XML reports.
     """
 
     command: str
@@ -133,9 +147,12 @@ class CommandRunner:
             marks["file"] = shlex.quote(str(listed.resolve()))
         if "{report}" in self.command:
             marks["report"] = shlex.quote(str(report.resolve()))
+        if "{reports}" in self.command:
+            report = Path(mkdtemp(prefix="reports-", dir=run))
+            marks["reports"] = shlex.quote(str(report.resolve()))
 
         # One pass, so a test id that holds the text of a mark is never filled in itself.
-        command = re.sub(r"\{(tests|file|report)\}", lambda match: marks[match.group(1)], self.command)
+        command = re.sub(r"\{(tests|file|reports?)\}", lambda match: marks[match.group(1)], self.command)
         with (run / "output.txt").open("w", encoding="utf-8") as log:
             if self.before and self._shell(self.before, log) != 0:
                 raise RuntimeError(f"The reset command failed or ran out of time, see {run}")

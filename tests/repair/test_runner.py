@@ -161,3 +161,38 @@ def test_the_run_limit_stops_new_runs(tmp_path: Path) -> None:
     with pytest.raises(OutOfRuns):
         runner(["t.py::setup"])
     assert runner.runs == 1
+
+
+def test_junit_groups_cases_of_one_method_and_keeps_any_failure(tmp_path: Path) -> None:
+    report = _report(
+        tmp_path,
+        '<testcase classname="Pets" name="many(int)[1]"><failure/></testcase>'
+        '<testcase classname="Pets" name="many(int)[2]"/>'
+        '<testcase classname="Pets" name="factory()[1]"/>'
+        '<testcase classname="Pets" name="other[1](value)"><skipped/></testcase>'
+        '<testcase classname="Pets" name="other[2](two)"/>'
+        '<testcase classname="Pets$Group" name="first()"/>',
+    )
+    tests = ["Pets#many", "Pets#factory", "Pets#other", "Pets$Group#first"]
+    assert report.red(tests, JUnitIds()) == {"Pets#many", "Pets#other"}
+    assert report.red(["Pets#ot"], JUnitIds()) is None
+
+
+def test_repair_reads_all_jvm_reports_and_never_uses_an_old_one(tmp_path: Path) -> None:
+    command = (
+        """echo '<testsuite><testcase classname="A" name="a"/></testsuite>' > {reports}/TEST-A.xml && """
+        """echo '<testsuite><testcase classname="B" name="b"><failure/></testcase></testsuite>' >{reports}/TEST-B.xml"""
+    )
+    tests = ["A#a", "B#b"]
+    folder = tmp_path / "two classes"
+    assert CommandRunner(command, folder, JUnitIds())(tests) == {"B#b"}
+    assert CommandRunner("true {reports}", folder, JUnitIds())(tests) is None
+
+
+def test_jvm_report_with_a_failed_shared_fixture_cannot_be_green(tmp_path: Path) -> None:
+    report = _report(
+        tmp_path,
+        '<testcase classname="Pets" name="getPet"/><testcase classname="Pets" name="tearDown"><error/></testcase>',
+    )
+    report.path.rename(tmp_path / "TEST-Pets.xml")
+    assert JUnitReport(tmp_path).red(["Pets#getPet"], JUnitIds()) is None

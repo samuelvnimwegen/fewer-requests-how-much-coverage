@@ -1,0 +1,85 @@
+package lesstests;
+
+import java.util.HashMap;
+import java.util.Map;
+import lesstests.SuiteMark.Outcome;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.ClassSource;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
+
+/** Measure the outer method once, including all invocations and dynamic children. */
+public final class JUnitMarks implements TestExecutionListener {
+    private final Map<TestIdentifier, SuiteMark> running = new HashMap<>();
+    private final Map<String, Map<String, Outcome>> cases = new HashMap<>();
+    private TestPlan plan;
+
+    @Override
+    public void testPlanExecutionStarted(TestPlan plan) {
+        this.plan = plan;
+        cases.clear();
+    }
+
+    private TestIdentifier method(TestIdentifier node) {
+        TestIdentifier method = null;
+        for (; node != null; node = plan.getParent(node).orElse(null)) {
+            if (node.getSource().orElse(null) instanceof MethodSource) {
+                method = node;
+            }
+        }
+        return method;
+    }
+
+    @Override
+    public synchronized void executionStarted(TestIdentifier node) {
+        if (node.equals(method(node))) {
+            MethodSource source = (MethodSource) node.getSource().get();
+            SuiteMark mark = new SuiteMark();
+            mark.test = source.getClassName() + "#" + source.getMethodName();
+            running.put(node, mark);
+        }
+    }
+
+    @Override
+    public synchronized void executionSkipped(TestIdentifier node, String reason) {
+        executionStarted(node);
+        finish(node, Outcome.skipped);
+    }
+
+    @Override
+    public synchronized void executionFinished(TestIdentifier node, TestExecutionResult result) {
+        switch (result.getStatus()) {
+            case FAILED: finish(node, Outcome.failed); break;
+            case ABORTED: finish(node, Outcome.skipped); break;
+            case SUCCESSFUL: finish(node, Outcome.passed); break;
+        }
+    }
+
+    private void finish(TestIdentifier node, Outcome outcome) {
+        TestIdentifier root = method(node);
+        if (root == null && outcome != Outcome.passed && node.getSource().orElse(null) instanceof ClassSource) {
+            // A disabled class or a broken class fixture can leave methods without any callback.
+            for (TestIdentifier child : plan.getDescendants(node)) {
+                if (child.equals(method(child))) {
+                    executionStarted(child);
+                    finish(child, outcome);
+                }
+            }
+        }
+        SuiteMark mark = running.get(root);
+        if (mark != null) {
+            mark.include(outcome);
+            if (node.equals(root)) {
+                mark.end = SuiteMark.now();
+                running.remove(root);
+                // Vintage runs parameter rows as separate methods. A retry replaces only its own row.
+                Map<String, Outcome> rows = cases.computeIfAbsent(mark.test, key -> new HashMap<>());
+                rows.put(node.getUniqueId(), mark.outcome);
+                rows.values().forEach(mark::include);
+                mark.write();
+            }
+        }
+    }
+}
