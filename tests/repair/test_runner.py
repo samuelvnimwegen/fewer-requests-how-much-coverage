@@ -299,3 +299,23 @@ def test_a_list_longer_than_one_argument_still_runs_with_the_same_quotes(tmp_pat
     assert runner(tests) is None
     assert (tmp_path / "seen.txt").read_text().splitlines() == tests
     assert (tmp_path / "runs" / "run-001" / "report.xml").read_text().strip() == str(tmp_path.resolve())
+
+
+def test_dropped_tests_that_ran_are_named_but_skipped_and_shared_names_are_not(tmp_path: Path) -> None:
+    """Requirement: Only a test that surely ran outside the list counts. Some runners report the rest as skipped."""
+    report = _report(
+        tmp_path,
+        '<testcase classname="Pets" name="add"/>'
+        '<testcase classname="Pets" name="add (twice)"/>'
+        '<testcase classname="Pets" name="rows[2]"><failure/></testcase>'
+        '<testcase classname="Pets" name="left"><skipped/></testcase>'
+        '<testcase classname="Pets" name="unknown"/>',
+    )
+    order = ["Pets#add", "Pets#add (twice)", "Pets#rows", "Pets#left", "Pets#gone"]
+    assert report.outside(["Pets#add"], order, JUnitIds()) == ["Pets#add (twice)", "Pets#rows"]
+    assert report.outside(["Pets#add", "Pets#add (twice)", "Pets#rows"], order, JUnitIds()) == []
+    twins = ["Pets.py::T::add", "Pets/T.py::add"]
+    (tmp_path / "report.xml").write_text('<testsuite><testcase classname="Pets.T" name="add"/></testsuite>')
+    assert report.outside(twins[:1], twins, PytestIds()) == []
+    (tmp_path / "report.xml").write_text("<testsuite><testcase")
+    assert report.outside(["Pets#add"], order, JUnitIds()) == []

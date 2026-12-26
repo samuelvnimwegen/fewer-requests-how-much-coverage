@@ -133,6 +133,7 @@ class AutoRun:
         print(f"Pick saved in {kept}")
         if runner is None:
             return code
+        runner.order = recording.tests
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
             runner.prefix = suite.prefix(recording.tests)

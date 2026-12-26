@@ -319,3 +319,17 @@ def test_default_repair_finds_ids_from_another_pytest_root(
     file = "backend/tests/test_counter.py" if config == "." else "tests/test_counter.py"
     ids = Path("my run/checked/repaired.txt").read_text().splitlines()
     assert len(ids) == 3 and {test.partition("::")[0] for test in ids} == {file}
+
+
+def test_a_path_in_the_pytest_settings_cannot_make_the_pick_look_green(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: With the test file in addopts every check runs the whole suite, so no list was checked."""
+    Path("pytest.ini").write_text("[pytest]\naddopts = 'test counter.py'\n")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--repair", *PYTEST])
+    assert stopped.value.code
+    text = capsys.readouterr()
+    assert "not in the list" in f"{stopped.value.code} {text.err}"
+    assert "green" not in text.out
+    assert not Path("my run/checked/repaired.txt").exists()

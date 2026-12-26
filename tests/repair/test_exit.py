@@ -72,3 +72,22 @@ def test_stopped_and_missing_reports_explain_the_difference(
     for message in (capsys.readouterr().err, log):
         assert reason in message
         assert ("--timeout" in message) == ("sleep" in command)
+
+
+@pytest.mark.parametrize("mark", ["", "# {file}"])
+def test_a_command_that_runs_dropped_tests_too_never_gives_a_green_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mark: str
+) -> None:
+    """Requirement: The kept test passes only because the whole suite ran, so the check proves nothing about it."""
+    script = tmp_path / "run.py"
+    script.write_text(FAKE_RUNNER)
+    (tmp_path / "all").write_text("t.py::setup\nt.py::needs_setup\n")
+    with pytest.raises(SystemExit, match="'t.py::setup'.*not in the list"):
+        _repair(
+            tmp_path,
+            ["t.py::setup", "t.py::needs_setup"],
+            f"{sys.executable} {script} {tmp_path / 'all'} {{report}} {mark}",
+        )
+    assert not (tmp_path / "repaired.txt").exists()
+    assert not (tmp_path / "runs/run-002").exists()
+    assert "green" not in capsys.readouterr().out
