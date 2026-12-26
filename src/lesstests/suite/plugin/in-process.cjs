@@ -45,9 +45,9 @@ exports.start = function (now) {
   const fetches = new WeakMap();
   const pending = new Set();
   const output = process.env.LESSTESTS_EXCHANGES;
-  function incomplete() {
-    const unsupported = "Incomplete upload. Record again with a fresh request and finish sending its body.";
-    fs.appendFileSync(output, JSON.stringify({ unsupported }) + "\n");
+  const waiting = new Set();
+  function flush() {
+    for (const publish of waiting) publish();
   }
   function observe(name, handler) {
     dc.subscribe(name, handler);
@@ -64,8 +64,9 @@ exports.start = function (now) {
     function finish(error) {
       if (!pending.has(finish) || timer) return;
       // Preserve a synchronous throw or rejection while the clone finishes in the background.
-      if (row.request_body === undefined) {
+      if (row.request_body === undefined && !row.incomplete_upload) {
         deadline = performance.now() + uploadWait;
+        waiting.add(publish);
         timer = setTimeout(publish, uploadWait);
         upload.then(() => publish(error));
       } else publish(error);
@@ -73,10 +74,15 @@ exports.start = function (now) {
     function publish(error) {
       if (!pending.delete(finish)) return;
       clearTimeout(timer);
-      if (!pending.size) process.off("exit", incomplete);
+      waiting.delete(publish);
+      if (!waiting.size) process.off("exit", flush);
       for (const reader of readers) reader.cancel().catch(() => {});
-      if (row.request_body === undefined) return incomplete();
-      if (error) row.error = error;
+      if (row.request_body === undefined) row.incomplete_upload = true;
+      if (!row.status) row.error = error || "No HTTP response from fetch handler";
+      else if (row.answer_body === undefined) {
+        if (row.incomplete_upload) row.incomplete = true;
+        else row.error = error || "Incomplete fetch answer";
+      }
       fs.appendFileSync(output, JSON.stringify(row) + "\n");
     }
     async function body(message) {
@@ -99,12 +105,12 @@ exports.start = function (now) {
     pending.add(finish);
     const upload = body(request).then(sent => {
       row.request_body = sent;
-    }, () => publish());
+    }, () => { row.incomplete_upload = true; });
     function answered(response) {
       if (!pending.has(finish)) return;
       if (!response?.status) return finish("No HTTP response from fetch handler");
       row.status = response.status;
-      Promise.all([upload, body(response)]).then(([, received]) => {
+      body(response).then(received => {
         row.answer_body = received;
         finish();
       }, () => finish("Incomplete fetch answer"));
@@ -178,10 +184,10 @@ exports.start = function (now) {
     if (!injected) copy(response, "end", answer);
     function finish(error) {
       if (!pending.delete(finish)) return;
-      if (injected) {
-        if (payload?.read && !request.readableEnded) return incomplete();
-      } else if (call.request ? !call.request.writableEnded : !request.complete) return incomplete();
-      row.request_body = Buffer.concat(upload).toString("base64");
+      const complete = injected ? !payload?.read || request.readableEnded :
+        call.request ? call.request.writableEnded : request.complete;
+      if (complete) row.request_body = Buffer.concat(upload).toString("base64");
+      else row.incomplete_upload = true;
       if (error) row.error = error;
       else {
         row.status = response.statusCode;
@@ -197,6 +203,6 @@ exports.start = function (now) {
     for (const unsubscribe of subscriptions) unsubscribe();
     for (const finish of pending) finish("Request still open at the end of the run");
     // A runner can force an exit before the last clone or its timer settles.
-    if (pending.size) process.once("exit", incomplete);
+    if (waiting.size) process.once("exit", flush);
   };
 };

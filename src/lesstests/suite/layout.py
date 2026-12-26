@@ -36,6 +36,7 @@ class Call:
     request_body: bytes = b""
     answer_body: bytes = b""
     service: str = ""
+    incomplete_upload: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         """Check the service label before using it in an operation name.
@@ -43,6 +44,8 @@ class Call:
         Raises:
             ValueError: If the label is invalid or an answer body has no status.
         """
+        if type(self.incomplete_upload) is not bool or (self.incomplete_upload and self.request_body):
+            raise ValueError("An incomplete upload needs a boolean flag and an empty request body.")
         if self.status is None and self.answer_body:
             raise ValueError("A request without a status cannot have an answer body.")
         if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
@@ -115,6 +118,7 @@ class Call:
         """
         return {
             **({"service": self.service} if self.service else {}),
+            **({"incomplete_upload": True} if self.incomplete_upload else {}),
             "test": self.test,
             "method": self.method,
             "target": self.target,
@@ -158,6 +162,7 @@ class Call:
             cls._body(raw, "request_body"),
             cls._body(raw, "answer_body"),
             raw.get("service", ""),
+            incomplete_upload=raw.get("incomplete_upload", False),
         )
 
 
@@ -326,7 +331,7 @@ class SuiteFile:
                 if self._remember:
                     size += len(call.test) + len(call.method) + len(call.target) + len(call.service)
                     length = len(call.request_body) + len(call.answer_body)
-                    if length > 4096:
+                    if length > 4096 and not call.incomplete_upload:
                         payload = zlib.compress(call.request_body + call.answer_body, 1, -15)
                         head = call.test, call.method, call.target, call.status
                         cache.append((head, len(call.request_body), payload, call.service))

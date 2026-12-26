@@ -59,8 +59,8 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
   handler are excluded using its async context. A background job outside that context
   can look like a test. Keep one API per run. Ports are omitted.
 * Bodies are copied in memory. If the socket closes after the client finishes sending,
-  `join` keeps the sent body with no answer. An incomplete upload or an unread injection
-  stream stops `join`. A connection that never reaches a server leaves no row.
+  `join` keeps the sent body with no answer. If the server answers early, the recorder
+  keeps its status. A connection that never reaches a server leaves no row.
   Keep the files private.
 
 Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
@@ -90,8 +90,14 @@ I ran Hono 4.13.28, Elysia 1.4.34 and a direct Next.js 16.5.3 route on Node 22.2
 The wrapper reads clones and returns the original response. Use finite bodies that
 fit in memory. Cloning can buffer streams and affect backpressure. If the handler
 throws or rejects, the caller gets the same error. The recorder allows up to 250 ms
-for the cloned upload to finish. A locked, used or unfinished upload stops `join`.
-Use a fresh Request for each call. The wrapper is active only during recording.
+for the cloned upload to finish. Use a fresh Request for each call. The wrapper
+is active only during recording.
+
+If an upload is locked, used or cut short, the recorder marks it as incomplete.
+This can also happen when the server rejects an upload early. The request still
+counts, but its partial body adds no fields. Every pick keeps the passing test.
+Use a larger budget or `cover` if those tests do not fit. Record again with
+complete bodies before using `looks`.
 
 ### Jest
 

@@ -137,7 +137,9 @@ class SuitePicker:
         self.no_requests = [test for test in recording.tests if not counts[test] and recording.passed(test)]
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
         self.requests = {test: counts[test] for test in self.tests}
-        self.required_tests = required_tests
+        self.listed = required_tests
+        self.automatic = frozenset(self.traffic.incomplete_uploads)
+        self.required_tests = required_tests | self.automatic
         invalid = []
         for test in sorted(required_tests.difference(self.tests)):
             if test not in recording.by_test:
@@ -149,17 +151,26 @@ class SuitePicker:
             invalid.append(f"{test!r} ({reason})")
         if invalid:
             raise ValueError("Cannot include these --keep entries in the passing pool: " + ", ".join(invalid))
-        self.pool = self.remaining = RemainingItems(self.per_test, self.tests)
-        if required_tests:
-            if len(self.tests) != len(self.per_test):
-                raise ValueError("The recording repeats a test id in the pool. Use unique ids with --keep.")
-            covered = self.traffic.of(list(required_tests)).items
-            remaining = {
-                test: ItemSet(reached.items - covered)
-                for test, reached in self.per_test.items()
-                if test not in required_tests
-            }
-            self.remaining = RemainingItems(remaining, list(remaining))
+        self.remaining = self._remaining(self.required_tests)
+
+    def _remaining(self, fixed: frozenset[str]) -> RemainingItems:
+        """Subtract the coverage of the tests that must stay.
+
+        Returns:
+            The remaining candidates and uncovered items.
+
+        Raises:
+            ValueError: If duplicate ids make a required test ambiguous.
+        """
+        if not fixed:
+            return RemainingItems(self.per_test, self.tests)
+        if len(self.tests) != len(self.per_test):
+            raise ValueError("The recording repeats a test id in the pool. Use unique ids with --keep.")
+        covered = self.traffic.of(list(fixed)).items
+        remaining = {
+            test: ItemSet(reached.items - covered) for test, reached in self.per_test.items() if test not in fixed
+        }
+        return RemainingItems(remaining, list(remaining))
 
     @property
     def no_request_notice(self) -> str:
@@ -183,8 +194,14 @@ class SuitePicker:
             The pick. Both selectors break a tie by the fewest requests.
 
         Raises:
+            ValueError: If the required tests do not fit the budget.
             RuntimeError: If the returned cover misses any item or contradicts the solver bound.
         """
+        if self.automatic and isinstance(budget, Budget) and budget.size(len(self.tests)) < len(self.required_tests):
+            raise ValueError(
+                f"{budget.label} cannot fit {len(self.required_tests)} tests required by incomplete uploads or --keep. "
+                "Use a larger budget or cover."
+            )
         solution = self.remaining.choose(budget, self.requests, len(self.required_tests), self.solver_seconds)
         chosen = [*solution.tests, *self.required_tests]
         lower_bound = solution.lower_bound
@@ -198,9 +215,11 @@ class SuitePicker:
         kept = set(chosen)
         in_order = [test for test in self.recording.tests if test in kept]
         only_keep = None
-        if self.required_tests:
-            usual = self.pool.choose(budget, self.requests, 0, self.solver_seconds).tests
-            only_keep = len(self.required_tests.difference(usual))
+        if self.listed:
+            usual = self._remaining(self.automatic).choose(
+                budget, self.requests, len(self.automatic), self.solver_seconds
+            )
+            only_keep = len(self.listed.difference(self.automatic, usual.tests))
         requests = sum(self.requests[test] for test in chosen)
         return Pick(budget.label, in_order, requests, self.families(chosen), only_keep, lower_bound)
 
@@ -295,8 +314,10 @@ class SuitePicker:
             summary["observed_checks"] = self.families(self.tests)["check"]
         if isinstance(self.traffic.shapes, OpenApiRoutes):
             summary["routes"] = self.traffic.shapes.summary()
-        if self.required_tests:
-            summary["required_tests"] = len(self.required_tests)
+        if self.listed:
+            summary["required_tests"] = len(self.listed)
+        if self.automatic:
+            summary["incomplete_uploads"] = self.traffic.incomplete_uploads.total()
         if layout is not None and DailyItems.available(layout):
             summary["daily"] = DailyItems.evidence(layout, self, picks)
         write_private(out / "reduction.json", json.dumps(summary, indent=1))
@@ -342,6 +363,8 @@ class ReductionReport:
             lines.insert(
                 1, f"{self.summary['parts']} parts, {self.summary['unanswered']} unanswered requests recorded."
             )
+        if count := self.summary.get("incomplete_uploads"):
+            lines.insert(1, self.upload_notice(count))
         if unowned := self.summary.get("unowned"):
             subject = "request belongs" if unowned == 1 else "requests belong"
             lines.insert(1, f"{unowned} {subject} to no test. Requests from suite setup run again with every pick.")
@@ -364,6 +387,17 @@ class ReductionReport:
             if "warning" in pick:
                 lines.extend(["", pick["warning"]])
         return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def upload_notice(count: int) -> str:
+        """Explain why the passing owners of incomplete uploads must stay.
+
+        Returns:
+            A summary without test names.
+        """
+        if count == 1:
+            return "1 call has an incomplete upload. Its test is always kept."
+        return f"{count} calls have an incomplete upload. Their tests are always kept."
 
     @staticmethod
     def _share(part: int, whole: int) -> str:
