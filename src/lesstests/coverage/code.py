@@ -120,9 +120,10 @@ class RecordingCode:
         """
         recording = self._recordings[0]
         saved = recording.code_folder / "check.json"
-        dumps = sorted((recording.code_folder / "exec").glob("*.exec"))
+        dumps = sorted(self.recorded())
         newest = max((path.stat().st_mtime for path in dumps), default=0.0)
-        if saved.exists() and saved.stat().st_mtime >= newest:
+        complete = set(dumps) == set((recording.code_folder / "exec").glob("*.exec"))
+        if complete and saved.exists() and saved.stat().st_mtime >= max(newest, recording.last_change):
             return CodeCheck.from_dict(json.loads(saved.read_text(encoding="utf-8")))
         checked = self._counter.check(dumps, recording.code_folder / "check" / "report.xml")
         saved.write_text(json.dumps(checked.to_dict(), indent=1), encoding="utf-8")
@@ -141,7 +142,7 @@ class RecordingCode:
         Returns:
             The file paths.
         """
-        return self.files(record.test for record in self._recordings[0].records())
+        return self.files(record.test for record in self._recordings[0].records_for_coverage())
 
     def pairs[K: Hashable](self, pairs: list[KeptPair[K]]) -> dict[K, CodeKept]:
         """Count any pairs of dumps with this recording's classes and idle dump, such as benchmark runs.

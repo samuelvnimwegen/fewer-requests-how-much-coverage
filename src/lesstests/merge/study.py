@@ -94,7 +94,7 @@ class MergeRoundRunner:
             suite, runner, connection.service, connection.proxy, recording, reset, code, self._subject.redo_skipped
         )
         recorder.run(self._meta, self._progress, [merge.test for merge in merged])
-        return {record.test: record for record in recording.records()}
+        return {record.test: record for record in recording.records_for_coverage()}
 
 
 class MergeFolder:
@@ -209,7 +209,7 @@ class MergeStudy:
             named = f"the {suite} suite of {subject.name}" if suite else subject.name
             raise ValueError(f"Merge only rewrites TestNG suites, not {named}. Use `lesstests plan`")
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        records = self._recording.records()
+        records = self._recording.records_for_coverage()
         MergePlanner.check_matching(records, api, self._coverage)
         jacoco = self._code.jacoco if self._code else None
         runner = MergeRoundRunner(subject, meta, self._env, self._progress, jacoco)
@@ -232,7 +232,7 @@ class MergeStudy:
                 if self._code:
                     self._copy_dump(out / "rounds", merged, record.test)
             merged.write_meta(meta)
-            merged_records = merged.records()
+            merged_records = merged.records_for_coverage()
             merged_part = (SuiteCoverage.measure(merged, self._restcov, merged.folder / "coverage"), merged_records)
         plan = VersionPlanner(api, (self._coverage, records)).plan_with_merge(merged_part)
         if self._code:
@@ -299,7 +299,7 @@ class PlanStudy:
         folder.check_outside(self._recording)
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        records = self._recording.records()
+        records = self._recording.records_for_coverage()
         plan = VersionPlanner(api, (self._coverage, records), self._recording.failures()).plan(options)
         if self._code is not None:
             self._code.annotate(plan)

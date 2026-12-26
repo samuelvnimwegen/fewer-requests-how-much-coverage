@@ -488,7 +488,7 @@ class ParameterValues:
         if not path.exists() or path.stat().st_mtime < recording.last_change:
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))
-        tests = {record.test.id for record in recording.records()}
+        tests = {record.test.id for record in recording.records_for_coverage()}
         fits = (raw.get("reader"), raw.get("spec_sha256"), set(raw.get("tests", {})))
         if fits != (self.READER, self._spec_sha256, tests):
             return None

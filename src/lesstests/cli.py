@@ -576,7 +576,7 @@ class RecordingCommand:
         count = counter.saved(recording)
         if count is None:
             print(f"Counting the parameter values of {len(coverage.per_test)} tests in memory. `coverage` saves them.")
-            count = counter.count(recording.records())
+            count = counter.count(recording.records_for_coverage())
         if note := count.note():
             print(note)
         return counter.extend(coverage, count)
@@ -602,7 +602,7 @@ class CoverageCommand(RecordingCommand):
         if counter is None:
             print("No API description at the path the recording names, so parameter values are not counted")
         else:
-            count = counter.count(recording.records())
+            count = counter.count(recording.records_for_coverage())
             counter.save(recording, count)
             coverage = counter.extend(coverage, count)
             if note := count.note():
@@ -828,7 +828,7 @@ class CodeCeilingCommand:
             raise ValueError("The code ceiling needs a recording with server code coverage")
         folder = recording.folder / "selection"
         result = json.loads((folder / "selection.json").read_text(encoding="utf-8"))
-        records = recording.records()
+        records = recording.records_for_coverage()
         pool = [r.test for r in records if not result["passing_only"] or r.outcome is Outcome.PASSED]
         study = CeilingStudy(code.lines([r.test for r in records]), pool, args.seconds)
         study.measure(result, args.shares, VersionPlan.load(args.plan) if args.plan else None)

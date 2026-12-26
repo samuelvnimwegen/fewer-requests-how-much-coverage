@@ -27,6 +27,7 @@ class RecordedTest:
     seconds: float
     exchanges: list[Exchange] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    reason: str = ""
 
     @property
     def requests(self) -> int:
@@ -45,6 +46,7 @@ class RecordedTest:
             "seconds": round(self.seconds, 3),
             "exchanges": [exchange.to_dict() for exchange in self.exchanges],
             "errors": self.errors,
+            **({"reason": self.reason} if self.reason else {}),
         }
 
     @classmethod
@@ -64,7 +66,12 @@ class RecordedTest:
             except ValueError as error:
                 raise ValueError(f"exchange {index}: {error}") from error
         return cls(
-            JavaTest.from_id(raw["test"]), Outcome(raw["outcome"]), raw["seconds"], exchanges, list(raw["errors"])
+            JavaTest.from_id(raw["test"]),
+            Outcome(raw["outcome"]),
+            raw["seconds"],
+            exchanges,
+            list(raw["errors"]),
+            raw.get("reason", ""),
         )
 
 
@@ -186,6 +193,24 @@ class Recording:
                 raise ValueError(f"{path}: not a test record: {error}") from error
         return sorted(records, key=lambda record: record.test)
 
+    def records_for_coverage(self, *, report: bool = False) -> list[RecordedTest]:
+        """Leave out tests for which the framework gave no verdict.
+
+        Returns:
+            The eligible records, sorted by test.
+
+        Raises:
+            ValueError: If recording stopped before all tests ran.
+        """
+        records = self.records()
+        meta = self.meta() if self.has_meta else {}
+        if not meta.get("finished") and ("started" in meta or len(records) < meta.get("tests", 0)):
+            raise ValueError(f"Recording did not finish. Resume record in {self.folder}")
+        if report and (lost := [r for r in records if r.outcome is Outcome.ERROR]):
+            requests = sum(r.requests for r in lost)
+            print(f"Coverage left out traffic without a verdict (tests {len(lost)}, requests {requests})")
+        return [r for r in records if r.outcome is not Outcome.ERROR]
+
     def failures(self) -> dict[JavaTest, Failure]:
         """Read why each red test failed from the report of its run, in the `testng` folder.
 
@@ -270,7 +295,7 @@ class Recording:
         Returns:
             The tests that still need to run.
         """
-        recorded = {test for test in tests if self.has(test)}
+        recorded = {record.test for record in self.records() if record.outcome is not Outcome.ERROR}
         return (set(tests) - recorded) | reset.redo(recorded, tests)
 
     def complete(self, tests: list[JavaTest], code: ServerCoverage) -> bool:
@@ -488,6 +513,10 @@ class Recorder:
         """Record every test that has no record yet, so an interrupted run picks up where it stopped.
 
         `tests` limits the run to some tests, such as the merged copies of one merge round.
+        A missing verdict gets one more attempt under the same reset policy.
+
+        Raises:
+            RuntimeError: If three consecutive tests have no verdict after retrying.
         """
         # The suite's order stays, since JUnit's order keeps @Order and the tests of a class together.
         tests = list(self._suite.tests() if tests is None else tests)
@@ -511,6 +540,8 @@ class Recorder:
                 )
             return
         self._recording.write_meta({**meta, "tests": len(tests), "started": started})
+        missing: list[str] = []
+        consecutive = 0
         with self._proxy:
             try:
                 self._service.start()
@@ -524,8 +555,19 @@ class Recorder:
                     self._recording.save(record)
                     if progress is not None:
                         progress(number, len(tests), record)
+                    if record.outcome is Outcome.ERROR:
+                        missing.append(test.id)
+                        consecutive += 1
+                        if consecutive == 3:
+                            raise RuntimeError(
+                                f"3 consecutive tests without a verdict. Check the JVM for {', '.join(missing[-3:])}"
+                            )
+                    else:
+                        consecutive = 0
             finally:
                 self._service.stop()
+        if missing:
+            print(f"Tests without a verdict ({len(missing)})", *missing, sep="\n  ", flush=True)
         finished = datetime.now(UTC).isoformat(timespec="seconds")
         self._recording.write_meta({**meta, "tests": len(tests), "started": started, "finished": finished})
 
@@ -550,9 +592,14 @@ class Recorder:
         if reset:
             self._reset_service(test)
         record = self._run_one(test)
-        if self._reset.again(record):
+        if record.outcome is not Outcome.ERROR and self._reset.again(record):
             self.repeats.append(record)
             self._reset_service(test)
+            record = self._run_one(test)
+        if record.outcome is Outcome.ERROR:
+            self.repeats.append(record)
+            if self._reset.due(test, test):
+                self._reset_service(test)
             record = self._run_one(test)
         return record
 
@@ -563,6 +610,11 @@ class Recorder:
         self._code.clear()
 
     def _run_one(self, test: JavaTest) -> RecordedTest:
+        """Capture a single attempt.
+
+        Returns:
+            The outcome, traffic and any reason for a missing verdict.
+        """
         # A late answer from the previous test must not end up in this one, but the policy still sees it.
         self._reset.observe(*self._proxy.log.take())
         result = self._runner.run(test)
@@ -573,4 +625,7 @@ class Recorder:
         self._code.dump(self._recording.exec_of(test))
         if self._verify is not None:
             self._verify()
-        return RecordedTest(test, result.outcome, result.seconds, exchanges, errors)
+        reason = ""
+        if result.outcome is Outcome.ERROR:
+            reason = "JVM timed out" if result.exit_code is None else f"JVM exit code {result.exit_code}"
+        return RecordedTest(test, result.outcome, result.seconds, exchanges, errors, reason)

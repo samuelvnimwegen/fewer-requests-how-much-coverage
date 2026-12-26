@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 
 from lesstests.record.recording import Recording
@@ -315,16 +316,21 @@ class SuiteCoverage:
             The coverage of the suite.
 
         Raises:
-            ValueError: If the tests together do not add up to the whole suite.
+            ValueError: If recording stopped early or the tests together do not add up to the whole suite.
         """
         per_test: dict[JavaTest, CoverageSet] = {}
-        for record in recording.records():
+        for record in recording.records_for_coverage(report=True):
             if record.requests == 0:
                 per_test[record.test] = CoverageSet()
                 continue
             report = restcov.measure(recording.logs_of(record.test), out / "tests" / record.test.id)
             per_test[record.test] = report.items()
-        whole = restcov.measure(recording.logs_folder, out / "suite")
+        if {path.name for path in recording.logs_folder.glob("*") if path.is_dir()} == {test.id for test in per_test}:
+            whole = restcov.measure(recording.logs_folder, out / "suite")
+        else:
+            with TemporaryDirectory() as work:
+                logs = recording.gather_logs(per_test, Path(work) / "logs")
+                whole = restcov.measure(logs, out / "suite")
         coverage = cls(per_test, whole.items(), whole.totals())
         if coverage.of(per_test) != coverage.full:
             raise ValueError("The items of the single tests do not add up to the items of the whole suite")
@@ -340,7 +346,9 @@ class SuiteCoverage:
         if not path.exists() or path.stat().st_mtime < recording.last_change:
             return None
         coverage = cls.load(path)
-        return coverage if set(coverage.per_test) == {record.test for record in recording.records()} else None
+        return (
+            coverage if set(coverage.per_test) == {record.test for record in recording.records_for_coverage()} else None
+        )
 
     @property
     def has_values(self) -> bool:
