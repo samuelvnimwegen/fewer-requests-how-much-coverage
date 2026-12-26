@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from lesstests.cases.case import Case, SentRequest
 from lesstests.cases.origins import Origins, RunIds
+from lesstests.privacy import NESTED_CREDENTIAL, message
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject.java import Outcome
 
@@ -104,8 +105,27 @@ class LostCases:
         """The lost cases, sorted by their line."""
         return sorted(self.original.all - self.new.all, key=lambda case: case.line)
 
+    @staticmethod
+    def _safe(heading: str, inputs: list[tuple[str, str]], separator: str) -> str:
+        """Hide a credential and every later value, but keep the query names that tell two cases apart.
+
+        Returns:
+            The heading and its inputs. A body name after a credential can be data, so it stays hidden too.
+        """
+        shown = message(heading)
+        after = shown != heading
+        parts = []
+        for path, value in inputs:
+            named = path.startswith("?") or not after
+            text = f"{path}={value}"
+            after = after or message(text) != text
+            if after or NESTED_CREDENTIAL.search(path):
+                text = f"{message(path)}=(hidden)" if named else "(hidden)"
+            parts.append(text)
+        return f"{shown} {separator.join(parts)}".rstrip()
+
     def lines(self) -> list[str]:
-        """Write one line per lost case.
+        """Write one line per lost case, without credentials.
 
         When the new recording sends the same operation, command and status, the line names only the inputs that
         differ from its closest such case.
@@ -118,14 +138,15 @@ class LostCases:
             closest[case.heading].append(case)
         lines = []
         for case in self.lost:
-            detail = case.line
-            if near := closest[case.heading]:
+            inputs = [(path, case.shown(value)) for path, value in case.fields]
+            near = closest[case.heading]
+            if near:
                 changes = min((case.changes(other) for other in near), key=lambda found: (len(found), found))
-                shown = [f"{path}={old} [new sends {new}]" for path, old, new in changes]
-                detail = f"{case.heading} {', '.join(shown)}"
+                inputs = [(path, f"{old} [new sends {new}]") for path, old, new in changes]
+            detail = self._safe(case.heading, inputs, ", " if near else " ")
             witness = self.original.witness[case]
             test = ".".join(witness.test.rsplit(".", 2)[-2:])
-            lines.append(f"{detail}  [{test} #{witness.number}]")
+            lines.append(f"{detail}  [{message(test)} #{witness.number}]")
         return lines
 
     def summary(self) -> str:
