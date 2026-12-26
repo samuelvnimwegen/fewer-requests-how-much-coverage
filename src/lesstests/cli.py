@@ -183,6 +183,9 @@ class RecordCommand:
         parser.add_argument("--out", type=Path, required=True, help="the recording folder")
         parser.add_argument("--only", help="record only the tests whose id matches this regular expression")
         parser.add_argument(
+            "--compact-testng", action="store_true", help="zip the TestNG site of each passing test after recording"
+        )
+        parser.add_argument(
             "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
         )
         parser.add_argument("--app-memory-mib", type=int, help="limit the application container to this many MiB")
@@ -197,7 +200,9 @@ class RecordCommand:
         Raises:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
+        from lesstests.record.discovery import ResumeDiscovery
         from lesstests.record.recording import Recorder, Recording
+        from lesstests.subject.java import JUnitSuite
         from lesstests.subject.resources import MemoryLimits
         from lesstests.subject.subjects import Runners, SuiteCatalog
 
@@ -209,28 +214,13 @@ class RecordCommand:
         recording = Recording(args.out.resolve())
         limits = MemoryLimits(args.app_memory_mib, args.database_memory_mib, args.test_heap_mib)
         recording.check_memory(limits.facts())
-        built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
+        overlays = subject.overlays(project, args.suite)
+        built = subject.toolchain.project(project, recording.project_folder, overlays)
         connection = subject.connect(EnvFile.read(args.env_file), jacoco)
         verify = limits.apply(connection)
-        print(f"Compiling a copy of {project} ...", flush=True)
-        built.prepare()
-        if limits.test_heap is not None:
-            connection.settings.heap_arguments(built.jvm_arguments)
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
-        runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
-        recorder = Recorder(
-            suite,
-            runner,
-            connection.service,
-            connection.proxy,
-            recording,
-            reset,
-            connection.code,
-            subject.redo_skipped,
-            verify,
-        )
         meta = {
             "subject": subject.name,
             "suite": args.suite,
@@ -242,12 +232,41 @@ class RecordCommand:
         }
         if limits.facts():
             meta["memory_limits"] = limits.facts()
-        tests = None
-        if args.only is not None:
-            pattern = re.compile(args.only)
-            tests = [test for test in suite.tests() if pattern.search(test.id)]
+        pattern = re.compile(args.only) if args.only is not None else None
+        if pattern is not None:
             meta["only"] = args.only
-        recorder.run(meta, Progress.recorded, tests)
+        finished = False
+        if recording.has_meta and recording.meta().get("finished"):
+            found = ResumeDiscovery.tests(project, built, overlays, suite)
+            if found is not None:
+                if pattern is not None:
+                    found = [test for test in found if pattern.search(test.id)]
+                recording.check_resume({**meta, **reset.facts(), **connection.code.facts()}, found)
+                finished = (
+                    not recording.pending(found, reset)
+                    and recording.complete(found, connection.code)
+                    and (isinstance(suite, JUnitSuite) or ResumeDiscovery.matches(project, built, overlays))
+                )
+        if not finished:
+            print(f"Compiling a copy of {project} ...", flush=True)
+            built.prepare()
+            if limits.test_heap is not None:
+                connection.settings.heap_arguments(built.jvm_arguments)
+            runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
+            runner.compact_testng = args.compact_testng
+            recorder = Recorder(
+                suite,
+                runner,
+                connection.service,
+                connection.proxy,
+                recording,
+                reset,
+                connection.code,
+                subject.redo_skipped,
+                verify,
+            )
+            tests = None if pattern is None else [test for test in suite.tests() if pattern.search(test.id)]
+            recorder.run(meta, Progress.recorded, tests)
         skipped = recording.skipped()
         if skipped:
             print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)

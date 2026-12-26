@@ -1,10 +1,13 @@
 """Compares the Selected suites with Random ones on a recording and writes the report."""
 
 import json
+import shutil
 import statistics
+import tarfile
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlanner
@@ -27,6 +30,20 @@ from lesstests.select.selection import (
 )
 from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaTest, Outcome
+
+
+class SelectionLogs:
+    """Keep the exact input of each successful RESTCov check in one file."""
+
+    @staticmethod
+    def pack(logs: Path) -> None:
+        """Publish the archive before removing the copies. Leave the recording itself alone."""
+        with TemporaryDirectory(dir=logs.parent) as folder:
+            archive = Path(folder) / f"{logs.name}.tar.gz"
+            with tarfile.open(archive, "w:gz", compresslevel=1) as output:
+                output.add(logs, arcname=logs.name)
+            archive.replace(logs.parent / archive.name)
+        shutil.rmtree(logs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +294,7 @@ class SelectionStudy:
         logs = self._recording.gather_logs(tests, out / "logs" / name)
         if self._restcov.measure(logs, out / "restcov" / name).items() != joined.only(Criterion.restcov()):
             raise ValueError(f"RESTCov and the joined items differ for {name}")
+        SelectionLogs.pack(logs)
 
     def _write(
         self,
@@ -343,6 +361,7 @@ class CoverStudy:
         logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
         if selected.tests and self._restcov.measure(logs, out / "restcov" / "cover").items() != selected.coverage:
             raise ValueError("RESTCov and the joined items differ for Select")
+        SelectionLogs.pack(logs)
         if self._code is not None:
             self._code.annotate(plan)
         groups = {version.name: version.to_dict() for version in plan.versions}

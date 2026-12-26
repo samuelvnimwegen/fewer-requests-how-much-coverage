@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -753,6 +754,20 @@ class TestNgLauncher:
 
     __test__ = False
     MAIN = "org.testng.TestNG"
+    SITE = (
+        "index.html",
+        "testng-reports.css",
+        "testng-reports1.css",
+        "testng-reports.js",
+        "testng-reports2.js",
+        "jquery-3.6.0.min.js",
+        "collapseall.gif",
+        "bullet_point.png",
+        "navigator-bullet.png",
+        "failed.png",
+        "passed.png",
+        "skipped.png",
+    )
     _STATUS = {"PASS": Outcome.PASSED, "FAIL": Outcome.FAILED, "SKIP": Outcome.SKIPPED}
     _WORST_FIRST = (Outcome.FAILED, Outcome.ERROR, Outcome.SKIPPED, Outcome.PASSED)
 
@@ -780,7 +795,10 @@ class TestNgLauncher:
         Returns:
             The outcome of every test.
         """
-        return {test: self._read_outcome(reports / "testng-results.xml", test) for test in tests}
+        if not tests:
+            return {}
+        found = self._index(reports / "testng-results.xml")
+        return {test: found.get(test, Outcome.ERROR) for test in tests}
 
     @staticmethod
     def suite_xml(tests: Iterable[JavaTest], name: str) -> str:
@@ -803,26 +821,51 @@ class TestNgLauncher:
         return f'<?xml version="1.0" encoding="UTF-8"?>\n{doctype}\n{ET.tostring(suite, encoding="unicode")}\n'
 
     @classmethod
-    def _methods(cls, report: Path, test: JavaTest) -> list[ET.Element]:
-        return [
-            method
-            for class_node in ET.parse(report).iter("class")
-            if class_node.get("name") == test.class_name
-            for method in class_node.iter("test-method")
-            if method.get("name") == test.method and method.get("is-config") != "true"
-        ]
+    def _index(cls, report: Path) -> dict[JavaTest, Outcome]:
+        """Keep the worst result of each method across retries and repeated classes.
+
+        Returns:
+            The outcomes by test, or an empty mapping for a missing report.
+        """
+        found: dict[JavaTest, Outcome] = {}
+        if report.exists():
+            for node in ET.parse(report).iter("class"):
+                name = node.get("name")
+                if name is None:
+                    continue
+                for method in node.iter("test-method"):
+                    method_name = method.get("name")
+                    if method_name is None or method.get("is-config") == "true":
+                        continue
+                    test = JavaTest(name, method_name)
+                    status = cls._STATUS.get(method.get("status", ""), Outcome.ERROR)
+                    if test not in found or cls._WORST_FIRST.index(status) < cls._WORST_FIRST.index(found[test]):
+                        found[test] = status
+        return found
 
     @classmethod
     def _read_outcome(cls, report: Path, test: JavaTest) -> Outcome:
-        """Read the outcome of a test. A test that ran more than once gets its worst run, so a retry counts as skipped.
+        """Read one test from a standalone report.
 
         Returns:
             The worst outcome, or an error when the report or the test is missing.
         """
-        if not report.exists():
-            return Outcome.ERROR
-        found = {cls._STATUS.get(method.get("status", ""), Outcome.ERROR) for method in cls._methods(report, test)}
-        return next((outcome for outcome in cls._WORST_FIRST if outcome in found), Outcome.ERROR)
+        return cls._index(report).get(test, Outcome.ERROR)
+
+    @staticmethod
+    def archive_site(reports: Path) -> None:
+        """Pack the TestNG index and its static files together. Leave other reports and listener files in place."""
+        files = [reports / name for name in TestNgLauncher.SITE]
+        if any(path.is_symlink() or not path.is_file() for path in files):
+            return
+        try:
+            with zipfile.ZipFile(reports / "testng-site.zip", "x", zipfile.ZIP_DEFLATED) as archive:
+                for path in files:
+                    archive.write(path, path.name)
+        except FileExistsError:
+            return
+        for path in files:
+            path.unlink()
 
 
 class JUnitLauncher:
@@ -942,6 +985,7 @@ class JvmRunner:
         self._settings = settings or JvmSettings()
         self._launcher = launcher or TestNgLauncher()
         self._suite_timeout = suite_timeout
+        self.compact_testng = False
 
     def run(self, test: JavaTest) -> RunResult:
         """Run one test alone.
@@ -954,7 +998,15 @@ class JvmRunner:
         code = self._java(self._launcher.one(test, reports, self._settings), reports, self._timeout)
         if code is None:
             return RunResult(Outcome.ERROR, time.monotonic() - started)
-        return RunResult(self._launcher.outcomes(reports, [test])[test], time.monotonic() - started, code)
+        result = RunResult(self._launcher.outcomes(reports, [test])[test], time.monotonic() - started, code)
+        if (
+            self.compact_testng
+            and code == 0
+            and result.outcome is Outcome.PASSED
+            and isinstance(self._launcher, TestNgLauncher)
+        ):
+            self._launcher.archive_site(reports)
+        return result
 
     def run_suite(self, tests: list[JavaTest], name: str) -> SuiteRun:
         """Run all these tests together in one JVM.

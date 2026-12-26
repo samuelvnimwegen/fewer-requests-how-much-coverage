@@ -433,8 +433,15 @@ class MediaType:
 class CandidateRunner(Protocol):
     """Compiles the suite with some merged copies and records each copy alone."""
 
-    def record(self, merged: list[MergedTest], edited: dict[Path, str], folder: Path) -> dict[JavaTest, RecordedTest]:
-        """Record every merged test of one round.
+    def record(
+        self,
+        merged: list[MergedTest],
+        edited: dict[Path, str],
+        folder: Path,
+        *,
+        solo_folders: list[Path] | None = None,
+    ) -> dict[JavaTest, RecordedTest]:
+        """Record a batch. On retry, keep an independent recording in each of the given solo folders.
 
         Returns:
             The record of each merged test.
@@ -493,24 +500,44 @@ class Merger:
     def _record(
         self, pending: list[MergedTest], accepted: list[MergedTest], folder: Path
     ) -> tuple[dict[JavaTest, RecordedTest], set[JavaTest]]:
-        """Record a round. When it doesn't compile, every copy gets its own try, so a bad copy only drops itself.
+        """Try the full round, then halve failed batches in order against the same earlier edits.
 
         Returns:
-            The record of each merged test, and the merged tests that didn't compile.
+            The records and the tests that still failed to compile alone.
         """
         try:
             return self._runner.record(pending, self._planner.edited_files([*accepted, *pending]), folder), set()
         except CompileError:
             if len(pending) == 1:
                 return {}, {pending[0].test}
+
         recorded: dict[JavaTest, RecordedTest] = {}
         broken: set[JavaTest] = set()
-        for number, merge in enumerate(pending, start=1):
-            alone = folder.with_name(f"{folder.name}-alone-{number}")
+        middle = len(pending) // 2
+        batches = [(middle, len(pending)), (0, middle)]
+        # Bound wasted builds even when only combinations fail and no single edit is broken.
+        failures_left = 2 * (len(pending) - 1).bit_length()
+        while batches:
+            start, end = batches.pop()
+            if end - start > 1 and (len(broken) >= 3 or not failures_left):
+                batches.extend((i, i + 1) for i in reversed(range(start, end)))
+                continue
+            batch = pending[start:end]
+            edited = self._planner.edited_files([*accepted, *batch])
+            solos = [folder.with_name(f"{folder.name}-alone-{i + 1}") for i in range(start, end)]
             try:
-                recorded |= self._runner.record([merge], self._planner.edited_files([*accepted, merge]), alone)
+                if len(batch) == 1:
+                    recorded |= self._runner.record(batch, edited, solos[0])
+                else:
+                    part = folder.with_name(f"{folder.name}-batch-{start + 1}-{end}")
+                    recorded |= self._runner.record(batch, edited, part, solo_folders=solos)
             except CompileError:
-                broken.add(merge.test)
+                if len(batch) == 1:
+                    broken.add(batch[0].test)
+                else:
+                    failures_left -= 1
+                    middle = (start + end) // 2
+                    batches.extend([(middle, end), (start, middle)])
         return recorded, broken
 
     def _rejection(self, merge: MergedTest, record: RecordedTest | None) -> str | None:

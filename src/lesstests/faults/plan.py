@@ -46,8 +46,8 @@ class FaultPlan(_SavedFaultPlan):
         """
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        inventory = FaultInventory.build(recording, api)
         records = recording.records()
+        inventory = FaultInventory.from_records(records, api)
         passing = {r.test.id for r in records if r.outcome == Outcome.PASSED and not r.errors}
         groups: dict[str, dict[str, list[FaultFamily]]] = defaultdict(lambda: defaultdict(list))
         population: Counter[str] = Counter()

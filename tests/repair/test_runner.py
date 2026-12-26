@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -18,14 +19,14 @@ def _runner(tmp_path: Path, before: str | None = None, max_runs: int | None = No
 
 def _gone(pid: int) -> bool:
     """Wait for a killed process to end. A kill is not instant, and a dead process stays listed until it is reaped."""
-    for _ in range(100):
+    for _ in range(1000):
         try:
             os.kill(pid, 0)
             if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
                 return True
         except (ProcessLookupError, FileNotFoundError):
             return True
-        time.sleep(0.05)
+        time.sleep(0.005)
     return False
 
 
@@ -105,9 +106,25 @@ def test_a_failing_reset_stops_everything(tmp_path: Path) -> None:
         _runner(tmp_path, before="exit 3")(["t.py::setup"])
 
 
-def test_a_run_past_its_time_is_no_result_and_leaves_no_process(tmp_path: Path) -> None:
+def test_a_run_past_its_time_is_no_result_and_leaves_no_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Requirement: A hanging run counts as no result, and the runner behind the shell is killed with it."""
     pid_file = tmp_path / "pid.txt"
+    wait = subprocess.Popen.wait
+
+    def wait_for_child(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if timeout is None:
+            return wait(process)
+        assert timeout == 0.5
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if pid_file.exists() and pid_file.read_text().strip():
+                break
+            time.sleep(0.005)
+        return wait(process, timeout=0.01)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", wait_for_child)
     command = f"sleep 30 & echo $! > {pid_file}; wait"
     runner = CommandRunner(command, tmp_path / "runs", PytestIds(), timeout=0.5)
     assert runner(["t.py::setup"]) is None
@@ -117,7 +134,7 @@ def test_a_run_past_its_time_is_no_result_and_leaves_no_process(tmp_path: Path) 
 def test_a_reset_past_its_time_stops_everything(tmp_path: Path) -> None:
     """Requirement: The time limit holds for the reset command too."""
     runner = _runner(tmp_path, before="sleep 30")
-    runner.timeout = 0.3
+    runner.timeout = 0.01
     with pytest.raises(RuntimeError, match="reset command"):
         runner(["t.py::setup"])
 

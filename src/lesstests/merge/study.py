@@ -1,6 +1,7 @@
 """Runs the Merge step on a recording and writes the merge folder that the benchmark reads."""
 
 import json
+import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +15,7 @@ from lesstests.http.api import ApiDescription
 from lesstests.merge.merger import MergedTest, MergeOutcome, MergePlanner, Merger
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.selection import CoverOptions
-from lesstests.subject.java import BuiltProject, JavaTest, Overlay
+from lesstests.subject.java import BuiltProject, JavaTest, Overlay, ProjectCopy
 from lesstests.subject.subjects import Runners, Subject, SuiteCatalog
 
 Progress = Callable[[int, int, RecordedTest], None]
@@ -55,7 +56,14 @@ class MergeRoundRunner:
         built.prepare()
         return built
 
-    def record(self, merged: list[MergedTest], edited: dict[Path, str], folder: Path) -> dict[JavaTest, RecordedTest]:
+    def record(
+        self,
+        merged: list[MergedTest],
+        edited: dict[Path, str],
+        folder: Path,
+        *,
+        solo_folders: list[Path] | None = None,
+    ) -> dict[JavaTest, RecordedTest]:
         """Record every merged test of one round alone.
 
         Returns:
@@ -63,6 +71,19 @@ class MergeRoundRunner:
         """
         print(f"Compiling round {folder.name} with {len(merged)} merged tests ...", flush=True)
         built = self.project(edited, folder)
+        if solo_folders is None:
+            return self._record(built, merged, folder)
+
+        # Keep a private project, service lifetime, progress and dump directory for each retry.
+        records: dict[JavaTest, RecordedTest] = {}
+        for merge, solo in zip(merged, solo_folders, strict=True):
+            workdir = solo / "project"
+            ProjectCopy(built.workdir, workdir, (), ()).make()
+            private = self._subject.toolchain.project(Path(self._meta["project"]), workdir, ())
+            records |= self._record(private, [merge], solo)
+        return records
+
+    def _record(self, built: BuiltProject, merged: list[MergedTest], folder: Path) -> dict[JavaTest, RecordedTest]:
         connection = self._subject.connect(self._env, self._jacoco)
         recording = Recording(folder / "recording")
         runner = Runners.of(self._subject, built, folder / "testng", connection.settings)
@@ -90,8 +111,8 @@ class MergeFolder:
     def project(self) -> Path:
         """The compiled copy every benchmark run starts from.
 
-        Merge compiles its own copy with every kept merge. `plan` reuses the recording's copy and names it as
-        `copy`, so the folder never gets a second copy of a project as big as Fineract.
+        Merge compiles its own copy with every kept merge. Without edits it can reuse the recording's
+        copy, as `plan` does.
         """
         copy = self.meta().get("copy")
         return Path(copy) if copy else self.folder / "project"
@@ -194,10 +215,15 @@ class MergeStudy:
         runner = MergeRoundRunner(subject, meta, self._env, self._progress, jacoco)
         planner = MergePlanner(records, api, self._recording.project_folder / "src" / "test" / "java")
         outcome = Merger(planner, runner, api, self._rounds).run(out / "rounds")
-        folder.save({**meta, "recording": str(self._recording.folder)}, outcome, planner.skipped)
+        facts = {**meta, "recording": str(self._recording.folder)}
+        facts.pop("copy", None)
+        if not outcome.accepted and self._has_build(records):
+            facts["copy"] = str(self._recording.project_folder.resolve())
+        folder.save(facts, outcome, planner.skipped)
 
-        print(f"Compiling the final project with {len(outcome.accepted)} merged tests ...", flush=True)
-        runner.project(planner.edited_files(outcome.accepted), out)
+        if "copy" not in facts:
+            print(f"Compiling the final project with {len(outcome.accepted)} merged tests ...", flush=True)
+            runner.project(planner.edited_files(outcome.accepted), out)
         merged_part = None
         if outcome.accepted:
             merged = Recording(out / "merged")
@@ -214,6 +240,30 @@ class MergeStudy:
             code.annotate(plan)
         folder.save_plan(plan)
         return plan
+
+    def _has_build(self, records: list[RecordedTest]) -> bool:
+        """Check the Maven copy needed by Bench, including each recorded test class.
+
+        Returns:
+            Whether the recording still has its compiled tests and local dependencies.
+        """
+        project = self._recording.project_folder
+        classes = project / "target" / "test-classes"
+        try:
+            dependencies = (project / "classpath.txt").read_text(encoding="utf-8").strip().split(os.pathsep)
+            if not all(
+                path.is_absolute() and path.is_file() and path.stat().st_size for path in map(Path, dependencies)
+            ):
+                return False
+            names = {record.test.class_name for record in records}
+            for name in names:
+                path = (classes / Path(*name.split("."))).with_suffix(".class")
+                with path.open("rb") as stream:
+                    if stream.read(4) != b"\xca\xfe\xba\xbe":
+                        return False
+            return classes.is_dir()
+        except (OSError, ValueError):
+            return False
 
     @staticmethod
     def _copy_dump(rounds: Path, merged: Recording, test: JavaTest) -> None:
