@@ -48,6 +48,7 @@ def _matches(literals: tuple[str, ...], value: str) -> bool:
 @dataclass(frozen=True, slots=True)
 class _Route:
     method: str
+    source: str
     path: str
     server: Origin | None
     segments: tuple[tuple[str, ...], ...]
@@ -69,12 +70,15 @@ class _Route:
 class OpenApiRoutes:
     """Resolve each recorded call once. Keep distinct services separate even when their paths are identical."""
 
-    def __init__(self, routes: list[_Route], calls: list[Call] | SuiteFile) -> None:
+    def __init__(
+        self, routes: list[_Route], calls: list[Call] | SuiteFile, document: dict[str, Any] | None = None
+    ) -> None:
         """Prefer literal paths over templates, even if the literal path does not know this method.
 
         Raises:
             ValueError: If the recording names services that one description cannot identify.
         """
+        self.document = document or {}
         by_depth: dict[int, list[_Route]] = defaultdict(list)
         for route in sorted(routes, key=lambda route: route.rank):
             by_depth[len(route.segments)].append(route)
@@ -86,6 +90,7 @@ class OpenApiRoutes:
         guesses = RouteShapes.learn(calls)
         self._names: dict[tuple[str, str], str] = {}
         self.openapi_calls: list[int] = []
+        self.matched: dict[int, str] = {}
         self.learned_calls: list[int] = []
         self.unchecked_host = 0
         self.services = len(services)
@@ -95,6 +100,8 @@ class OpenApiRoutes:
             if choice:
                 name = f"{choice.method} {choice.path}"
                 self.openapi_calls.append(index)
+                if self.document:
+                    self.matched[index] = choice.source
                 self.unchecked_host += int(not origin or not choice.server)
             else:
                 name = guesses.operation(call)
@@ -122,12 +129,19 @@ class OpenApiRoutes:
                 return None
             best = route
             if route.method == method:
+                # A single deployed URL can come from two different paths in the document.
+                if self.document and choice and choice.source != route.source:
+                    return None
                 choice = route
         return choice
 
     @classmethod
-    def load(cls, path: Path, calls: list[Call] | SuiteFile, base_path: str | None = None) -> Self:
+    def load(
+        cls, path: Path, calls: list[Call] | SuiteFile, base_path: str | None = None, *, with_sources: bool = False
+    ) -> Self:
         """Read a local OpenAPI 3 or Swagger 2 file, optionally replacing its server path.
+
+        With sources, retain the document and map calls to original operations only when unambiguous.
 
         Returns:
             The routes of this recording.
@@ -157,12 +171,12 @@ class OpenApiRoutes:
                         tuple(unquote(part, errors="surrogateescape") for part in _PARAMETER.split(segment))
                         for segment in full.split("/")
                     )
-                    routes.append(_Route(operation.method, full, _origin(url), segments))
+                    routes.append(_Route(operation.method, operation.name, full, _origin(url), segments))
             if not routes:
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError) as error:
             raise ValueError("Check --openapi. Expected OpenAPI 3 or Swagger 2 with operations in paths.") from error
-        return cls(routes, calls)
+        return cls(routes, calls, document if with_sources else None)
 
     @staticmethod
     def _servers(document: dict[str, Any], path: str, method: str) -> list[str]:

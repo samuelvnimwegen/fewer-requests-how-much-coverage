@@ -1016,6 +1016,38 @@ class SelectCommand(CoverCommand):
         print((out / "report.md").read_text(encoding="utf-8"))
 
 
+class GapsCommand:
+    """Compare a whole suite with an API description."""
+
+    name = "gaps"
+    help = "show documented items the suite missed and calls outside the description"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, description and private output file."""
+        parser.add_argument("--recording", type=Path, required=True, help="a suite recording from join")
+        parser.add_argument("--openapi", type=Path, required=True, help="OpenAPI 3 or Swagger 2 file in JSON or YAML")
+        parser.add_argument("--base-path", help="replace the server path in --openapi")
+        parser.add_argument("--out", type=Path, help="new JSON file, by default gaps.json beside the recording")
+        parser.add_argument("--show", action="store_true", help="print up to 40 missed items from the description")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Report gaps across all passing tests.
+
+        Raises:
+            ValueError: If the recording is malformed.
+        """
+        from lesstests.suite.gaps import GapReport
+        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.openapi import OpenApiRoutes
+
+        try:
+            recording = SuiteRecording.load(args.recording)
+        except (KeyError, TypeError) as error:
+            raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path, with_sources=True)
+        GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
+
+
 class ReduceCommand:
     """Pick a smaller suite from a recording of any framework."""
 
@@ -1936,6 +1968,7 @@ COMMANDS: tuple[Command, ...] = (
     CoverageCommand(),
     SelectCommand(),
     ReduceCommand(),
+    GapsCommand(),
     DailyCommand(),
     DailyJvmCommand(),
     CodeCeilingCommand(),
@@ -1995,6 +2028,7 @@ def _main(argv: list[str] | None) -> None:
         "watch",
         "join",
         "reduce",
+        "gaps",
         "daily",
         "daily-jvm",
         "looks",
