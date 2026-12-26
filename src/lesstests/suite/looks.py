@@ -85,6 +85,8 @@ class Looks:
         if self.replay.upstream and not self.replay.upstream.port:
             raise ValueError("Set --upstream to the API port, from 1 to 65535.")
         self.recording = SuiteRecording.load(path)
+        if any(call.service for call in self.recording.calls):
+            raise ValueError("The looks replay accepts only a single API without named services.")
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         shapes = RouteShapes.learn(self.recording.calls)

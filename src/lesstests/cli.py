@@ -408,6 +408,13 @@ class WatchCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
         parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
+        parser.add_argument(
+            "--service",
+            nargs=3,
+            action="append",
+            metavar=("NAME", "LISTEN", "UPSTREAM"),
+            help="repeat for each API instead of --listen and --upstream",
+        )
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
         parser.add_argument("--upstream", help="API port, host:port or https://host[:port][/base]")
         parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
@@ -432,8 +439,11 @@ class WatchCommand:
         """
         from lesstests.record.proxy import Address
         from lesstests.record.upstream import HttpsUpstream
+        from lesstests.suite.layout import SERVICE
         from lesstests.suite.watch import MARKS, Watch
 
+        if args.service and (args.workers is not None or args.in_process):
+            raise SystemExit("Use --service without --workers or --in-process.")
         if args.in_process:
             from lesstests.suite.jvm import Listener
 
@@ -453,20 +463,30 @@ class WatchCommand:
             )
             print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks")
             return
-        if not args.listen or not args.upstream:
-            raise SystemExit("Set --listen and --upstream for a proxy.")
-        if args.upstream.lower().startswith("https://"):
-            upstream = HttpsUpstream(args.upstream, args.upstream_ca)
-        else:
-            if args.upstream_ca:
-                raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        if args.service and (args.listen is not None or args.upstream is not None):
+            raise SystemExit("Use --service instead of --listen and --upstream.")
+        endpoints: dict[str, tuple[Address, Address | HttpsUpstream]] = {}
+        for name, local, target in args.service or [("", args.listen, args.upstream)]:
+            if not local or not target:
+                raise SystemExit("Set --listen and --upstream for a proxy.")
+            if args.service and (not SERVICE.fullmatch(name) or name in endpoints):
+                raise SystemExit("Use unique service names with letters, digits, underscores or dashes.")
             try:
-                upstream = self.address(args.upstream)
+                listen = self.address(local) if args.service else local
+                upstream = (
+                    HttpsUpstream(target, args.upstream_ca)
+                    if target.lower().startswith("https://")
+                    else self.address(target)
+                )
             except argparse.ArgumentTypeError as error:
                 raise ValueError(str(error)) from error
-        if not upstream.port:
-            raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
-        if args.listen == Address(upstream.host, upstream.port):
+            if not upstream.port:
+                raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
+            endpoints[name] = listen, upstream
+        if args.upstream_ca and not any(isinstance(up, HttpsUpstream) for _, up in endpoints.values()):
+            raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        listeners = {addr for addr, _ in endpoints.values()}
+        if any(Address(up.host, up.port) in listeners for _, up in endpoints.values()):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
         if args.control is not None and args.workers is not None:
             raise SystemExit("Use --control for a serial run without --workers.")
@@ -480,13 +500,28 @@ class WatchCommand:
             from lesstests.suite.jvm import Listener
 
             Listener(args.runner).build(args.out, args.classpath)
+        first, *others = endpoints
         watch = Watch(
-            args.listen, upstream, args.out, args.workers or 0, args.url_env or "API_URL", control=args.control
+            *endpoints[first],
+            args.out,
+            args.workers or 0,
+            args.url_env or "API_URL",
+            control=args.control,
+            service=first,
         )
+        for name in others:
+            watch.add_service(name, *endpoints[name])
 
         def ready() -> None:
-            host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
-            print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if args.service:
+                for name, url in watch.service_urls.items():
+                    print(f"{name}: {url}")
+                print(
+                    f"Point each client at its URL. Calls to other addresses are invisible. Recording into {args.out}."
+                )
+            else:
+                host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
+                print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
             if watch.control_port:
                 print(
                     f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",

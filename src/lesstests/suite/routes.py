@@ -27,6 +27,8 @@ class RouteShapes:
 
     variable: set[tuple[tuple[str, ...], str]] = field(default_factory=set)
 
+    services: dict[str, "RouteShapes"] = field(default_factory=dict)
+
     @staticmethod
     def _strings(value: Any, out: set[str]) -> None:
         """Collect the string values of a JSON value, not its keys."""
@@ -70,22 +72,27 @@ class RouteShapes:
             The shapes.
         """
         # Only a path segment can become a name. Other JSON strings can be large and unique to each answer.
-        paths: set[tuple[str, ...]] = set()
-        created: set[tuple[str, ...]] = set()
+        paths: dict[str, set[tuple[str, ...]]] = defaultdict(set)
+        created: dict[str, set[tuple[str, ...]]] = defaultdict(set)
         for call in calls:
             path = cls._segments(call)
-            paths.add(path)
+            paths[call.service].add(path)
             if call.method == "POST" and call.status == 201:
-                created.add(path)
-        # Creation and a direct item path identify the collection itself, not its ancestors.
-        collections = {path[:-1] for path in paths if path and path[-1] in GROUPED and path[:-1] in created}
-        segments = {part for path in paths for part in path}
-        seen: set[str] = set()
+                created[call.service].add(path)
+        segments = {name: {part for path in group for part in path} for name, group in paths.items()}
+        seen: dict[str, set[str]] = defaultdict(set)
         for call in calls:
             values = {value for _, value in call.query if len(value) >= 3}
             cls._strings(call.request_json, values)
             cls._strings(call.answer_json, values)
-            seen.update(segments.intersection(cls._literal(value) for value in values))
+            seen[call.service].update(segments[call.service].intersection(cls._literal(value) for value in values))
+        shapes = cls._learn(paths.pop("", set()), created[""], seen[""])
+        shapes.services = {name: cls._learn(group, created[name], seen[name]) for name, group in paths.items()}
+        return shapes
+
+    @classmethod
+    def _learn(cls, paths: set[tuple[str, ...]], created: set[tuple[str, ...]], seen: set[str]) -> Self:
+        collections = {path[:-1] for path in paths if path and path[-1] in GROUPED and path[:-1] in created}
         shapes = cls()
         for depth in range(max((len(path) for path in paths), default=0)):
             children: dict[tuple[str, ...], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -136,4 +143,6 @@ class RouteShapes:
         Returns:
             The method and route shape, like `GET /indexes/{name}/documents/{id}`.
         """
-        return f"{call.method} /{'/'.join(self.shaped(self._segments(call)))}"
+        shapes = self.services.get(call.service, self)
+        prefix = call.service + ":" if call.service else ""
+        return f"{call.method} {prefix}/{'/'.join(shapes.shaped(self._segments(call)))}"

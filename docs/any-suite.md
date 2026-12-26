@@ -45,6 +45,43 @@ One JSON lines file. The first line is the head, and every other line is one req
 * Setup and cleanup count for the test they ran under. The setup of a fixture shared by a module counts for the first test that asked for it, and its cleanup for the last test of that module.
 * Any runner can write this file. It needs the requests with their arrival times, which a proxy in front of the API gives for any language, and the start and end time of every test.
 
+## Recording several APIs in one run
+
+Use one `--service NAME LISTEN UPSTREAM` per API instead of `--listen` and
+`--upstream`. For example, with the login API on 7701 and the shop on 7702,
+run this in one terminal.
+
+```sh
+lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run
+```
+
+Use the variables your suite reads. In another terminal run the suite once,
+serially. Stop `watch` with Ctrl-C after the tests finish, then join and reduce.
+
+```sh
+LOGIN_URL=http://127.0.0.1:7703 SHOP_URL=http://127.0.0.1:7704 \
+    python -m pytest -p lesstests.suite.plugin --lesstests-marks run/marks.jsonl
+# Stop watch before joining.
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+Use unique names with ASCII letters, digits, underscores or dashes. A listen
+port of `0` prints a free port. Each upstream can also be a host and port or
+an HTTPS URL. One `--upstream-ca` applies to all HTTPS services.
+
+The log and joined calls keep `service` separate from the original target.
+Routes are learned per service. `GET login:/items`, `GET shop:/items` and the
+ordinary path `GET /login:/items` are distinct. If a service gets no requests,
+`watch` writes an empty service marker and both commands warn. Calls that
+bypass a listener are invisible, even when other calls use it. Check the
+counts against the servers. For `repair` use the real API addresses again.
+The proxies are only needed while recording.
+
+Use `--service` without `--workers` or `--in-process`. One API description
+cannot assign paths to these labels. Omit `--openapi` for named services.
+The `looks` replay accepts one API only.
+
 ## Recording an HTTPS API
 
 Point the tests at `http://127.0.0.1:7700`. Keep the listener on this machine.

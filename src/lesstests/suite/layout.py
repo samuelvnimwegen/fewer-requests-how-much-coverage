@@ -4,6 +4,7 @@ import base64
 import gzip
 import json
 import os
+import re
 import zlib
 from collections import Counter
 from collections.abc import Iterator
@@ -17,7 +18,8 @@ from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpRe
 from lesstests.privacy import private_file
 
 PASSED = "passed"
-type _PackedCall = tuple[tuple[str, str, str, int], int, bytes]
+SERVICE = re.compile(r"[A-Za-z0-9_-]+")
+type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +35,16 @@ class Call:
     status: int
     request_body: bytes = b""
     answer_body: bytes = b""
+    service: str = ""
+
+    def __post_init__(self) -> None:
+        """Check the service label before using it in an operation name.
+
+        Raises:
+            ValueError: If the label contains a separator or unexpected character.
+        """
+        if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
+            raise ValueError("Invalid service name.")
 
     @property
     def raw_path(self) -> str:
@@ -99,6 +111,7 @@ class Call:
             The fields, with both bodies in base64.
         """
         return {
+            **({"service": self.service} if self.service else {}),
             "test": self.test,
             "method": self.method,
             "target": self.target,
@@ -141,6 +154,7 @@ class Call:
             int(raw["status"]),
             cls._body(raw, "request_body"),
             cls._body(raw, "answer_body"),
+            raw.get("service", ""),
         )
 
 
@@ -272,9 +286,9 @@ class SuiteFile:
                 if isinstance(saved, Call):
                     yield saved
                 else:
-                    head, split, payload = saved
+                    head, split, payload, service = saved
                     data = zlib.decompress(payload, -15)
-                    yield Call(*head, data[:split], data[split:])
+                    yield Call(*head, data[:split], data[split:], service)
         if self._version() != self._initial:
             raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
         SuiteRecording.check_count(self._raw_head, self.requests.total())
@@ -299,12 +313,12 @@ class SuiteFile:
                 self.requests[call.test] += 1
                 yield call
                 if self._remember:
-                    size += len(call.test) + len(call.method) + len(call.target)
+                    size += len(call.test) + len(call.method) + len(call.target) + len(call.service)
                     length = len(call.request_body) + len(call.answer_body)
                     if length > 4096:
                         payload = zlib.compress(call.request_body + call.answer_body, 1, -15)
                         head = call.test, call.method, call.target, call.status
-                        cache.append((head, len(call.request_body), payload))
+                        cache.append((head, len(call.request_body), payload, call.service))
                         size += len(payload)
                         self._remember = len(payload) < length
                     else:
