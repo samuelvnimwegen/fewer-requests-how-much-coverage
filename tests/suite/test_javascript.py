@@ -1297,3 +1297,16 @@ exports.createVitest = async () => ({{
     command = [node, Watch.plugin_folder() / "run.cjs", runner, mode, "pick" if mode == "--file" else "marks"]
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_node_worker_gets_the_loader_of_the_launcher(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "loader.cjs").write_text("""
+const { registerHooks } = require("node:module");
+registerHooks({ resolve: (name, context, next) => next(name === "./lib.js" ? "./lib.cjs" : name, context) });
+""")
+    (tmp_path / "lib.cjs").write_text("module.exports = 1;")
+    (tmp_path / "api.mjs").write_text('import { test } from "node:test"; import "./lib.js"; test("one", () => {});')
+    args = [command[0], "--require", "./loader.cjs", *command[1:], "--in-process", "run", "--", "api.mjs"]
+    subprocess.run(args, cwd=tmp_path, check=True, timeout=30)
+    assert [mark.test for mark in SuiteJoin.read(tmp_path / "run/marks.jsonl").marks] == ["node#api.mjs/one@1"]

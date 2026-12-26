@@ -203,9 +203,17 @@ Append `-- test/api.test.js` to the printed command. For a server in the test
 process, use `node "$JS" node --in-process run -- test/api.test.js` instead.
 Pass the same list of files after `--` for repair. I used Node 22.23.5.
 
+For a TypeScript suite that you run with `tsx --test`, install `tsx` in the project and use its loader in every
+Node command, for example `node --import tsx "$JS" node --in-process run -- test/api.test.ts`. The one
+command below does the recording, the pick and the repair.
+
+```bash
+lesstests auto --in-process --out run --repair -- npx tsx --test test/api.test.ts
+```
+
 The helper uses Node's module hooks to load one file at a time in its own
 process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
-`t.test` calls. Leave out `only`, concurrency and other loaders. Each part of
+`t.test` calls. Leave out `only` and concurrency. Each part of
 the id has an occurrence number so repeated names stay distinct. Only leaves
 get marks. Setup in a parent goes to the first child and cleanup to the last.
 Keep requests out of module loading since it shares the first test's window.

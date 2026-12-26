@@ -318,9 +318,10 @@ class NodeSuite(Suite):
     """The Node helper uses the project's local runner and its original filters."""
 
     name: str
+    options: tuple[str, ...] = ()
 
     def _launcher(self) -> list[str]:
-        return ["node", str(Watch.plugin_folder().resolve() / "run.cjs"), self.name]
+        return ["node", *self.options, str(Watch.plugin_folder().resolve() / "run.cjs"), self.name]
 
     def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Enable the reporter.
@@ -544,10 +545,17 @@ def suite_for(command: list[str], runner: str | None = None, classpath: str | No
             args = args[1:]
     if args:
         name = runner or Path(args[0]).name
-        if name == "node":
-            if args[1:2] != ["--test"] or len(args) < 3 or any(arg.startswith("-") for arg in args[2:]):
-                raise ValueError("Give explicit test files after node --test without extra Node options.")
-            return NodeSuite(args[2:], "node")
+        if name in {"node", "tsx"}:
+            split = args.index("--test") if "--test" in args else len(args)
+            options, files = args[1:split], args[split + 1 :]
+            if (
+                not files
+                or any(arg.startswith("-") for arg in files)
+                or re.search(r"(^|\s)--(test|watch)", " ".join(options))
+            ):
+                raise ValueError(f"Give explicit test files after {name} --test and only loader options before it.")
+            loader = ("--import", "tsx") if name == "tsx" else ()
+            return NodeSuite(files, "node", (*loader, *options))
         if name in NODE:
             args = args[1:]
             if (name, args[:1]) in (("vitest", ["run"]), ("playwright", ["test"])):

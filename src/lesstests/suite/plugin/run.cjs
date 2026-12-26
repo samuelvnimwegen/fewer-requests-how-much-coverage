@@ -75,7 +75,8 @@ async function run(runner, args, workers) {
     case "node": {
       let status = 0;
       for (const file of args) {
-        const child = spawnSync(process.execPath, [require.resolve("./node-test.cjs"), file], { stdio: "inherit" });
+        // A loader for TypeScript, such as --import tsx, is an option of this process.
+        const child = spawnSync(process.execPath, [...process.execArgv, require.resolve("./node-test.cjs"), file], { stdio: "inherit" });
         if (child.error) throw child.error;
         if (child.status === null || child.status > 1) throw Error("Node test worker failed");
         status ||= child.status;
