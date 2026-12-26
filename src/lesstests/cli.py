@@ -2050,6 +2050,7 @@ class RepairCommand:
             args.timeout,
             args.max_runs,
             explain_missing=True,
+            order=order,
         )
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:

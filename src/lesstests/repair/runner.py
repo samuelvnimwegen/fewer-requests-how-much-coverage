@@ -15,7 +15,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import IO, ClassVar, Protocol
 
-from lesstests.privacy import private_file, write_private
+from lesstests.privacy import message, private_file, write_private
 from lesstests.repair.loop import OutOfRuns
 
 
@@ -100,6 +100,35 @@ class JUnitReport:
         except (OSError, ET.ParseError):
             return False
 
+    @staticmethod
+    def _method(name: str) -> str:
+        """Drop the row from a name. Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
+
+        Returns:
+            The name of the method.
+        """
+        return name.partition("(")[0].partition("[")[0]
+
+    def outside(self, tests: list[str], order: Iterable[str], ids: IdStyle) -> list[str]:
+        """Find the tests of the suite that ran although the list leaves them out.
+
+        Returns:
+            Those tests in suite order. A skip does not count, since some runners report every test left out as one.
+        """
+        listed = {ids.case(test) for test in tests}
+        dropped = {case: test for test in order if (case := ids.case(test)) not in listed}
+        ran = set[tuple[str, str]]()
+        try:
+            for class_name, name, outcome in self._cases():
+                key = class_name, name
+                if isinstance(ids, JUnitIds) and key not in listed and key not in dropped:
+                    key = class_name, self._method(name)
+                if outcome != "skipped":
+                    ran.add(key)
+        except (OSError, ET.ParseError):
+            return []
+        return [test for case, test in dropped.items() if case in ran]
+
     def red(self, tests: list[str], ids: IdStyle, *, strict: bool = False) -> set[str] | None:
         """Read which of the tests did not pass: a failure, an error or a skip.
 
@@ -119,8 +148,7 @@ class JUnitReport:
                 red = bool(outcome)
                 key = class_name, name
                 if isinstance(ids, JUnitIds) and key not in failed:
-                    # Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
-                    key = class_name, name.partition("(")[0].partition("[")[0]
+                    key = class_name, self._method(name)
                 if key in failed:
                     failed[key] = failed[key] or red
                 elif strict or (red and isinstance(ids, JUnitIds) and self.path.is_dir()):
@@ -160,6 +188,7 @@ class CommandRunner:
     stopped: bool = field(default=False, init=False)
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
+    order: list[str] = field(default_factory=list, kw_only=True)
     prefix: str = field(default="", kw_only=True)
 
     # Linux refuses one argument of 128 KiB or more, and `sh -c` gets the whole command as one.
@@ -245,7 +274,16 @@ class CommandRunner:
 
         Returns:
             The red tests or None for an unusable report.
+
+        Raises:
+            RuntimeError: If tests of `order` ran that the list leaves out, since every later run would do the same.
         """
+        if extra := JUnitReport(report).outside(tests, self.order, self.ids):
+            more = f" and {len(extra) - 1} more" if len(extra) > 1 else ""
+            raise RuntimeError(
+                f"The runner also ran {message(repr(extra[0]))}{more}, not in the list, so nothing was checked alone. "
+                "Look for a path or filter in the command or the runner settings that adds tests"
+            )
         red = JUnitReport(report).red(tests, self.ids, strict=self.strict)
         self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
