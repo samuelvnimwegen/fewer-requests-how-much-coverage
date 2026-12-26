@@ -93,6 +93,20 @@ class Recorder:
         self._webtest: ContextVar[dict[str, Any] | None] = ContextVar("webtest", default=None)
         self.rows: list[dict[str, Any]] = []
         self.unowned = self.unanswered = self.incomplete = 0
+        self.clients = ClientImport(
+            config,
+            {
+                "httpx": self.httpx,
+                "httpx2": self.httpx,
+                "starlette.testclient": self.starlette,
+                "werkzeug.test": self.werkzeug,
+                "django.test.client": self.django,
+                "tornado.httpserver": self.tornado_server,
+                "tornado.simple_httpclient": self.tornado_client,
+                "webtest.app": self.webtest,
+                "ninja.testing.client": self.ninja,
+            },
+        )
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
@@ -197,7 +211,9 @@ class Recorder:
         return request
 
     def httpx(self, patch: pytest.MonkeyPatch, httpx: Any) -> None:
-        """Observe HTTPX and Starlette once per transport dispatch, including each redirect."""
+        """Observe HTTPX once per transport dispatch, including each redirect."""
+        if not hasattr(getattr(httpx, "ASGITransport", None), "handle_async_request"):
+            return
         handle_async = httpx.ASGITransport.handle_async_request
 
         @wraps(handle_async)
@@ -239,39 +255,43 @@ class Recorder:
 
         patch.setattr(httpx.ASGITransport, "handle_async_request", asgi)
 
-        def sync(client: Any) -> None:
-            handle = client.handle_request
+        self._sync_transport(patch, httpx, getattr(httpx, "WSGITransport", None))
 
-            @wraps(handle)
-            def dispatch(transport: Any, request: Any) -> Any:
-                if request.url.scheme in ("ws", "wss"):
-                    return handle(transport, request)
-                call = self.start(request.method, request.url.raw_path.decode("ascii"))
-                response = handle(transport, request)
-                call.body = getattr(request, "_content", b"")
-                call.status = response.status_code
-                stream = response.stream
-                if isinstance(data := getattr(stream, "_stream", None), bytes):
-                    call.answer.extend(data)
-                    call.complete = True
-                else:
+    def starlette(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Use the HTTPX version that Starlette itself imported."""
+        if httpx := getattr(module, "httpx", None):
+            self._sync_transport(patch, httpx, getattr(module, "_TestClientTransport", None))
 
-                    class Download(httpx.SyncByteStream):
-                        def __iter__(self) -> Iterator[bytes]:
-                            return call.chunks(stream)
+    def _sync_transport(self, patch: pytest.MonkeyPatch, httpx: Any, client: Any) -> None:
+        if not hasattr(client, "handle_request"):
+            return
+        handle = client.handle_request
 
-                        def close(self) -> None:
-                            stream.close()
+        @wraps(handle)
+        def dispatch(transport: Any, request: Any) -> Any:
+            if request.url.scheme in ("ws", "wss"):
+                return handle(transport, request)
+            call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            response = handle(transport, request)
+            call.body = getattr(request, "_content", b"")
+            call.status = response.status_code
+            stream = response.stream
+            if isinstance(data := getattr(stream, "_stream", None), bytes):
+                call.answer.extend(data)
+                call.complete = True
+            else:
 
-                    response.stream = Download()
-                return response
+                class Download(httpx.SyncByteStream):
+                    def __iter__(self) -> Iterator[bytes]:
+                        return call.chunks(stream)
 
-            patch.setattr(client, "handle_request", dispatch)
+                    def close(self) -> None:
+                        stream.close()
 
-        sync(httpx.WSGITransport)
-        starlette = _optional("starlette.testclient")
-        if getattr(starlette, "httpx", None) is httpx and hasattr(starlette, "_TestClientTransport"):
-            sync(starlette._TestClientTransport)
+                response.stream = Download()
+            return response
+
+        patch.setattr(client, "handle_request", dispatch)
 
     def environ(self, env: Any) -> Request:
         """Read a test client's prepared WSGI environment or Django ASGI scope.
@@ -355,8 +375,11 @@ class Recorder:
             env.get(key) == active.get(key) for key in ("REQUEST_METHOD", "SCRIPT_NAME", "PATH_INFO", "QUERY_STRING")
         )
 
-    def werkzeug(self, patch: pytest.MonkeyPatch, client: Any) -> None:
+    def werkzeug(self, patch: pytest.MonkeyPatch, module: Any) -> None:
         """Observe each Flask or Werkzeug dispatch without forcing a response to buffer."""
+        client = getattr(module, "Client", None)
+        if client is None or not hasattr(client, "run_wsgi_app"):
+            return
         handle = client.run_wsgi_app
 
         @wraps(handle)
@@ -389,6 +412,8 @@ class Recorder:
 
     def django(self, patch: pytest.MonkeyPatch, client: Any) -> None:
         """Observe Django and REST framework at the handler, before redirect processing."""
+        if not hasattr(client, "ClientHandler"):
+            return
         handle = client.ClientHandler.__call__
 
         def observe(call: Request, response: Any) -> Any:
@@ -547,18 +572,33 @@ class Recorder:
 
 
 class ClientImport:
-    """Wait for a client that reads project settings at import time."""
+    """Observe supported clients only when the suite loads them."""
 
-    def __init__(self, config: Any, patch: pytest.MonkeyPatch, name: str, install: Callable[..., None]) -> None:
-        """Watch only the named module and leave other import hooks in place."""
-        self.name = name
-        self.patch = patch
-        self.install = install
-        if module := sys.modules.get(name):
-            install(patch, module)
-        elif PathFinder in sys.meta_path:
+    def __init__(self, config: Any, clients: dict[str, Callable[..., None]]) -> None:
+        """Attach to clients already in use and watch for later imports."""
+        self.clients = clients
+        self.loaded: dict[str, Any] = {}
+        self.patch = pytest.MonkeyPatch()
+        config.add_cleanup(self.patch.undo)
+        self.refresh()
+        # Pytest can load a client itself before the normal path finder sees it.
+        rewrite = getattr(config.pluginmanager, "rewrite_hook", None)
+        if hasattr(rewrite, "exec_module"):
+            self._watch(rewrite)
+        if PathFinder in sys.meta_path:
             sys.meta_path.insert(sys.meta_path.index(PathFinder), self)
             config.add_cleanup(lambda: sys.meta_path.remove(self))
+
+    def refresh(self) -> None:
+        """Include clients that conftest put directly in sys.modules."""
+        for name in self.clients:
+            module = sys.modules.get(name)
+            if module is not None and module is not self.loaded.get(name):
+                self._attach(name, module)
+
+    def _attach(self, name: str, module: Any) -> None:
+        self.clients[name](self.patch, module)
+        self.loaded[name] = module
 
     def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
         """Attach the recorder after Python executes the client module.
@@ -566,25 +606,24 @@ class ClientImport:
         Returns:
             The original module spec, or None to continue normal lookup.
         """
-        if fullname != self.name:
+        if fullname not in self.clients:
             return None
         spec = PathFinder.find_spec(fullname, path, target)
         if spec is not None and isinstance(spec.loader, SourceFileLoader):
-            execute = spec.loader.exec_module
-
-            def load(module: Any) -> None:
-                execute(module)
-                self.install(self.patch, module)
-
-            self.patch.setattr(spec.loader, "exec_module", load)
+            self._watch(spec.loader)
         return spec
 
+    def _watch(self, loader: Any) -> None:
+        execute = loader.exec_module
 
-def _optional(name: str) -> Any:
-    try:
-        return import_module(name)
-    except ImportError:
-        return None
+        @wraps(execute)
+        def load(module: Any) -> None:
+            name = module.__name__
+            execute(module)
+            if name in self.clients:
+                self._attach(name, module)
+
+        self.patch.setattr(loader, "exec_module", load)
 
 
 def install(config: Any, output: str) -> None:
@@ -609,6 +648,7 @@ def install(config: Any, output: str) -> None:
     if recorder := config.pluginmanager.getplugin("lesstests-in-process"):
         # The initial conftest may have changed the working directory.
         recorder.path = path
+        recorder.clients.refresh()
     else:
         observe(config, path)
 
@@ -616,17 +656,4 @@ def install(config: Any, output: str) -> None:
 def observe(config: Any, path: Path) -> None:
     """Attach the client hooks without opening the shared output file."""
     recorder = Recorder(config, path)
-    patch = pytest.MonkeyPatch()
-    config.add_cleanup(patch.undo)
-    for name in ("httpx", "httpx2"):
-        if (httpx := _optional(name)) and hasattr(httpx, "ASGITransport"):
-            recorder.httpx(patch, httpx)
-    if werkzeug := _optional("werkzeug.test"):
-        recorder.werkzeug(patch, werkzeug.Client)
-    if django := _optional("django.test.client"):
-        recorder.django(patch, django)
-    ClientImport(config, patch, "tornado.httpserver", recorder.tornado_server)
-    ClientImport(config, patch, "tornado.simple_httpclient", recorder.tornado_client)
-    ClientImport(config, patch, "webtest.app", recorder.webtest)
-    ClientImport(config, patch, "ninja.testing.client", recorder.ninja)
     config.pluginmanager.register(recorder, "lesstests-in-process")
