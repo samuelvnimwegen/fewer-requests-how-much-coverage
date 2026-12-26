@@ -11,7 +11,7 @@ class Baseline(Protocol):
 
     name: str
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick from the same pool as Selected.
 
         Returns:
@@ -25,7 +25,7 @@ class UniformRandom:
 
     name = "random"
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Sample without replacement.
 
         Returns:
@@ -39,7 +39,7 @@ class LengthMatchedRandom:
 
     name = "length-matched-random"
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Match the number of tests Selected picked at each length.
 
         Returns:
