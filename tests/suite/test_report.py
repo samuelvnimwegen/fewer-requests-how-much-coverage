@@ -138,3 +138,27 @@ def test_reduce_names_a_broken_summary_and_keeps_the_old_files(tmp_path: Path) -
         picker.reduce([CoverBudget()], tmp_path)
     assert (tmp_path / "50.txt").exists()
     assert not (tmp_path / "cover.txt").exists()
+
+
+def test_reports_show_undecodable_query_bytes_and_keep_the_exact_items(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    calls = [
+        Call("a", "GET", "/x?%FF=1", 200),
+        Call("b", "GET", "/x?%FE=1", 200),
+        Call("c", "GET", "/x?command=%FD", 200),
+    ]
+    recording = SuiteRecording(list("abc"), dict.fromkeys("abc", "passed"), calls)
+    path, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    recording.save(path)
+    cli.main(["reduce", "--recording", str(path), "--out", str(out), "--budgets", "cover", "34", "--report"])
+    assert "3 of 3" in capsys.readouterr().out
+    for name in ("report.md", "report.html"):
+        text = (out / name).read_text(encoding="utf-8")
+        for escaped in (r"\udcff", r"\udcfe", r"\udcfd"):
+            assert escaped in text
+    summary = json.loads((out / "reduction.json").read_text(encoding="utf-8"))
+    assert summary["items"]["parameter"] == 3
+    assert summary["items"]["commands"] == 1
+    lost = json.loads((out / "limits.json").read_text(encoding="utf-8"))["34%"]["lost_items"]
+    assert lost == [["parameter", "GET /x", "\udcfe"], ["parameter", "GET /x", "\udcff"]]
