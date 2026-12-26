@@ -2,6 +2,7 @@
 
 import contextlib
 import http.client
+import selectors
 import socket
 import ssl
 import threading
@@ -329,6 +330,19 @@ class _TunnelHandler(_ForwardingHandler):
         context = self._intercepting.upstream_context
         return http.client.HTTPSConnection(self._host, self._port, timeout=60, context=context)
 
+    @staticmethod
+    def _stale(connection: http.client.HTTPConnection) -> bool:
+        """Check the idle socket before sending anything the service could act on.
+
+        Returns:
+            True if the connection closed or has unexpected data after a complete response.
+        """
+        if connection.sock is None or connection.sock.fileno() < 0:
+            return True
+        with selectors.DefaultSelector() as selector:
+            selector.register(connection.sock, selectors.EVENT_READ)
+            return bool(selector.select(0))
+
     def _send_upstream(self, request: HttpRequest) -> HttpResponse:
         """Reuse one upstream connection per tunnel, so every request doesn't pay for a new TLS handshake.
 
@@ -340,6 +354,9 @@ class _TunnelHandler(_ForwardingHandler):
             ConnectionResetError: If a write or a fresh connection is reset.
             BrokenPipeError: If a write or a fresh connection breaks while sending.
         """
+        if self._open is not None and self._stale(self._open):
+            self._open.close()
+            self._open = None
         reused = self._open is not None
         if self._open is None:
             self._open = self._connect()
