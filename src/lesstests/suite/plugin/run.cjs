@@ -137,14 +137,22 @@ function report(marks, file, xml, status) {
 }
 
 function readDaily(file) {
-  const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+  const text = fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n").trim();
+  const invalid = new Error("Invalid daily plan. Make the plan again.");
+  let plan;
+  try { plan = JSON.parse(text); } catch { throw invalid; }
+  const checksum = plan?.checksum;
+  if (typeof checksum !== "string" ||
+      require("node:crypto").createHash("sha256").update(text.replace(checksum, "")).digest("hex") !== checksum) {
+    throw invalid;
+  }
   const { version, recorded, sources, dropped } = plan;
   if (version !== 1 || !Number.isInteger(recorded) || !sources || !dropped ||
       typeof sources !== "object" || typeof dropped !== "object" ||
       Array.isArray(sources) || Array.isArray(dropped) ||
       Object.entries(dropped).some(([test, ids]) => !Object.hasOwn(sources, test) || !Array.isArray(ids) ||
         !ids.length || ids.some(id => typeof id !== "string" || id in dropped || !Object.hasOwn(sources, id)))) {
-    throw new Error("Invalid daily plan");
+    throw invalid;
   }
   return plan;
 }
@@ -198,7 +206,7 @@ async function main() {
   }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
   const plan = daily && readDaily(daily);
-  process.env.LESSTESTS_DAILY = daily ? path.resolve(daily) : "";
+  process.env.LESSTESTS_DAILY = "";
   const proxies = urls ? urls.split(",") : [];
   if (urls && (!marks || proxies.length < 2 || new Set(proxies).size !== proxies.length || proxies.includes(""))) {
     throw new Error("Use the distinct proxy URLs printed by watch with --marks.");
@@ -218,6 +226,11 @@ async function main() {
   const temp = !marks && !direct && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
     const output = marks ? path.resolve(marks) : path.resolve(direct || temp, "marks.jsonl");
+    if (plan) {
+      // Workers must use the exact plan we checked, even if the original file changes.
+      process.env.LESSTESTS_DAILY = path.join(temp, "daily.json");
+      writePrivate(process.env.LESSTESTS_DAILY, JSON.stringify(plan));
+    }
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
     process.env.LESSTESTS_RUNNER = runner;

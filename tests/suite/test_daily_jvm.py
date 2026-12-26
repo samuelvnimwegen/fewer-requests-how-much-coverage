@@ -10,6 +10,7 @@ from zipfile import ZipFile
 import pytest
 
 from lesstests import cli
+from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.jvm import SUPPORT, Listener
 
 
@@ -89,7 +90,7 @@ cat results > "$LESSTESTS_MARKS"
         "sources": {kept: digest, copy: digest},
         "dropped": {copy: [kept]},
     }
-    Path("daily.json").write_text(json.dumps(plan))
+    Path("daily.json").write_text(DailyPlan.encode(plan))
     rows = [
         {"test": copy, "outcome": "omitted", "source": digest},
         {"test": "Api#newTest", "outcome": "passed", "source": "e" * 64},
@@ -122,7 +123,7 @@ cat results > "$LESSTESTS_MARKS"
 def test_daily_jvm_stops_before_launch_when_a_plan_could_inject_a_rule(tmp_path: Path) -> None:
     plan = {"version": 1, "recorded": 1, "sources": {"Api#bad\nname": "a" * 64}, "dropped": {}}
     path = tmp_path / "daily.json"
-    path.write_text(json.dumps(plan))
+    path.write_text(DailyPlan.encode(plan))
     with pytest.raises(SystemExit) as result:
         cli.main(["daily-jvm", "--runner", "junit", "--plan", str(path), "--", "mvn", "test"])
     assert result.value.code == 2

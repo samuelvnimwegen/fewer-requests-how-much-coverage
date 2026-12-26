@@ -40,7 +40,10 @@ lesstests reduce --recording run/suite.jsonl --out run/pick
 lesstests daily --run run --kept run/pick/cover.txt --out daily.json
 ```
 
-Review `daily.json` before committing it. It holds the recording time, test ids,
+Review `daily.json` before committing it. A checksum catches accidental edits.
+If a merge changes the file or an earlier plan has no checksum, make a new plan
+with `lesstests daily` as shown above. Use plans only from a trusted source.
+It holds the recording time, test ids,
 SHA256 hashes of test files and a list of covering ids for each dropped test.
 Even an id can expose a secret in a parameter. Never commit or upload the run
 folder, logs, reports or credentials. Ignore them in Git.

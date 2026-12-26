@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from lesstests.privacy import private_file
+from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
 if TYPE_CHECKING:
@@ -158,4 +159,4 @@ class DailyPick:
         """Write a new file without overwriting an earlier pick."""
         plan = {"version": 1, "recorded": self.recorded, "sources": self.sources, "dropped": self.dropped}
         with private_file(path, exclusive=True) as file:
-            print(json.dumps(plan, indent=1, sort_keys=True), file=file)
+            print(DailyPlan.encode(plan), file=file)

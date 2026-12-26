@@ -11,6 +11,17 @@ from urllib.parse import unquote
 class DailyPlan:
     """The recorded files and the kept tests responsible for each omission."""
 
+    @staticmethod
+    def encode(plan: dict[str, object]) -> str:
+        """Prepare a daily plan for review.
+
+        Returns:
+            JSON with a checksum to detect accidental edits.
+        """
+        text = json.dumps(plan | {"checksum": ""}, indent=1, sort_keys=True)
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        return text.replace('"checksum": ""', f'"checksum": "{digest}"', 1)
+
     def __init__(self, path: Path) -> None:
         """Check identifiers, source hashes and links before using the plan.
 
@@ -18,12 +29,20 @@ class DailyPlan:
             ValueError: If the plan is malformed.
         """
         try:
-            plan = json.loads(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8").strip()
+            plan = json.loads(text)
+            checksum = plan["checksum"]
+            if (
+                not isinstance(checksum, str)
+                or checksum != hashlib.sha256(text.replace(checksum, "", 1).encode()).hexdigest()
+            ):
+                raise ValueError
             self.recorded: int = plan["recorded"]
             self.sources: dict[str, str | None] = plan["sources"]
             self.dropped: dict[str, list[str]] = plan["dropped"]
             if (
-                plan["version"] != 1
+                type(plan["version"]) is not int
+                or plan["version"] != 1
                 or type(self.recorded) is not int
                 or self.recorded < 0
                 or not isinstance(self.sources, dict)
@@ -39,8 +58,8 @@ class DailyPlan:
                 )
             ):
                 raise ValueError(f"Invalid daily plan {path}")
-        except (KeyError, TypeError) as error:
-            raise ValueError(f"Invalid daily plan {path}") from error
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"Invalid daily plan {path}. Make the plan again.") from error
 
     @staticmethod
     def _file(test: str) -> Path:

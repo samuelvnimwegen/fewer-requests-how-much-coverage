@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from lesstests import cli
+from lesstests.suite.daily_plan import DailyPlan
 
 KEPT = "test_owner.py::test_kept"
 COPIES = [f"test_{i}.py::test_copy[{i}]" for i in range(4)]
@@ -24,7 +25,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "dropped": {name: [KEPT] for name in COPIES},
     }
     path = Path("daily.json")
-    path.write_text(json.dumps(plan))
+    path.write_text(DailyPlan.encode(plan))
     return path
 
 
@@ -67,7 +68,7 @@ def test_changed_covering_file_invalidates_all_its_copies(project: Path, capsys:
     assert "4 (100%) affected by edits" in line
     plan = json.loads(project.read_text())
     plan["dropped"] = {}
-    project.write_text(json.dumps(plan))
+    project.write_text(DailyPlan.encode(plan))
     assert "Record again" in _check(capsys, 1)
 
 
@@ -96,7 +97,7 @@ def test_preserves_runner_file_names(project: Path, capsys: pytest.CaptureFixtur
     plan = json.loads(project.read_text())
     plan["sources"] = {prefix + "one": DIGEST, prefix + "two": DIGEST}
     plan["dropped"] = {prefix + "two": [prefix + "one"]}
-    project.write_text(json.dumps(plan))
+    project.write_text(DailyPlan.encode(plan))
     assert "0 of 1" in _check(capsys, 0)
     file.write_bytes(b"edited")
     assert "1 of 1" in _check(capsys, 1)
@@ -115,7 +116,7 @@ def test_a_plan_cannot_read_files_outside_the_project(project: Path, capsys: pyt
     plan = json.loads(project.read_text())
     plan["sources"] = {f"../{name}": DIGEST for name in [KEPT, *COPIES]}
     plan["dropped"] = {f"../{name}": [f"../{KEPT}"] for name in COPIES}
-    (Path("sub") / project).write_text(json.dumps(plan))
+    (Path("sub") / project).write_text(DailyPlan.encode(plan))
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.chdir("sub")
         assert "5 in missing files" in _check(capsys, 1)
@@ -126,7 +127,7 @@ def test_an_unchanged_plan_that_never_saved_tests_does_not_send_me_in_circles(
 ) -> None:
     plan = json.loads(project.read_text())
     plan["dropped"] = {}
-    project.write_text(json.dumps(plan))
+    project.write_text(DailyPlan.encode(plan))
     line = _check(capsys, 1)
     assert "never left out" in line and "full suite" in line
     assert "Record again" not in line
