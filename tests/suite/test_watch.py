@@ -203,3 +203,11 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert layout.read_bytes() == content
     assert head.head == expected.head
     assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
+
+
+def test_join_refuses_overlapping_windows_before_writing(tmp_path: Path) -> None:
+    _marks(tmp_path / "marks.jsonl", Mark("b", 15, 25, "passed"), Mark("a", 10, 20, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(_exchange(17))
+    with pytest.raises(ValueError, match="overlap.*serial"):
+        SuiteJoin.read(tmp_path / "marks.jsonl").write(tmp_path)
+    assert not (tmp_path / "suite.jsonl").exists()
