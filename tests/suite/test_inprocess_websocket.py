@@ -108,3 +108,37 @@ def test_chat():
 """)
     owner = "test_app.py::test_chat"
     assert _calls(tmp_path) == [Call(owner, "GET", "/chat?x=1", 101), Call(owner, "GET", "/no", 403, b"", b"no")]
+
+
+def test_channels_records_the_answer_to_a_websocket_request(tmp_path: Path) -> None:
+    package = tmp_path / "channels" / "testing"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").touch()
+    (package / "__init__.py").touch()
+    (package / "websocket.py").write_text("""
+class WebsocketCommunicator:
+    def __init__(self, path, query, answer):
+        self.scope, self.answer = {"path": path, "query_string": query}, answer
+
+    async def connect(self, timeout=1):
+        if self.answer is None:
+            raise TimeoutError
+        return self.answer, timeout
+""")
+    (tmp_path / "test_app.py").write_text("""
+import asyncio
+import pytest
+from channels.testing.websocket import WebsocketCommunicator
+
+def test_chat():
+    assert asyncio.run(WebsocketCommunicator("/a b", b"x=1", True).connect(timeout=2)) == (True, 2)
+    assert asyncio.run(WebsocketCommunicator("/no", b"", False).connect()) == (False, 1)
+    with pytest.raises(TimeoutError):
+        asyncio.run(WebsocketCommunicator("/slow", b"", None).connect())
+""")
+    owner = "test_app.py::test_chat"
+    assert _calls(tmp_path) == [
+        Call(owner, "GET", "/a%20b?x=1", 101),
+        Call(owner, "GET", "/no", 403),
+        Call(owner, "GET", "/slow", None),
+    ]

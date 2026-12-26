@@ -114,6 +114,7 @@ class Recorder:
                 "starlette.testclient": self.starlette,
                 "werkzeug.test": self.werkzeug,
                 "django.test.client": self.django,
+                "channels.testing.websocket": self.channels,
                 "tornado.httpserver": self.tornado_server,
                 "tornado.simple_httpclient": self.tornado_client,
                 "webtest.app": self.webtest,
@@ -611,6 +612,27 @@ class Recorder:
                 return observe(self.environ(scope), await handle_async(handler, scope))
 
             patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
+
+    def channels(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Record how the app answers a WebSocket request of the Django Channels communicator."""
+        communicator = getattr(module, "WebsocketCommunicator", None)
+        if communicator is None or not hasattr(communicator, "connect"):
+            return
+        connect = communicator.connect
+
+        @wraps(connect)
+        async def dispatch(opened: Any, *args: Any, **kwargs: Any) -> Any:
+            target = quote(opened.scope["path"])
+            if query := opened.scope.get("query_string"):
+                target += f"?{query.decode('latin-1')}"
+            call = self.start("GET", target)
+            call.complete = True
+            result = await connect(opened, *args, **kwargs)
+            # ASGI servers answer a close before the accept with a 403.
+            call.status = 101 if result[0] else 403
+            return result
+
+        patch.setattr(communicator, "connect", dispatch)
 
     def aiohttp(self, patch: pytest.MonkeyPatch, utils: Any) -> None:
         """Observe only servers started by aiohttp test utilities, whatever port they received."""

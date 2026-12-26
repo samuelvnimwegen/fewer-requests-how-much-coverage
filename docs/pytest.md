@@ -76,7 +76,7 @@ If a test starts another pytest process, record that child suite separately with
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.
-  A followed redirect gives another request. A WebSocket gives one row with status 101 and its messages are not recorded. Django Channels communicators and calls to other network servers are outside this recording.
+  A followed redirect gives another request. A WebSocket gives one row with status 101 and its messages are not recorded. For Django Channels this needs `connect()` of a `WebsocketCommunicator`. Its other communicators and calls to other network servers are outside this recording.
 * On an aiohttp test server the owner is the test running when the server starts handling the request.
   The plugin observes uploads through the end of the handler and response chunks before transport compression.
   A file sent directly by the operating system can bypass the writer. Its status is recorded but its
