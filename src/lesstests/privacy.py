@@ -13,8 +13,11 @@ CREDENTIAL = re.compile(
     r"(?:client[-_]?)?secret|(?:(?:access|refresh|id|auth)[-_]?)?token",
     re.I,
 )
+# A form writes nested fields as one name, like `user[password]`, `token[0]` or `user.password`.
+NESTED_CREDENTIAL = re.compile(rf"(?<![^\[\].])(?:{CREDENTIAL.pattern})(?![^\[\].])", re.I)
 ASSIGNMENT = re.compile(
-    rf"""(?<![a-z0-9])(?:{CREDENTIAL.pattern})["'\\\]]*\s*[:=]|\bBearer\s+|://[^/\s]+@|--(?:{CREDENTIAL.pattern})\s+""",
+    rf"""(?<![a-z0-9])(?:{CREDENTIAL.pattern})(?:["'\\\]]*\s*[:=]|\]?(?:\[[^\[\]\s]*\])+=)|"""
+    rf"""\bBearer\s+|://[^/\s]+@|--(?:{CREDENTIAL.pattern})\s+""",
     re.I,
 )
 
