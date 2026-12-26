@@ -39,6 +39,8 @@ function copy(stream, name, chunks) {
   };
 }
 
+exports.outside = callback => serving.run(undefined, callback);
+
 exports.start = function (now) {
   const subscriptions = [];
   const sockets = new Map();

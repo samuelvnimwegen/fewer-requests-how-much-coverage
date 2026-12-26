@@ -8,6 +8,14 @@ module.exports = class {
     const marks = preloaded || new Marks();
     preloaded = null;
     const failed = new Set();
+    // A done() inside a request handler starts the next hook or test in that handler's async context.
+    function clear(runnable) {
+      const { run } = Object.getPrototypeOf(runnable);
+      runnable.run = function (done) {
+        return require("./in-process.cjs").outside(() => run.call(this, done));
+      };
+    }
+    if (process.env.LESSTESTS_EXCHANGES) for (const event of ["hook", "test"]) runner.on(event, clear);
     function collect(suite) {
       suite.tests = suite.tests.filter(test => marks.select(test, test.file, test.titlePath()));
       for (const child of suite.suites) collect(child);
