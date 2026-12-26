@@ -63,11 +63,23 @@ class GoTests:
             file.write(source)
 
     @staticmethod
+    def _show(events: Iterable[str]) -> None:
+        """Print the output of a failed run.
+
+        Raises:
+            ValueError: If the installed Go is too old.
+        """
+        text = "".join(json.loads(line).get("Output", "") for line in events)
+        print(text, end="")
+        if "flag provided but not defined: -shuffle" in text:
+            raise ValueError("The installed Go is too old. Use Go 1.17 or newer. The go line in go.mod can stay.")
+
+    @staticmethod
     def _overlay(path: Path, extra: list[Path]) -> str:
         helper = Path(__file__).with_name("plugin") / "serial.go"
         files = sorted({file.absolute() for file in [*Path.cwd().glob("*_test.go"), *extra]})
         if subprocess.run(["go", "run", helper, path, *files], check=False).returncode:
-            raise ValueError("Could not build the serial Go overlay. Check --serial file names.")
+            raise ValueError("Could not build the serial Go overlay. Check --serial file names. It needs Go 1.17.")
         return f"-overlay={path}"
 
     @classmethod
@@ -93,8 +105,7 @@ class GoTests:
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
             if result.returncode or not log.exists():
-                for line in events:
-                    print(json.loads(line).get("Output", ""), end="")
+                GoTests._show(events)
                 raise ValueError("Go failed or recorded no tests. Check the test log, --run and the lessTests hook.")
             ids: list[str] = []
             marked: set[str] = set()
@@ -160,8 +171,7 @@ class GoTests:
             events.seek(0)
             seen = pick.with_suffix(".seen")
             if not seen.exists() or seen.read_text(encoding="utf-8").splitlines() != self.names:
-                for line in events:
-                    print(json.loads(line).get("Output", ""), end="")
+                GoTests._show(events)
                 raise ValueError(
                     "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
                 )

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import TextIO
 
 import pytest
 
+from lesstests import suite
 from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite.go import GoTests
 
@@ -76,6 +78,56 @@ def test_go_install_uses_the_package_and_never_replaces_a_file(tmp_path: Path) -
         GoTests.install("other", path)
     with pytest.raises(ValueError):
         GoTests.install("pets\npackage other", tmp_path / "other.go")
+
+
+@pytest.mark.parametrize("name", ["lesstests_test.go", "serial.go"])
+def test_go_files_use_no_name_added_to_the_language_after_go_1_17(name: str) -> None:
+    source = (Path(suite.__file__).with_name("plugin") / name).read_text(encoding="utf-8")
+    code = re.sub(r"//.*", "", source)
+    assert not re.findall(r"\b(?:any|comparable|min|max|clear)\b", code)
+
+
+@pytest.mark.parametrize("mode", ["record", "rerun"])
+def test_an_old_go_command_gets_the_needed_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    def run(command: list[str], *, stdout: TextIO, **_: object) -> subprocess.CompletedProcess[bytes]:
+        # Go 1.16.15 passes the unknown flag on to the test binary.
+        output = "flag provided but not defined: -shuffle\n"
+        stdout.write(json.dumps({"Action": "output", "Package": "old", "Output": output}) + "\n")
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    path = tmp_path / "out"
+    with pytest.raises(ValueError, match=r"Go 1\.17 or newer"):
+        if mode == "record":
+            GoTests.record(path, ".")
+        else:
+            GoTests(["go#TestA"]).run(path)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")
+@pytest.mark.parametrize("version", ["1.9", "1.13", "1.17"])
+def test_go_hook_works_in_a_module_with_an_old_go_directive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOWORK", "off")
+    (tmp_path / "go.mod").write_text(f"module pets\n\ngo {version}\n")
+    GoTests.install("pets", tmp_path / "lesstests_test.go")
+    (tmp_path / "api_test.go").write_text("""
+package pets
+import ("testing";"net/http";"net/http/httptest")
+func TestPets(t *testing.T) {
+    t.Parallel()
+    defer lessTests(t)()
+    lessTestsServeHTTP(t, http.NotFoundHandler(), httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+}
+""")
+    path, report = tmp_path / "suite.jsonl", tmp_path / "report.xml"
+    GoTests.record(path, ".", serial=[])
+    assert json.loads(path.read_text().splitlines()[0])["request_count"] == 1
+    GoTests(["go#TestPets"]).run(report, serial=[])
+    assert JUnitReport(report).red(["go#TestPets"], JUnitIds()) == set()
 
 
 def test_go_supports_slashes_inside_a_sibling_name(tmp_path: Path) -> None:
