@@ -295,7 +295,7 @@ and uses the same wrapper for each requested check under `run/checked`.
 
 ## watch and join
 
-When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
+When you run `watch` or `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
 Only a complete new recording appears at the original path.
 
 `watch` records calls through the proxy. `join` matches them to test times and [counts calls outside tests separately](any-suite.md#the-layout).
