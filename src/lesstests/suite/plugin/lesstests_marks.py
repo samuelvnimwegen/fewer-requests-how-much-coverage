@@ -54,15 +54,17 @@ def pytest_configure(config: Any) -> None:
     """Start writing when the option is given.
 
     Raises:
-        UsageError: If the marks file cannot be opened.
+        UsageError: If distributed workers are active or the marks file cannot be opened.
     """
     path = config.getoption(OPTION)
     if path:
+        from pytest import UsageError
+
+        if config.getoption("numprocesses", default=0) or config.getoption("dist", default="no") != "no":
+            raise UsageError(f"{OPTION} needs a serial run. Disable pytest-xdist with -n 0.")
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             writer = MarkWriter(path)
         except OSError as error:
-            from pytest import UsageError
-
             raise UsageError(f"Cannot write {OPTION} file: {error}") from error
         config.pluginmanager.register(writer, "lesstests-mark-writer")

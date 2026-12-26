@@ -48,7 +48,7 @@ lesstests join --run runs/meili
 * A request belongs to the test that was running when its answer came back. A test runs from before its first fixture to after its last cleanup.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
-* The tests must run one after another. With `pytest-xdist` two tests run at the same moment, and a time can not tell them apart.
+* The tests must run one after another. Disable pytest-xdist workers with `-n 0` when recording. The plugin refuses distributed runs because workers would write the same file. The join rejects overlapping test times and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
 * For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 

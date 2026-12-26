@@ -211,3 +211,34 @@ def test_join_refuses_overlapping_windows_before_writing(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="overlap.*serial"):
         SuiteJoin.read(tmp_path / "marks.jsonl").write(tmp_path)
     assert not (tmp_path / "suite.jsonl").exists()
+
+
+def test_join_refuses_ambiguous_test_times() -> None:
+    with pytest.raises(ValueError, match="overlap"):
+        SuiteJoin([Mark("a", 10, 30, "passed"), Mark("b", 20, 40, "passed")])
+    with pytest.raises(ValueError, match="before"):
+        SuiteJoin([Mark("a", 30, 10, "passed")])
+
+
+def test_xdist_cannot_overwrite_the_marks_file(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("def test_ok(): pass\n")
+    marks = tmp_path / "marks.jsonl"
+    marks.write_text("previous run\n")
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-p",
+        "xdist.plugin",
+        "-p",
+        "lesstests_marks",
+        "-n",
+        "2",
+        "--lesstests-marks",
+        str(marks),
+    ]
+    environment = {**os.environ, "PYTHONPATH": str(Watch.plugin_folder()), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+    result = subprocess.run(command, cwd=tmp_path, env=environment, capture_output=True, text=True)
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "xdist" in result.stderr
+    assert marks.read_text() == "previous run\n"
