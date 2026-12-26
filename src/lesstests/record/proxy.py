@@ -212,6 +212,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """Release a stream after its exchange has been recorded."""
         self._stream: _Stream | None = None
         try:
+            # The standard server hangs up on an empty line before a request (RFC 9112, 2.2).
+            while cast(BufferedReader, self.rfile).peek(2)[:2] == b"\r\n":
+                self.rfile.read(2)
             super().handle_one_request()
         finally:
             if self._stream is not None:
