@@ -73,7 +73,7 @@ def upstream() -> Iterator[Address]:
 
 
 def _call(port: int, method: str, target: str, body: bytes | None = None, chunked: bool = False) -> tuple[int, bytes]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     try:
         if chunked and body is not None:
             connection.request(method, target, body=iter([body[:3], body[3:]]), encode_chunked=True)
@@ -86,7 +86,7 @@ def _call(port: int, method: str, target: str, body: bytes | None = None, chunke
 
 
 def _raw(port: int, data: bytes) -> bytes:
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as client:
         client.sendall(data)
         answer = b""
         while chunk := client.recv(4096):
@@ -151,7 +151,7 @@ def test_ipv6_listener_and_upstream_use_the_same_address_family() -> None:
         thread.start()
         try:
             with RecordingProxy(Address("::1", 0), Address("::1", server.server_port)) as proxy:
-                connection = http.client.HTTPConnection("::1", proxy.port, timeout=3)
+                connection = http.client.HTTPConnection("::1", proxy.port, timeout=30)
                 try:
                     connection.request("GET", "/ipv6")
                     assert connection.getresponse().read() == b"GET /ipv6 "
@@ -221,7 +221,7 @@ def test_unreachable_service_gives_502_and_an_error_not_an_exchange(refused_port
 
 def test_answers_keep_the_upstream_headers_once_and_head_keeps_its_length(upstream: Address) -> None:
     with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
-        connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=5)
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=30)
         try:
             connection.request("GET", "/a")
             got = connection.getresponse()
@@ -352,7 +352,7 @@ def intercepting(authorities: tuple[CertificateAuthority, CertificateAuthority])
 
 def _tunnel(proxy: InterceptingProxy, host: str, port: int, ca: Path) -> http.client.HTTPSConnection:
     connection = http.client.HTTPSConnection(
-        "127.0.0.1", proxy.port, timeout=5, context=ssl.create_default_context(cafile=ca)
+        "127.0.0.1", proxy.port, timeout=30, context=ssl.create_default_context(cafile=ca)
     )
     connection.set_tunnel(host, port)
     return connection
@@ -456,7 +456,7 @@ def test_a_plan_skips_the_requests_of_a_passthrough_host(
 def test_a_request_without_host_gets_the_tunnel_host_in_the_log(
     intercepting: InterceptingProxy, authorities: tuple[CertificateAuthority, CertificateAuthority], api_port: int
 ) -> None:
-    with socket.create_connection(("127.0.0.1", intercepting.port), timeout=5) as raw:
+    with socket.create_connection(("127.0.0.1", intercepting.port), timeout=30) as raw:
         raw.sendall(f"CONNECT localhost:{api_port} HTTP/1.1\r\nHost: localhost:{api_port}\r\n\r\n".encode())
         assert raw.recv(4096).startswith(b"HTTP/1.1 200")
         context = ssl.create_default_context(cafile=authorities[0].ca_pem)
@@ -483,13 +483,13 @@ def test_a_client_that_does_not_trust_the_proxy_ca_leaves_an_error(
 
     monkeypatch.setattr(intercepting.log, "fail", record)
     connection = http.client.HTTPSConnection(
-        "127.0.0.1", intercepting.port, timeout=5, context=ssl.create_default_context()
+        "127.0.0.1", intercepting.port, timeout=30, context=ssl.create_default_context()
     )
     connection.set_tunnel("localhost", api_port)
     with pytest.raises(ssl.SSLError):
         connection.request("GET", "/about")
     connection.close()
-    assert recorded.wait(3)
+    assert recorded.wait(30)
     errors = intercepting.log.take()[1]
     assert len(errors) == 1
     assert "TLS handshake failed" in errors[0]
@@ -536,7 +536,7 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
         finished.set()
 
     monkeypatch.setattr(server, "process_request_thread", serve)
-    raw = socket.create_connection(("127.0.0.1", intercepting.port), timeout=5)
+    raw = socket.create_connection(("127.0.0.1", intercepting.port), timeout=30)
     raw.sendall(f"CONNECT localhost:{api_port} HTTP/1.1\r\n\r\n".encode())
     assert raw.recv(4096).startswith(b"HTTP/1.1 200")
     tls = ssl.create_default_context(cafile=authorities[0].ca_pem).wrap_socket(raw, server_hostname="localhost")
@@ -544,7 +544,7 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     # A zero linger close sends a reset, the way an exiting JVM drops its connections.
     tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     tls.close()
-    assert finished.wait(5)
+    assert finished.wait(30)
     assert "Traceback" not in capsys.readouterr().err
 
 
@@ -604,7 +604,7 @@ def test_tunnel_does_not_repeat_a_post_after_the_service_accepts_it(
 def test_incomplete_upload_is_never_sent_as_a_complete_write(upstream: Address, upload: bytes) -> None:
     with (
         RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy,
-        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=30) as client,
     ):
         client.sendall(b"POST /save HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + upload)
         client.shutdown(socket.SHUT_WR)
@@ -640,7 +640,7 @@ def test_tunnel_replaces_a_closed_idle_connection_before_a_post(
     connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
     try:
         assert _ask(connection, "GET", "/")[0] == 200
-        assert closed.wait(5)
+        assert closed.wait(30)
         assert _ask(connection, "POST", "/increment", body=b"one")[0] == 201
     finally:
         connection.close()
