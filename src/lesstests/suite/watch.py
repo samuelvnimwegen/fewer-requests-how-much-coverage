@@ -329,6 +329,8 @@ class SuiteJoin:
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
+        self._last = {mark.test: mark for mark in self.marks}
+        self.retried = 0
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -342,6 +344,8 @@ class SuiteJoin:
         """
         marks = []
         for row in LogStatus.rows(path):
+            if "error" in row:
+                raise ValueError(row["error"])
             if "control_error" in row:
                 raise ValueError(row["control_error"])
             marks.append(
@@ -356,11 +360,11 @@ class SuiteJoin:
             )
         return cls(marks)
 
-    def owner(self, ns: int, worker: str | None = None) -> str | None:
+    def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.
 
         Returns:
-            The test, or None between two tests and outside the run.
+            The mark, including an earlier attempt, or None outside all windows.
         """
         windows = self._windows.get(worker)
         if not windows:
@@ -368,7 +372,16 @@ class SuiteJoin:
         number = bisect.bisect_right(self._starts[worker], ns) - 1
         if number < 0 or ns > windows[number].end_ns:
             return None
-        return windows[number].test
+        return windows[number]
+
+    def owner(self, ns: int, worker: str | None = None) -> str | None:
+        """Find the final attempt running on this worker.
+
+        Returns:
+            The test id or None outside its final window.
+        """
+        mark = self._window(ns, worker)
+        return mark.test if mark and self._last[mark.test] is mark else None
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -384,22 +397,23 @@ class SuiteJoin:
         return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
-        self.unowned = self.unanswered = self.incomplete = 0
+        self.unowned = self.unanswered = self.incomplete = self.retried = 0
         for row in LogStatus.rows(exchanges):
             if row.get("empty_service"):
                 _empty(row["service"])
                 continue
             if "unsupported" in row:
                 raise ValueError(row["unsupported"])
-            test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
+            mark = self._window(int(row.get("sent_ns", row["ns"])), row.get("worker"))
             if "error" in row:
                 if not row.get("answered"):
                     self.unanswered += 1
-            elif test is None:
+            elif mark is None or self._last[mark.test] is not mark:
                 self.unowned += 1
+                self.retried += mark is not None
             else:
                 self.incomplete += row.get("incomplete") is True
-                row["test"] = test
+                row["test"] = mark.test
                 yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:

@@ -77,19 +77,47 @@ assert.throws(() => marks.start(11), /clock moved backwards/);
     subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
 
 
-def test_worker_rejects_an_unmeasurable_clock(node: str) -> None:
+def test_worker_retries_a_slow_clock_sample(node: str) -> None:
     script = r"""
 const assert = require("node:assert/strict");
 let elapsed = 0;
 const { performance } = require("node:perf_hooks");
-Object.defineProperty(performance, "now", { value: () => elapsed += 2 });
-require("node:vm").runInNewContext = () => () => elapsed;
-assert.throws(() => {
-  const Marks = require(process.argv[1]);
-  new Marks().start("test");
-}, /clock/);
+Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < 20 ? 2 : 0.01 });
+require("node:vm").runInNewContext = () => () => Math.floor(elapsed);
+const Marks = require(process.argv[1]);
+const marks = new Marks();
+marks.start("test");
+assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
     subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+
+
+def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
+    jest = tmp_path / "node_modules/jest/bin/jest.js"
+    jest.parent.mkdir(parents=True)
+    jest.write_text(r"""
+const fs = require("node:fs");
+let elapsed = 0;
+const { performance } = require("node:perf_hooks");
+Object.defineProperty(performance, "now", { value: () => elapsed += 2 });
+require("node:vm").runInNewContext = () => () => elapsed;
+const Marks = require(require("node:path").join(process.argv.find(arg => arg.startsWith("--env=")).slice(6),
+  "..", "marks.cjs"));
+const marks = new Marks();
+marks.select(1, "api.js", ["test"]);
+marks.start(1);
+fs.writeFileSync("ran", "yes");
+marks.end(1, "passed");
+marks.write();
+fs.writeFileSync("finished", "yes");
+""")
+    marks = tmp_path / "marks.jsonl"
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
+    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    assert (tmp_path / "ran").read_text() == (tmp_path / "finished").read_text() == "yes"
+    assert attempt.returncode == 1 and b"clock" in attempt.stderr
+    with pytest.raises(ValueError, match="clock"):
+        SuiteJoin.read(marks)
 
 
 def test_worker_ignores_fake_timers_installed_before_the_reporter(node: str) -> None:
@@ -127,15 +155,20 @@ m.end("first", "passed");
 m.leave("suite", false);
 m.write();
 """
-    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    (tmp_path / "a b.ts").write_text("test")
+    env = dict(
+        os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="", LESSTESTS_SOURCES="1"
+    )
     before = time.time_ns()
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, env=env)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, env=env, cwd=tmp_path)
     after = time.time_ns()
     join = SuiteJoin.read(marks)
     skipped, first, second, retry = join.marks
     assert before <= skipped.start_ns == skipped.end_ns == first.start_ns < retry.end_ns <= after
     assert first.test == retry.test == "jest#a%20b.ts/outer%2Fname/nested/line%0A%23%26%3C%3E%22@1"
     assert second.test == first.test[:-1] + "2"
+    assert second.source
+    assert first.source is None and retry.source is None
     assert [mark.outcome for mark in join.marks] == ["skipped", "failed", "passed", "passed"]
 
 
@@ -178,6 +211,54 @@ runner.onAfterRunFiles();
     first, real, last = SuiteJoin.read(marks).marks
     assert [first.outcome, real.outcome, last.outcome] == ["skipped", "passed", "skipped"]
     assert first.start_ns < first.end_ns <= real.start_ns < real.end_ns <= last.start_ns < last.end_ns
+
+
+def test_vitest_reports_a_separate_window_for_a_retry(node: str, tmp_path: Path) -> None:
+    for source in ("marks.cjs", "vitest.mjs"):
+        shutil.copy(Watch.plugin_folder() / source, tmp_path)
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "index.js").write_text("""
+exports.TestRunner = class {
+  onBeforeRunSuite() {}
+  onBeforeRunTask() {}
+  onBeforeTryTask(test) {test.tries = (test.tries || 0) + 1;}
+  onAfterRunTask() {}
+  onAfterRunSuite() {}
+  onAfterRunFiles() {}
+};
+""")
+    script = """
+import Runner from "./vitest.mjs";
+const runner = new Runner();
+const file = { filepath: "api.js", tasks: [], result: {} };
+file.tasks = ["first", "real", "last"].map(name => ({ name, file, mode: "run", type: "test" }));
+runner.onCollected([file]);
+await runner.onBeforeRunSuite(file);
+for (const test of file.tasks) {
+  await runner.onBeforeRunTask(test);
+  // Vitest returns before onAfterRunTask when the test calls context.skip().
+  if (test.name !== "real") test.result = { state: "skip", pending: true };
+  else {
+    await runner.onBeforeTryTask(test, {retry:0});
+    await runner.onBeforeTryTask(test, {retry:1});
+    if (test.tries !== 2) throw Error("base hook was skipped");
+    test.result = { state: "pass" };
+    runner.onAfterRunTask(test);
+  }
+}
+await runner.onAfterRunSuite(file);
+runner.onAfterRunFiles();
+"""
+    marks = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest", LESSTESTS_FILE="")
+    subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
+    join = SuiteJoin.read(marks)
+    first, failed, passed, last = join.marks
+    assert [first.outcome, failed.outcome, passed.outcome, last.outcome] == ["skipped", "failed", "passed", "skipped"]
+    assert failed.test == passed.test
+    assert join.owner(failed.start_ns) is None
+    assert join.owner(passed.start_ns) == passed.test
 
 
 def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
@@ -642,3 +723,24 @@ m.start(1);
     assert first.request_body == first.answer_body == b"\xff" * 160001
     assert (second.test, second.target, second.status) == ("mocha#api.js/first@1", "/b", 204)
     assert join.unanswered == 3
+
+
+def test_failed_retry_cannot_hide_a_runner_error(node: str, tmp_path: Path) -> None:
+    jest = tmp_path / "node_modules/jest/bin/jest.js"
+    jest.parent.mkdir(parents=True)
+    jest.write_text(r"""
+const fs = require("node:fs");
+const row = { test: "jest#file/test@1", start_ns: 1, end_ns: 1 };
+for (const outcome of ["failed", process.argv.includes("retry") ? "passed" : "failed"]) {
+  fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ ...row, outcome }) + "\n");
+}
+process.exitCode = 1;
+""")
+    marks = tmp_path / "marks.jsonl"
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
+    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    assert failed.returncode == 1 and SuiteJoin.read(marks).marks[-1].outcome == "failed"
+    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=5)
+    assert retry.returncode == 1 and b"outside a test" in retry.stderr
+    with pytest.raises((OSError, ValueError)):
+        SuiteJoin.read(marks)

@@ -726,6 +726,8 @@ class JoinCommand:
             )
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
+        if join.retried:
+            print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
         passed = sum(recording.passed(test) for test in recording.tests)
         quiet = sum(recording.passed(test) for test in recording.tests if test not in join.with_requests)
         notice = f" {quiet} passing test{'s' if quiet != 1 else ''} with no recorded request." if quiet else ""

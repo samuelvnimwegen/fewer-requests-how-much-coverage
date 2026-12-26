@@ -160,12 +160,21 @@ def test_the_join_writes_the_layout_in_run_order(tmp_path: Path) -> None:
     assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == recording.calls
 
 
-def test_a_test_that_ran_twice_is_listed_once_with_its_last_outcome(tmp_path: Path) -> None:
-    """Requirement: A rerun keeps both windows for ownership and the outcome of the last run."""
-    _marks(tmp_path / "marks.jsonl", Mark("t::a", 10, 20, "failed"), Mark("t::a", 30, 40, "passed"))
-    (tmp_path / "exchanges.jsonl").write_text(_exchange(15) + _exchange(35))
-    recording = SuiteJoin.read(tmp_path / "marks.jsonl").run_folder(tmp_path)
-    assert (recording.tests, recording.outcomes, len(recording.calls)) == (["t::a"], {"t::a": "passed"}, 2)
+@pytest.mark.parametrize("name", ["t::a", "jest#a@1", "vitest#a@1", "mocha#a@1", "playwright#a@1"])
+def test_a_test_that_ran_twice_is_listed_once_with_its_last_outcome(
+    tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Only the final attempt can put a request in the passing pool."""
+    _marks(tmp_path / "marks.jsonl", Mark(name, 10, 20, "failed"), Mark(name, 30, 40, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(_exchange(15, "/failed") + _exchange(25) + _exchange(35, "/passed"))
+    join = SuiteJoin.read(tmp_path / "marks.jsonl")
+    recording = join.run_folder(tmp_path)
+    assert (recording.tests, recording.outcomes) == ([name], {name: "passed"})
+    assert [(call.test, call.target) for call in recording.calls] == [(name, "/passed")]
+    assert recording.unowned == 2
+    assert join.owner(15) is None
+    cli.main(["join", "--run", str(tmp_path)])
+    assert "1 from earlier attempts" in capsys.readouterr().out
 
 
 def test_the_plugin_writes_one_mark_per_test_with_its_worst_outcome(tmp_path: Path) -> None:
@@ -262,7 +271,7 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert layout.read_bytes() == content
     assert head.head == expected.head
     assert json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])["request_count"] == count
-    assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
+    assert (count, head.calls, head.unowned, join.unanswered, join.retried) == (1, [], 2, 1, 1)
 
 
 def test_join_refuses_overlapping_windows_before_writing(tmp_path: Path) -> None:
