@@ -78,19 +78,20 @@ assert.throws(() => marks.start(11), /clock moved backwards/);
     subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
-def test_worker_retries_a_slow_clock_sample(node: str) -> None:
+@pytest.mark.parametrize("busy", [20, 500])
+def test_worker_retries_a_slow_clock_sample(node: str, busy: int) -> None:
     script = r"""
 const assert = require("node:assert/strict");
 let elapsed = 0;
 const { performance } = require("node:perf_hooks");
-Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < 20 ? 2 : 0.01 });
+Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < Number(process.argv[2]) ? 2 : 0.01 });
 require("node:vm").runInNewContext = () => () => Math.floor(elapsed);
 const Marks = require(process.argv[1]);
 const marks = new Marks();
 marks.start("test");
 assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs", str(busy)], check=True, timeout=60)
 
 
 def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
