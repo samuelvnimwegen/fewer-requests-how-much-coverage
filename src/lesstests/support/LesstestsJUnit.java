@@ -84,7 +84,22 @@ public final class LesstestsJUnit {
                 }
             }
         }
-        Files.write(out, lines, StandardCharsets.UTF_8);
+        save(out, lines);
+    }
+
+    private static void save(Path path, Iterable<String> lines) throws IOException {
+        try (var stream = Files.newOutputStream(path)) {
+            restrict(path);
+            for (String line : lines) {
+                stream.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    private static void restrict(Path path) throws IOException {
+        if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+        }
     }
 
     private static boolean disabled(MethodSource source) {
@@ -138,7 +153,7 @@ public final class LesstestsJUnit {
         for (String id : outcomes.keySet()) {
             lines.add(id + "\t" + listener.outcome(id));
         }
-        Files.write(reports.resolve("results.tsv"), lines, StandardCharsets.UTF_8);
+        save(reports.resolve("results.tsv"), lines);
     }
 
     /** Run only an unambiguous method. A broken fixture must never look like an observed check. */
@@ -158,9 +173,7 @@ public final class LesstestsJUnit {
                 .configurationParameter("junit.jupiter.execution.parallel.enabled", "false")
                 .selectors(DiscoverySelectors.selectMethod(type, method)).build(), listener);
         try (var stream = Files.newOutputStream(report)) {
-            if (report.getFileSystem().supportedFileAttributeViews().contains("posix")) {
-                Files.setPosixFilePermissions(report, PosixFilePermissions.fromString("rw-------"));
-            }
+            restrict(report);
             var xml = XMLOutputFactory.newFactory().createXMLStreamWriter(stream, "UTF-8");
             xml.writeStartElement("testsuite");
             xml.writeStartElement("testcase");

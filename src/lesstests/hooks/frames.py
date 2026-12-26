@@ -6,6 +6,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar, Self
 
+from lesstests.privacy import write_private
+
 
 class FrameKind(StrEnum):
     """What ran inside a frame."""
@@ -106,4 +108,4 @@ class FrameFile:
         """Write the frames, replacing the file."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         lines = [json.dumps(frame.to_dict()) + "\n" for frame in frames]
-        self.path.write_text("".join(lines), encoding="utf-8")
+        write_private(self.path, "".join(lines))

@@ -14,7 +14,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, Protocol, Self
 
-from lesstests.privacy import write_private
+from lesstests.privacy import private_file, write_private
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -910,8 +910,10 @@ class TestNgLauncher:
         files = [reports / name for name in TestNgLauncher.SITE]
         if any(path.is_symlink() or not path.is_file() for path in files):
             return
+        site = reports / "testng-site.zip"
         try:
-            with zipfile.ZipFile(reports / "testng-site.zip", "x", zipfile.ZIP_DEFLATED) as archive:
+            private_file(site, exclusive=True).close()
+            with zipfile.ZipFile(site, "w", zipfile.ZIP_DEFLATED) as archive:
                 for path in files:
                     archive.write(path, path.name)
         except FileExistsError:

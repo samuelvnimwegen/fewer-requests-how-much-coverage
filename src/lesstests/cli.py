@@ -1433,8 +1433,8 @@ class CodeCeilingCommand:
         out.mkdir(parents=True, exist_ok=True)
         report = StudyReport(result)
         write_private(out / "selection.json", json.dumps(result, indent=1))
-        (out / "report.md").write_text(report.markdown(), encoding="utf-8")
-        (out / "code-lost.md").write_text(report.code_lost(), encoding="utf-8")
+        write_private(out / "report.md", report.markdown())
+        write_private(out / "code-lost.md", report.code_lost())
         print(report.markdown())
 
 
@@ -1561,7 +1561,7 @@ class BenchCommand:
             kept = BenchCode.count(code, Benchmark.dumps(out, runs), VersionPlan.ORIGINAL)
             write_private(out / "code-coverage.json", json.dumps(kept.to_dict(), indent=1))
         report = BenchReport(plan, runs, Benchmark.repeated(out, args.rounds), kept).markdown()
-        (out / "report.md").write_text(report, encoding="utf-8")
+        write_private(out / "report.md", report)
         print(report)
 
 
@@ -2116,7 +2116,7 @@ class BoundaryCommand(RecordingCommand):
         report = BoundaryReport(study, result)
         data = report.data(report.coverage(self.coverage(recording, restcov), restcov, out))
         write_private(out / "boundary.json", json.dumps(data, indent=1))
-        (out / "report.md").write_text(report.markdown(data), encoding="utf-8")
+        write_private(out / "report.md", report.markdown(data))
         print(report.markdown(data))
 
     @staticmethod
