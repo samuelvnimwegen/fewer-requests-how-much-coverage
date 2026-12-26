@@ -729,9 +729,31 @@ class ReduceCommand:
         self.add_report(parser)
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument("--keep", type=Path, help="test ids to include in every pick, one per line")
         parser.add_argument(
             "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
         )
+
+    @staticmethod
+    def _keep(path: Path, out: Path) -> frozenset[str]:
+        """Read the list and guard it against being replaced by the reduction.
+
+        Returns:
+            The distinct ids.
+
+        Raises:
+            ValueError: If the list is empty or aliases an output file.
+        """
+        tests = frozenset(RepairCommand.ids(path))
+        if not tests:
+            raise ValueError(f"--keep file {path} has no test ids.")
+        if out.is_dir():
+            for file in out.iterdir():
+                output = file.name in {"reduction.json", "report.md", "report.html", "limits.json"}
+                pick = re.fullmatch(r"(?:order|cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?)\.txt", file.name)
+                if (output or pick) and file.is_file() and file.samefile(path):
+                    raise ValueError(f"--keep file {path} is also a reduction output. Use another folder.")
+        return tests
 
     @staticmethod
     def add_report(parser: argparse.ArgumentParser) -> None:
@@ -754,7 +776,8 @@ class ReduceCommand:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
+        required_tests = self._keep(args.keep, args.out) if args.keep else frozenset()
+        picker = SuitePicker(recording, required_tests=required_tests)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)

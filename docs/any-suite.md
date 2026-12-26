@@ -87,6 +87,7 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
 | `--report` | Explain the picks and the limits of each percentage budget |
+| `--keep` | File of test ids to include in every pick, one per line |
 | `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
@@ -102,6 +103,33 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 
 When reusing an output folder, `reduce` removes obsolete pick lists named in the previous
 `reduction.json` and replaces the previous reduction report. Use a separate folder to keep both runs.
+
+### Keep specific tests
+
+Put exact ids from `order.txt` in a separate file such as `must.txt`. For
+example, you may always want a test that caught a billing bug. Use one id per
+line. Blank lines are ignored and duplicates count once.
+
+```bash
+lesstests reduce --recording run/suite.jsonl --keep must.txt --out pick --budgets cover 50 --report
+```
+
+The cover uses the fewest additional tests needed for the items the listed
+tests leave open. A percentage counts the listed tests inside its budget and
+fills the remaining places for the most coverage. Both break ties by the
+fewest requests. Picks stay in run order.
+
+An empty list, an unknown id or a budget smaller than the list stops the
+command before it replaces any pick. An unknown id can be a typo or a renamed
+test. Failed and skipped tests lack a passing run to rely on. Tests without
+requests have no recorded REST items. The command identifies each of these
+entries so you can correct the list or record again.
+
+For each budget, `only_keep` in `reduction.json` counts listed tests absent
+from the pick the tool would make without the list. A different tie can
+produce another pick. This comparison takes an extra selection per budget.
+The minimum loss and tests needed for full coverage in the report include
+the required tests.
 
 ## Reading the report
 
