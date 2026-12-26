@@ -48,6 +48,7 @@ For `br`, install the optional `Brotli` package with bounded decoding support in
 The reader accepts complete Brotli streams up to 8 MiB after decompression. It never guesses Brotli on older files.
 It still recognizes gzip by its signature on files without labels.
 
+If a coding is unknown or decoding fails, both readers use valid UTF-8 bytes as they are.
 A nonempty body with a known but unreadable coding adds no field items. The summary and `reduction.json`
 count such bodies by label, including `deflate`, `zstd`, `stacked` for several codings and `other` for unknown ones.
 This count cannot identify an encoding the recorder never saw.

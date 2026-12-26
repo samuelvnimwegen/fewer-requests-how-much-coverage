@@ -28,10 +28,10 @@ def test_reduce_counts_each_unreadable_body_once_even_for_repeated_calls(
     stats = _reduce(
         tmp_path,
         [
-            Call("a", "POST", "/a", 200, b"raw", b"data", codings=("deflate", "br")),
-            Call("b", "POST", "/a", 200, b"raw", b"data", codings=("deflate", "br")),
-            Call("c", "POST", "/a", 200, b"data", b"data", codings=("zstd", "stacked")),
-            Call("d", "POST", "/a", 200, b"", b"bad", codings=("br", "gzip")),
+            Call("a", "POST", "/a", 200, b"\xffraw", b"\xffdata", codings=("deflate", "br")),
+            Call("b", "POST", "/a", 200, b"\xffraw", b"\xffdata", codings=("deflate", "br")),
+            Call("c", "POST", "/a", 200, b"\xffdata", b"\xffdata", codings=("zstd", "stacked")),
+            Call("d", "POST", "/a", 200, b"", b"\xffbad", codings=("br", "gzip")),
         ],
     )
     assert stats["unreadable"] == {"br": 2, "deflate": 2, "zstd": 1, "stacked": 1, "gzip": 1}
@@ -72,7 +72,7 @@ def test_incomplete_stream_is_not_a_valid_prefix(tmp_path: Path, monkeypatch: py
             return False
 
     monkeypatch.setitem(sys.modules, "brotli", types.SimpleNamespace(Decompressor=Decoder, error=ValueError))
-    stats = _reduce(tmp_path, [Call("a", "POST", "/a", 200, b"", b"data", codings=("", "br"))])
+    stats = _reduce(tmp_path, [Call("a", "POST", "/a", 200, b"", b"\xffdata", codings=("", "br"))])
     assert stats["unreadable"] == {"br": 1}
     assert "answer" not in stats["items"]
 
@@ -154,12 +154,34 @@ def test_brotli_limit_and_wrong_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_missing_package_warns_and_compares_one_opaque_leaf(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "brotli", None)
-    response = HttpResponse(200, "", Headers((("Content-Encoding", "br"),)), Body(b"some bytes"))
+    response = HttpResponse(200, "", Headers((("Content-Encoding", "br"),)), Body(b"\xff"))
     with pytest.warns(UserWarning, match="Brotli"):
         answer = Answer.read(response, 1, ValueFilter(set(), ()))
-    assert answer.root == "text" and answer.body == "some bytes"
+    assert answer.root == "base64" and answer.body == "/w=="
 
 
 def test_invalid_coding_cannot_be_used_as_a_report_label() -> None:
     with pytest.raises(ValueError, match="coding"):
         Call.from_dict({"test": "a", "method": "GET", "target": "/", "status": 200, "codings": ["br", "untrusted"]})
+
+
+@pytest.mark.parametrize("label", ["utf-8", "aws-chunked", "gzip", "br", "zstd", "deflate", "gzip, br"])
+def test_plain_utf8_keeps_its_fields_despite_a_bad_label(
+    tmp_path: Path, label: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import warnings
+
+    from lesstests.suite.plugin.lesstests_marks import coding
+
+    monkeypatch.setitem(sys.modules, "brotli", None)
+    data = '{"name":"café"}'.encode()
+    calls = [Call("a", "POST", "/a", 200, data, data, codings=(coding(label), coding(label)))]
+    stats = _reduce(tmp_path, calls)
+    assert "unreadable" not in stats
+    assert stats["items"] == {"fields": 1, "answer": 1, "status": 1, "operation": 1}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        response = HttpResponse(200, "", Headers((("Content-Encoding", label),)), Body(data))
+        answer = Answer.read(response, 1, ValueFilter(set(), ()))
+    assert answer.root == "$" and answer.body == {"name": "café"}
+    assert Call.plain(b"plain text", coding(label)) == b"plain text"

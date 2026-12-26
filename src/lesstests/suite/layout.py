@@ -1,7 +1,6 @@
 """One layout for the recording of any REST API test suite."""
 
 import base64
-import gzip
 import json
 import os
 import re
@@ -14,13 +13,13 @@ from pathlib import Path
 from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from lesstests.http.coding import Brotli
+from lesstests.http.coding import plain_body
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import private_file
 
 PASSED = "passed"
 SERVICE = re.compile(r"[A-Za-z0-9_-]+")
-type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str, tuple[str, str]]
+type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,15 +75,7 @@ class Call:
         Returns:
             The plain bytes, or an empty body for unreadable labelled data.
         """
-        if not data:
-            return data
-        if not coding or coding == "gzip":
-            try:
-                return gzip.decompress(data) if coding or data[:2] == b"\x1f\x8b" else data
-            except (OSError, EOFError, zlib.error):
-                if not coding:
-                    return data
-        if coding == "br" and (plain := Brotli.read(data)) is not None:
+        if (plain := plain_body(data, coding)) is not None:
             return plain
         if unreadable is not None:
             unreadable[coding] += 1
@@ -313,9 +304,9 @@ class SuiteFile:
                 if isinstance(saved, Call):
                     yield saved
                 else:
-                    head, split, payload, service, codings = saved
+                    head, split, payload, service = saved
                     data = zlib.decompress(payload, -15)
-                    yield Call(*head, data[:split], data[split:], service, codings)
+                    yield Call(*head, data[:split], data[split:], service)
         if self._version() != self._initial:
             raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
         SuiteRecording.check_count(self._raw_head, self.requests.total())
@@ -342,10 +333,10 @@ class SuiteFile:
                 if self._remember:
                     size += len(call.test) + len(call.method) + len(call.target) + len(call.service)
                     length = len(call.request_body) + len(call.answer_body)
-                    if length > 4096:
+                    if length > 4096 and not any(call.codings):
                         payload = zlib.compress(call.request_body + call.answer_body, 1, -15)
                         head = call.test, call.method, call.target, call.status
-                        cache.append((head, len(call.request_body), payload, call.service, call.codings))
+                        cache.append((head, len(call.request_body), payload, call.service))
                         size += len(payload)
                         self._remember = len(payload) < length
                     else:

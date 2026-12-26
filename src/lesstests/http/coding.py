@@ -1,5 +1,7 @@
-"""Decode explicitly labelled Brotli without changing HTTP negotiation."""
+"""Read recorded bodies without changing HTTP negotiation."""
 
+import gzip
+import zlib
 from importlib import import_module
 
 
@@ -27,4 +29,27 @@ class Brotli:
                 return body
         except (module.error, TypeError, AttributeError):
             pass
+        return None
+
+
+def plain_body(data: bytes, coding: str) -> bytes | None:
+    """Open one coding, allowing a client to have already decoded the body.
+
+    Returns:
+        The decoded bytes or None for unreadable labelled binary data.
+    """
+    if not data:
+        return data
+    if not coding or coding == "gzip":
+        try:
+            return gzip.decompress(data) if coding or data[:2] == b"\x1f\x8b" else data
+        except (OSError, EOFError, zlib.error):
+            if not coding:
+                return data
+    if coding == "br" and (plain := Brotli.read(data)) is not None:
+        return plain
+    try:
+        data.decode("utf-8")
+        return data
+    except UnicodeDecodeError:
         return None

@@ -31,5 +31,5 @@ references is left out of items, so two items can trade its values unseen. A `?`
 can count for its leaf and for each item that holds it. Paths no reference has are ignored. JSON null prints as
 `"null"`, a missing value as `null`. Base64 and gzip are decoded. For a response explicitly marked `br`, install the
 optional `Brotli` package with bounded decoding support. A complete stream can expand to at most 8 MiB.
-If decoding fails, the tool warns and compares the original bytes as one leaf. Other non JSON bodies
+If decoding fails, the reader uses valid UTF-8 as is and warns for unreadable Brotli bytes. Other non JSON bodies
 also count as one text or binary leaf.

@@ -1,10 +1,8 @@
 """Find changes in the answers that agree across reference recordings."""
 
-import gzip
 import json
 import re
 import warnings
-import zlib
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
@@ -15,7 +13,7 @@ from typing import Any, Protocol, Self, override
 from lesstests.cases.case import Case, Inputs, Json, SentRequest
 from lesstests.cases.origins import RunIds
 from lesstests.cases.run import RecordingCases
-from lesstests.http.coding import Brotli
+from lesstests.http.coding import Brotli, plain_body
 from lesstests.http.exchange import Body, HttpResponse
 from lesstests.privacy import CREDENTIAL
 from lesstests.record.recording import RecordedTest, Recording
@@ -184,20 +182,16 @@ class Answer:
         Returns:
             The response to compare.
         """
-        data = response.body.data
+        coding = ",".join(v for k, v in response.headers.pairs if k.lower() == "content-encoding").strip().lower()
+        data = plain_body(response.body.data, "" if coding == "identity" else coding)
+        if data is None:
+            if coding == "br":
+                warnings.warn("Could not decode a br answer. " + Brotli.HELP, stacklevel=2)
+            return cls(response.status, *next(iter(response.body.to_dict().items())), number, display)
         root = "$"
         try:
-            coding = ",".join(v for k, v in response.headers.pairs if k.lower() == "content-encoding").strip().lower()
-            if data and coding == "br":
-                decoded = Brotli.read(data)
-                if decoded is None:
-                    warnings.warn("Could not decode a br answer. " + Brotli.HELP, stacklevel=2)
-                    return cls(response.status, *next(iter(Body(data).to_dict().items())), number, display)
-                data = decoded
-            elif data.startswith(b"\x1f\x8b") or coding == "gzip":
-                data = gzip.decompress(data)
             value = json.loads(data, parse_int=Decimal, parse_float=Decimal)
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+        except (ValueError, RecursionError):
             root, value = next(iter(Body(data).to_dict().items()))
         return cls(response.status, root, value, number, display)
 
