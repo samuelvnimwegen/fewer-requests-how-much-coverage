@@ -5,15 +5,12 @@ const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
 function checkFiles(files) {
-  const starts = new Set();
-  for (const line of fs.readFileSync(process.env.LESSTESTS_MARKS, "utf8").split("\n").filter(Boolean)) {
-    const row = JSON.parse(line);
-    if (row.start_ns != null) starts.add(row.test.split("#")[1].split("/")[0]);
-  }
+  const lines = fs.readFileSync(process.env.LESSTESTS_MARKS, "utf8").split("\n").filter(Boolean);
+  const starts = new Set(lines.map(line => JSON.parse(line)).filter(row => row.start_ns != null)
+    .map(row => row.test.split("#")[1].split("/")[0]));
   for (const file of files) {
-    if (!starts.has(encodeURIComponent(path.relative(process.cwd(), file)))) {
-      throw Error("No test marks for " + file + ". Check the runner setup and environment overrides.");
-    }
+    const id = encodeURIComponent(path.relative(process.cwd(), file));
+    if (!starts.has(id)) throw Error("No test marks for " + file + ". Check the runner setup and environment overrides.");
   }
 }
 
@@ -28,6 +25,9 @@ async function run(runner, args) {
     case "jest": {
       const flags = ["--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
       if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
+      if (args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
+        throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
+      }
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
         const output = path.join(dir, "results.json");
@@ -48,15 +48,16 @@ async function run(runner, args) {
       });
       try {
         // Inline projects and workspace files can discard root runner options.
-        for (const project of ctx.projects) {
-          project.config.runner = require.resolve("./vitest.mjs");
-          project.config.maxConcurrency = 1;
+        for (const { config } of ctx.projects) {
+          if (config.browser?.enabled || config.typecheck?.enabled) {
+            throw Error("Select only Node test projects. Vitest browser and typecheck projects are unsupported.");
+          }
+          config.runner = require.resolve("./vitest.mjs");
+          config.maxConcurrency = 1;
         }
         await ctx.start(filter);
         if (!process.env.LESSTESTS_FILE) checkFiles(ctx.state.getFiles().map(file => file.filepath));
-      } finally {
-        await ctx.close();
-      }
+      } finally { await ctx.close(); }
       return process.exitCode || 0;
     }
     case "mocha":

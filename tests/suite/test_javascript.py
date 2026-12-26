@@ -415,3 +415,28 @@ for (const filepath of ["one.js", "two.js"]) {
     env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest")
     subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
     assert len(marks.read_text().splitlines()) == 2
+
+
+def test_jest_rejects_a_second_json_destination_before_launch(node: str, tmp_path: Path) -> None:
+    command = [node, Watch.plugin_folder() / "run.cjs", "jest", "--marks", "marks", "--", "--json", "--outputFile=x"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
+    assert result.returncode and b"Remove --outputFile" in result.stderr
+    assert not (tmp_path / "x").exists()
+
+
+@pytest.mark.parametrize("setting", ["typecheck", "browser"])
+def test_vitest_explains_unsupported_projects(setting: str, node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "node.js").write_text("""
+exports.parseCLI = () => ({ filter: [], options: {} });
+exports.createVitest = async () => ({
+  projects: [{ config: { [process.env.SETTING]: {enabled: true} } }],
+  async start() { throw Error("Should not run"); },
+  async close() {}
+});
+""")
+    command = [node, Watch.plugin_folder() / "run.cjs", "vitest", "--marks", "marks"]
+    env = dict(os.environ, SETTING=setting)
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
+    assert result.returncode and b"Select only Node test projects" in result.stderr
