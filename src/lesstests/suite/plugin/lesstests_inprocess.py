@@ -416,7 +416,12 @@ class Recorder:
 
                 class Download(httpx.SyncByteStream):
                     def __iter__(self) -> Iterator[bytes]:
-                        return call.chunks(stream)
+                        try:
+                            yield from call.chunks(stream)
+                        except Exception:
+                            # Newer Starlette, such as 1.11, raises the app's error only here and not in handle_request.
+                            call.status, call.received = None, ""
+                            raise
 
                     def close(self) -> None:
                         stream.close()
