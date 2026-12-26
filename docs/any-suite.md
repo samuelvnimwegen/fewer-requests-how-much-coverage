@@ -292,8 +292,12 @@ links to other path definitions. The other items still come from the recording.
 * The server path or Swagger `basePath` must match too. Server variables use their
   defaults. Use `--base-path /api/v2` to replace the prefix, or `--base-path /` to
   clear it. For example, use the latter if a proxy removed the prefix.
+* Some descriptions use different parameter names for the same template, like
+  `GET /pets/{name}` and `DELETE /pets/{id}`. The tool uses the declaration
+  with the requested method when exactly one fits. If that method appears
+  under both names, it keeps the guess.
 * The tool keeps the guess for a missing method, a path it cannot match or a tie
-  between paths. The printed and saved reports and the `routes` entry in `reduction.json`
+  between different templates. The printed and saved reports and the `routes` entry in `reduction.json`
   give counts and call numbers for both sources. Call 1 is the first request
   after the head, including calls of tests outside the pool.
 * For absolute URLs the tool checks the server host and keeps different origins

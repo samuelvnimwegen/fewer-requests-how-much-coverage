@@ -163,13 +163,13 @@ class OpenApiRoutes:
                 continue
             if not all(_matches(literals, value) for literals, value in zip(route.segments, pieces, strict=True)):
                 continue
-            if best and route.path != best.path:
-                # The templates are equally specific. Let the recording decide instead.
+            # Some descriptions give the same parameter different names for different methods.
+            if best and route.path != best.path and _PARAMETER.sub("{}", route.path) != _PARAMETER.sub("{}", best.path):
                 return None
             best = route
             if route.method == method:
                 # A single deployed URL can come from two different paths in the document.
-                if self.document and choice and choice.source != route.source:
+                if choice and (choice.path != route.path or (self.document and choice.source != route.source)):
                     return None
                 choice = route
         return choice
