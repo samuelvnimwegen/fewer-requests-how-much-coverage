@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.record import proxy as module
+from lesstests.record import connection
 from lesstests.record.proxy import Address, RecordingProxy
 from lesstests.suite.watch import EXCHANGES, Watch
 
@@ -24,7 +24,7 @@ def _serve(server: socket.socket, stop: threading.Event) -> None:
 @pytest.mark.parametrize("any_local", [False, True])
 def test_watch_waits_as_long_as_the_test_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, any_local: bool) -> None:
     """Requirement: Long polling and quiet event streams only end when the API or the test ends them."""
-    monkeypatch.setattr(module, "CONNECT_SECONDS", 0.5)
+    monkeypatch.setattr(connection, "CONNECT_SECONDS", 0.5)
     stop = threading.Event()
     with socket.create_server(("127.0.0.1", 0)) as api:
         port = api.getsockname()[1]
