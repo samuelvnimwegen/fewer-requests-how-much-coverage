@@ -7,7 +7,7 @@ import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Self
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.recording import RecordedTest, Recording
@@ -29,8 +29,8 @@ class Call:
             The call.
         """
         parts = urlsplit(exchange.request.target)
-        query = sorted(parse_qsl(parts.query, keep_blank_values=True))
-        target = parts.path + ("?" + "&".join(f"{key}={value}" for key, value in query) if query else "")
+        query = sorted(parse_qsl(parts.query, keep_blank_values=True, errors="surrogateescape"))
+        target = parts.path + ("?" + urlencode(query, errors="surrogateescape") if query else "")
         return cls(exchange.request.method.upper(), target, exchange.response.status)
 
     def __str__(self) -> str:
@@ -45,6 +45,7 @@ class Call:
 class AnswerFields:
     """The leaves of an answer body as JSON text by their path, like `$.tags[0].name`. Other bodies are one leaf."""
 
+    _ESCAPE = str.maketrans({char: "\\" + char for char in ".[]\\"})
     _INDEX = re.compile(r"\[\d+\]")
 
     @classmethod
@@ -87,7 +88,7 @@ class AnswerFields:
     def _leaves(cls, value: Any, path: str) -> Iterator[tuple[str, Any]]:
         if isinstance(value, dict) and value:
             for key, item in value.items():
-                yield from cls._leaves(item, f"{path}.{key}")
+                yield from cls._leaves(item, f"{path}.{key.translate(cls._ESCAPE)}")
         elif isinstance(value, list) and value:
             for number, item in enumerate(value):
                 yield from cls._leaves(item, f"{path}[{number}]")
