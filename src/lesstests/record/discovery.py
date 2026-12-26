@@ -70,6 +70,7 @@ class ResumeDiscovery:
             "lesstests-java.txt",
             "lesstests-jvm-args.txt",
             "lesstests-root.txt",
+            "lesstests-run-folder.txt",
         }
 
         def unreadable(error: OSError) -> None:

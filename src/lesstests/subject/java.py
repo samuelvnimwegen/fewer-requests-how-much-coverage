@@ -551,7 +551,9 @@ class GradleProject:
 
     @property
     def run_folder(self) -> Path:
-        """The module's folder, where Gradle starts the test JVM."""
+        """The working directory Gradle gives its test JVM, or the default for older copies."""
+        if (self.workdir / "lesstests-run-folder.txt").is_file():
+            return Path(self._written("lesstests-run-folder.txt"))
         return self.workdir / self.folder_of(self.module)
 
     def prepare(self) -> None:
@@ -569,7 +571,7 @@ class GradleProject:
             "--init-script",
             str(self.INIT_SCRIPT),
             f"-Plesstests.module={self.module}",
-            f"{self.module}:lesstestsClasspath",
+            f"{self.module.rstrip(':')}:lesstestsClasspath",
         ]
         result = subprocess.run(
             command,
