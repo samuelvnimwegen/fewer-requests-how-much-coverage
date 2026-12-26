@@ -14,7 +14,7 @@ import numpy as np
 from scipy.optimize import Bounds, milp
 
 from lesstests.coverage.traffic import Item
-from lesstests.privacy import write_private
+from lesstests.privacy import private_file, write_private
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverTimeoutError, SmallestCover
 from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet
@@ -133,10 +133,10 @@ class Document:
 
     def save(self, out: Path) -> None:
         """Write both files in the pick folder."""
-        (out / "report.md").write_text("\n".join(self.markdown), encoding="utf-8", errors="backslashreplace")
-        (out / "report.html").write_text(
-            "\n".join([*self.html, "</main></body></html>"]), encoding="utf-8", errors="backslashreplace"
-        )
+        for name, lines in (("report.md", self.markdown), ("report.html", [*self.html, "</main></body></html>"])):
+            with private_file(out / name) as file:
+                file.reconfigure(errors="backslashreplace")
+                file.write("\n".join(lines))
 
 
 class PickReport:

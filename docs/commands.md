@@ -459,6 +459,8 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 `lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
 Give a full test id or a unique part. A folder uses `cover.txt` or the sole percentage list.
 Use `--pick pick/50.txt` to choose a percentage.
+Keep the original recording. For a single recording, `why` compares its SHA256 hash with the one in
+`reduction.json`. Even a change to line endings matters. Older picks without a hash still work with a warning.
 Repeat any `--looks`, `--openapi` and `--base-path` options from `reduce`. Only here means unique in this pick.
 Matching items do not guarantee that the tests check the same things.
 

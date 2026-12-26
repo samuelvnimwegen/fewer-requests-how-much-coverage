@@ -189,4 +189,4 @@ class Looks:
                 for c in row.checks
             ),
         )
-        (out / "looks.md").write_text("\n".join(doc.markdown), encoding="utf-8")
+        write_private(out / "looks.md", "\n".join(doc.markdown))

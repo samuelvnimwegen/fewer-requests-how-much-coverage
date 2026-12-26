@@ -189,3 +189,12 @@ def test_full_item_coverage_explains_the_limit_of_the_proxy(tmp_path: Path, caps
     assert "100.0%" in output
     for report in [output, (pick / "report.md").read_text(), (pick / "report.html").read_text()]:
         assert "recorded traffic items" in report and "assertions" in report
+
+
+def test_readable_reports_are_private_even_when_replacing_a_public_copy(tmp_path: Path) -> None:
+    for name in ("report.md", "report.html"):
+        (tmp_path / name).write_text("old")
+        (tmp_path / name).chmod(0o644)
+    SuitePicker(_suite()).reduce([CoverBudget()], tmp_path, report=True)
+    for name in ("report.md", "report.html"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o600
