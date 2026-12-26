@@ -63,8 +63,8 @@ can change the answers and the tests that pass.
 
 If the tests call a Python app without opening a socket, record them in the pytest process.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
-Flask and Werkzeug test clients, Django `Client` and `AsyncClient`, Django REST framework `APIClient`,
-and Django Ninja `TestClient` and `TestAsyncClient`.
+Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
+Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
 
 The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
 `aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
@@ -97,6 +97,9 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * The plugin keeps calls in memory until the session ends. It copies buffered bodies and observes
   streams as they are read. Unread streams can leave an empty or partial body. A custom upload stream
   that the client never buffers may also be missing. Django can lose the original path escaping.
+* WebTest records each dispatch, including each redirect you follow. The answer is the body WebTest
+  decoded. A WSGI adapter that passes the same request to Werkzeug or Django gets one row. A new
+  request to a different path gets its own row. WebTest can lose the original path escaping.
 * Django Ninja dispatches directly to the view. A path it cannot resolve never reaches a view
   and has no row. The plugin copies JSON and raw bodies and encodes form fields as a query string.
   Files supplied separately in `FILES` have no wire body to copy.

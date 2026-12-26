@@ -510,3 +510,69 @@ def pytest_runtest_setup(item):
     assert result.returncode == pytest.ExitCode.TESTS_FAILED
     assert "overlapped" in result.stdout + result.stderr
     assert (tmp_path / "suite.jsonl").read_bytes() == b""
+
+
+def test_webtest_follows_redirects_once_and_leaves_other_wsgi_calls_alone(tmp_path: Path) -> None:
+    for name in ("webtest", "werkzeug"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "__init__.py").touch()
+    (tmp_path / "werkzeug/test.py").write_text("""
+class Client:
+    def run_wsgi_app(self, environ, buffered=False):
+        return [b"answer"], "200 OK", []
+""")
+    (tmp_path / "webtest/app.py").write_text("""
+from types import SimpleNamespace
+from werkzeug.test import Client
+
+class TestApp:
+    __test__ = False
+    def do_request(self, req, status=None, expect_errors=None):
+        env = req.environ
+        if env["PATH_INFO"] == "/error":
+            raise RuntimeError("no response")
+        if env["PATH_INFO"] == "/start":
+            assert env["wsgi.input"].read() == b"posted"
+            follow = lambda: self.do_request(SimpleNamespace(environ={
+                "SCRIPT_NAME": "/api", "PATH_INFO": "/api/end", "QUERY_STRING": "key=a%20b"
+            }))
+            return SimpleNamespace(status_int=302, body=b"redirect", follow=follow)
+        # A WSGI adapter can pass this very request on to a second supported client.
+        env["PATH_INFO"] = env["PATH_INFO"].removeprefix(env["SCRIPT_NAME"])
+        env["paste.testing_variables"] = {}
+        Client().run_wsgi_app(dict(env))
+        Client().run_wsgi_app(dict(env, PATH_INFO="/other"))
+        return SimpleNamespace(status_int=200, body=b"done", request=req)
+""")
+    (tmp_path / "test_app.py").write_text("""
+from io import BytesIO
+from types import SimpleNamespace
+import pytest
+from webtest.app import TestApp
+from werkzeug.test import Client
+
+class App(TestApp):
+    pass
+
+def test_post():
+    app = App()
+    env = {"REQUEST_METHOD": "POST", "PATH_INFO": "/start", "wsgi.input": BytesIO(b"posted")}
+    redirect = app.do_request(req=SimpleNamespace(environ=env), status=302)
+    assert redirect.body == b"redirect"
+    with pytest.raises(RuntimeError):
+        app.do_request(SimpleNamespace(environ={"PATH_INFO": "/error"}))
+    response = redirect.follow()
+    assert response.body == b"done"
+    Client().run_wsgi_app(response.request.environ)
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    test = "test_app.py::test_post"
+    assert suite.calls == [
+        Call(test, "POST", "/start", 302, b"posted", b"redirect"),
+        Call(test, "GET", "/api/end?key=a%20b", 200, b"", b"done"),
+        Call(test, "GET", "/api/other?key=a%20b", 200, b"", b"answer"),
+        Call(test, "GET", "/api/end?key=a%20b", 200, b"", b"answer"),
+    ]
+    assert "1 unanswered" in result.stdout

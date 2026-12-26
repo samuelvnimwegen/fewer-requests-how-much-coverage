@@ -6,6 +6,7 @@ import json
 import os
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import import_module
@@ -88,6 +89,7 @@ class Recorder:
         self.outcomes: dict[str, str | None] = {}
         self.pending: set[str] = set()
         self.requests: list[Request] = []
+        self._webtest: ContextVar[dict[str, Any] | None] = ContextVar("webtest", default=None)
         self.rows: list[dict[str, Any]] = []
         self.unowned = self.unanswered = self.incomplete = 0
 
@@ -305,12 +307,61 @@ class Recorder:
             body = payload.getvalue()
         return self.start(env.get("REQUEST_METHOD", env.get("method", "GET")), target, body)
 
+    def webtest(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Observe one TestApp dispatch. Following a redirect dispatches another request."""
+        if not hasattr(getattr(module, "TestApp", None), "do_request"):
+            return
+        handle = module.TestApp.do_request
+
+        @wraps(handle)
+        def dispatch(instance: Any, req: Any, *args: Any, **kwargs: Any) -> Any:
+            env = req.environ
+            # WebTest strips a repeated mount point before calling the WSGI app.
+            script = env.get("SCRIPT_NAME", "")
+            path = env.get("PATH_INFO", "")
+            prepared = {**env, "PATH_INFO": path[len(script) :]} if script and path.startswith(script) else env
+            call = self.environ(prepared)
+            active = self._webtest.set(env)
+            try:
+                response = handle(instance, req, *args, **kwargs)
+            finally:
+                self._webtest.reset(active)
+            # TestApp has already decoded and buffered the response.
+            call.status = response.status_int
+            # WebTest allows a response whose body cannot be joined into bytes.
+            with contextlib.suppress(TypeError):
+                call.answer.extend(response.body)
+                call.complete = True
+            return response
+
+        patch.setattr(module.TestApp, "do_request", dispatch)
+
+    def _forwarded(self, env: Any) -> bool:
+        """Recognize the same WSGI request even when an adapter copied the environment.
+
+        Returns:
+            Whether WebTest already owns this dispatch.
+        """
+        active = self._webtest.get()
+        if active is None:
+            return False
+        if env is active:
+            return True
+        variables = active.get("paste.testing_variables")
+        if variables is None or env.get("paste.testing_variables") is not variables:
+            return False
+        return all(
+            env.get(key) == active.get(key) for key in ("REQUEST_METHOD", "SCRIPT_NAME", "PATH_INFO", "QUERY_STRING")
+        )
+
     def werkzeug(self, patch: pytest.MonkeyPatch, client: Any) -> None:
         """Observe each Flask or Werkzeug dispatch without forcing a response to buffer."""
         handle = client.run_wsgi_app
 
         @wraps(handle)
         def dispatch(instance: Any, environ: Any, buffered: bool = False) -> Any:
+            if self._forwarded(environ):
+                return handle(instance, environ, buffered=buffered)
             call = self.environ(environ)
             source, status, headers = handle(instance, environ, buffered=buffered)
             call.status = int(status.split()[0])
@@ -351,6 +402,8 @@ class Recorder:
 
         @wraps(handle)
         def dispatch(handler: Any, environ: Any) -> Any:
+            if self._forwarded(environ):
+                return handle(handler, environ)
             return observe(self.environ(environ), handle(handler, environ))
 
         patch.setattr(client.ClientHandler, "__call__", dispatch)
@@ -531,6 +584,7 @@ def install(config: Any, output: str) -> None:
         recorder.werkzeug(patch, werkzeug.Client)
     if django := _optional("django.test.client"):
         recorder.django(patch, django)
+    ClientImport(config, patch, "webtest.app", recorder.webtest)
     ClientImport(config, patch, "ninja.testing.client", recorder.ninja)
     if aiohttp := _optional("aiohttp.test_utils"):
         recorder.aiohttp(patch, aiohttp)
