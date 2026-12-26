@@ -201,6 +201,8 @@ class Recorder:
             f"lesstests: {len(self.rows)} requests, {self.unowned} outside tests, {self.unanswered} unanswered, "
             f"{self.incomplete} streams not read to the end. See {self.path}"
         )
+        if self.incomplete:
+            terminalreporter.write_line("For Flask clients, see docs/pytest.md#unread-flask-responses")
 
     def start(self, method: str, target: str, body: bytes = b"") -> Request:
         """Remember the owner now, even if another test reads the response later.

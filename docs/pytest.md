@@ -41,6 +41,7 @@ lesstests reduce --recording run/suite.jsonl --out pick
 This writes the joined layout directly. You can also put the plugin folder on `PYTHONPATH` and
 use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folder together.
 Use a fresh output file and keep it private. URLs and bodies can hold secrets.
+If a test starts another pytest process, record that child suite separately with the plugin.
 
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
@@ -78,6 +79,20 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * Check the pytest summary for unfinished response streams and requests without an answer.
   A client exception before a response is returned counts as unanswered and leaves no row.
   If several apps share a method and path, the layout cannot tell them apart.
+
+### Unread Flask responses
+
+For `streams not read to the end`, try this in `conftest.py` only while recording small, finite Flask responses.
+
+```python
+from functools import partialmethod
+from flask.testing import FlaskClient
+
+FlaskClient.open = partialmethod(FlaskClient.open, buffered=True)
+```
+
+This reads responses into memory and can change when a stream closes. Remove it before checking the pick.
+Django clients already expose ordinary bodies. For streaming responses the plugin only sees what the test reads.
 
 ## When the client uses a network port
 
