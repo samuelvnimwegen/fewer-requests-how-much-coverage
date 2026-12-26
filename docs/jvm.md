@@ -199,4 +199,5 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 * A test starts before its `beforeEach`. Requests in `afterEach`, `beforeAll` and `afterAll` stay outside the tests.
 * A route test that rejects a request has no status, so it counts as unanswered and stays in the pick.
 * Requests that call an http4s route or a Play controller directly are not recorded. Join then shows zero requests.
+  Let these tests call a server on a port and record them with the proxy.
 * Keep suites and async tests serial. `join` refuses overlapping tests.

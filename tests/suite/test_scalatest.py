@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import shutil
@@ -46,7 +47,7 @@ public class Engine {
     public static class Request {
         final String uri;
         final Body body;
-        Request(String uri, String body) { this.uri = uri; this.body = new Body(body); }
+        public Request(String uri, String body) { this.uri = uri; this.body = new Body(body); }
         public Request method() { return this; }
         public String value() { return "POST"; }
         public Request uri() { return this; }
@@ -57,7 +58,7 @@ public class Engine {
         final Kit $outer = new Kit();
         final int status;
         final Body body;
-        Result(int status, String body) { this.status = status; this.body = new Body(body); }
+        public Result(int status, String body) { this.status = status; this.body = new Body(body); }
         public boolean handled() { return status > 0; }
         public Result rawResponse() { return this; }
         public Result response() { entity(); return this; }
@@ -175,3 +176,94 @@ def test_scalatest_command_attaches_an_agent_with_the_asm_of_the_scala_compiler(
         assert not any(name.startswith("META-INF/services") for name in archive.namelist())
     Listener("scalatest").build(tmp_path / "proxy", None)
     assert not (tmp_path / "proxy/exchanges.jsonl").exists()
+
+
+ARROWS = ("RouteTest$TildeArrow$$anon$1", "RouteTest$TildeBangArrow$$anon$2", "RouteTest$$anon$3", "RouteTest$$anon$14")
+ROUTE_TEST = """
+package %s.http.scaladsl.testkit;
+
+import lesstests.Engine;
+import lesstests.ScalaCalls;
+
+public class Routes {
+    static class RouteTestResult extends Engine.Result {
+        final Engine.Kit $outer = new Engine.Kit();
+        RouteTestResult() { super(200, "ok"); }
+    }
+
+    public static void run() {
+        ScalaCalls.report(new Routes(), "calls", "reportTestStarting");
+        %s
+        ScalaCalls.report(new Routes(), "calls", "reportTestSucceeded");
+    }
+}
+"""
+
+
+def test_agent_finds_route_tests_compiled_by_scala_2_and_scala_3(tmp_path: Path) -> None:
+    package = "jdk.internal.org.objectweb.asm"
+    compilers = [
+        javac
+        for javac in sorted(Path("/usr/lib/jvm").glob("*/bin/javac"))
+        if not subprocess.run(
+            [javac.with_name("javap"), "--module", "java.base", f"{package}.ClassReader"],
+            capture_output=True,
+            check=False,
+        ).returncode
+    ]
+    if not compilers:
+        pytest.skip("needs a JDK that holds ASM")
+    javac = compilers[0]
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    for name in ("ScalaAgent", "ScalaCalls", "SpringCalls", "SuiteMark"):
+        text = (SUPPORT / f"{name}.java").read_text()
+        (sources / f"{name}.java").write_text(text.replace("scala.tools.asm", package))
+    (sources / "Tuple2.java").write_text(TUPLE)
+    (sources / "Engine.java").write_text(HARNESS)
+    kits = ("akka", "org.apache.pekko")
+    for kit in kits:
+        folder = sources / kit
+        folder.mkdir()
+        calls = [f'new {name}().apply(new Engine.Request("/{kit}/{i}", ""));' for i, name in enumerate(ARROWS)]
+        (folder / "Routes.java").write_text(ROUTE_TEST % (kit, "\n        ".join(calls)))
+        for name in ARROWS:
+            (folder / f"{name}.java").write_text(
+                f"package {kit}.http.scaladsl.testkit; class {name} {{ Routes.RouteTestResult "
+                "apply(lesstests.Engine.Request request) { return new Routes.RouteTestResult(); } }"
+            )
+    runs = "".join(f"{kit}.http.scaladsl.testkit.Routes.run(); " for kit in kits)
+    (sources / "Main.java").write_text(
+        f"public class Main {{ public static void main(String[] args) {{ {runs} lesstests.ScalaCalls.done(); }} }}"
+    )
+    export = ["--add-exports", f"java.base/{package}=ALL-UNNAMED"]
+    classes = tmp_path / "classes"
+    files = [str(file) for file in sources.rglob("*.java")]
+    subprocess.run([javac, *export, "-proc:none", "-d", classes, *files], check=True)
+    agent = tmp_path / "agent.jar"
+    with ZipFile(agent, "w") as jar:
+        jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: lesstests.ScalaAgent\n\n")
+    subprocess.run(
+        [javac.with_name("java"), *export, f"-javaagent:{agent}=calls", "-cp", classes, "Main"],
+        env=os.environ | {"LESSTESTS_MARKS": str(tmp_path / "marks.jsonl")},
+        check=True,
+    )
+    rows = map(json.loads, (tmp_path / "exchanges.jsonl").read_text().splitlines())
+    assert [row["target"] for row in rows] == [f"/{kit}/{i}" for kit in kits for i in range(len(ARROWS))]
+
+
+@pytest.mark.parametrize("scala", [True, False])
+def test_join_explains_a_scalatest_recording_without_requests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], scala: bool
+) -> None:
+    with ZipFile(tmp_path / "lesstests.jar", "w") as jar:
+        jar.writestr("lesstests/ScalaCalls.class" if scala else "lesstests/JUnitMarks.class", "")
+    mark = {"test": "demo.RoutesSpec#lists pets", "start_ns": 10, "end_ns": 20, "outcome": "passed"}
+    (tmp_path / "marks.jsonl").write_text(json.dumps(mark) + "\n")
+    (tmp_path / "exchanges.jsonl").touch()
+    cli.main(["join", "--run", str(tmp_path)])
+    message = capsys.readouterr().err
+    assert "No HTTP requests recorded." in message
+    assert ("http4s route" in message) is scala
+    assert ("scalatest-with-sbt" in message) is scala
+    assert ("java-test-server-ports" in message) is not scala

@@ -730,6 +730,31 @@ class JoinCommand:
         """Declare the run folder."""
         parser.add_argument("--run", type=Path, required=True, help="a run folder written by `watch` and the suite")
 
+    @staticmethod
+    def _advice(jar: Path) -> str:
+        """Say why a JVM recording can hold tests without any request.
+
+        Returns:
+            The advice for the runner of this listener.
+        """
+        from zipfile import ZipFile, is_zipfile
+
+        files: list[str] = []
+        if is_zipfile(jar):
+            with ZipFile(jar) as archive:
+                files = archive.namelist()
+        if "lesstests/ScalaCalls.class" not in files:
+            return (
+                "With a proxy, point the test client at --listen and set --upstream to the server port. "
+                "See docs/jvm.md#java-test-server-ports."
+            )
+        return (
+            "ScalaTest with --in-process sees only route tests of Akka HTTP and Pekko HTTP. "
+            "Other tests need --listen and --upstream and a client that calls the --listen port. "
+            "This also holds for tests that call an http4s route or a Play controller directly. "
+            "See docs/jvm.md#scalatest-with-sbt."
+        )
+
     def run(self, args: argparse.Namespace) -> None:
         """Write `suite.jsonl` and print what it holds.
 
@@ -786,11 +811,7 @@ class JoinCommand:
             and not (owned or recording.unowned or join.unanswered)
             and (args.run / "lesstests.jar").is_file()
         ):
-            print(
-                "No HTTP requests recorded. With a proxy, point the test client at --listen and set --upstream "
-                "to the server port. See docs/jvm.md#java-test-server-ports.",
-                file=sys.stderr,
-            )
+            print("No HTTP requests recorded.", self._advice(args.run / "lesstests.jar"), file=sys.stderr)
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
         if join.retried:

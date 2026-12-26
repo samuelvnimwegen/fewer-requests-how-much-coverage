@@ -14,13 +14,14 @@ public final class ScalaAgent implements ClassFileTransformer, Opcodes {
         instrumentation.addTransformer(new ScalaAgent());
     }
 
-    /** The start of the hooked method in this class, or null. A route test hides its arrow in an unnamed class. */
+    /** The start of the hooked method in this class, or null. A route test hides its arrow in an unnamed class.
+     * Scala 2 names it after the arrow and Scala 3 after RouteTest. */
     private static String target(String name) {
         if (name == null) return null;
         if (name.equals("org/scalatest/Suite$")) return "reportTest";
         if (name.equals("org/scalatest/Filter")) return "apply";
         if (name.equals("org/scalatest/tools/Framework$ScalaTestRunner")) return "done";
-        if (name.matches("(akka|org/apache/pekko)/http/scaladsl/testkit/RouteTest\\$Tilde(Bang)?Arrow\\$\\$anon\\$\\d+")) {
+        if (name.matches("(akka|org/apache/pekko)/http/scaladsl/testkit/RouteTest(\\$Tilde(Bang)?Arrow)?\\$\\$anon\\$\\d+")) {
             return "apply";
         }
         return null;
