@@ -1,8 +1,9 @@
 # Record a Rust integration test target
 
 Use one Cargo package and one integration target with the standard Rust test
-harness. The tests must call a real HTTP port. Calls such as Tower `oneshot`
-or Actix `test::call_service` stay inside the process and never reach the proxy.
+harness. The tests must call a real HTTP port. For axum tests that call the app
+with Tower `oneshot`, see [axum without a port](#axum-without-a-port). Calls through
+Actix `test::call_service` or the Rocket local client cannot be recorded.
 
 Run from the package folder. Here `tests/api.rs` reads its base URL from
 `API`. Replace `api` and `API` with the target and setting your tests use.
@@ -73,3 +74,31 @@ cat checked/repaired.txt
 An id like `rust.api#pets::create` names the target and the full test name.
 Repair runs the listed names in file order. The helper rejects unknown or
 duplicate ids and writes JUnit XML only after every selected test finishes.
+
+## axum without a port
+
+This needs axum 0.7 or newer. Copy the recording layer with
+`python -m lesstests.suite.rust --install src/lesstests.rs`. Declare it with
+`#[cfg(test)] mod lesstests;` and add it as the last layer of the app in the tests.
+When the tests share one `app()`, this function in the test module is enough. The
+tests then call it instead of the original.
+
+```rust
+fn app() -> Router {
+    super::app().layer(axum::middleware::from_fn(crate::lesstests::record))
+}
+```
+
+Choose the target with `--lib`, `--bin NAME` or `--test NAME`. No proxy is needed.
+
+```sh
+python -m lesstests.suite.rust --lib --record run/suite.jsonl
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'python -m lesstests.suite.rust --lib --file {file} --report {report}'
+```
+
+Only apps with the layer record requests. If the last line counts passing tests with no
+recorded request, look there for an app without the layer. The layer reads both bodies into memory while
+recording, so avoid endless streams. A handler that panics leaves a request without
+an answer. Outside a recording the layer passes each request on unchanged.

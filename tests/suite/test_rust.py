@@ -7,6 +7,7 @@ import pytest
 
 from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite.control import Control
+from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.rust import RustTests
 from lesstests.suite.watch import SuiteJoin
 
@@ -50,10 +51,14 @@ def test_expected_panic_counts_as_a_pass() -> None:
     assert RustTests.outcome("panic", _output("panic - should panic", "ok", (1, 0, 0)), 0) == "passed"
 
 
-def _fake_cargo(monkeypatch: pytest.MonkeyPatch, listing: str = LIST, *, crash: bool = False) -> list[str]:
+def _fake_cargo(
+    monkeypatch: pytest.MonkeyPatch, listing: str = LIST, *, crash: bool = False, calls: dict[str, str] | None = None
+) -> list[str]:
     started: list[str] = []
 
-    def run(command: list[str | Path], *, stdout: int, check: bool) -> subprocess.CompletedProcess[bytes]:
+    def run(
+        command: list[str | Path], *, stdout: int, check: bool, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
         assert stdout == subprocess.PIPE and not check
         if command[0] == "cargo":
             assert command[1:] == ["test", "--test", "api", "--no-run", "--message-format=json-render-diagnostics"]
@@ -69,6 +74,9 @@ def _fake_cargo(monkeypatch: pytest.MonkeyPatch, listing: str = LIST, *, crash: 
         name = str(command[3])
         assert command[1:] == ["--test-threads=1", "--exact", name, "--format", "pretty", "--color", "never"]
         started.append(name)
+        assert env is not None and ("LESSTESTS_RUST_RECORD" in env) == (calls is not None)
+        if calls and name in calls:
+            Path(env["LESSTESTS_RUST_RECORD"]).write_text(calls[name])
         code, text = {"nested::one": (0, GOOD), "two": (101, BAD), "three": (0, SKIP)}[name]
         return subprocess.CompletedProcess(command, code, b"" if crash else text.encode())
 
@@ -166,3 +174,106 @@ def test_rust_interrupted_between_processes_refuses_the_completed_prefix(
             control.stop()
     with pytest.raises(ValueError, match="Record the full suite again"):
         SuiteJoin.read(control.path)
+
+
+def test_calls_without_a_port_belong_to_the_test_of_their_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sent = "POST\t/pets?x=1\t546f6d\t201\t7b7d\n"
+    monkeypatch.setenv("LESSTESTS_RUST_RECORD", "old")
+    calls = {"nested::one": sent + "GET\t/pets\t\t200\t\n", "two": "GET\t/panic\t\t0\t\n"}
+    started = _fake_cargo(monkeypatch, calls=calls)
+    path = tmp_path / "run" / "suite.jsonl"
+    tests = RustTests.build("api")
+    assert not tests.record(path)
+    assert started == ["nested::one", "two", "three"]
+    recording = SuiteRecording.load(path)
+    assert recording.outcomes == {
+        "rust.api#nested::one": "passed",
+        "rust.api#two": "failed",
+        "rust.api#three": "skipped",
+    }
+    assert recording.unanswered == 1
+    assert [(c.test, c.method, c.target, c.request_body, c.status, c.answer_body) for c in recording.calls] == [
+        ("rust.api#nested::one", "POST", "/pets?x=1", b"Tom", 201, b"{}"),
+        ("rust.api#nested::one", "GET", "/pets", b"", 200, b""),
+        ("rust.api#two", "GET", "/panic", b"", None, b""),
+    ]
+    with pytest.raises(FileExistsError):
+        tests.record(path)
+
+
+def test_a_repair_run_never_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LESSTESTS_RUST_RECORD", "old")
+    _fake_cargo(monkeypatch)
+    assert RustTests.build("api").run(None, ["rust.api#nested::one"], tmp_path / "report.xml")
+
+
+def test_a_recording_without_the_layer_names_the_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fake_cargo(monkeypatch, calls={})
+    with pytest.raises(ValueError, match="--install"):
+        RustTests.build("api").record(tmp_path / "suite.jsonl")
+    assert not (tmp_path / "suite.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "option", "name"),
+    [("bin", "server", ["--bin", "server"], "server"), ("lib", None, ["--lib"], "pets")],
+)
+def test_unit_tests_of_a_binary_or_library_can_be_chosen(
+    monkeypatch: pytest.MonkeyPatch, kind: str, target: str | None, option: list[str], name: str
+) -> None:
+    """Requirement: Rust tests often stand next to the code. The normal program itself is not a test binary."""
+
+    def run(command: list[str], *, stdout: int, check: bool) -> subprocess.CompletedProcess[bytes]:
+        assert command[:-2] == ["cargo", "test", *option] and stdout == subprocess.PIPE and not check
+        rows = [
+            {
+                "reason": "compiler-artifact",
+                "target": {"kind": [kind], "name": name},
+                "profile": {"test": test},
+                "executable": path,
+            }
+            for test, path in ((False, "/program"), (True, "/tests"))
+        ]
+        return subprocess.CompletedProcess(command, 0, "\n".join(map(json.dumps, rows)).encode())
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert RustTests.build(target, kind) == RustTests(name, Path("/tests"))
+
+
+def test_the_layer_is_copied_once(tmp_path: Path) -> None:
+    target = tmp_path / "lesstests.rs"
+    RustTests.install(target)
+    assert "pub async fn record" in target.read_text()
+    with pytest.raises(FileExistsError):
+        RustTests.install(target)
+
+
+@pytest.mark.parametrize(
+    ("quiet", "notice"),
+    [
+        (0, ""),
+        (1, "1 passing test with no recorded request.\n"),
+        (2, "2 passing tests with no recorded request.\n"),
+    ],
+)
+def test_a_recording_counts_the_passing_tests_without_a_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], quiet: int, notice: str
+) -> None:
+    """Requirement: An app without the layer loses its requests. This count is the only sign of it."""
+    names = ["one", "two", "three"]
+    outcomes = {f"rust.api#{name}": "passed" for name in names} | {"rust.api#red": "failed", "rust.api#off": "skipped"}
+    tests = RustTests("api", Path("/api"))
+
+    def one(name: str, log: Path | None = None) -> str:
+        if log and name in names[quiet:]:
+            log.write_text("GET\t/pets\t\t0\t\n")
+        return outcomes[f"rust.api#{name}"]
+
+    monkeypatch.setattr(RustTests, "discover", lambda _: {test: test.removeprefix("rust.api#") for test in outcomes})
+    monkeypatch.setattr(RustTests, "_one", staticmethod(one))
+    tests.record(tmp_path / "suite.jsonl")
+    output = capsys.readouterr().out
+    assert output.endswith(notice)
+    assert ("no recorded request" in output) == bool(notice)
