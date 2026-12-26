@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -78,8 +79,12 @@ class PhoenixTests:
         return SuiteRecording(list(outcomes), outcomes, calls)
 
     @classmethod
-    def run(cls, paths: list[str], expected: str = "") -> SuiteRecording:
+    def run(cls, paths: list[str], expected: Sequence[str] = ()) -> SuiteRecording:
         """Run Mix with the hook loaded before test compilation.
+
+        Args:
+            paths: Test files or folders, each with an optional line.
+            expected: The only tests that may run, or nothing to allow all.
 
         Returns:
             The validated recording.
@@ -89,15 +94,53 @@ class PhoenixTests:
             private_file(events, exclusive=True).close()
             env = dict(os.environ, MIX_ENV="test", LESSTESTS_EVENTS=str(events))
             if expected:
-                env["LESSTESTS_EXPECT"] = expected
+                names = Path(folder) / "expected"
+                names.write_text("\n".join(expected), "utf-8")
+                env["LESSTESTS_EXPECT"] = str(names)
             command = ["elixir", "-r", str(HOOK), "-S", "mix", "test", "--max-cases", "1", "--seed", "0"]
             command.extend(["--formatter", "LessTests.Formatter", "--formatter", "ExUnit.CLIFormatter"])
+            if len(expected) > 1:
+                command.extend(["--max-requires", "1"])
             result = subprocess.run(command + paths, env=env, check=False)
             return cls.read(events, result.returncode, strict=bool(expected))
 
+    @staticmethod
+    def version() -> tuple[int, int]:
+        """Ask Elixir for its version.
+
+        Returns:
+            The first two numbers, or zeros if the answer holds none.
+        """
+        answer = subprocess.run(["elixir", "--short-version"], capture_output=True, text=True, check=False).stdout
+        found = re.search(r"^(\d+)\.(\d+)\.", answer, re.MULTILINE)
+        return (int(found[1]), int(found[2])) if found else (0, 0)
+
+    @classmethod
+    def in_one_start(cls, ids: list[str]) -> dict[str, str]:
+        """Run the whole list with one Mix start.
+
+        Returns:
+            The outcome of every test, or nothing if Mix cannot run this list in order.
+        """
+        version = cls.version()
+
+        # Older versions have no --max-requires and load the files in any order.
+        if len(ids) < 2 or version < (1, 18):
+            return {}
+
+        # From 1.19 on, Mix loads files that are named one by one from last to first.
+        lines = [test.partition("#")[0] for test in ids]
+        run = cls.run(lines[::-1] if version >= (1, 19) else lines, ids)
+        if run.tests == ids:
+            return run.outcomes
+        print("Mix changed the order of this list. Each test now gets its own Mix start.")
+        return {}
+
     @classmethod
     def replay(cls, ids: list[str], report: Path) -> bool:
-        """Run one file and line per process, in order, and check the full names.
+        """Run the listed tests in order and check the full names.
+
+        One Mix start runs the whole list. If Mix cannot keep the order, every test gets its own start.
 
         Returns:
             Whether the run had no test failures.
@@ -111,12 +154,13 @@ class PhoenixTests:
             or any(not re.fullmatch(r"(?!-)[^#:\n]+\.exs:[1-9]\d*#.+", t) for t in ids)
         ):
             raise ValueError("Expected unique Phoenix test ids.")
-        outcomes = {}
-        for test in ids:
-            run = cls.run([test.partition("#")[0]], test)
-            if run.tests != [test]:
-                raise ValueError("Mix did not run the exact Phoenix test.")
-            outcomes[test] = run.outcomes[test]
+        outcomes = cls.in_one_start(ids)
+        if not outcomes:
+            for test in ids:
+                run = cls.run([test.partition("#")[0]], [test])
+                if run.tests != [test]:
+                    raise ValueError("Mix did not run the exact Phoenix test.")
+                outcomes[test] = run.outcomes[test]
         JUnitReport(report).write(outcomes.items())
         return "failed" not in outcomes.values()
 
