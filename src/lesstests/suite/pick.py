@@ -189,7 +189,8 @@ class SuitePicker:
         self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
         counts = self.traffic.counts
-        self.automatic = frozenset(self.traffic.incomplete_uploads) | frozenset(recording.incomplete_requests)
+        self.incomplete = frozenset(self.traffic.incomplete_uploads) | frozenset(recording.incomplete_requests)
+        self.automatic = self.incomplete | frozenset(self.traffic.websockets)
         self.tests = sorted(t for t in recording.tests if recording.passed(t) and (counts[t] or t in self.automatic))
         self.no_requests = [
             t for t in recording.tests if recording.passed(t) and not counts[t] and t not in self.automatic
@@ -267,7 +268,7 @@ class SuitePicker:
         if self.automatic and isinstance(budget, Budget) and budget.size(len(self.tests)) < len(self.required_tests):
             raise BudgetTooSmallError(
                 f"{budget.label} cannot fit {len(self.required_tests)} tests required by "
-                "incomplete uploads, unreadable requests or --keep. "
+                "incomplete uploads, unreadable requests, WebSockets or --keep. "
                 "Use a larger budget or cover."
             )
         solution = self.remaining.choose(budget, self.requests, len(self.required_tests), self.solver_seconds)
@@ -365,19 +366,8 @@ class SuitePicker:
         Returns:
             The summary of the new picks.
         """
-        recorded = self.recording.tests
-        lists = {f"{pick.budget.rstrip('%')}.txt": pick.tests for pick in picks}
-
-        # Repair needs the order. It leaves first and comes back last, so a stopped run leaves nothing to repair.
-        lists["order.txt"] = recorded
         self.retire(out)
-        for name in reversed(lists):
-            (out / name).unlink(missing_ok=True)
-        with TemporaryDirectory(dir=out, prefix=".lists-") as whole:
-            for name, tests in lists.items():
-                write_private(Path(whole) / name, "".join(f"{test}\n" for test in tests))
-            for name in lists:
-                (Path(whole) / name).replace(out / name)
+        recorded = self.recording.tests
         summary = {
             "tests": len(recorded),
             "pool": len(self.tests),
@@ -399,14 +389,6 @@ class SuitePicker:
                 summary["recording_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
         if self.parts:
             summary.update(parts=len(self.parts), unanswered=self.recording.unanswered)
-            selected = {pick.budget.rstrip("%"): set(pick.tests) for pick in picks}
-            for number, tests in enumerate(self.parts, 1):
-                folder = out / f"part-{number}"
-                folder.mkdir()
-                write_private(folder / "order.txt", "".join(f"{test}\n" for test in tests))
-                for label, kept in selected.items():
-                    text = "".join(f"{test}\n" for test in tests if test in kept)
-                    write_private(folder / f"{label}.txt", text)
         if self.traffic.unreadable:
             summary["unreadable"] = dict(sorted(self.traffic.unreadable.items()))
         if self.checks is not None:
@@ -416,12 +398,14 @@ class SuitePicker:
         if self.listed:
             summary["required_tests"] = len(self.listed)
         if self.recording.incomplete_requests:
-            summary["incomplete_tests"] = len(self.automatic)
+            summary["incomplete_tests"] = len(self.incomplete)
         if self.traffic.incomplete_uploads:
             summary["incomplete_uploads"] = self.traffic.incomplete_uploads.total()
+        if self.traffic.websockets:
+            summary["websockets"] = self.traffic.websockets.total()
         if layout is not None and layout.is_file() and DailyItems.available(layout):
             summary["daily"] = DailyItems.evidence(layout, self, picks)
-        write_private(out / "reduction.json", json.dumps(summary, indent=1))
+        self._replace_lists(out, picks, json.dumps(summary, indent=1))
         if any(pick.warning for pick in picks):
             text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()
             write_private(out / "reduction.md", text)
@@ -430,6 +414,34 @@ class SuitePicker:
 
             PickReport(self, picks).write(out)
         return summary
+
+    def _replace_lists(self, out: Path, picks: list[Pick], summary: str) -> None:
+        """Remove the earlier lists, write the new ones in full and then move them into place.
+
+        The summary goes first, since the next `retire` finds the lists through it. The order goes last,
+        since repair needs it. So a stopped run leaves nothing that repair accepts or `retire` misses.
+        """
+        lists = {f"{pick.budget.rstrip('%')}.txt": pick.tests for pick in picks}
+        for name in ("order.txt", *lists):
+            (out / name).unlink(missing_ok=True)
+        with TemporaryDirectory(dir=out, prefix=".lists-") as temp:
+            whole = Path(temp)
+            write_private(whole / "reduction.json", summary)
+            for number, tests in enumerate(self.parts, 1):
+                (whole / f"part-{number}").mkdir()
+                chosen = set(tests)
+                for name, kept in lists.items():
+                    self._save(whole / f"part-{number}" / name, [test for test in kept if test in chosen])
+                self._save(whole / f"part-{number}/order.txt", tests)
+            lists["order.txt"] = self.recording.tests
+            for name, tests in lists.items():
+                self._save(whole / name, tests)
+            for name in ["reduction.json", *(f"part-{n}" for n in range(1, len(self.parts) + 1)), *lists]:
+                (whole / name).replace(out / name)
+
+    @staticmethod
+    def _save(path: Path, tests: list[str]) -> None:
+        write_private(path, "".join(f"{test}\n" for test in tests))
 
 
 class ReductionReport:
@@ -468,6 +480,8 @@ class ReductionReport:
             counts = ", ".join(f"{n} {label}" for label, n in missed.items())
             hint = " " + Brotli.HELP if "br" in missed else ""
             lines.insert(1, f"Could not decode {sum(missed.values())} recorded bodies ({counts}).{hint}")
+        if count := self.summary.get("websockets"):
+            lines.insert(1, self.websocket_notice(count))
         if self.summary.get("incomplete_tests") or self.summary.get("incomplete_uploads"):
             lines.insert(
                 1, self.keep_notice(self.summary.get("incomplete_uploads", 0), self.summary.get("incomplete_tests", 0))
@@ -513,6 +527,17 @@ class ReductionReport:
         if count == 1:
             return "1 call has an incomplete upload. Its test is always kept."
         return f"{count} calls have an incomplete upload. Their tests are always kept."
+
+    @staticmethod
+    def websocket_notice(count: int) -> str:
+        """Explain why passing tests with a WebSocket must stay.
+
+        Returns:
+            A summary without test names.
+        """
+        if count == 1:
+            return "1 call opened a WebSocket. Its test is always kept."
+        return f"{count} calls opened a WebSocket. Their tests are always kept."
 
     @staticmethod
     def _share(part: int, whole: int) -> str:

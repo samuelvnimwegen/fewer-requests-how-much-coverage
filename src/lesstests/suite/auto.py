@@ -135,6 +135,7 @@ class AutoRun:
             return code
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
+            runner.prefix = suite.prefix(recording.tests)
         study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
         try:
             result = study.repair(checked)

@@ -10,6 +10,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import PytestSources
 
 
 def _pytest_hash(name: str, data: bytes) -> str:
@@ -170,6 +171,9 @@ def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp
     }
     (tmp_path / "plan.json").write_text(DailyPlan.encode(plan))
     args = ("--lesstests-daily", "plan.json")
+    empty = _pytest(tmp_path, *args, "-k", "missing")
+    assert empty.returncode == pytest.ExitCode.NO_TESTS_COLLECTED
+    assert "0 ran, 0 left out, 0 new or changed" in empty.stdout
     filtered = _pytest(tmp_path, *args, "-k", "copy")
     assert filtered.returncode == 0
     assert "test_copy PASSED" in filtered.stdout
@@ -177,6 +181,8 @@ def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp
     skipped = _pytest(tmp_path, *args)
     assert skipped.returncode == 1
     assert "covering test did not run" in skipped.stdout
+    assert "0 ran, 1 left out, 0 new or changed" in skipped.stdout
+    assert "1 skipped, 1 deselected" in skipped.stdout
     conflict = _pytest(tmp_path, *args, "--lesstests-marks", "marks.jsonl")
     assert conflict.returncode == pytest.ExitCode.USAGE_ERROR
     assert not (tmp_path / "marks.jsonl").exists()
@@ -251,6 +257,7 @@ def test_daily_requires_one_complete_attempt(
     plan = {"version": 1, "recorded": 1, "sources": {"kept": "a" * 64, "copy": "b" * 64}, "dropped": {"copy": ["kept"]}}
     path.write_text(DailyPlan.encode(plan))
     daily = Daily(path)
+    assert (daily.left, daily.changed) == (0, 0)
     daily.required.add("kept")
     for attempt in (first, retry):
         for when, outcome in zip(("setup", "call", "teardown"), attempt, strict=True):
@@ -452,6 +459,30 @@ def test_partial_suite_respects_custom_python_files_and_loaded_fixture_imports(
     assert "2 ran, 0 left out" in _pytest(tmp_path, *args).stdout
 
 
+def test_a_broken_helper_beside_the_tests_brings_them_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: The daily run and the offline check both see an edited helper outside a `tests` folder."""
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "e2e"
+    folder.mkdir()
+    (folder / "test_api.py").write_text(
+        "from support.client import ok\ndef test_owner(): pass\ndef test_copy(): assert ok\n"
+    )
+    helper = tmp_path / "support/client.py"
+    helper.parent.mkdir()
+    helper.write_text("ok = True")
+    (tmp_path / "app.py").write_text("import models")
+    (tmp_path / "models.py").write_text("")
+    plan = _plan(tmp_path)
+    args = ("--lesstests-daily", str(plan))
+    (tmp_path / "models.py").write_text("changed = True")
+    assert "1 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    assert not DailyPlan(plan).stale(None)
+    helper.write_text("ok = False")
+    result = _pytest(tmp_path, *args)
+    assert result.returncode == 1 and "2 ran, 0 left out" in result.stdout
+    assert DailyPlan(plan).stale(None)
+
+
 def test_pytest_plugins_string_loads_a_test_shaped_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     tests = tmp_path / "tests"
@@ -491,4 +522,15 @@ def test_dynamic_loaders_include_other_test_files_without_running_them(tmp_path:
     before = PytestSources(tmp_path, {target}).digest(target)
     other.write_text("raise AssertionError('changed')")
     after = PytestSources(tmp_path, {target}).digest(target)
+    assert before and after and before != after
+
+
+def test_a_shared_input_in_a_singular_test_folder_changes_the_digest(tmp_path: Path) -> None:
+    suite = tmp_path / "test"
+    suite.mkdir()
+    case = suite / "test_api.py"
+    case.write_text("def test_api(): pass")
+    before = PytestSources(tmp_path, {case}).digest(case)
+    (suite / "helper.py").write_text("value = 1")
+    after = PytestSources(tmp_path, {case}).digest(case)
     assert before and after and before != after

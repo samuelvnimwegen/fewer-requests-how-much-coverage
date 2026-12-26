@@ -43,6 +43,8 @@ The listener appends across forks. Never reuse the marks file. Stop `watch` and 
 Disable Surefire `skipAfterFailureCount` when recording. JUnit Platform 6 can
 report tests left after cancellation as skipped. If the skip reason is exactly
 `Execution cancelled`, join refuses the run. Other skip reasons still count as skips.
+Kotest is not supported, since its tests have no `Class#method` name that a build can select. If they
+send requests, join warns that a picked run leaves them out.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
 `AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
 A failed or skipped row keeps the method out of the pool. Only the last attempt of each retried row owns requests.
@@ -69,6 +71,7 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 ```
 
 The runner decides the order. Use standard XML names that include the method.
+Spock features keep their full names, with all rows of a `where` block under one name.
 Custom display names can prevent a match. Check the report before trusting the pick.
 Repair counts a TestNG test as red when it passes only on a retry, since the report also
 lists the first attempt as skipped. Turn retries off or run that test apart from the pick.
@@ -119,8 +122,14 @@ For direct reruns remove the proxy options and `-Dapi.url`. I used
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
 and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
-Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
-folder and run one of the two commands this prints. For TestNG use `--runner testng`.
+Run the tests once to put the jars in the Maven or Gradle cache. For TestNG use
+`--runner testng`. One command can record, pick and check.
+
+```bash
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
+```
+
+To take the steps by hand, use a fresh folder and run one of the two commands this prints.
 
 ```bash
 lesstests watch --runner junit --in-process --out run
@@ -143,7 +152,7 @@ reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
   same request. If a filter or controller throws and MockMvc returns no result, `join`
-  counts one unanswered request. It gives the test no items for that request.
+  counts one unanswered request. See [how it counts](any-suite.md#the-items).
   For GET with no query string, I encode the MockMvc parameters as a query.
 * WebTestClient works with a controller or a server. The agent reads Spring's own saved
   bytes after the test. A call through MockMvcWebTestClient counts only once.
@@ -172,7 +181,8 @@ lesstests watch --runner junit --in-process ktor --out run
 With a custom `--classpath` include the Kotlin compiler jar, since the agent uses its ASM.
 Continue with [join and reduce](#spring-boot-without-a-proxy) and the usual [repair command](#check-the-pick).
 
-* This works with Ktor 2 and with Ktor 3 before 3.6. Other versions, `externalServices` and a missing hook make `join` refuse the run.
+* I checked Ktor 2.3.12, 3.1.3 and 3.6.3. If a hook is missing in another version, `join` refuses the run.
 * Requests may run in parallel inside one test. Finish them before it returns, and keep the tests serial.
-* A request with a body is marked as an incomplete upload, so its test always stays in the pick.
+* Calls to `externalServices` are left out.
 * A WebSocket and a request that gets no answer count as unanswered. With Ktor 2 this includes a server error that no handler catches.
+* A large upload that the server never reads and an answer that breaks off are marked `incomplete`. Ktor 3.6 hides such a break from the client, and then the recording holds what the client got.

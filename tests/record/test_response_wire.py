@@ -26,6 +26,17 @@ class _Api(BaseHTTPRequestHandler):
         self.wfile.write(self.replies[self.path])
 
 
+def _closing(reply: bytes) -> bytes:
+    """Add the one header that the proxy owes a client that asked for the end of the connection.
+
+    Returns:
+        The same bytes with `Connection: close` in the final answer.
+    """
+    interim, status, rest = reply.rpartition(b"HTTP/1.1 ")
+    line, end, rest = rest.partition(b"\r\n")
+    return interim + status + line + end + b"Connection: close\r\n" + rest
+
+
 @pytest.fixture
 def api() -> Iterator[Address]:
     with ThreadingHTTPServer(("127.0.0.1", 0), _Api) as server:
@@ -46,7 +57,7 @@ def test_proxy_keeps_response_headers_and_logs_only_the_final_answer(api: Addres
         with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
             client.sendall(f"GET {path} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n".encode())
             with client.makefile("rb") as stream:
-                assert stream.read() == _Api.replies[path]
+                assert stream.read() == _closing(_Api.replies[path])
         exchanges, errors = proxy.log.take()
     assert not errors
     assert [entry.response.status for entry in exchanges] == [status]
@@ -251,19 +262,27 @@ def test_request_target_keeps_its_original_bytes(
     assert [entry.request.target.encode("latin-1") for entry in exchanges] == [expected]
 
 
+@pytest.mark.parametrize(("asked", "status"), [(True, 501), (False, 502)])
 def test_protocol_switch_is_reported_instead_of_recorded_as_a_success(
-    api: Address, monkeypatch: pytest.MonkeyPatch
+    api: Address, monkeypatch: pytest.MonkeyPatch, asked: bool, status: int
 ) -> None:
+    """Requirement: A fault needs whole answers, so it excludes WebSockets. An unasked switch is an error."""
+    from lesstests.faults.faults import FaultFamily, ProxyFault
+    from lesstests.http.api import ApiDescription, Operation
+
+    description = ApiDescription([Operation("GET", "/chat", frozenset())], [])
+    fault = ProxyFault(description, FaultFamily("GET /chat", None, 200, (), "status")) if asked else None
     monkeypatch.setitem(
         _Api.replies, "/chat", b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
     )
     with (
-        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        RecordingProxy(Address("127.0.0.1", 0), api, fault=fault) as proxy,
         socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
         client.makefile("rb") as stream,
     ):
-        client.sendall(b"GET /chat HTTP/1.1\r\nHost: local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-        assert stream.readline().startswith(b"HTTP/1.1 501")
+        upgrade = b"Upgrade: websocket\r\nConnection: Upgrade\r\n" if asked else b""
+        client.sendall(b"GET /chat HTTP/1.1\r\nHost: local\r\n" + upgrade + b"\r\n")
+        assert stream.readline().startswith(f"HTTP/1.1 {status}".encode())
         exchanges, errors = proxy.log.take()
     assert not exchanges
     assert len(errors) == 1
@@ -358,7 +377,7 @@ def test_extra_requests_do_not_send_their_interim_replies_to_the_client(
         with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
             client.sendall(b"GET /pets?id=1 HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
             with client.makefile("rb") as stream:
-                assert stream.read() == reply
+                assert stream.read() == _closing(reply)
     assert len(session.log()["extras"]) == 1
 
 
@@ -375,4 +394,4 @@ def test_streaming_respects_the_server_buffer_setting(api: Address, monkeypatch:
         client.makefile("rb") as stream,
     ):
         client.sendall(b"GET /buffer HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
-        assert stream.read() == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        assert stream.read() == _closing(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")

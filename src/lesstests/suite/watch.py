@@ -13,18 +13,21 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import zip_longest
+from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange, Headers, HttpRequest
+from lesstests.previous import PreviousResults
 from lesstests.privacy import message as safe_message
 from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
-from lesstests.suite.layout import SERVICE, Call, SuiteRecording
+from lesstests.suite.layout import SERVICE, Call, SuiteFile, SuiteRecording
 from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
@@ -228,6 +231,9 @@ class Watch:
         folder.mkdir(parents=True, exist_ok=True)
         self._status = LogStatus(folder / EXCHANGES)
         self._status.start()
+
+        # The joined file describes the exchanges this run is about to replace.
+        PreviousResults(folder).keep(folder / LAYOUT)
         self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
         self._pending: Pending = {}
@@ -239,7 +245,8 @@ class Watch:
 
     @staticmethod
     def _make_proxy(listen: Address, upstream: Address | HttpsUpstream | None) -> Proxy:
-        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream)
+        # The test decides how long it waits, so a long poll must not end in an error of the proxy.
+        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream, None)
 
     def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
         """Give each proxy its own label and share the log file, clock and lock."""
@@ -387,6 +394,8 @@ class SuiteJoin:
             ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        self.nameless: list[tuple[int, int, str]] = []
+        self.unnamed: set[str] = set()
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
         for mark in self.marks:
@@ -425,11 +434,15 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
+        nameless = []
         for row in LogStatus.rows(path):
             if "error" in row:
                 raise ValueError(row["error"])
             if "control_error" in row:
                 raise ValueError(row["control_error"])
+            if "nameless" in row:
+                nameless.append((int(row["start_ns"]), int(row["end_ns"]), row["nameless"]))
+                continue
             marks.append(
                 Mark(
                     row["test"],
@@ -441,7 +454,9 @@ class SuiteJoin:
                     row.get("row"),
                 )
             )
-        return cls(marks)
+        join = cls(marks)
+        join.nameless = nameless
+        return join
 
     def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.
@@ -479,13 +494,17 @@ class SuiteJoin:
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self._incomplete_requests.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
+        self.unnamed.clear()
         for row in LogStatus.rows(exchanges):
             if row.get("empty_service"):
                 _empty(row["service"])
                 continue
             if "unsupported" in row:
                 raise ValueError(row["unsupported"])
-            mark = self._window(int(row.get("sent_ns", row["ns"])), row.get("worker"))
+            sent = int(row.get("sent_ns", row["ns"]))
+            mark = self._window(sent, row.get("worker"))
+            if mark is None:
+                self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
             if "error" in row:
                 if row.get("answered"):
                     continue
@@ -504,6 +523,24 @@ class SuiteJoin:
                 self.incomplete += row.get("incomplete") is True
                 row["test"] = mark.test
                 yield Call.from_dict(row)
+
+    def made(self, folder: Path) -> bool:
+        """Compare `suite.jsonl` with the marks and exchanges next to it, without keeping bodies in memory.
+
+        Unanswered requests do not count, since older versions left them out.
+
+        Returns:
+            Whether both hold the same tests, outcomes and answered requests.
+        """
+        fields = attrgetter("test", "service", "method", "target", "status", "request_body", "answer_body")
+        with (folder / LAYOUT).open(encoding="utf-8") as file:
+            suite = SuiteFile(file)
+            outcomes = {mark.test: mark.outcome for mark in self.marks}
+            if (suite.head.tests, suite.head.outcomes) != (list(outcomes), outcomes):
+                return False
+            both = (suite, self._calls(folder / EXCHANGES))
+            old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
+            return all(before == after for before, after in zip_longest(old, new))
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.

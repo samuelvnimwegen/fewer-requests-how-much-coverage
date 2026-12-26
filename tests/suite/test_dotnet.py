@@ -156,6 +156,15 @@ def test_missing_evidence_names_the_test_platform(
     assert not Path("run").exists()
 
 
+def test_the_hook_takes_the_handlers_that_the_guide_passes() -> None:
+    root = Path(__file__).parents[2]
+    assert "MarkAttribute.Client(factory, new AuthHandler())" in (root / "docs/dotnet.md").read_text(encoding="utf-8")
+    hook = (root / "src/lesstests/suite/plugin/LessTests.cs").read_text(encoding="utf-8")
+    assert "Client<T>(WebApplicationFactory<T> factory, params DelegatingHandler[] own)" in hook
+    # The recorder comes last, so it sees the request after the login handler changed it.
+    assert "[.. own, new Recorder()]" in hook
+
+
 def test_dotnet_rejects_a_capture_error_even_if_all_the_tests_passed(tmp_path: Path) -> None:
     events = _events(tmp_path)
     with events.open("a") as file:

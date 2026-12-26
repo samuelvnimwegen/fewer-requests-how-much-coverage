@@ -292,3 +292,19 @@ def test_pytest_marker_is_not_a_module_launcher(tmp_path: Path, capsys: pytest.C
     assert suite.default_repair(tmp_path) == "pytest {tests} --junitxml={report}"
     suite.explain_missing(5)
     assert "-m pytest" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("config", "folder", "target"), [(".", "backend", "tests"), ("backend", ".", "backend/tests")])
+def test_default_repair_finds_ids_from_another_pytest_root(
+    project: list[str], monkeypatch: pytest.MonkeyPatch, config: str, folder: str, target: str
+) -> None:
+    root = Path.cwd()
+    tests = root / "backend" / "tests"
+    tests.mkdir(parents=True)
+    Path("test counter.py").rename(tests / "test_counter.py")
+    (root / config / "pytest.ini").write_text("[pytest]\n")
+    monkeypatch.chdir(root / folder)
+    cli.main([*project, "--repair", *PYTEST, target])
+    file = "backend/tests/test_counter.py" if config == "." else "tests/test_counter.py"
+    ids = Path("my run/checked/repaired.txt").read_text().splitlines()
+    assert len(ids) == 3 and {test.partition("::")[0] for test in ids} == {file}

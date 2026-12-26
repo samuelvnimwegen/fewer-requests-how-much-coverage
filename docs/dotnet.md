@@ -13,8 +13,11 @@ This adds `LessTests.cs` to the tests. For xUnit v3 put `#define XUNIT_V3`
 on its first line. Keep only one assembly attribute that disables parallel tests.
 Replace `factory.CreateClient()` in the tests or their shared helper with
 `LessTests.MarkAttribute.Client(factory)`. Leave the API alone.
-Use the default factory client with ordinary buffered HTTP bodies. The handler
-reads both bodies into memory. Avoid streaming and custom handler chains.
+If a helper calls `factory.CreateDefaultClient(new AuthHandler())`, use
+`LessTests.MarkAttribute.Client(factory, new AuthHandler())` with the same handlers.
+The recording then holds the requests as those handlers send them.
+Use ordinary buffered HTTP bodies. The hook reads both bodies into memory. Avoid streaming.
+After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 
 ```sh
 python -m lesstests.suite.dotnet --record run

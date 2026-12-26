@@ -18,8 +18,8 @@ def _recording() -> SuiteRecording:
 def test_a_saved_recording_reads_back_the_same(tmp_path: Path) -> None:
     """Requirement: The layout survives a round trip through its file, bodies and counts included."""
     recording = _recording()
-    recording.save(tmp_path / "run" / "suite.jsonl")
-    again = SuiteRecording.load(tmp_path / "run" / "suite.jsonl")
+    recording.save(tmp_path / "new" / "run" / "suite.jsonl")
+    again = SuiteRecording.load(tmp_path / "new" / "run" / "suite.jsonl")
     assert (again.tests, again.outcomes, again.calls, again.unowned) == (
         recording.tests,
         recording.outcomes,

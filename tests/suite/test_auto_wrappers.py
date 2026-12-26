@@ -166,7 +166,7 @@ class Configuration:
 import os, urllib.request
 from types import SimpleNamespace
 class Scenario:
-    filename, line = "features/test.feature", 11
+    filename, line, name, _row = "features/test.feature", 11, "", None
     status = SimpleNamespace(name="passed")
     def should_run(self, config):
         return True

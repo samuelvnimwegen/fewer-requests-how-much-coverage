@@ -131,6 +131,7 @@ def test_forwarded_bytes_and_headers() -> None:
     handler._proxy = server
     server.response.side_effect = lambda exchange: _LoggingServer.response(server, exchange)
     handler._keep.side_effect = lambda pair: _ForwardingHandler._keep(handler, pair)
+    handler._deliver.side_effect = lambda log, pair, **how: _ForwardingHandler._deliver(handler, log, pair, **how)
     handler._send_response.side_effect = lambda response, matched: _ForwardingHandler._send_response(
         handler, response, matched
     )
@@ -257,6 +258,7 @@ def test_scoped_delivery() -> None:
     handler._read_body.return_value = b""
     handler._proxy.response.side_effect = lambda exchange: _LoggingServer.response(handler._proxy, exchange)
     handler._keep.side_effect = lambda pair: _ForwardingHandler._keep(handler, pair)
+    handler._deliver.side_effect = lambda log, pair, **how: _ForwardingHandler._deliver(handler, log, pair, **how)
 
     handler._request.side_effect = lambda _: replace(exchange.request, headers=Headers(tuple(handler.headers.items())))
 

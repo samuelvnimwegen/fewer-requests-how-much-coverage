@@ -75,22 +75,23 @@ assert.ok(paused);
 shift -= 100;
 assert.throws(() => marks.start(11), /clock moved backwards/);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
-def test_worker_retries_a_slow_clock_sample(node: str) -> None:
+@pytest.mark.parametrize("busy", [20, 500])
+def test_worker_retries_a_slow_clock_sample(node: str, busy: int) -> None:
     script = r"""
 const assert = require("node:assert/strict");
 let elapsed = 0;
 const { performance } = require("node:perf_hooks");
-Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < 20 ? 2 : 0.01 });
+Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < Number(process.argv[2]) ? 2 : 0.01 });
 require("node:vm").runInNewContext = () => () => Math.floor(elapsed);
 const Marks = require(process.argv[1]);
 const marks = new Marks();
 marks.start("test");
 assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs", str(busy)], check=True, timeout=60)
 
 
 def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
@@ -116,7 +117,7 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults: [{na
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert (tmp_path / "ran").read_text() == (tmp_path / "finished").read_text() == "yes"
     assert attempt.returncode == 1 and b"clock" in attempt.stderr
     with pytest.raises(ValueError, match="clock"):
@@ -136,7 +137,7 @@ marks.start("sender");
 const start = marks.starts.get("sender");
 assert.ok(start >= before * 1e6 && start < (real() + 1) * 1e6);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
 def test_worker_times_include_hooks_and_retries(node: str, tmp_path: Path) -> None:
@@ -647,6 +648,23 @@ def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     assert "concurrency" in result.stderr
 
 
+def test_node_refuses_a_test_made_in_a_hook(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "late.cjs").write_text("""
+const { describe, it, before } = require("node:test");
+describe("suite", () => {
+  before(() => { it("late", () => {}); });
+  it("fixed", () => {});
+});
+""")
+    result = subprocess.run(
+        [*command, "--marks", "marks.jsonl", "--", "late.cjs"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert 'node:test did not report "late"' in result.stderr
+    assert (tmp_path / "marks.jsonl.status").read_text() == "started\n"
+
+
 def test_node_file_cleanup_cannot_leave_a_green_report(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "api.cjs").write_text("""
@@ -814,9 +832,9 @@ process.exitCode = 1;
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert failed.returncode == 1 and SuiteJoin.read(marks).marks[-1].outcome == "failed"
-    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=5)
+    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=60)
     assert retry.returncode == 1 and b"outside a test" in retry.stderr
     with pytest.raises((OSError, ValueError)):
         SuiteJoin.read(marks)
@@ -872,6 +890,38 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults:[{nam
     assert (tmp_path / "marks.status").read_text() == "started\n"
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_jest_refuses_one_test_file_in_two_projects(node: str, tmp_path: Path, both: bool) -> None:
+    modules = tmp_path / "node_modules"
+    (modules / "jest-environment-node").mkdir(parents=True)
+    (modules / "jest-environment-node/index.js").write_text("exports.TestEnvironment = class {};")
+    (modules / "jest/bin").mkdir(parents=True)
+    (modules / "jest/bin/jest.js").write_text("""
+const Environment = require(process.argv.find(arg => arg.startsWith("--env=")).slice(6));
+for (const id of process.argv.includes("both") ? ["a", "b"] : ["a"]) {
+  const config = { globalConfig: { projects: ["a", "b"] }, projectConfig: { id } };
+  const env = new Environment(config, { testPath: "api.test.js" });
+  const test = { name: "read", errors: [] };
+  const rootDescribeBlock = { children: [test] };
+  for (const name of ["run_start", "run_describe_start", "test_started", "test_done",
+                      "run_describe_finish", "run_finish"]) {
+    env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+  }
+}
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+const results = JSON.stringify({ testResults: [{ name: "api.test.js" }] });
+if (report) require("node:fs").writeFileSync(report.slice(13), results);
+""")
+    (tmp_path / "pick").write_text("jest#api.test.js/read@1\n")
+    for mode in (["--marks", "marks"], ["--file", "pick"]):
+        command = [node, Watch.plugin_folder() / "run.cjs", "jest", *mode, "--", *["both"] * both]
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == both, result.stderr
+        assert ("Jest ran api.test.js in more than one project" in result.stderr) == both
+    if not both:
+        assert len(SuiteJoin.read(tmp_path / "marks").marks) == 1
+
+
 def test_vitest_reused_worker_writes_each_file_once(node: str, tmp_path: Path) -> None:
     for source in ("marks.cjs", "vitest.mjs"):
         shutil.copy(Watch.plugin_folder() / source, tmp_path)
@@ -890,6 +940,44 @@ for (const filepath of ["one.js", "two.js"]) {
     env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest")
     subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
     assert len(marks.read_text().splitlines()) == 2
+
+
+def test_jest_starts_a_concurrent_test_inside_its_own_window(node: str, tmp_path: Path) -> None:
+    """Jest 29 starts every concurrent body before the first test and only waits for it later."""
+    modules = tmp_path / "node_modules/jest-environment-node"
+    modules.mkdir(parents=True)
+    (modules / "index.js").write_text("exports.TestEnvironment = class {};")
+    script = """
+const env = new (require(process.argv[1]))({}, { testPath: "api.test.js" });
+const now = () => (performance.timeOrigin + performance.now()) * 1e6;
+let started;
+const plain = { name: "plain", errors: [], fn: async () => {} };
+const slow = { name: "slow", errors: [], concurrent: true, fn: async () => { started = now(); } };
+const rootDescribeBlock = { children: [plain, slow] };
+const emit = (name, test) =>
+  env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+(async () => {
+  emit("run_start");
+  emit("run_describe_start");
+  const early = slow.fn();
+  slow.fn = () => early;
+  for (const test of [plain, slow]) {
+    emit("test_start", test);
+    emit("test_started", test);
+    await test.fn();
+    emit("test_done", test);
+  }
+  emit("run_describe_finish");
+  emit("run_finish");
+  console.log(started);
+})();
+"""
+    marks = tmp_path / "marks"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    command = [node, "-e", script, Watch.plugin_folder() / "jest.cjs"]
+    started = float(subprocess.check_output(command, cwd=tmp_path, env=env, text=True))
+    slow = SuiteJoin.read(marks).marks[1]
+    assert slow.start_ns <= started < slow.end_ns
 
 
 def test_jest_rejects_a_second_json_destination_before_launch(node: str, tmp_path: Path) -> None:

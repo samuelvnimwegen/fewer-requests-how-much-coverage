@@ -103,7 +103,9 @@ def test_a_variable_can_contain_an_encoded_slash_but_no_separator(tmp_path: Path
     assert summary["picks"]["cover"]["tests"] == 4
 
 
-def test_absolute_urls_keep_services_separate_even_with_identical_guesses(tmp_path: Path) -> None:
+def test_absolute_urls_keep_services_separate_even_with_identical_guesses(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     rec = _recording(
         "GET https://a.example/pets/1",
         "GET https://a.example:443/pets/2",
@@ -116,10 +118,19 @@ def test_absolute_urls_keep_services_separate_even_with_identical_guesses(tmp_pa
     )
     summary = _reduce(tmp_path, rec, doc)
     assert summary["routes"]["openapi_calls"] == [1, 2, 5]
+    assert "3 calls from OpenAPI (1 to 2, 5)" in capsys.readouterr().out
     assert summary["routes"]["learned_calls"] == [3, 4]
     assert summary["routes"]["unchecked_host"] == 1
     assert summary["picks"]["cover"]["tests"] == 4
     assert "example" not in json.dumps(summary)
+
+
+def test_a_document_without_a_host_can_match_one_origin(tmp_path: Path) -> None:
+    rec = _recording("GET https://a.example/pets/1")
+    doc = json.dumps({"swagger": "2.0", "paths": {"/pets/{id}": {"get": {}}}})
+    routes = _reduce(tmp_path, rec, doc)["routes"]
+    assert routes["openapi_calls"] == [1]
+    assert routes["unchecked_host"] == 1
 
 
 def test_no_host_cannot_choose_between_two_services(tmp_path: Path) -> None:
@@ -143,6 +154,7 @@ def test_base_path_override_does_not_relax_the_host(tmp_path: Path) -> None:
     [
         "[]",
         "openapi: [",
+        '{"swagger":"1.2","paths":{"/x":{"get":{}}}}',
         "{}",
         "swagger: '1.2'\npaths: {}",
         '{"openapi":"3.0.0","paths":[]}',

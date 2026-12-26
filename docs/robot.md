@@ -3,7 +3,8 @@
 I ran small public demos with Robot Framework 7.5.1 and RequestsLibrary 0.9.7.
 A small suite with Robot Framework 5.0.1 and 6.1.1 also gave the right pick.
 Install lesstests in the Python environment that runs Robot. Use a fresh project
-state and keep logs private. Start [watch with a control port](control.md).
+state and keep logs private. If your tests read the address from a variable,
+[one `auto` command](commands.md#suite-wrappers) can replace the steps below. Start [watch with a control port](control.md).
 
 ```sh
 lesstests watch --listen 7700 --upstream 7701 --out run --control 7702

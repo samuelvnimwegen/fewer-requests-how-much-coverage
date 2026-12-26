@@ -5,10 +5,13 @@ const node = require(require.resolve("jest-environment-node", { paths: [process.
 module.exports = class extends (node.TestEnvironment ?? node) {
   marks = new Marks(this.global?.process.env);
   failed = new Set();
+  bodies = new Map();
 
   constructor(config, context) {
     super(config, context);
     this.file = context.testPath;
+    // Two projects can run one file with the same titles, which looks like a retry in the marks.
+    if (config.globalConfig?.projects.length > 1) this.marks.project = config.projectConfig.id;
   }
 
   collect(suite, titles) {
@@ -16,6 +19,11 @@ module.exports = class extends (node.TestEnvironment ?? node) {
       const names = [...titles, child.name];
       if (child.type === "describeBlock") this.collect(child, names);
       else if (!this.marks.select(child, this.file, names)) child.mode = "skip";
+      else if (child.concurrent) {
+        // Jest 29 calls every concurrent body before the first test starts. Give it an empty one until then.
+        this.bodies.set(child, child.fn);
+        child.fn = async () => {};
+      }
     }
   }
 
@@ -28,6 +36,9 @@ module.exports = class extends (node.TestEnvironment ?? node) {
       case "run_describe_start": this.marks.enter(describeBlock); break;
       // Before Jest 29.6 only test_start exists. It also comes before a skip, which must not get a window.
       case "test_start":
+        if (this.bodies.has(test)) test.fn = this.bodies.get(test);
+        this.marks.start(test);
+        break;
       case "test_started": this.marks.start(test); break;
       case "test_skip":
       case "test_todo":

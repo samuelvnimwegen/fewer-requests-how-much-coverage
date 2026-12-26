@@ -743,6 +743,12 @@ class JoinCommand:
                 "Keeping all their requests. Record again with the new JVM listener to separate them.",
                 file=sys.stderr,
             )
+        for engine in sorted(join.unnamed):
+            print(
+                f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "
+                "cannot keep them and a picked run leaves them out. Keep running these tests in full.",
+                file=sys.stderr,
+            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         if (
@@ -1762,7 +1768,7 @@ class CasesCommand:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
         report = LostCases(original, new)
         for line in report.lines():
-            print(safe_message(line))
+            print(line)
         print(report.summary())
         if args.removal:
             self.removal(original, new, args.draws, args.seed)
@@ -1963,11 +1969,13 @@ class LooksCommand:
                     command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
                 )
                 study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
-                study.run(args.recording, args.out)
+                warning = study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from lesstests join.") from error
+        if warning:
+            raise SystemExit(warning)
 
 
 class RepairCommand:

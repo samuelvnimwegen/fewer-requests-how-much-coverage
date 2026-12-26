@@ -19,16 +19,20 @@ gradle.projectsEvaluated {
                     }
                 }
             }
+            def ids = tests ? new File(tests).readLines('UTF-8') : []
             if (tests) {
-                new File(tests).readLines('UTF-8').each { id ->
-                    filter.includeTestsMatching(id.replace('#', '.'))
+                // Spock keeps the # of a data variable in the feature name.
+                ids.each { id ->
+                    filter.includeTestsMatching(id.replaceFirst('#', '.'))
                 }
             }
             if (output) {
                 // Gradle puts display names in its XML. Use the same results with the selectable method names.
                 def cases = []
                 afterTest { descriptor, result ->
-                    cases.add([descriptor.className, descriptor.name, result.resultType.name()])
+                    // Spock names each data row. The feature above it has the name that was asked for.
+                    def named = [descriptor, descriptor.parent].find { it && ids.contains(descriptor.className + '#' + it.name) }
+                    cases.add([descriptor.className, (named ?: descriptor).name, result.resultType.name()])
                 }
                 afterSuite { suite, result ->
                     if (suite.parent == null) {

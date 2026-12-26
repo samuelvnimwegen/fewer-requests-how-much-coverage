@@ -187,7 +187,8 @@ lesstests auto --in-process --out run --runner junit --repair -- mvn test
 
 Use `--in-process` instead of proxy options for [pytest clients](any-suite.md),
 [Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files,
-and [Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle.
+[Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle,
+and [Ktor](jvm.md#ktor-without-a-proxy) when a build file names `ktor-server-test-host` and no Spring library.
 Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
@@ -295,7 +296,7 @@ and uses the same wrapper for each requested check under `run/checked`.
 
 ## watch and join
 
-When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
+When you run `watch` or `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
 Only a complete new recording appears at the original path.
 
 `watch` records calls through the proxy. `join` matches them to test times and [counts calls outside tests separately](any-suite.md#the-layout).
@@ -720,7 +721,7 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 | `--seed` | The seed of the random fills (default 1) |
 | `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
 
-It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases. A credential shows as `(hidden)`, and so does every value after it. The query names and the test stay visible.
 
 ```text
 POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
@@ -798,8 +799,11 @@ the server. The address given to the tests leads through the proxy.
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-An XML error, skip or unexpected test makes the result unusable. A failure can still come from setup,
-parsing or a flaky test. Even a passing test can check something the change missed.
+A change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
+one that does not fit the requested test or the exit code, the command still writes both files. It then
+ends with exit code 1 and says how many changes had no usable report.
+A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
 ### Compiled JUnit Jupiter tests

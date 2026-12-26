@@ -147,6 +147,9 @@ runs in one process by default and limits concurrent tests to one per worker. Le
 environments, including per file overrides. Leave out `--outputFile`. The helper uses
 the Jest JSON report to check that each test file produced marks.
 
+If the Jest config has several `projects` that run the same test file, record one project at a time.
+Pass `-- --selectProjects pets` to every command. The run stops when one file ran in two projects.
+
 ### Vitest
 
 For Vitest 4.1 and Supertest with an app object, run from the workspace root with the Python
@@ -185,6 +188,7 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
 
 Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
 for `afterEach` even though Mocha already reported the test result.
+Create each test when its file loads. A test that a hook adds later gets no id, so the run stops with its name.
 
 ### Node's own test runner
 
@@ -202,6 +206,7 @@ process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
 the id has an occurrence number so repeated names stay distinct. Only leaves
 get marks. Setup in a parent goes to the first child and cleanup to the last.
 Keep requests out of module loading since it shares the first test's window.
+Create tests outside hooks. Node runs a test from a hook without reporting it, so the helper stops there.
 
 ### Deno test
 
@@ -280,7 +285,10 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
+* Tests with the same title are told apart by their number, so record again after adding or moving one.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
+* Use Jest 30.2 or newer for a file with both `test.concurrent` and plain tests. Jest 30.0 and 30.1 run them at the same time, so `join` refuses the recording. Jest 29.7 works.
+* A test that timed out can keep running and send more requests. They count for the test that runs at that moment. Give the slow test more time and record again.
 
 ### Other JavaScript runners
 

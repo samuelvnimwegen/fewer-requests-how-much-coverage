@@ -235,3 +235,11 @@ def test_repeated_paths_below_one_word_do_not_count_as_two_branches() -> None:
         Call("t", "GET", "/teams/blue/summary", 200),
     ]
     assert RouteShapes.learn(calls).operation(calls[0]) == "GET /teams/{name}/users/{id}"
+
+
+def test_a_three_character_name_inside_an_array_can_identify_a_resource() -> None:
+    create = _sent("/users", {"members": [{"name": "amy"}]})
+    read = Call("a", "GET", "/users/amy", 200)
+    shapes = RouteShapes.learn([create, read])
+    assert shapes.operation(read) == "GET /users/{name}"
+    assert shapes.shaped(["users", "amy"]) == ["users", "{name}"]

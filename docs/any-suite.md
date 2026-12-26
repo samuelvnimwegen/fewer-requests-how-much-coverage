@@ -38,7 +38,7 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `outcomes` | `passed`, `failed` or `skipped` per test |
 | `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
 | `unanswered` | How many requests had no answer, including ones without a known owner or target. Older files may omit this count. |
-| `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. |
+| `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. With 101 the call became a WebSocket. Its messages are not recorded and every pick keeps the passing test. |
 | `incomplete_upload` | Optional. If true, the recorder could not copy the full upload. The request body is empty and every pick keeps the passing test. |
 | `test` | The test that was running when the proxy received the request |
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
@@ -99,6 +99,15 @@ Use `--service` without `--workers` or `--in-process`. One API description
 cannot assign paths to these labels. Omit `--openapi` for named services.
 The `looks` replay accepts one API only.
 
+## Links to the real address
+
+The proxy passes links on unchanged. If the API sends a link with its own address,
+such as `Location: http://localhost:7701/pets/1`, a test that follows it skips the proxy.
+That call is missing from the recording. `watch` warns once about such links in
+headers and in plain, gzip or deflate bodies. Let the API build its links from the
+Host header, set its public address to the proxy, or use the
+[proxy settings](fixed-address.md). With those settings every call goes through the proxy.
+
 ## Recording an HTTPS API
 
 Point the tests at `http://127.0.0.1:7700`. Keep the listener on this machine.
@@ -128,6 +137,27 @@ sent directly to the API or find every encoded link.
 
 Use your own test data on a shared remote API. Changes by others during a run
 can change the answers and the tests that pass.
+
+## What the proxy cannot pass on
+
+A test should see the same through the proxy as without it. These cases differ.
+Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
+
+* **Dropped connections.** If the API hangs up before its answer or early in it, the test gets a 502
+  and no broken connection. A test that expects a connection error can then fail.
+* **WebSocket and HTTP/2.** A WebSocket passes through unchanged and its messages are not recorded.
+  It gets a 501 if the API uses HTTPS. Every other call stays on HTTP/1.1.
+* **Very large headers.** The proxy refuses over 100 headers or one line over 64 KB. A request gets a 4xx
+  and such an answer becomes a 502.
+* **Other transfer codings.** The proxy reads `Transfer-Encoding: chunked` only. Anything else gets a 400.
+* **Uploads to an HTTPS API.** The proxy sends an upload on once it is complete, and it answers
+  `Expect: 100-continue` itself. The API cannot refuse the upload early.
+* **Trailers without a notice.** The proxy drops a trailer field of an upload if no `Trailer` header names it.
+* **Tests that stop waiting.** The API does not notice that the test left. Its work goes on as usual.
+* **APIs that break HTTP rules.** The proxy can repair an answer that a strict client refuses, such as a
+  `100 Continue` that nobody asked for. Such a test fails without the proxy and passes with it.
+
+Record tests about these cases without the proxy, or keep them with `--keep`.
 
 ## Recording Rails tests
 
@@ -186,8 +216,8 @@ When a test owns a request with a known method and target, a missing answer
 still counts for the operation, query and recorded request fields. A full cover
 keeps at least one passing test for each such operation with `no answer`.
 A 502 from the API is an answer. A 502 that the proxy sends because it could
-not reach the API is not. Old recordings keep their original picks. Record
-again if the file has only a count and no request rows for these calls.
+not reach the API is not. A file made by an older version can hold only a count
+of these calls. Record again to give them items.
 `gaps` gives no credit for a response, even a default one.
 `looks` cannot replay a recording with a request that has no answer.
 
@@ -375,6 +405,7 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
 * By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. The number of tests is rounded to the nearest whole number, with halves up and at least one test.
   For example, 50 percent of 5 tests keeps 3 and 25 percent of 5 keeps 1. Both use the selectors of `select`.
+* A percentage below the size of `cover` leaves items out. There is no proof that such a short list finds more faults than a random list of the same size. Use `cover` if you can.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
 | File in `--out` | What it holds |

@@ -128,6 +128,7 @@ API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/co
 ```
 
 The ids are `go#` followed by `t.Name()`. Keep names and table order stable.
+Tests with the same title are told apart by their number, so record again after adding or moving one.
 The wrapper anchors each part of the `-run` pattern. Go can also match siblings
 with slashes in their names, so the hook checks membership before each body.
 The wrapper refuses a different list or order. It reads outcomes from
@@ -162,6 +163,12 @@ Use the handler your test already has. Import `net/http/httptest` and `testing`.
 If the helper is in an imported support package, install a second copy of the hook
 there and rename that copy to `lesstests.go`. Go excludes files ending in
 `_test.go` from imports. Run the following in the package containing the tests.
+
+```sh
+lesstests auto --runner go --out run --repair
+```
+
+This records, picks and checks in one go. You can also take the steps by hand.
 
 ```sh
 python -m lesstests.suite.go --record run/suite.jsonl

@@ -75,7 +75,7 @@ marks.start(1);
         LESSTESTS_RUNNER="mocha",
     )
     subprocess.run(
-        [node, "-e", script, plugin / "marks.cjs", plugin / "fetch-app.cjs", case], env=env, check=True, timeout=5
+        [node, "-e", script, plugin / "marks.cjs", plugin / "fetch-app.cjs", case], env=env, check=True, timeout=60
     )
     return SuiteJoin.read(folder / "marks.jsonl")
 

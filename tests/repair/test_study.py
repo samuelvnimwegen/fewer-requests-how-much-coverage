@@ -238,6 +238,7 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
         ("robot/a.robot#Seed", "robot/b.robot#Add", "robot/b.robot#Read *?"),
         ("A::Test#seed", "B::Test#setup", "B::Test#red"),
         ("rspec#./a.rb[1:1]", "rspec#./b.rb[1:1]", "rspec#./b.rb[1:2]"),
+        ("rspec#./a.rb[1:1] Adds [a]", "rspec#./b.rb[1:1] Adds [a]", "rspec#./b.rb[1:2] Reads [b]"),
         *[
             (f"{r}#a/seed@1", f"{r}#b/prepare@1", f"{r}#b/red@1")
             for r in ("jest", "mocha", "vitest", "node", "playwright")
@@ -326,3 +327,19 @@ def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Pat
     assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:1]
     other.repair(tmp_path)
     assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:2]
+
+
+def test_a_test_id_cannot_break_the_table_or_its_code_mark() -> None:
+    row = {"candidates": [], "added": ["a#one `two` | three"], "repaired": True, "finished": True, "runs": 1}
+    summary = {
+        "kept": 1,
+        "red_alone": ["a#1 | x"],
+        "red_in_some_runs": [],
+        "no_report_without": ["a#1 | x"],
+        "repairs": [{"test": "a#1 | x", **row}],
+        "green": True,
+        "repaired": 2,
+    }
+    lines = RepairReport(summary).markdown().splitlines()
+    assert r"| `a#1 \| x` | 0 | `` a#one `two` \| three `` | 1 | repaired |" in lines
+    assert "The list gave no report without `a#1 | x`. The repaired list has them back." in lines
