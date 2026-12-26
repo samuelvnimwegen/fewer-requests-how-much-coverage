@@ -189,7 +189,8 @@ class SuitePicker:
         self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
         counts = self.traffic.counts
-        self.automatic = frozenset(self.traffic.incomplete_uploads) | frozenset(recording.incomplete_requests)
+        self.incomplete = frozenset(self.traffic.incomplete_uploads) | frozenset(recording.incomplete_requests)
+        self.automatic = self.incomplete | frozenset(self.traffic.websockets)
         self.tests = sorted(t for t in recording.tests if recording.passed(t) and (counts[t] or t in self.automatic))
         self.no_requests = [
             t for t in recording.tests if recording.passed(t) and not counts[t] and t not in self.automatic
@@ -267,7 +268,7 @@ class SuitePicker:
         if self.automatic and isinstance(budget, Budget) and budget.size(len(self.tests)) < len(self.required_tests):
             raise BudgetTooSmallError(
                 f"{budget.label} cannot fit {len(self.required_tests)} tests required by "
-                "incomplete uploads, unreadable requests or --keep. "
+                "incomplete uploads, unreadable requests, WebSockets or --keep. "
                 "Use a larger budget or cover."
             )
         solution = self.remaining.choose(budget, self.requests, len(self.required_tests), self.solver_seconds)
@@ -397,9 +398,11 @@ class SuitePicker:
         if self.listed:
             summary["required_tests"] = len(self.listed)
         if self.recording.incomplete_requests:
-            summary["incomplete_tests"] = len(self.automatic)
+            summary["incomplete_tests"] = len(self.incomplete)
         if self.traffic.incomplete_uploads:
             summary["incomplete_uploads"] = self.traffic.incomplete_uploads.total()
+        if self.traffic.websockets:
+            summary["websockets"] = self.traffic.websockets.total()
         if layout is not None and layout.is_file() and DailyItems.available(layout):
             summary["daily"] = DailyItems.evidence(layout, self, picks)
         self._replace_lists(out, picks, json.dumps(summary, indent=1))
@@ -477,6 +480,8 @@ class ReductionReport:
             counts = ", ".join(f"{n} {label}" for label, n in missed.items())
             hint = " " + Brotli.HELP if "br" in missed else ""
             lines.insert(1, f"Could not decode {sum(missed.values())} recorded bodies ({counts}).{hint}")
+        if count := self.summary.get("websockets"):
+            lines.insert(1, self.websocket_notice(count))
         if self.summary.get("incomplete_tests") or self.summary.get("incomplete_uploads"):
             lines.insert(
                 1, self.keep_notice(self.summary.get("incomplete_uploads", 0), self.summary.get("incomplete_tests", 0))
@@ -522,6 +527,17 @@ class ReductionReport:
         if count == 1:
             return "1 call has an incomplete upload. Its test is always kept."
         return f"{count} calls have an incomplete upload. Their tests are always kept."
+
+    @staticmethod
+    def websocket_notice(count: int) -> str:
+        """Explain why passing tests with a WebSocket must stay.
+
+        Returns:
+            A summary without test names.
+        """
+        if count == 1:
+            return "1 call opened a WebSocket. Its test is always kept."
+        return f"{count} calls opened a WebSocket. Their tests are always kept."
 
     @staticmethod
     def _share(part: int, whole: int) -> str:
