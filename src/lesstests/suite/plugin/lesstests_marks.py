@@ -87,10 +87,14 @@ class PytestSources:
             except (SyntaxError, ValueError, RecursionError):
                 return None
             ancestors = [p for p in path.parents if p.is_relative_to(self.root)]
+            loaders = {"__import__", "import_module", "spec_from_file_location", "pytest_plugins"}
+            loaders.update({"run_path", "run_module", "exec_module", "load_module"})
             for node in ast.walk(tree):
-                if isinstance(node, ast.Attribute) and node.attr in {"import_module", "spec_from_file_location"}:
+                if isinstance(node, ast.Attribute) and node.attr in loaders:
                     return None
-                if isinstance(node, ast.Name) and node.id in {"__import__", "import_module"}:
+                if isinstance(node, ast.Name) and node.id in loaders:
+                    return None
+                if isinstance(node, ast.alias) and node.name in loaders:
                     return None
                 if not isinstance(node, (ast.Import, ast.ImportFrom)):
                     continue

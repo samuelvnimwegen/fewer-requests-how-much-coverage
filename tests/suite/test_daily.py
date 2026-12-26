@@ -389,3 +389,45 @@ def test_partial_suite_respects_custom_python_files_and_loaded_fixture_imports(
     base.write_text("value = 2")
     assert DailyPlan(plan).stale(None)
     assert "2 ran, 0 left out" in _pytest(tmp_path, *args).stdout
+
+
+def test_pytest_plugins_string_loads_a_test_shaped_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "__init__.py").touch()
+    (tmp_path / "conftest.py").write_text('pytest_plugins = ["tests.fixtures_test"]')
+    plugin = tests / "fixtures_test.py"
+    plugin.write_text("import pytest\n@pytest.fixture\ndef expected(): return 1\n")
+    (tests / "test_api.py").write_text("def test_owner(): pass\ndef test_copy(expected): assert expected == 1\n")
+    plan = _plan(tmp_path, "tests/test_api.py")
+    args = ("tests/test_api.py", "--lesstests-daily", str(plan))
+    assert "1 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    plugin.write_text("import pytest\n@pytest.fixture\ndef expected(): return 2\n")
+    result = _pytest(tmp_path, *args)
+    assert result.returncode == 1 and "2 ran, 0 left out" in result.stdout
+    assert DailyPlan(plan).stale(None)
+
+
+@pytest.mark.parametrize(
+    "loader",
+    [
+        "import runpy\nrunpy.run_path('tests/fixtures_test.py')",
+        "from runpy import run_module as load\nload('tests.fixtures_test')",
+        "loader.exec_module(module)",
+        "loader.load_module('tests.fixtures_test')",
+    ],
+)
+def test_dynamic_loaders_include_other_test_files_without_running_them(tmp_path: Path, loader: str) -> None:
+    from lesstests.suite.plugin.lesstests_marks import PytestSources
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    target = tests / "test_api.py"
+    target.write_text(loader)
+    other = tests / "fixtures_test.py"
+    other.write_text("raise AssertionError('do not run')")
+    before = PytestSources(tmp_path, {target}).digest(target)
+    other.write_text("raise AssertionError('changed')")
+    after = PytestSources(tmp_path, {target}).digest(target)
+    assert before and after and before != after
