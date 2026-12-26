@@ -9,7 +9,12 @@ import scala.tools.asm.*;
 public final class ScalaAgent implements ClassFileTransformer, Opcodes {
     private static final String OBJECT = "Ljava/lang/Object;";
 
+    private static boolean loaded;
+
+    /** The start script of sbt gives the agent as an argument too, so the JVM of sbt loads it twice. */
     public static void premain(String args, Instrumentation instrumentation) {
+        if (loaded) return;
+        loaded = true;
         if ("calls".equals(args)) SuiteMark.afterTest = ScalaCalls::flush;
         instrumentation.addTransformer(new ScalaAgent());
     }
@@ -21,7 +26,9 @@ public final class ScalaAgent implements ClassFileTransformer, Opcodes {
         if (name.equals("org/scalatest/Suite$")) return "reportTest";
         if (name.equals("org/scalatest/Filter")) return "apply";
         if (name.equals("org/scalatest/tools/Framework$ScalaTestRunner")) return "done";
-        if (name.matches("(akka|org/apache/pekko)/http/scaladsl/testkit/RouteTest(\\$Tilde(Bang)?Arrow)?\\$\\$anon\\$\\d+")) {
+        // A regular expression would need classes that Java can be loading right now.
+        if ((name.startsWith("akka/http/scaladsl/testkit/RouteTest$")
+                || name.startsWith("org/apache/pekko/http/scaladsl/testkit/RouteTest$")) && name.contains("$$anon$")) {
             return "apply";
         }
         return null;

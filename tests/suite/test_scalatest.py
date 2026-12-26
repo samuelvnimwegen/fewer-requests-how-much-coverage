@@ -200,7 +200,7 @@ public class Routes {
 """
 
 
-def test_agent_finds_route_tests_compiled_by_scala_2_and_scala_3(tmp_path: Path) -> None:
+def test_agent_loaded_twice_finds_route_tests_of_scala_2_and_scala_3(tmp_path: Path) -> None:
     package = "jdk.internal.org.objectweb.asm"
     compilers = [
         javac
@@ -234,7 +234,9 @@ def test_agent_finds_route_tests_compiled_by_scala_2_and_scala_3(tmp_path: Path)
             )
     runs = "".join(f"{kit}.http.scaladsl.testkit.Routes.run(); " for kit in kits)
     (sources / "Main.java").write_text(
-        f"public class Main {{ public static void main(String[] args) {{ {runs} lesstests.ScalaCalls.done(); }} }}"
+        # Text with a regular expression is what the launcher of sbt does first.
+        'public class Main { public static void main(String[] args) { "a.b".replaceAll("[.]", "-"); '
+        f"{runs} lesstests.ScalaCalls.done(); }} }}"
     )
     export = ["--add-exports", f"java.base/{package}=ALL-UNNAMED"]
     classes = tmp_path / "classes"
@@ -244,7 +246,8 @@ def test_agent_finds_route_tests_compiled_by_scala_2_and_scala_3(tmp_path: Path)
     with ZipFile(agent, "w") as jar:
         jar.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: lesstests.ScalaAgent\n\n")
     subprocess.run(
-        [javac.with_name("java"), *export, f"-javaagent:{agent}=calls", "-cp", classes, "Main"],
+        # The start script of sbt loads the agent twice.
+        [javac.with_name("java"), *export, *[f"-javaagent:{agent}=calls"] * 2, "-cp", classes, "Main"],
         env=os.environ | {"LESSTESTS_MARKS": str(tmp_path / "marks.jsonl")},
         check=True,
     )
