@@ -1691,7 +1691,18 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"auto", "watch", "join", "reduce", "daily", "looks", "repair", "postman", "har", "boundary"}:
+    if args.command not in {
+        "auto",
+        "watch",
+        "join",
+        "reduce",
+        "daily",
+        "looks",
+        "repair",
+        "postman",
+        "har",
+        "boundary",
+    }:
         command.run(args)
         return
     try:
