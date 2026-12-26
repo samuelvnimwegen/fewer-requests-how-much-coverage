@@ -315,10 +315,10 @@ class SuiteCoverage:
             The coverage of the suite.
 
         Raises:
-            ValueError: If the tests together do not add up to the whole suite.
+            ValueError: If a test lacks a verdict or the tests together do not add up to the whole suite.
         """
         per_test: dict[JavaTest, CoverageSet] = {}
-        for record in recording.records():
+        for record in recording.records_for_coverage():
             if record.requests == 0:
                 per_test[record.test] = CoverageSet()
                 continue
@@ -340,7 +340,9 @@ class SuiteCoverage:
         if not path.exists() or path.stat().st_mtime < recording.last_change:
             return None
         coverage = cls.load(path)
-        return coverage if set(coverage.per_test) == {record.test for record in recording.records()} else None
+        return (
+            coverage if set(coverage.per_test) == {record.test for record in recording.records_for_coverage()} else None
+        )
 
     @property
     def has_values(self) -> bool:

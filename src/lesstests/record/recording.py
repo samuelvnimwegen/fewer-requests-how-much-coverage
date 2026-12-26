@@ -185,6 +185,24 @@ class Recording:
                 raise ValueError(f"{path}: not a test record: {error}") from error
         return sorted(records, key=lambda record: record.test)
 
+    def records_for_coverage(self) -> list[RecordedTest]:
+        """Check that the recording has a test verdict for every test.
+
+        Returns:
+            The records, sorted by test.
+
+        Raises:
+            ValueError: If recording stopped early or a test has no verdict.
+        """
+        records = self.records()
+        for record in records:
+            if record.outcome is Outcome.ERROR:
+                raise ValueError(f"No test verdict for {record.test.id}. Resume record in {self.folder}")
+        meta = self.meta() if self.has_meta else {}
+        if not meta.get("finished") and len(records) < meta.get("tests", 0):
+            raise ValueError(f"Only {len(records)} of {meta['tests']} tests recorded. Resume record in {self.folder}")
+        return records
+
     def failures(self) -> dict[JavaTest, Failure]:
         """Read why each red test failed from the report of its run, in the `testng` folder.
 
@@ -269,7 +287,7 @@ class Recording:
         Returns:
             The tests that still need to run.
         """
-        recorded = {test for test in tests if self.has(test)}
+        recorded = {record.test for record in self.records() if record.outcome is not Outcome.ERROR}
         return (set(tests) - recorded) | reset.redo(recorded, tests)
 
     def complete(self, tests: list[JavaTest], code: ServerCoverage) -> bool:
@@ -487,6 +505,7 @@ class Recorder:
         """Record every test that has no record yet, so an interrupted run picks up where it stopped.
 
         `tests` limits the run to some tests, such as the merged copies of one merge round.
+        A missing verdict stops the run before the test is saved.
         """
         # The suite's order stays, since JUnit's order keeps @Order and the tests of a class together.
         tests = list(self._suite.tests() if tests is None else tests)
@@ -562,6 +581,14 @@ class Recorder:
         self._code.clear()
 
     def _run_one(self, test: JavaTest) -> RecordedTest:
+        """Capture the test and verify its verdict before saving.
+
+        Returns:
+            The outcome and traffic of the test.
+
+        Raises:
+            RuntimeError: If the framework gives no verdict for the test.
+        """
         # A late answer from the previous test must not end up in this one, but the policy still sees it.
         self._reset.observe(*self._proxy.log.take())
         result = self._runner.run(test)
@@ -572,4 +599,7 @@ class Recorder:
         self._code.dump(self._recording.exec_of(test))
         if self._verify is not None:
             self._verify()
+        if result.outcome is Outcome.ERROR:
+            reason = "JVM timed out" if result.exit_code is None else f"JVM exit code {result.exit_code}"
+            raise RuntimeError(f"No test verdict for {test.id} ({reason}). Check the test report and resume record")
         return RecordedTest(test, result.outcome, result.seconds, exchanges, errors)
