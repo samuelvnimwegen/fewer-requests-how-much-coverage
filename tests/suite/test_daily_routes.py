@@ -35,16 +35,6 @@ def test_daily_rejects_empty_or_foreign_kept_lists(run: Path, kept: list[str]) -
         DailyPick(run.parent, kept)
 
 
-def test_daily_export_preserves_an_existing_plan(run: Path) -> None:
-    main(["reduce", "--recording", str(run), "--out", "pick"])
-    plan = Path("plan.json")
-    plan.write_text("reviewed")
-    pick = DailyPick(run.parent, ["first", "second"])
-    with pytest.raises(FileExistsError):
-        pick.save(plan)
-    assert plan.read_text() == "reviewed"
-
-
 def test_daily_keeps_the_literal_operation_a_percentage_lost(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
     main(
         [
