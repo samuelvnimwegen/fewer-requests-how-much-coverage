@@ -8,13 +8,14 @@ from dataclasses import dataclass
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from itertools import groupby
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
 import yaml
 
 from lesstests.http.api import ApiDescription
+from lesstests.privacy import private_file
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import Call, SuiteSource
 from lesstests.suite.routes import RouteShapes
@@ -153,11 +154,12 @@ class OpenApiRoutes:
         """
         if isinstance(value, Path):
             return value
+        from_path = value.startswith("/")
         try:
             if not value or value.startswith("//"):
                 raise ValueError
             if "://" not in value:
-                if not upstream or not value.startswith("/") or Path(value).exists():
+                if not upstream or not from_path or Path(value).exists():
                     return Path(value)
                 local = upstream.loopback()
                 host = f"[{local.host}]" if ":" in local.host else local.host
@@ -173,7 +175,9 @@ class OpenApiRoutes:
         digest = hashlib.sha256(value.encode()).hexdigest()[:16]
         suffix = ".json" if url.path.endswith(".json") else ".yaml"
         path = recording.with_name(f"{recording.stem}.openapi-{digest}{suffix}")
-        if path.is_file() and not path.is_symlink():
+        if path.is_symlink():
+            raise ValueError(f"Refusing a symlink for the --openapi snapshot at {path}.")
+        if path.is_file():
             print(f"Using saved OpenAPI description in {path}")
             return path
         print("Fetching --openapi from the loopback server.", flush=True)
@@ -182,6 +186,8 @@ class OpenApiRoutes:
             with closing(connection(address.host, address.port, timeout=10)) as client:
                 client.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""))
                 with client.getresponse() as response:
+                    if from_path and response.status == 404:
+                        raise ValueError("No such --openapi file. The upstream path also returned HTTP 404.")
                     if response.status != 200:
                         raise ValueError(f"--openapi returned HTTP {response.status}. Redirects are disabled.")
                     data = response.read(MAX_DESCRIPTION + 1)
@@ -191,11 +197,17 @@ class OpenApiRoutes:
                         raise ValueError("Incomplete --openapi response.")
         except (HTTPException, OSError, UnicodeError) as error:
             raise ValueError("Could not fetch --openapi from the loopback server.") from error
-        with NamedTemporaryFile(dir=path.parent, suffix=suffix) as file:
-            file.write(data)
-            file.flush()
-            cls.load(Path(file.name), [])
-            path.hardlink_to(file.name)
+        with TemporaryDirectory(dir=path.parent) as folder:
+            candidate = Path(folder) / path.name
+            candidate.write_bytes(data)
+            cls.load(candidate, [])
+        file = private_file(path, exclusive=True)
+        try:
+            with file:
+                file.buffer.write(data)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
         print(f"Saved OpenAPI description in {path}")
         return path
 
