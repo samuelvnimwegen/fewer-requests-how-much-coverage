@@ -18,6 +18,7 @@ from email.errors import (
     MissingHeaderBodySeparatorDefect,
 )
 from email.message import Message
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader
 from ipaddress import ip_address
@@ -205,6 +206,57 @@ class _LoggingServer(ThreadingHTTPServer):
         """
         fault = self.fault
         return fault.apply(exchange) if fault is not None else exchange.response
+
+
+class _Answer(http.client.HTTPResponse):
+    """Reads the final answer and forwards the informational replies before it on the same buffered stream."""
+
+    def __init__(
+        self,
+        trailers: bytearray,
+        forward: Callable[[HttpResponse, None], None] | None,
+        connection: socket.socket,
+        *,
+        asked: bool,
+        method: str | None = None,
+    ) -> None:
+        """Forward nothing without `forward`, and a 100 only if the client asked for it."""
+        super().__init__(connection, method=method)
+        self._trailers = trailers
+        self._forward = forward
+        self._asked = asked
+
+    def begin(self) -> None:
+        """Read up to the headers of the final answer.
+
+        Raises:
+            HTTPException: If the service keeps sending informational replies or sends a broken header line.
+        """
+        initial = self.headers
+        for count in range(101):
+            super().begin()
+            if _broken(self.headers):
+                raise http.client.HTTPException("The API sent a broken header line")
+
+            # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
+            if self.status == 101 or not 100 <= self.status < 200:
+                return
+            if count == 100:
+                raise http.client.HTTPException("Too many informational replies")
+            if self._forward is not None:
+                self._forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
+            self.headers = initial
+
+    def _read_status(self) -> tuple[str, int, str]:
+        version, status, reason = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
+        if status == 100 and self._asked and self._forward is not None:
+            self._forward(HttpResponse(status, reason.strip(), Headers(), Body()), None)
+        return version, status, reason
+
+    def _read_and_discard_trailer(self) -> None:
+        # Keep the trailer fields that http.client normally discards after the last chunk.
+        for name, value in http.client.parse_headers(self.fp).items():
+            self._trailers.extend(f"{name}: {value}\r\n".encode("latin-1"))
 
 
 class _HttpConnection(http.client.HTTPConnection):
@@ -563,43 +615,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         # An API may answer and hang up before it read everything. Its answer is still there to read.
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self._send_body(connection, request)
-        forward, old = self._send_response, self._old
-        waits = self._upload is not None and "Expect" in self.headers
         trailers = bytearray()
-
-        class UpstreamResponse(http.client.HTTPResponse):
-            def begin(self) -> None:
-                """Forward informational replies and read the final answer on the same buffered stream.
-
-                Raises:
-                    HTTPException: If the service keeps sending informational replies.
-                """
-                initial = self.headers
-                for count in range(101):
-                    super().begin()
-                    if _broken(self.headers):
-                        raise http.client.HTTPException("The API sent a broken header line")
-                    # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
-                    if self.status == 101 or not 100 <= self.status < 200:
-                        return
-                    if count == 100:
-                        raise http.client.HTTPException("Too many informational replies")
-                    if not extra and not old:
-                        forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
-                    self.headers = initial
-
-            def _read_status(self) -> tuple[str, int, str]:
-                version, status, reason = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
-                if status == 100 and waits:
-                    forward(HttpResponse(status, reason.strip(), Headers(), Body()), None)
-                return version, status, reason
-
-            def _read_and_discard_trailer(self) -> None:
-                # Keep the trailer fields that http.client normally discards after the last chunk.
-                for name, value in http.client.parse_headers(self.fp).items():
-                    trailers.extend(f"{name}: {value}\r\n".encode("latin-1"))
-
-        connection.response_class = UpstreamResponse
+        informed = None if extra or self._old else self._send_response
+        waits = self._upload is not None and "Expect" in self.headers
+        connection.response_class = partial(_Answer, trailers, informed, asked=waits)  # pyright: ignore[reportAttributeAccessIssue]
         upstream = cast(socket.socket, connection.sock)
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
@@ -802,7 +821,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         while left:
             if not self._ready():
                 yield None
-            part = cast(BufferedReader, self.rfile).read1(min(left, 65536))
+            part = cast(BufferedReader, self.rfile).read1(min(left, 1 << 20))
             if not part:
                 raise ValueError("Incomplete request body")
             left -= len(part)
