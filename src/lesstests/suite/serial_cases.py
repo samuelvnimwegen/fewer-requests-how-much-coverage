@@ -95,8 +95,12 @@ class SerialCases(ABC):
             parser.error("Run serially without Pabot or BehaveX.")
         try:
             cases = cls(args.control, args.file.read_text("utf-8").splitlines() if args.file else None)
+            if args.control:
+                Control.send(args.control, "begin", "")
             code = cases.execute(args.runner[1:])
             cases.finish(code, args.report)
+            if args.control:
+                Control.send(args.control, "done", "")
             raise SystemExit(int(bool(code)))
-        except (OSError, ValueError, ImportError) as error:
+        except (OSError, ValueError, ImportError, http.client.HTTPException) as error:
             parser.error(str(error))

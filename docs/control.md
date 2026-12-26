@@ -14,6 +14,13 @@ before setup and to `/passed`, `/failed` or `/skipped` after cleanup. Wait for 2
 each time. Use one line without surrounding spaces. Only use a trusted machine.
 Any local process can call the control port on 127.0.0.1. Use no other marks plugin.
 
+To detect a runner that stops between tests, POST an empty body to `/begin`
+before the first test and to `/done` after the last outcome. Wait for 204 on
+each call. Send `/done` only when every selected test finished, even if some
+failed. Never send it from cleanup that also runs on interruption. Without
+`/done`, watch and join reject a run that sent `/begin`. Existing callers
+that send only test marks still work, but cannot detect a missing last test.
+
 For Karate, [record one scenario at a time](karate.md).
 
 Run serially with retries off. Duplicate ids, overlapping tests and missing ends
@@ -44,6 +51,7 @@ mark() {
         curl -fsS --data-raw "$id" "$CONTROL/$1"
     fi
 }
+id='' mark begin
 echo '<testsuite>' > "$report"
 for id do
     case "$id" in
@@ -62,6 +70,7 @@ for id do
     printf '<testcase classname="Api" name="%s">%s</testcase>\n' "$name" "$result" >> "$report"
 done
 echo '</testsuite>' >> "$report"
+id='' mark done
 exit "$status"
 ```
 

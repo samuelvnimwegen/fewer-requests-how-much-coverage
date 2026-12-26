@@ -142,3 +142,27 @@ def test_rust_crash_leaves_no_usable_marks_or_report(tmp_path: Path, monkeypatch
     with pytest.raises(ValueError, match="did not finish"):
         tests.run(None, ["rust.api#two"], tmp_path / "report")
     assert not (tmp_path / "report").exists()
+
+
+def test_rust_interrupted_between_processes_refuses_the_completed_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_cargo(monkeypatch)
+    tests = RustTests.build("api")
+    control = Control(tmp_path / "marks", 0)
+
+    def send(port: int, event: str, test: str) -> None:
+        Control.send(port, event, test)
+        if event == "passed":
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(RustTests, "mark", staticmethod(send))
+    control.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            tests.run(control.port, None, None)
+    finally:
+        with pytest.raises(ValueError, match="Record the full suite again"):
+            control.stop()
+    with pytest.raises(ValueError, match="Record the full suite again"):
+        SuiteJoin.read(control.path)

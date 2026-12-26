@@ -47,6 +47,9 @@ class RobotCases(SerialCases):
         """Include teardown and map skips separately from failures."""
         outcome = {"PASS": "passed", "FAIL": "failed"}.get(result.status, "skipped")
         self.mark(self.identity(data), outcome)
+        interrupted = outcome == "failed" and getattr(result, "message", "") == "Execution terminated by signal"
+        if interrupted or "robot:exit" in getattr(result, "tags", ()):
+            self.error = "Robot stopped early. Record the full suite again."
 
     def execute(self, args: list[str]) -> int:
         """Use the project's Robot installation and keep its configured listeners.
