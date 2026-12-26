@@ -1762,7 +1762,7 @@ class CasesCommand:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
         report = LostCases(original, new)
         for line in report.lines():
-            print(safe_message(line))
+            print(line)
         print(report.summary())
         if args.removal:
             self.removal(original, new, args.draws, args.seed)

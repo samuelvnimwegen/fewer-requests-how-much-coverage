@@ -154,6 +154,27 @@ def test_the_command_exits_with_one_when_a_case_is_lost(tmp_path: Path, capsys: 
     assert 'name="Rex" [new sends "Max"]' in capsys.readouterr().out
 
 
+def test_lost_logins_hide_only_the_values_and_stay_apart(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    logins = [
+        ("known", [_exchange("GET", "/login?limit=5&password=first-pw&username=rex")]),
+        ("a", [_exchange("GET", "/login?password=&username=")]),
+        ("nested", [_exchange("POST", "/login", {"age": 2, "password": "second-pw", "pet": "max"})]),
+        ("deep", [_exchange("POST", "/keys", {"token": {"value": "third-pw"}, "zone": "west"})]),
+        ("address", [_exchange("GET", "/hook?to=http://bob:fourth-pw@host/&user=kim")]),
+    ]
+    _recording(tmp_path / "a", *logins)
+    _recording(tmp_path / "b", ("near", [_exchange("GET", "/login?limit=6&password=fifth-pw&username=ann")]))
+    with pytest.raises(SystemExit):
+        main(["cases", "--original", str(tmp_path / "a"), "--new", str(tmp_path / "b")])
+    assert capsys.readouterr().out.splitlines()[:-1] == [
+        "GET /hook -> 200 ?to=(hidden) ?user=(hidden)  [PetTest.address #1]",
+        'GET /login -> 200 ?limit="5" [new sends "6"], ?password=(hidden), ?username=(hidden)  [PetTest.known #1]',
+        'GET /login -> 200 ?limit=<absent> [new sends "6"], ?password=(hidden), ?username=(hidden)  [PetTest.a #1]',
+        'POST /keys -> 200 token.value=(hidden) zone="west"  [PetTest.deep #1]',
+        "POST /login -> 200 age=2 password=(hidden) (hidden)  [PetTest.nested #1]",
+    ]
+
+
 def test_an_id_field_inside_an_array_is_found_by_its_own_name() -> None:
     ids = RunIds()
     ids.learn(_sent(_exchange("POST", "/tags", answer={"resourceId": 15})))

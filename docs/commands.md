@@ -720,7 +720,7 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 | `--seed` | The seed of the random fills (default 1) |
 | `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
 
-It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases. A credential shows as `(hidden)`, and so does every value after it. The query names and the test stay visible.
 
 ```text
 POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
