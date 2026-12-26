@@ -37,6 +37,77 @@ def node() -> str:
     return executable
 
 
+def test_worker_uses_the_proxy_clock_even_with_a_late_time_origin(node: str) -> None:
+    script = r"""
+const assert = require("node:assert/strict");
+const { performance } = require("node:perf_hooks");
+let elapsed = 0, shift = 0, paused = false;
+const epoch = 1700000000000;
+Object.defineProperty(performance, "timeOrigin", { value: epoch + 2 });
+Object.defineProperty(performance, "now", { value: () => (elapsed += 10000) / 1e6 });
+Date.now = () => {
+  if (!paused && elapsed >= 1000000) {
+    paused = true;
+    elapsed += 700000;
+  }
+  return epoch + shift + Math.floor(elapsed / 1e6);
+};
+require("node:vm").runInNewContext = () => Date.now;
+const Marks = require(process.argv[1]);
+const marks = new Marks();
+const wall = () => (epoch + shift) * 1e6 + elapsed;
+let last = 0;
+for (let i = 0; i < 10; i++) {
+  const delta = i === 3 ? 4 : i === 6 ? -2 : 0;
+  shift += delta;
+  marks.select(i, "api.js", [String(i)]);
+  marks.start(i);
+  const start = marks.starts.get(i);
+  assert.ok(Math.abs(start - wall()) < 40000, "start must match the proxy wall clock");
+  assert.ok(start >= last);
+  elapsed += 250000;
+  marks.end(i, "passed");
+  last = marks.rows.at(-1).end_ns;
+  assert.ok(last >= start && Math.abs(last - wall()) < 40000);
+}
+assert.ok(paused);
+shift -= 100;
+assert.throws(() => marks.start(11), /clock moved backwards/);
+"""
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+
+
+def test_worker_rejects_an_unmeasurable_clock(node: str) -> None:
+    script = r"""
+const assert = require("node:assert/strict");
+let elapsed = 0;
+const { performance } = require("node:perf_hooks");
+Object.defineProperty(performance, "now", { value: () => elapsed += 2 });
+require("node:vm").runInNewContext = () => () => elapsed;
+assert.throws(() => {
+  const Marks = require(process.argv[1]);
+  new Marks().start("test");
+}, /clock/);
+"""
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+
+
+def test_worker_ignores_fake_timers_installed_before_the_reporter(node: str) -> None:
+    script = r"""
+const assert = require("node:assert/strict");
+const real = Date.now;
+Date.now = () => 0;
+process.hrtime.bigint = () => 0n;
+const Marks = require(process.argv[1]);
+const marks = new Marks();
+const before = real();
+marks.start("sender");
+const start = marks.starts.get("sender");
+assert.ok(start >= before * 1e6 && start < (real() + 1) * 1e6);
+"""
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+
+
 def test_worker_times_include_hooks_and_retries(node: str, tmp_path: Path) -> None:
     marks = tmp_path / "marks.jsonl"
     script = r"""
