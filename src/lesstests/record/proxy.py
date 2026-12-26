@@ -59,7 +59,6 @@ class _Stream:
     """Let the server interrupt a blocked response read when a client leaves or recording stops."""
 
     def __init__(self, client: socket.socket, answer: http.client.HTTPResponse) -> None:
-        self.started_ns = time.time_ns()
         self.deadline: float | None = None
         self.cut = False
         # The response may already own the only open reference to the upstream socket.
@@ -193,7 +192,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self._proxy.changed.notify_all()
 
     def _forward(self) -> None:
-        self._early_ns: int | None = None
+        self._abandoned = False
         self._ending: bytes | None = None
         self._write_error: OSError | None = None
         fault = self._proxy.fault
@@ -204,7 +203,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         try:
             body = self._read_body()
         except (OSError, ValueError, OverflowError) as error:
-            log.fail(f"{self._label()}: unreadable request body: {error}")
+            log.fail(f"{self._label()}: unreadable request body: {error}", sent_ns)
 
             # The rest of a broken body is still on the connection, so it can't carry another request.
             self.close_connection = True
@@ -213,13 +212,13 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         request = self._request(Body(body))
         if (request.headers.get("Upgrade") or "").strip().lower() == "websocket":
-            log.fail(f"{self._label()}: WebSocket upgrades are not supported")
+            log.fail(f"{self._label()}: WebSocket upgrades are not supported", sent_ns)
             self.send_error(501, "WebSocket upgrades are not supported")
             return
         try:
             response = self._send_upstream(request)
         except (OSError, http.client.HTTPException) as error:
-            log.fail(f"{self._label()}: {error}")
+            log.fail(f"{self._label()}: {error}", sent_ns)
             if self._ending is None:
                 self.send_error(502, "Upstream service unreachable")
             else:
@@ -228,7 +227,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         exchange = Exchange(request, response, sent_ns)
         response = self._keep(exchange)
-        if self._early_ns is not None:
+        if self._abandoned:
             self.close_connection = True
             return
         matched = fault if fault and fault.execution and fault.hit and fault.hit.exchange is exchange else None
@@ -240,7 +239,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             else:
                 self._send_response(response, matched)
         except OSError as error:
-            log.fail(f"{self._label()}: response write failed: {error}")
+            log.fail(f"{self._label()}: response write failed: {error}", sent_ns, answered=True)
             self.close_connection = True
             return
         if matched:
@@ -302,11 +301,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The response to forward after recording any edit.
         """
         response = self._proxy.response(exchange)
-        recorded = Exchange(exchange.request, response, exchange.sent_ns)
-        if self._early_ns is not None:
-            self._proxy.log.add_stream(recorded, self._early_ns)
-        else:
-            self._proxy.log.add(recorded)
+        self._proxy.log.add(Exchange(exchange.request, response, exchange.sent_ns))
         return response
 
     def _connect(self) -> http.client.HTTPConnection:
@@ -457,7 +452,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if not self._stream.cut:
                 raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
         if self._stream.cut or self._stream.deadline is not None or self._write_error is not None:
-            self._early_ns = self._stream.started_ns
+            self._abandoned = True
             return bytes(data)
         if answer.length:
             raise http.client.IncompleteRead(bytes(data), answer.length)
@@ -703,12 +698,8 @@ class ExchangeLog:
         with self._lock:
             self._exchanges.append(exchange)
 
-    def add_stream(self, exchange: Exchange, started_ns: int) -> None:
-        """Store a stream whose client left before recording finished."""
-        self.add(exchange)
-
-    def fail(self, message: str) -> None:
-        """Store a request that got no full answer from the service."""
+    def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
+        """Store a request or delivery error."""
         with self._lock:
             self._errors.append(message)
 

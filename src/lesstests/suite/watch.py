@@ -41,23 +41,26 @@ class ArrivalLog(ExchangeLog):
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
-        self.add_stream(exchange, time.time_ns())
-
-    def add_stream(self, exchange: Exchange, started_ns: int) -> None:
-        """Use the time the client was still reading when a stream ends after its test."""
         row = {
-            "ns": started_ns,
+            "ns": time.time_ns(),
             "method": exchange.request.method,
             "target": exchange.request.target,
             "status": exchange.response.status,
             "request_body": base64.b64encode(exchange.request.body.data).decode("ascii"),
             "answer_body": base64.b64encode(exchange.response.body.data).decode("ascii"),
         }
+        if exchange.sent_ns is not None:
+            row["sent_ns"] = exchange.sent_ns
         self._line(row)
 
-    def fail(self, message: str) -> None:
-        """Write one line for a request that got no full answer."""
-        self._line({"ns": time.time_ns(), "error": message})
+    def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
+        """Keep delivery errors separate from requests the API never answered."""
+        row: dict[str, object] = {"ns": time.time_ns(), "error": message}
+        if sent_ns is not None:
+            row["sent_ns"] = sent_ns
+        if answered:
+            row["answered"] = True
+        self._line(row)
 
     def _line(self, row: dict[str, object]) -> None:
         with self._write:
@@ -167,7 +170,7 @@ class Mark:
 
 
 class SuiteJoin:
-    """Gives every recorded request the test that was running when its answer came back.
+    """Gives every recorded request the test that was running when the proxy got the request.
 
     Both files carry times of one clock, so the proxy and the tests must run on one machine. Tests must run one
     after another, or two could be running at the same moment.
@@ -231,9 +234,10 @@ class SuiteJoin:
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                test = self.owner(int(row["ns"]))
+                test = self.owner(int(row.get("sent_ns", row["ns"])))
                 if "error" in row:
-                    self.unanswered += 1
+                    if not row.get("answered"):
+                        self.unanswered += 1
                 elif test is None:
                     self.unowned += 1
                 else:
