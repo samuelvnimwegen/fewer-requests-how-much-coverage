@@ -253,7 +253,14 @@ def test_a_client_that_leaves_before_the_switch_is_recorded_and_frees_the_api(
             client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         gone.set()
         assert ended.wait(5)
+
+        # The API can hear it before the row is written.
         exchanges, errors = proxy.log.take()
+        limit = time.monotonic() + 5
+        while not errors and time.monotonic() < limit:
+            time.sleep(0.01)
+            more, errors = proxy.log.take()
+            exchanges += more
     assert [entry.response.status for entry in exchanges] == [101]
     assert len(errors) == 1
     assert "response write failed: client left" in errors[0]

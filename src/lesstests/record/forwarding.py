@@ -278,6 +278,8 @@ class _ForwardingHandler(_RequestHandler):
         waits = self._upload is not None and "Expect" in self.headers
         connection.response_class = partial(_Answer, trailers, informed, asked=waits)  # pyright: ignore[reportAttributeAccessIssue]
         upstream = cast(socket.socket, connection.sock)
+        if self._streams and self._upload is None and not extra:
+            self._await_answer(upstream)
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
             if answer.status == 101:
@@ -295,6 +297,32 @@ class _ForwardingHandler(_RequestHandler):
             else:
                 body = self._relay(answer, headers, trailers, upstream)
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
+
+    def _await_answer(self, upstream: socket.socket) -> None:
+        """Wait for the answer to start. The API hears it when the client stops sending meanwhile.
+
+        Raises:
+            TimeoutError: If the API stays silent longer than its limit.
+        """
+        with selectors.DefaultSelector() as selector:
+            selector.register(upstream, selectors.EVENT_READ)
+            selector.register(self.connection, selectors.EVENT_READ)
+            limit = upstream.gettimeout()
+            deadline = None if limit is None else time.monotonic() + limit
+            while ready := selector.select(None if deadline is None else max(0, deadline - time.monotonic())):
+                if any(key.fileobj is upstream for key, _ in ready):
+                    return
+                selector.unregister(self.connection)
+                try:
+                    ended = not self.connection.recv(1, socket.MSG_PEEK)
+                except OSError:
+                    ended = True
+
+                # The client may have left or may only be done sending. The API has to judge that, as without a proxy.
+                if ended:
+                    with contextlib.suppress(OSError):
+                        upstream.shutdown(socket.SHUT_WR)
+        raise TimeoutError("timed out")
 
     def _send_body(self, connection: http.client.HTTPConnection, request: HttpRequest) -> None:
         """Send the body framed the way the test sent it, since some APIs refuse chunks or need a length."""
