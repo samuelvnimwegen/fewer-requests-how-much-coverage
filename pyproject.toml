@@ -7,7 +7,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Samuel van Nimwegen" }]
 keywords = ["rest", "api", "testing", "coverage", "test suite reduction", "pytest"]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: POSIX",
