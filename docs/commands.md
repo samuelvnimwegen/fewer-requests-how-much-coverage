@@ -103,6 +103,8 @@ uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
 uv run lesstests join --run runs/meili
 ```
 
+For [parallel recording](any-suite.md#parallel-recording), add `--workers 4` to `watch` and set `--url-env` to the variable the suite reads for its base URL (default `API_URL`). This works with pytest-xdist, Jest and Vitest.
+
 ## select
 
 `select` reuses the saved coverage until the recording changes.

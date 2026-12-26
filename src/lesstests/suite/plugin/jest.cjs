@@ -2,7 +2,7 @@ const Marks = require("./marks.cjs");
 const { TestEnvironment } = require(require.resolve("jest-environment-node", { paths: [process.cwd()] }));
 
 module.exports = class extends TestEnvironment {
-  marks = new Marks();
+  marks = new Marks(this.global?.process.env);
   failed = new Set();
 
   constructor(config, context) {

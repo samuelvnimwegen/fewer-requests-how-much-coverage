@@ -14,7 +14,15 @@ class Marks {
   suites = new Map();
   rows = [];
 
-  constructor() {
+  constructor(env = process.env) {
+    if (process.env.LESSTESTS_URLS) {
+      const urls = process.env.LESSTESTS_URLS.split(",");
+      const variable = process.env.LESSTESTS_RUNNER === "jest" ? "JEST_WORKER_ID" : "VITEST_POOL_ID";
+      const index = Number(process.env[variable]);
+      if (!Number.isInteger(index) || index < 1 || !urls[index]) throw new Error("No proxy for this worker");
+      env[process.env.LESSTESTS_URL_ENV] = urls[index];
+      this.worker = "gw" + (index - 1);
+    }
     if (process.env.LESSTESTS_FILE) {
       this.pick = new Set(fs.readFileSync(process.env.LESSTESTS_FILE, "utf8").split(/\r?\n/).filter(Boolean));
     }
@@ -44,7 +52,7 @@ class Marks {
     if (!id) return;
     const end_ns = now();
     const start_ns = this.starts.get(test) ?? end_ns;
-    this.rows.push({ test: id, start_ns, end_ns, outcome });
+    this.rows.push({ test: id, start_ns, end_ns, outcome, worker: this.worker });
     this.starts.delete(test);
   }
 

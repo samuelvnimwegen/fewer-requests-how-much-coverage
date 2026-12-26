@@ -24,7 +24,7 @@ lesstests watch --listen 8766 --upstream 8765 --out run
 
 Wait for the proxy to print its pytest command. In the second terminal, send the tests
 through the proxy and record their times. Run tests one after another on the same
-machine as the proxy. Overlapping tests make it impossible to tell which sent a request.
+machine as the proxy. Tests that share a proxy port must run one at a time.
 
 ```bash
 . .venv/bin/activate

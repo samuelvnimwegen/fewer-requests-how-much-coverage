@@ -9,11 +9,11 @@ import signal
 import threading
 import time
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Self
+from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
@@ -32,12 +32,20 @@ class ArrivalLog(ExchangeLog):
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, path: Path) -> None:
-        """Start a new file."""
+    def __init__(self, file: TextIO, lock: threading.Lock) -> None:
+        """Share one file and lock across all proxy ports."""
         super().__init__()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = path.open("w", buffering=1, encoding="utf-8")
-        self._write = threading.Lock()
+        self._file = file
+        self._write = lock
+        self._source: dict[str, object] = {}
+
+    def listen(self, stack: ExitStack, proxy: RecordingProxy, worker: str | None) -> None:
+        """Open a port and identify its worker before the first write."""
+        with self._write:
+            proxy.log = self
+            stack.enter_context(proxy)
+            if worker is not None:
+                self._source = {"worker": worker, "port": proxy.port}
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
@@ -59,7 +67,7 @@ class ArrivalLog(ExchangeLog):
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
-                self._file.write(json.dumps(row) + "\n")
+                self._file.write(json.dumps(row | self._source) + "\n")
 
     def close(self) -> None:
         """Close the file."""
@@ -70,12 +78,20 @@ class ArrivalLog(ExchangeLog):
 class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
-    def __init__(self, listen: Address, upstream: Address, folder: Path) -> None:
+    def __init__(
+        self, listen: Address, upstream: Address, folder: Path, workers: int = 0, url_env: str = "API_URL"
+    ) -> None:
         """Set up the proxy without opening the port yet."""
         self.folder = folder
-        self._log = ArrivalLog(folder / EXCHANGES)
+        self._host = listen.host
+        self._url_env = url_env
+        folder.mkdir(parents=True, exist_ok=True)
+        self._file = (folder / EXCHANGES).open("w", buffering=1, encoding="utf-8")
+        self._lock = threading.Lock()
+        self._log = ArrivalLog(self._file, self._lock)
         self._proxy = RecordingProxy(listen, upstream)
-        self._proxy.log = self._log
+        self._workers = [RecordingProxy(Address(listen.host, 0), upstream) for _ in range(workers)]
+        self._stack = ExitStack()
 
     def __enter__(self) -> Self:
         """Open the port.
@@ -83,18 +99,41 @@ class Watch:
         Returns:
             The running watch.
         """
-        self._proxy.start()
+        with ExitStack() as stack:
+            stack.callback(self._log.close)
+            self._log.listen(stack, self._proxy, "main" if self._workers else None)
+            for index, proxy in enumerate(self._workers):
+                ArrivalLog(self._file, self._lock).listen(stack, proxy, f"gw{index}")
+            self._stack = stack.pop_all()
         return self
 
     def __exit__(self, *error: object) -> None:
         """Close the port and the file."""
-        self._proxy.stop()
-        self._log.close()
+        self._stack.close()
 
     @property
     def port(self) -> int:
         """The port the proxy listens on."""
         return self._proxy.port
+
+    @property
+    def urls(self) -> list[str]:
+        """The main process URL followed by each worker URL."""
+        host = f"[{self._host}]" if ":" in self._host else self._host
+        return [f"http://{host}:{proxy.port}" for proxy in [self._proxy, *self._workers]]
+
+    @property
+    def _pytest_options(self) -> list[str]:
+        marks = (self.folder / MARKS).resolve()
+        # A separate path to an existing file can change pytest's root. The controller creates it before workers start.
+        if not self._workers and not marks.exists():
+            return ["--lesstests-marks", str(marks)]
+        options = [f"--lesstests-marks={marks}"]
+        if not self._workers:
+            return options
+        options.extend(["-p", "xdist", "-n", str(len(self._workers)), "--max-worker-restart=0"])
+        options.extend(["--lesstests-urls", ",".join(self.urls), "--lesstests-url-env", self._url_env])
+        return options
 
     @property
     def pytest_arguments(self) -> str:
@@ -103,7 +142,7 @@ class Watch:
         Returns:
             Shell arguments for pytest in a separate environment.
         """
-        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((self.folder / MARKS).resolve()))}"
+        return shlex.join(["-p", "lesstests_marks", *self._pytest_options])
 
     @property
     def installed_pytest(self) -> str:
@@ -112,8 +151,7 @@ class Watch:
         Returns:
             A shell command for the suite's environment.
         """
-        marks = str((self.folder / MARKS).resolve())
-        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", "--lesstests-marks", marks])
+        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", *self._pytest_options])
 
     @staticmethod
     def plugin_folder() -> Path:
@@ -147,30 +185,33 @@ class Mark:
     start_ns: int
     end_ns: int
     outcome: str
+    worker: str | None = None
 
 
 class SuiteJoin:
-    """Gives every recorded request the test that was running when its answer came back.
+    """Match requests by worker and request time, falling back to answer time for older recordings.
 
-    Both files carry times of one clock, so the proxy and the tests must run on one machine. Tests must run one
-    after another, or two could be running at the same moment.
+    Both files carry times of one clock, so the proxy and the tests must run on one machine.
+    Each worker must run its own tests one after another.
     """
 
     def __init__(self, marks: list[Mark]) -> None:
         """Keep the marks in the order the tests started.
 
         Raises:
-            ValueError: If a test ends before it starts or two tests ran at the same time.
+            ValueError: If a test ends before it starts or two tests overlap on one worker.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        self._windows: dict[str | None, list[Mark]] = {}
         for mark in self.marks:
             if mark.end_ns < mark.start_ns:
                 raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
-        for first, second in pairwise(self.marks):
-            if second.start_ns < first.end_ns:
-                raise ValueError(f"Tests {first.test!r} and {second.test!r} overlap. Run the suite serially.")
+            windows = self._windows.setdefault(mark.worker, [])
+            if windows and mark.start_ns < windows[-1].end_ns:
+                raise ValueError(f"Tests {windows[-1].test!r} and {mark.test!r} overlap. Run each worker serially.")
+            windows.append(mark)
         self.unowned = self.unanswered = 0
-        self._starts = [mark.start_ns for mark in self.marks]
+        self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -181,18 +222,26 @@ class SuiteJoin:
         """
         with path.open(encoding="utf-8") as file:
             rows = (json.loads(line) for line in file if line.strip())
-            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
+            return cls(
+                [
+                    Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("worker"))
+                    for row in rows
+                ]
+            )
 
-    def owner(self, ns: int) -> str | None:
-        """Find the test that was running at a time.
+    def owner(self, ns: int, worker: str | None = None) -> str | None:
+        """Find the test running on this worker at a time.
 
         Returns:
             The test, or None between two tests and outside the run.
         """
-        number = bisect.bisect_right(self._starts, ns) - 1
-        if number < 0 or ns > self.marks[number].end_ns:
+        windows = self._windows.get(worker)
+        if not windows:
             return None
-        return self.marks[number].test
+        number = bisect.bisect_right(self._starts[worker], ns) - 1
+        if number < 0 or ns > windows[number].end_ns:
+            return None
+        return windows[number].test
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -214,9 +263,10 @@ class SuiteJoin:
                 if not line.strip():
                     continue
                 row = json.loads(line)
-                test = self.owner(int(row["ns"]))
+                test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
                 if "error" in row:
-                    self.unanswered += 1
+                    if not row.get("answered"):
+                        self.unanswered += 1
                 elif test is None:
                     self.unowned += 1
                 else:

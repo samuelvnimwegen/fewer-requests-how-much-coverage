@@ -398,12 +398,14 @@ class WatchCommand:
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument("--runner", choices=("pytest", "jest", "vitest"), default="pytest", help="show its command")
+        parser.add_argument("--workers", type=int, help="give each local test worker its own proxy port")
+        parser.add_argument("--url-env", help="base URL variable for parallel runs (default API_URL)")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
 
         Raises:
-            SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
+            SystemExit: If the addresses or parallel recording options are invalid.
         """
         from lesstests.suite.watch import MARKS, Watch
 
@@ -411,14 +413,21 @@ class WatchCommand:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
-        watch = Watch(args.listen, args.upstream, args.out)
+        if args.workers is not None and not 1 <= args.workers < 65535:
+            raise SystemExit("Set --workers to a positive number that leaves a port for the main process.")
+        if args.url_env is not None and (not args.workers or not re.fullmatch(r"[a-zA-Z_]\w*", args.url_env)):
+            raise SystemExit("Use --url-env with --workers and a variable name such as API_URL.")
+        watch = Watch(args.listen, args.upstream, args.out, args.workers or 0, args.url_env or "API_URL")
 
         def ready() -> None:
             print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
                 marks = str((args.out / MARKS).resolve())
-                print(shlex.join(["node", script, args.runner, "--marks", marks]), flush=True)
+                command = ["node", script, args.runner, "--marks", marks]
+                if args.workers:
+                    command.extend(["--urls", ",".join(watch.urls), "--url-env", args.url_env or "API_URL"])
+                print(shlex.join(command), flush=True)
                 return
             print(f"With lesstests installed:\n{watch.installed_pytest}")
             folder = shlex.quote(str(watch.plugin_folder()))
