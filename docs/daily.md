@@ -43,6 +43,31 @@ A new id, including a new parameter row, runs. Changing a test file brings back
 all its tests. A missing or changed covering test also brings back its copies.
 If a required covering test skips, the small run fails.
 
+## Check whether to record again
+
+From the same project root as the recording, run the following command.
+It reads local files without importing tests, calling the API or starting a runner.
+
+```bash
+lesstests daily --check daily.json
+```
+
+For JVM plans, compile first and run the check from the test class root, for
+example `target/test-classes` or `build/classes/java/test`. Give the plan path
+relative to that folder or use an absolute path.
+
+The line shows the age and the number of planned omissions lost, including
+those affected by edits to a covering file. Both percentages use the original
+number of planned omissions. Missing files include unreadable files and paths
+outside the current folder. A test in an edited file is **changed or possibly
+removed**. For exact counts of gone ids, add `--current ids.txt` with a complete
+current list, one runner id per line. Without discovery the check cannot see
+new tests or tell which methods remain in an edited file.
+
+Exit 1 means record again. At least half the planned omissions are lost or
+none remain. Exit 0 means keep the plan. A missing or broken plan gives exit 2.
+Age alone does not trigger a new recording.
+
 ## GitHub Actions
 
 Save this as `.github/workflows/api.yml`. Here `requirements-ci.txt` installs
