@@ -77,7 +77,7 @@ class HelperImports:
 
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
         """Index the Python files and tell helpers from application code."""
-        self.root, self.names = root, dict[str, set[Path]]()
+        self.root, self.names, self.words = root, dict[str, set[Path]](), {""}
         self.files, self.known = set[Path](), dict[tuple[Path, bool], tuple[set[Path], bool]]()
         for folder, folders, files in os.walk(root):
             venv, skip = "pyvenv.cfg" in files, {"node_modules", "site-packages", "__pycache__"}
@@ -85,6 +85,7 @@ class HelperImports:
             self.files.update(p for n in files if n[-3:] == ".py" and not venv and (p := Path(folder, n)).is_file())
         for path in self.files:
             self.names.setdefault(self._module(path)[-1], set()).add(path)
+            self.words.update(self._module(path))
         names = [*patterns, "conftest.py", "test_*.py", "*_test.py", "*_tests.py", "tests.py"]
         self.tests = {p for p in self.files if p in tests or any(p.match(n) for n in names)}
         self.tests.update(p for p in self.files if {"test", "tests"} & set(p.relative_to(root).parts[:-1]))
@@ -118,16 +119,17 @@ class HelperImports:
         return set(takewhile(self.files.__contains__, (folder / "__init__.py" for folder in path.parents)))
 
     def _follow(self, start: set[Path], within: set[Path], *, code: bool = False) -> set[Path]:
-        found, pending = set(start), list(start)
+        found, pending = set[Path](), set(start)
         while pending:
-            new = (self._imports(pending.pop(), code=code)[0] & within) - found
-            found.update(new)
-            pending.extend(new)
+            found.add(path := pending.pop())
+            pending |= (self._imports(path, code=code)[0] & within) - found
         return found
 
     def _find(self, path: Path, names: list[str], level: int, *, code: bool) -> set[Path]:
+        found, first = set[Path](), names[0].partition(".")[0]
+        if not level and first not in self.words:
+            return found
         bases = [p for p in path.parents if p.is_relative_to(self.root)]
-        found: set[Path] = set()
         for parts in ([p for p in name.split(".") if p] for name in names):
             folders = [base.joinpath(*parts) for base in (bases[level - 1 : level] if level else bases)]
             options = [f / "__init__.py" for f in folders] + [f.with_name(f.name + ".py") for f in folders if parts]
@@ -136,7 +138,7 @@ class HelperImports:
             hits = self.files.intersection(options)
             # An unclear name in application code must not hide a helper.
             found.update(hits if not code or len(hits) == 1 else ())
-        if not found and not level and names[0].partition(".")[0] not in sys.stdlib_module_names:
+        if not found and not level and first not in sys.stdlib_module_names:
             for parts in (tuple(name.split(".")) for name in names):
                 hits = {p for p in self.names.get(parts[-1], ()) if self._module(p)[-len(parts) :] == parts}
                 found.update(hits if not code or (len(hits) == 1 and len(parts) > 1) else ())
