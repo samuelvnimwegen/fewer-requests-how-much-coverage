@@ -1,7 +1,9 @@
 # Record Karate scenarios
 
 I used the [Karate 1.4.1 standalone jar](https://github.com/karatelabs/karate/releases/tag/v1.4.1)
-and JDK 21. Karate 1.5.2 also works. The helper does not compile with Karate 2. Put the jar in the current folder as `karate.jar`. Use a folder
+and JDK 21. On JDK 25 this Karate version hung before its first scenario, also
+without lesstests. Karate 1.5.2 also works. The helper does not compile with Karate 2.
+Put the jar in the current folder as `karate.jar`. Use a folder
 of independent features, here called `features`. Keep the same files, input
 data and directory for every run. Only run suites you trust. Keep logs private.
 
