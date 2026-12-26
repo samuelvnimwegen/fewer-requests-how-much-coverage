@@ -47,6 +47,7 @@ function wrap(register, suite = false) {
     // Keep the callback's arity so Node still handles completion callbacks.
     const fn = body && new Proxy(body, {
       apply(target, self, args) {
+        item.ran = true;
         const [t] = args;
         if (t.test) t.test = wrap(t.test.bind(t));
         return scope.run(item, () => Reflect.apply(target, self, args));
@@ -115,7 +116,7 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     if (item.suite) marks.leave(item, failed && data.details.error?.failureType !== "subtestsFailed");
     else {
       marks.ids.set(item, item.id);
-      if (!skipped) marks.starts.set(item, marks.suites.get(item).time);
+      if (!skipped || item.ran) marks.starts.set(item, marks.suites.get(item).time);
       marks.end(item, skipped ? "skipped" : failed ? "failed" : "passed");
     }
   });

@@ -411,3 +411,26 @@ throw Error("broken file");
 """)
     run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
     assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)(["node#api.cjs/red@1"]) is None
+
+
+def test_node_runtime_skip_and_todo_keep_their_own_requests(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+const server = require("node:http").createServer((req, res) => res.end("ok"));
+test.before(() => new Promise(resolve => server.listen(0, "127.0.0.1", resolve)));
+const call = async route => (await fetch("http://127.0.0.1:" + server.address().port + route)).text();
+test("skip", async t => { await call("/skip"); t.skip("not available"); });
+test("real", () => call("/real"));
+test.todo("later", () => call("/todo"));
+test.after(() => server.close());
+""")
+    folder = tmp_path / "run"
+    subprocess.run([*command, "--in-process", folder, "--", "api.cjs"], cwd=tmp_path, check=True, timeout=15)
+    suite = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
+    assert [(call.test, call.target) for call in suite.calls] == [
+        ("node#api.cjs/skip@1", "/skip"),
+        ("node#api.cjs/real@1", "/real"),
+        ("node#api.cjs/later@1", "/todo"),
+    ]
+    assert [call.target for call in suite.calls if suite.passed(call.test)] == ["/real"]
