@@ -20,7 +20,8 @@ class RouteShapes:
     A segment is a variable when one of three rules holds. `Traffic` groups it, as a number, a uuid or a long
     mixed token. Its text was sent or answered as a string value somewhere in the recording. Or it shares an
     inner child that is a word with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`.
-    Version markers and the words immediately before them stay fixed.
+    Version markers and the words immediately before them stay fixed. A shared lookup route alone
+    does not make the name of a collection that creates items variable.
     A seen value under three or more different raw parents is a word of the API, like `search`.
     """
 
@@ -69,12 +70,19 @@ class RouteShapes:
             The shapes.
         """
         seen: set[str] = set()
+        paths: set[tuple[str, ...]] = set()
+        created: set[tuple[str, ...]] = set()
         for call in calls:
+            path = cls._segments(call)
+            paths.add(path)
+            if call.method == "POST" and call.status == 201:
+                created.add(path)
             cls._strings(call.request_json, seen)
             cls._strings(call.answer_json, seen)
             seen.update(value for _, value in call.query if len(value) >= 3)
         seen = {cls._literal(word) for word in seen}
-        paths = {cls._segments(call) for call in calls}
+        # Creation and a direct item path identify the collection itself, not its ancestors.
+        collections = {path[:-1] for path in paths if path and path[-1] in GROUPED and path[:-1] in created}
         shapes = cls()
         for depth in range(max((len(path) for path in paths), default=0)):
             children: dict[tuple[str, ...], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -86,6 +94,9 @@ class RouteShapes:
                     part = path[depth]
                     raw_parents[parent, part].add(path[:depth])
                     if VERSION.fullmatch(part) or (len(path) > depth + 1 and VERSION.fullmatch(path[depth + 1])):
+                        fixed.add((parent, part))
+
+                    if len(path) == depth + 1 and path in collections and part not in seen:
                         fixed.add((parent, part))
 
                     # Only an inner child counts, one with children of its own. A shared leaf proves nothing,

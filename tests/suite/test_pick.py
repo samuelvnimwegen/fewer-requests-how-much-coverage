@@ -134,3 +134,15 @@ def test_reduce_refuses_two_picks_that_would_write_the_same_file(tmp_path: Path)
     with pytest.raises(ValueError, match="own label"):
         SuitePicker(_recording()).reduce([*budgets], tmp_path)
     assert not list(tmp_path.iterdir())
+
+
+def test_shared_lookups_do_not_let_one_collection_cover_anothers_conflict() -> None:
+    calls = [
+        Call("setup", method, f"/{collection}{suffix}", status)
+        for collection in ("books", "authors")
+        for method, suffix, status in [("POST", "", 201), ("GET", "/1", 200), ("GET", "/slug/abc", 200)]
+    ]
+    calls += [Call(collection, "POST", f"/{collection}", 409) for collection in ("books", "authors")]
+    tests = ["setup", "books", "authors"]
+    recording = SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls)
+    assert SuitePicker(recording).pick(CoverBudget()).tests == tests
