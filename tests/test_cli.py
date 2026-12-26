@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -8,8 +10,11 @@ import pytest
 from fake_restcov import FakeRestCov
 
 from lesstests import cli
-from lesstests.coverage import jacoco
+from lesstests.bench import benchmark
+from lesstests.coverage import code, jacoco
+from lesstests.coverage import restcov as restcov_module
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record import recording as recording_module
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject import subjects
 from lesstests.subject.java import JavaTest, MavenProject, Outcome
@@ -34,7 +39,7 @@ def restcov(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeRestCov, list[tuple[Pa
         made.append((script, spec))
         return fake
 
-    monkeypatch.setattr(cli, "RestCov", build)
+    monkeypatch.setattr(restcov_module, "RestCov", build)
     return fake, made
 
 
@@ -154,7 +159,7 @@ class FakeRecorder:
 
 def test_record_wires_the_subject_and_suite_into_the_recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     FakeRecorder.made.clear()
     out = tmp_path / "rec"
     cli.main(["record", "--project", str(tmp_path / "petstore"), "--suite", "multi-agent", "--out", str(out)])
@@ -173,7 +178,7 @@ def test_record_wires_vampi_and_restful_booker_like_petstore(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, redo: int
 ) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     FakeRecorder.made.clear()
     project = tmp_path / name
     args = ["record", "--subject", name, "--project", str(project), "--suite", "single-agent"]
@@ -194,7 +199,7 @@ def test_record_names_the_tests_that_are_still_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     monkeypatch.setattr(FakeRecorder, "skip", (JavaTest("generations.Me", "b"), JavaTest("generations.Home", "a")))
     args = ["record", "--subject", "vampi", "--project", str(tmp_path / "vampi"), "--suite", "multi-agent"]
     cli.main([*args, "--out", str(tmp_path / "rec")])
@@ -216,7 +221,7 @@ def test_env_file_reads_a_byte_order_mark_and_export_lines(tmp_path: Path) -> No
 
 def test_record_on_google_drive_stops_without_the_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     args = ["record", "--subject", "google-drive", "--project", str(tmp_path / "drive"), "--suite", "single-agent"]
     with pytest.raises(ValueError, match="GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN"):
         cli.main([*args, "--out", str(tmp_path / "rec")])
@@ -323,10 +328,10 @@ def test_bench_runs_the_merge_projects_copy_with_the_recordings_base_path(
         base_paths.append(base_path)
         return FakeRestCov()
 
-    monkeypatch.setattr(cli, "RestCov", build)
+    monkeypatch.setattr(restcov_module, "RestCov", build)
     monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
-    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
-    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
     FakeBenchmark.made.clear()
     cli.main(["bench", "--merge", str(folder), "--rounds", "3", "--restcov", "restcov.py"])
 
@@ -399,7 +404,7 @@ def test_record_on_fineract_uses_gradle_junit_and_a_per_class_reset_and_only_rec
     """Requirement: Fineract records selected JUnit methods with its compiled listeners and class reset."""
     monkeypatch.setattr(subjects, "GradleProject", FakeGradle)
     monkeypatch.setattr(subjects, "JUnitSuite", FakeJUnitSuite)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     FakeRecorder.made.clear()
     out = tmp_path / "rec"
     args = ["record", "--subject", "fineract", "--project", str(tmp_path / "fineract"), "--suite", "integration-tests"]
@@ -459,8 +464,8 @@ def test_plan_writes_original_and_select_and_points_bench_at_the_recordings_copy
     assert meta["copy"] == str(recording.folder.resolve() / "project")
 
     monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
-    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
-    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
     FakeBenchmark.made.clear()
     cli.main(["bench", "--plan", str(out), "--rounds", "3", "--restcov", "restcov.py"])
     assert FakeBenchmark.made[0].runner.project.workdir == recording.folder.resolve() / "project"
@@ -478,7 +483,7 @@ def test_record_with_code_coverage_runs_the_agent_copies_the_classes_and_says_so
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     copied: list[Path] = []
     monkeypatch.setattr(jacoco.AgentCoverage, "classes", lambda self, target: copied.append(target))
     FakeRecorder.made.clear()
@@ -493,7 +498,7 @@ def test_record_with_code_coverage_runs_the_agent_copies_the_classes_and_says_so
 
 def test_record_without_the_flag_keeps_the_facts_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
-    monkeypatch.setattr(cli, "Recorder", FakeRecorder)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
     FakeRecorder.made.clear()
     cli.main(["record", "--project", str(tmp_path / "p"), "--suite", "multi-agent", "--out", str(tmp_path / "rec")])
     assert "code_coverage" not in FakeRecorder.made[0].meta
@@ -529,14 +534,16 @@ def test_bench_runs_the_agent_for_a_recording_with_code_coverage_unless_told_not
     meta = {"subject": "petstore", "spec": str(tmp_path / "spec.json"), "code_coverage": True}
     (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path), "recording": str(tmp_path / "r")}))
     (folder / "plan.json").write_text(json.dumps({"versions": []}))
-    monkeypatch.setattr(cli, "RestCov", lambda *args, **kwargs: FakeRestCov())
+    monkeypatch.setattr(restcov_module, "RestCov", lambda *args, **kwargs: FakeRestCov())
     monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
-    monkeypatch.setattr(cli, "Benchmark", FakeBenchmark)
-    monkeypatch.setattr(cli, "BenchReport", FakeBenchReport)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
     monkeypatch.setattr(
         cli.JaCoCoOption, "recording_code", classmethod(lambda cls, args, recording: FakeRecordingCode())
     )
-    monkeypatch.setattr(cli.BenchCode, "count", classmethod(lambda cls, code, dumps, original: cli.BenchCode({}, {})))
+    monkeypatch.setattr(
+        code.BenchCode, "count", classmethod(lambda cls, _code, dumps, original: code.BenchCode({}, {}))
+    )
     FakeBenchmark.made.clear()
     args = ["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "r.py"]
     cli.main([*args, "--no-code-coverage"] if flag else args)
@@ -549,8 +556,8 @@ def test_every_command_on_a_recording_with_code_coverage_checks_the_helper_first
     recording = Recording(tmp_path / "rec")
     recording.write_meta({"subject": "petstore", "code_coverage": True})
     checked: list[bool] = []
-    monkeypatch.setattr(cli.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
-    monkeypatch.setattr(cli.RecordingCode, "check", lambda self: checked.append(True))
+    monkeypatch.setattr(code.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
+    monkeypatch.setattr(code.RecordingCode, "check", lambda self: checked.append(True))
     args = cli.argparse.Namespace(jacoco=_jacoco_folder(tmp_path))
     assert cli.JaCoCoOption.recording_code(args, recording) is not None
     assert checked == [True]
@@ -731,9 +738,9 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     original = json.dumps(saved)
     path.write_text(original)
     recording.write_meta({"subject": "petstore", "code_coverage": True})
-    monkeypatch.setattr(cli.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
+    monkeypatch.setattr(code.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
     monkeypatch.setattr(
-        cli.RecordingCode, "lines", lambda self, tests: {t: ({2, 3} if t == failed else {1}) for t in tests}
+        code.RecordingCode, "lines", lambda self, tests: {t: ({2, 3} if t == failed else {1}) for t in tests}
     )
     plan = tmp_path / "plan.json"
     select = dict(name="Select", tests=["suite.Api.a", "suite.Api.b"], coverage=[], values=[], requests=2)
@@ -744,3 +751,25 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert result["plan_select"]["random_mean"] == 1
     assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
     assert path.read_text() == original
+
+
+def test_help_and_reduce_load_only_their_dependencies(tmp_path: Path) -> None:
+    recording = tmp_path / "suite.jsonl"
+    recording.write_text(
+        '{"tests":["a"],"outcomes":{"a":"passed"}}\n{"test":"a","method":"GET","target":"/","status":200}\n'
+    )
+    script = """
+import sys
+from lesstests.cli import main
+
+try:
+    main(["--help"])
+except SystemExit as error:
+    assert error.code == 0
+assert not {"numpy", "scipy", "lesstests.suite.pick", "lesstests.record.proxy"} & sys.modules.keys()
+main(["reduce", "--recording", sys.argv[1], "--out", sys.argv[2]])
+unused = {"scipy.stats", "lesstests.answers", "lesstests.bench.benchmark", "lesstests.merge.study"}
+assert unused.isdisjoint(sys.modules)
+"""
+    subprocess.run([sys.executable, "-c", script, recording, tmp_path / "out"], check=True)
+    assert (tmp_path / "out" / "cover.txt").read_text() == "a\n"

@@ -4,6 +4,7 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import parse_qsl, urlsplit
@@ -47,8 +48,17 @@ class Operation:
         Returns:
             True when the method is the same and the path fits the template.
         """
-        pattern = "^" + re.sub(r"\{[^/]+\}", "[^/]+", self.path) + "$"
-        return method.upper() == self.method and re.match(pattern, path) is not None
+        return method.upper() == self.method and self._pattern(self.path).match(path) is not None
+
+    @staticmethod
+    @lru_cache(maxsize=4096)
+    def _pattern(template: str) -> re.Pattern[str]:
+        """Compile a documented path once for all requests to it.
+
+        Returns:
+            The same anchored pattern RESTCov uses.
+        """
+        return re.compile("^" + re.sub(r"\{[^/]+\}", "[^/]+", template) + "$")
 
     def documents(self, location: str, name: str) -> bool:
         """Check whether this operation documents a parameter. Header names ignore case.
