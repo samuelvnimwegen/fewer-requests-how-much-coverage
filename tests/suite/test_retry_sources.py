@@ -5,8 +5,8 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from java_harness import JavaHarness
 
-from lesstests.suite.jvm import SUPPORT
 from lesstests.suite.watch import Watch
 
 
@@ -35,7 +35,7 @@ marks.write();
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_jvm_marks_do_not_offer_a_retried_test_as_a_witness(tmp_path: Path) -> None:
+def test_jvm_marks_do_not_offer_a_retried_test_as_a_witness(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Attempts.java"
     harness.write_text("""
         package lesstests;
@@ -56,7 +56,7 @@ def test_jvm_marks_do_not_offer_a_retried_test_as_a_witness(tmp_path: Path) -> N
             }
         }
     """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     path = tmp_path / "marks.jsonl"
     env = dict(os.environ, LESSTESTS_MARKS=str(path), LESSTESTS_SOURCES="1")
     subprocess.run(["java", "-cp", str(tmp_path), "lesstests.Attempts"], env=env, check=True)

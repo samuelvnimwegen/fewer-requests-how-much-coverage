@@ -8,14 +8,15 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+from java_harness import JavaHarness
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.jvm import SUPPORT, Listener
+from lesstests.suite.jvm import Listener
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_compiled_files_guard_both_the_test_and_its_witness(tmp_path: Path) -> None:
+def test_compiled_files_guard_both_the_test_and_its_witness(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "DailyTest.java"
     harness.write_text("""
         package lesstests;
@@ -29,7 +30,7 @@ def test_compiled_files_guard_both_the_test_and_its_witness(tmp_path: Path) -> N
         }
         class Witness {}
     """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     test = tmp_path / "lesstests/DailyTest.class"
     witness = tmp_path / "lesstests/Witness.class"
     digest = hashlib.sha256(test.read_bytes()).hexdigest()
