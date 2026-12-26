@@ -284,9 +284,11 @@ In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
 and CSV files count for the whole folder. Files matching pytest's `python_files`
 count when the test, a fixture or a helper imports them. Star imports and dynamic
 imports can bring back extra tests. Root tests also check Python files at the root.
-For tests outside such a folder, for example in `e2e/` or a Django app, only the test file and
-the `conftest.py` files count. A change to a helper or data file next to them goes unseen, also by
-`daily --check`. Run the full suite after it. `daily --check` can miss command line settings.
+For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
+files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
+application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that
+only tests import counts as a helper. If an import depends on running the code, such as `import_module(name)`,
+the test always runs. Data files next to these tests go unseen. `daily --check` can miss command line settings.
 Other files, indirect loading and the API can change unseen. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.
