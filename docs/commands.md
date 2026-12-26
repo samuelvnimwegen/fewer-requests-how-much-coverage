@@ -260,6 +260,8 @@ list that fails a check also gives 1.
 Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in
 the group. A second Ctrl+C skips the wait. The command exits with 130.
+SIGTERM, for example from `timeout` or a cancelled CI job, and a closed terminal
+do the same, but a second one does not skip the wait.
 Use a new folder to try again.
 
 ### Suite wrappers

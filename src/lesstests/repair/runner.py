@@ -7,12 +7,14 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
+from types import FrameType
 from typing import IO, ClassVar, Protocol
 
 from lesstests.privacy import private_file, write_private
@@ -283,16 +285,40 @@ class CommandRunner:
             The exit code or None on timeout.
 
         Raises:
-            KeyboardInterrupt: After stopping the group on Ctrl+C.
+            KeyboardInterrupt: After stopping the group on Ctrl+C, SIGTERM or a closed terminal.
         """
+        with CommandRunner._ended_like_ctrl_c():
+            try:
+                return process.wait(timeout)
+            except subprocess.TimeoutExpired:
+                CommandRunner._stop(process)
+                return None
+            except KeyboardInterrupt:
+                CommandRunner._interrupt(process)
+                raise
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _ended_like_ctrl_c() -> Generator[None, None, None]:
+        """Raise KeyboardInterrupt for the signals that would end only this process and not the command's session."""
+        changed = list[signal.Signals]()
+        if threading.current_thread() is threading.main_thread():
+            # Under nohup SIGHUP is ignored on purpose and stays so.
+            changed = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) is signal.SIG_DFL]
+
+        def end(_number: int, _frame: FrameType | None) -> None:
+            # Shell and kernel can both report one closed terminal. The second must not cut the cleanup short.
+            for number in changed:
+                signal.signal(number, signal.SIG_IGN)
+            raise KeyboardInterrupt
+
+        for number in changed:
+            signal.signal(number, end)
         try:
-            return process.wait(timeout)
-        except subprocess.TimeoutExpired:
-            CommandRunner._stop(process)
-            return None
-        except KeyboardInterrupt:
-            CommandRunner._interrupt(process)
-            raise
+            yield
+        finally:
+            for number in changed:
+                signal.signal(number, signal.SIG_DFL)
 
     @staticmethod
     def _interrupt(process: subprocess.Popen[bytes]) -> None:

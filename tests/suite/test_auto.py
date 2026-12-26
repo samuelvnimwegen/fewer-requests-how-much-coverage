@@ -6,6 +6,7 @@ import signal
 import socket
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -124,18 +125,28 @@ def test_busy_port_never_starts_the_suite(project: list[str], refused_port: int)
     assert not Path("started").exists()
 
 
-def test_interrupt_closes_proxy_and_stops_runner(project: list[str]) -> None:
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_interrupt_closes_proxy_and_stops_runner(project: list[str], sent: signal.Signals) -> None:
+    """Requirement: A time limit or a closed terminal must not leave the runner alive in its own session."""
     script = """import os, signal, time
 from pathlib import Path
 Path('running').write_text(f"{os.getpid()} {os.environ['API_PORT']}")
 try:
-    os.kill(os.getppid(), signal.SIGINT)
+    os.kill(os.getppid(), SENT)
     time.sleep(30)
 except KeyboardInterrupt:
+    if SENT != signal.SIGINT:
+        # The shell and the kernel can both report a closed terminal.
+        os.kill(os.getppid(), SENT)
+        time.sleep(0.5)
     Path("teardown").write_text("clean")
 """
+    script = script.replace("SENT", str(int(sent)))
     command = [sys.executable, "-m", "lesstests", *project, "--", sys.executable, "-c", script]
-    result = subprocess.run(command, timeout=15, capture_output=True)
+
+    # A test run under nohup would pass its ignored SIGHUP on.
+    default = partial(signal.signal, signal.SIGHUP, signal.SIG_DFL)
+    result = subprocess.run(command, timeout=15, capture_output=True, preexec_fn=default)
     assert result.returncode == 128 + signal.SIGINT
     assert b"Run auto again" in result.stderr
     assert b"Traceback" not in result.stderr
