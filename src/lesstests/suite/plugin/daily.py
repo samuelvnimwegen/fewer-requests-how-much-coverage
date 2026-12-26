@@ -26,6 +26,7 @@ class Daily:
         self.left = self.changed = 0
         self.ran: set[str] = set()
         self.required: set[str] = set()
+        self.passed: dict[str, set[str]] = {}
 
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
@@ -48,15 +49,21 @@ class Daily:
             items[:] = remaining
 
     def pytest_runtest_logreport(self, report: Any) -> None:
-        """Count executed tests once, including failures in setup."""
+        """Count executed tests once and check only the latest attempt."""
         if report.failed or (report.when == "call" and not report.skipped):
             self.ran.add(report.nodeid)
+        if report.when == "setup":
+            self.passed.pop(report.nodeid, None)
+        if report.nodeid in self.required and report.passed:
+            self.passed.setdefault(report.nodeid, set()).add(report.when)
 
     def pytest_sessionfinish(self, session: Any) -> None:
         """Refuse a green run if a covering test was skipped."""
-        if not session.exitstatus and not session.config.option.collectonly and self.required - self.ran:
+        complete = {"setup", "call", "teardown"}
+        missing = any(self.passed.get(test) != complete for test in self.required)
+        if not session.exitstatus and not session.config.option.collectonly and missing:
             session.exitstatus = pytest.ExitCode.TESTS_FAILED
-            print("A covering test did not run. Run the full suite without --lesstests-daily.")
+            print("A covering test did not run to completion. Run the full suite without --lesstests-daily.")
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show the age and size of the daily run."""
