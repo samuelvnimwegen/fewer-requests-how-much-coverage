@@ -127,6 +127,23 @@ sent directly to the API or find every encoded link.
 Use your own test data on a shared remote API. Changes by others during a run
 can change the answers and the tests that pass.
 
+## What the proxy cannot pass on
+
+A test should see the same through the proxy as without it. These cases differ.
+Each failed one has a row with an `error` in `run/exchanges.jsonl`.
+
+* **Dropped connections.** If the API hangs up before its answer or early in it, the test gets a 502
+  and no broken connection. A test that expects a connection error can then fail.
+* **WebSocket and HTTP/2.** A WebSocket request gets a 501. Every other call stays on HTTP/1.1.
+* **Very large headers.** The proxy refuses over 100 headers or one line over 64 KB. A request gets a 4xx
+  and such an answer becomes a 502.
+* **Other transfer codings.** The proxy reads `Transfer-Encoding: chunked` only. Anything else gets a 400.
+* **Uploads to an HTTPS API.** The proxy sends an upload on once it is complete, and it answers
+  `Expect: 100-continue` itself. The API cannot refuse the upload early.
+* **Tests that stop waiting.** The API does not notice that the test left. Its work goes on as usual.
+
+Record tests about these cases without the proxy, or keep them with `--keep`.
+
 ## Recording Rails tests
 
 For Rails tests that call the application directly, see [Minitest and RSpec](rails.md).
