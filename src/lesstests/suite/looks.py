@@ -27,11 +27,12 @@ class Evidence:
     reason: str = ""
     counts: Counter[str] = field(default_factory=Counter)
     checks: list[dict[str, Any]] = field(default_factory=list)
+    deferred: int = 0
 
     @property
     def remaining(self) -> int:
         """The number of edits still waiting for a verdict."""
-        return sum(len(group.changes) for group in self.groups)
+        return self.deferred + sum(len(group.changes) for group in self.groups)
 
     def record(self, probe: Probe, outcome: str, run: int) -> None:
         """Split failed groups and keep only failures of single edits."""
@@ -99,17 +100,24 @@ class Looks:
             self.runner.strict = True
             limit = self.runner.max_runs
             ready: deque[Evidence] = deque()
+            sizes: dict[tuple[str, bytes], int] = {}
             for row in rows:
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:
                     row.reason = "did not pass" if calls else "no requests"
                     continue
-                for index, call in enumerate(calls):
-                    row.groups.extend(Probe.groups(index, shapes.operation(call), call))
                 # Reserve a first edit for every test that passes both controls.
                 if limit is not None and self.runner.runs + 3 + len(ready) > limit:
                     row.reason = "run limit"
+                    # The count depends on the method and answer bytes. No edit will run for these tests.
+                    for call in calls:
+                        key = call.method, call.answer_body
+                        if key not in sizes:
+                            sizes[key] = sum(len(g.changes) for g in Probe.groups(0, shapes.operation(call), call))
+                        row.deferred += sizes[key]
                     continue
+                for index, call in enumerate(calls):
+                    row.groups.extend(Probe.groups(index, shapes.operation(call), call))
                 for _ in range(2):
                     outcome = self._run(row.test)
                     if outcome != "passed":
@@ -155,23 +163,22 @@ class Looks:
             f"{sum(len(row.checks) for row in rows)} single changes caused failures. "
             f"{sum(row.remaining for row in rows)} changes left untried."
         )
+        excluded = Counter(row.reason for row in rows if row.reason)
+        tested = len(rows) - excluded.total()
+        coverage = f"Tried changes on {tested} of {len(rows)} tests."
+        if excluded:
+            coverage += " Excluded " + ", ".join(f"{n} ({reason})" for reason, n in excluded.items()) + "."
         print(summary)
+        print(coverage)
         print(f"Read {out / 'looks.md'} for exclusions and changes that could not be judged.")
         doc.text(summary)
+        doc.text(coverage)
+        if excluded["run limit"] or any(row.remaining and not row.reason for row in rows):
+            doc.text("Raise --max-runs and use a new output folder to try more changes.")
+        if any(row.checks for row in rows):
+            doc.text("Use reduce with --looks pointing to this looks.json to keep the observed checks.")
         doc.text("Setup or parsing can also fail. Passing groups may hide checks. An untried change tells us nothing.")
-        doc.table(
-            ["Test", "Excluded because", "Failures", "Other outcomes by change", "Untried"],
-            (
-                [
-                    row.test,
-                    row.reason,
-                    len(row.checks),
-                    ", ".join(f"{n} {k}" for k, n in row.counts.items()),
-                    row.remaining,
-                ]
-                for row in rows
-            ),
-        )
+        doc.text("Single changes that caused failures", 2)
         doc.table(
             ["Test", "Answer", "Operation", "Command", "Status", "JSON path", "Change", "Run"],
             (
@@ -187,6 +194,20 @@ class Looks:
                 ]
                 for row in rows
                 for c in row.checks
+            ),
+        )
+        doc.text("All tests and exclusions", 2)
+        doc.table(
+            ["Test", "Excluded because", "Failures", "Other outcomes by change", "Untried"],
+            (
+                [
+                    row.test,
+                    row.reason,
+                    len(row.checks),
+                    ", ".join(f"{n} {k}" for k, n in row.counts.items()),
+                    row.remaining,
+                ]
+                for row in rows
             ),
         )
         (out / "looks.md").write_text("\n".join(doc.markdown), encoding="utf-8")

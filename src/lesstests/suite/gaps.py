@@ -137,6 +137,8 @@ class GapReport:
             print(f"Ignored {self.unowned} calls outside tests.")
         if self.unchecked_host:
             print(f"Matched {self.unchecked_host} calls without checking the host.")
+        if self.exceptions["unmatched"]:
+            print("Check the API description and --base-path before treating unmatched calls as missing tests.")
         print(f"Details in {path}")
         if not show:
             print("Use --show to list items no test reached. Keep names out of public logs.")

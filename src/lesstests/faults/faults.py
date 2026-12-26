@@ -357,7 +357,8 @@ class JsonDocument:
                 object_pairs_hook=cls._object,
             )
             document = cls(text, charset, [])
-            tokens = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\],:]|[^\s{}\[\],:"]+').finditer(
+            # JSON is already valid. Consume whole string runs without saving a backtrack per character.
+            tokens = re.compile(r'"(?:[^"\\]++|\\.)*+"|[{}\[\],:]|[^\s{}\[\],:"]+').finditer(
                 text, int(text.startswith("\ufeff"))
             )
             document._walk(value, (), tokens)

@@ -230,3 +230,67 @@ def test_looks_hides_credentials_without_changing_the_evidence(tmp_path: Path) -
     assert "hidden" in text and "example_" not in text
     data = json.loads((tmp_path / "looks.json").read_text())
     assert data["tests"][name]["checks"][0]["command"] == "example_query"
+
+
+def test_long_json_strings_do_not_need_a_regex_stack_per_character() -> None:
+    import tracemalloc
+
+    from lesstests.faults.faults import JsonDocument
+
+    data = json.dumps({"text": "a" * 100_000 + '"\\' * 10_000, "tail": 9}).encode()
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        doc = JsonDocument.parse(data)
+        assert doc and len(doc.locations) == 3
+        assert doc.text[doc.locations[-1].start : doc.locations[-1].end] == "9"
+        if not tracing:
+            assert tracemalloc.get_traced_memory()[1] < 16 * len(data)
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+
+
+def test_large_report_puts_evidence_and_the_run_limit_before_excluded_tests(tmp_path: Path) -> None:
+    from lesstests.repair.runner import CommandRunner
+    from lesstests.suite.looks import Evidence, Looks
+
+    ids = ["first", *[f"late-{i}" for i in range(100)]]
+    calls = [Call(test, "GET", "/x", 200) for test in ids]
+    path = tmp_path / "input.jsonl"
+    SuiteRecording(ids, dict.fromkeys(ids, "passed"), calls).save(path)
+    study = Looks(CommandRunner("unused", tmp_path, PytestIds(), max_runs=3), Replay(), "API_PORT", False)
+    study.recording = SuiteRecording.load(path)
+    rows = [Evidence(test, reason="run limit") for test in ids]
+    rows[0].reason = ""
+    rows[0].record(next(Probe.groups(0, "GET /x", calls[0])), "failed", 3)
+    study._write(tmp_path, "digest", rows, 0)
+    text = (tmp_path / "looks.md").read_text()
+    top = "\n".join(text.splitlines()[:20])
+    assert "100" in top and "--max-runs" in top and "--looks" in top
+    assert "GET /x" in top
+    assert "late-99" in text
+
+
+def test_run_limit_counts_repeated_answers_and_head_without_retaining_probes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.repair.runner import CommandRunner
+    from lesstests.suite.looks import Evidence, Looks
+
+    calls = [
+        Call("one", "GET", "/x", 200, answer_body=b'{"price":2}'),
+        Call("two", "GET", "/other?command=read", 201, answer_body=b'{"price":2}'),
+        Call("two", "HEAD", "/other", 200, answer_body=b'{"price":2}'),
+    ]
+    path = tmp_path / "input.jsonl"
+    SuiteRecording(["one", "two"], {"one": "passed", "two": "passed"}, calls).save(path)
+    study = Looks(
+        CommandRunner("unused {file} {report}", tmp_path, PytestIds(), max_runs=1), Replay(), "API_PORT", False
+    )
+    captured: list[Evidence] = []
+    monkeypatch.setattr(study, "_write", lambda out, digest, rows, seconds: captured.extend(rows))
+    study.run(path, tmp_path / "out")
+    assert [row.remaining for row in captured] == [3, 4]
+    assert all(row.reason == "run limit" and not row.groups for row in captured)

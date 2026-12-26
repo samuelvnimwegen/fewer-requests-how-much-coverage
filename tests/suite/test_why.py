@@ -91,3 +91,14 @@ def test_masks_matches_owners_and_calls(tmp_path: Path, capsys: pytest.CaptureFi
         main(["why", test, *args])
         text = capsys.readouterr().out
         assert "hiddenvalue" not in text and "(hidden)" in text
+
+
+def test_why_summarizes_the_decision_before_the_first_request(
+    pick: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["why", "dropped", *pick])
+    top = capsys.readouterr().out.split("1. GET")[0]
+    assert "2 requests" in top and "Kept tests cover every recorded item" in top
+    main(["why", "caseE", *pick])
+    top = capsys.readouterr().out.split("1. GET")[0]
+    assert "Items unique to this test in the pick: 2" in top

@@ -189,3 +189,10 @@ def test_full_item_coverage_explains_the_limit_of_the_proxy(tmp_path: Path, caps
     assert "100.0%" in output
     for report in [output, (pick / "report.md").read_text(), (pick / "report.html").read_text()]:
         assert "recorded traffic items" in report and "assertions" in report
+
+
+def test_report_shows_how_to_check_the_pick_before_long_tables(tmp_path: Path) -> None:
+    SuitePicker(_suite()).reduce([CoverBudget()], tmp_path, report=True)
+    for name in ("report.md", "report.html"):
+        top = (tmp_path / name).read_text().split("Tests outside the pool")[0]
+        assert "lesstests why" in top and "lesstests repair" in top

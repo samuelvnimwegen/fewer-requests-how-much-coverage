@@ -203,6 +203,10 @@ class PickReport:
             )
         if self.picker.no_requests:
             doc.text(self.picker.no_request_notice)
+        doc.text(
+            "Use lesstests why with a test id to inspect its coverage. "
+            "Run lesstests repair on fresh state before relying on the pick."
+        )
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}
@@ -401,23 +405,31 @@ class PickExplanation:
             print(f"Outside the pool ({reason})", self._cell(test))
         else:
             print("Kept" if kept else "Dropped", self._cell(test))
+            items = self.picker.per_test[test].items
+            shared: set[Item] = set()
+            for other in self.kept:
+                if other != test:
+                    shared.update(items.intersection(self.picker.per_test[other].items))
+            unmatched = len(items) - len(shared)
+            count = self.picker.traffic.counts[test]
+            print(f"{count} {'request' if count == 1 else 'requests'}, {len(items)} recorded items.")
+            if kept:
+                print(f"Items unique to this test in the pick: {unmatched}")
+            elif unmatched:
+                print(f"Recorded items lost from this test: {unmatched}")
+            else:
+                print("Kept tests cover every recorded item of this test.")
+            print("Recorded items can overlap even when assertions differ.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):
             print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), call.status)
         if test not in self.picker.per_test:
             return
-        print("Recorded items can overlap even when assertions differ.")
-        unmatched = 0
         for item in sorted(self.picker.per_test[test].items):
             owners = [t for t in self.kept if t != test and item in self.picker.per_test[t].items]
             label, operation, details = PickReport.item_cells(item)
             names = ", ".join(map(self._cell, owners[:3]))
             if len(owners) > 3:
                 names += f" (+{len(owners) - 3} more)"
-            unmatched += not owners
             result = names or ("Only here" if kept else "Lost")
             description = f"{label} {self._cell(operation, 'Operation')} {self._cell(details, 'Detail')}".rstrip()
             print(description, "=>", result)
-        if kept:
-            print(f"Items unique to this test in the pick: {unmatched}")
-        elif not unmatched:
-            print("Kept tests cover every recorded item of this test.")

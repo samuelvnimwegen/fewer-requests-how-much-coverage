@@ -298,3 +298,12 @@ def test_show_limit_and_control_characters(tmp_path: Path, capsys: pytest.Captur
     else:
         expected = [f"GET /test/{i:02}" for i in range(40)]
         assert shown == expected + (["and 3 more, see private.json"] if size > 40 else [])
+
+
+def test_check_routes_before_treating_unmatched_calls_as_missing_tests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = '{"openapi":"3.0.0","paths":{"/pets":{"get":{"responses":{"200":{}}}}}}'
+    run_gaps(tmp_path, doc, [Call("green", "GET", "/v1/pets", 200)])
+    text = capsys.readouterr().out
+    assert "--base-path" in text and "/v1" not in text
