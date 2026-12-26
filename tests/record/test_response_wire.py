@@ -262,19 +262,27 @@ def test_request_target_keeps_its_original_bytes(
     assert [entry.request.target.encode("latin-1") for entry in exchanges] == [expected]
 
 
+@pytest.mark.parametrize(("asked", "status"), [(True, 501), (False, 502)])
 def test_protocol_switch_is_reported_instead_of_recorded_as_a_success(
-    api: Address, monkeypatch: pytest.MonkeyPatch
+    api: Address, monkeypatch: pytest.MonkeyPatch, asked: bool, status: int
 ) -> None:
+    """Requirement: A fault needs whole answers, so it excludes WebSockets. An unasked switch is an error."""
+    from lesstests.faults.faults import FaultFamily, ProxyFault
+    from lesstests.http.api import ApiDescription, Operation
+
+    description = ApiDescription([Operation("GET", "/chat", frozenset())], [])
+    fault = ProxyFault(description, FaultFamily("GET /chat", None, 200, (), "status")) if asked else None
     monkeypatch.setitem(
         _Api.replies, "/chat", b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
     )
     with (
-        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        RecordingProxy(Address("127.0.0.1", 0), api, fault=fault) as proxy,
         socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
         client.makefile("rb") as stream,
     ):
-        client.sendall(b"GET /chat HTTP/1.1\r\nHost: local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
-        assert stream.readline().startswith(b"HTTP/1.1 501")
+        upgrade = b"Upgrade: websocket\r\nConnection: Upgrade\r\n" if asked else b""
+        client.sendall(b"GET /chat HTTP/1.1\r\nHost: local\r\n" + upgrade + b"\r\n")
+        assert stream.readline().startswith(f"HTTP/1.1 {status}".encode())
         exchanges, errors = proxy.log.take()
     assert not exchanges
     assert len(errors) == 1
