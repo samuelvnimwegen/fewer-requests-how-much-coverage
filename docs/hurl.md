@@ -1,6 +1,6 @@
 # Record Hurl tests
 
-I ran this recipe with [Hurl 8.1.0](https://hurl.dev/docs/running-tests.html)
+I ran this recipe with [Hurl 4.3 to 8.1](https://hurl.dev/docs/running-tests.html)
 and curl. One test is **one complete Hurl file**. Use one relative path per
 file and keep the same working directory throughout. Keep a request and every
 request that uses its captures together. A pick can drop a file, but cannot

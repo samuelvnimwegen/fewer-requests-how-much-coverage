@@ -57,6 +57,17 @@ def test_dotnet_refuses_overlapping_windows_and_missing_rows(tmp_path: Path) -> 
             Dotnet(events, trx, 0)
 
 
+def test_a_retried_test_is_named_in_the_refusal(tmp_path: Path) -> None:
+    """Requirement: NUnit and MSTest report a retried test once, but the hook marks every attempt."""
+    trx = _results(tmp_path)
+    tree = ET.parse(trx)
+    results = tree.getroot()[1]
+    results.remove(results[1])
+    tree.write(trx)
+    with pytest.raises(ValueError, match="App.Tests#List ran more than once. Turn retries off"):
+        Dotnet(_events(tmp_path), trx, 0, "nunit")
+
+
 def test_dotnet_refuses_a_bad_exit_or_a_different_pick(tmp_path: Path) -> None:
     events, trx = _events(tmp_path), _results(tmp_path)
     with pytest.raises(ValueError):
@@ -163,6 +174,16 @@ def test_the_hook_takes_the_handlers_that_the_guide_passes() -> None:
     assert "Client<T>(WebApplicationFactory<T> factory, params DelegatingHandler[] own)" in hook
     # The recorder comes last, so it sees the request after the login handler changed it.
     assert "[.. own, new Recorder()]" in hook
+
+
+def test_the_hook_compiles_on_dotnet_8_and_with_older_xunit_3() -> None:
+    """Requirement: System.Threading.Lock needs .NET 9 and the Parallelization attribute needs xUnit v3 4.0."""
+    root = Path(__file__).parents[2]
+    hook = (root / "src/lesstests/suite/plugin/LessTests.cs").read_text(encoding="utf-8")
+    assert "Lock Gate" not in hook
+    old = hook.partition("#if XUNIT_V3 && !XUNIT_V3_BEFORE_4\n")[2].partition("#endif")[0].partition("#else")
+    assert "Parallelization(" in old[0] and "CollectionBehavior(DisableTestParallelization = true)" in old[2]
+    assert "#define XUNIT_V3_BEFORE_4" in (root / "docs/dotnet.md").read_text(encoding="utf-8")
 
 
 def test_dotnet_rejects_a_capture_error_even_if_all_the_tests_passed(tmp_path: Path) -> None:

@@ -17,9 +17,12 @@ using NUnit.Framework;
 using Xunit;
 #if XUNIT_V3
 using Xunit.v3;
-[assembly: Parallelization(Mode = Xunit.Sdk.ParallelMode.None)]
 #else
 using Xunit.Sdk;
+#endif
+#if XUNIT_V3 && !XUNIT_V3_BEFORE_4
+[assembly: Parallelization(Mode = Xunit.Sdk.ParallelMode.None)]
+#else
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 #endif
 [assembly: LessTests.Mark]
@@ -36,7 +39,7 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
 #endif
 {
     private static readonly string Log = Environment.GetEnvironmentVariable("LESSTESTS_DOTNET") ?? "";
-    private static readonly Lock Gate = new();
+    private static readonly object Gate = new();
     private static long last;
     private static bool active;
     private static int pending;

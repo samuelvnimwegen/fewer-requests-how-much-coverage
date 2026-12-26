@@ -28,7 +28,7 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
 
 The id includes the class Pest makes from the file and the full name in its JUnit report. Two files can both have a test called `requires permission`. Each data set has its own id. Give random data a fixed name so the id stays the same on the next run. A test that skips or fails after calling the API keeps its request.
 
-Run serially. The helper refuses `--parallel` and `-p`. Use the same paths and order each time and leave out other filters. Pest normally filters by description before it adds the data set. For repair the helper replaces PHPUnit's include filter in that process to match complete JUnit names, then checks the exact list and order. This depends on PHPUnit internals. I checked PHP 8.3.6, Pest 3.8.7, PHPUnit 11.5.56 and Laravel 12.76.0.
+Run serially. The helper refuses `--parallel` and `-p`. Use the same paths and order each time and leave out other filters. Pest normally filters by description before it adds the data set. For repair the helper replaces PHPUnit's include filter in that process to match complete JUnit names, then checks the exact list and order. This depends on PHPUnit internals. I checked PHP 8.3.6, Pest 3.8.7, PHPUnit 11.5.56 and Laravel 12.76.0. A small suite also ran right with Pest 2.36, 4.7 and 5.5.
 
 ## Symfony WebTestCase
 
