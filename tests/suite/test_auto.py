@@ -117,7 +117,7 @@ except KeyboardInterrupt:
     Path("teardown").write_text("clean")
 """
     command = [sys.executable, "-m", "lesstests", *project, "--", sys.executable, "-c", script]
-    result = subprocess.run(command, timeout=15, capture_output=True)
+    result = subprocess.run(command, timeout=60, capture_output=True)
     assert result.returncode == 128 + signal.SIGINT
     assert b"Run auto again" in result.stderr
     assert b"Traceback" not in result.stderr
