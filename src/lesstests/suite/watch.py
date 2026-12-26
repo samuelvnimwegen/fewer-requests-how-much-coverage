@@ -394,6 +394,8 @@ class SuiteJoin:
             ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        self.nameless: list[tuple[int, int, str]] = []
+        self.unnamed: set[str] = set()
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
         for mark in self.marks:
@@ -432,11 +434,15 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
+        nameless = []
         for row in LogStatus.rows(path):
             if "error" in row:
                 raise ValueError(row["error"])
             if "control_error" in row:
                 raise ValueError(row["control_error"])
+            if "nameless" in row:
+                nameless.append((int(row["start_ns"]), int(row["end_ns"]), row["nameless"]))
+                continue
             marks.append(
                 Mark(
                     row["test"],
@@ -448,7 +454,9 @@ class SuiteJoin:
                     row.get("row"),
                 )
             )
-        return cls(marks)
+        join = cls(marks)
+        join.nameless = nameless
+        return join
 
     def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.
@@ -486,13 +494,17 @@ class SuiteJoin:
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self._incomplete_requests.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
+        self.unnamed.clear()
         for row in LogStatus.rows(exchanges):
             if row.get("empty_service"):
                 _empty(row["service"])
                 continue
             if "unsupported" in row:
                 raise ValueError(row["unsupported"])
-            mark = self._window(int(row.get("sent_ns", row["ns"])), row.get("worker"))
+            sent = int(row.get("sent_ns", row["ns"]))
+            mark = self._window(sent, row.get("worker"))
+            if mark is None:
+                self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
             if "error" in row:
                 if row.get("answered"):
                     continue

@@ -743,6 +743,12 @@ class JoinCommand:
                 "Keeping all their requests. Record again with the new JVM listener to separate them.",
                 file=sys.stderr,
             )
+        for engine in sorted(join.unnamed):
+            print(
+                f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "
+                "cannot keep them and a picked run leaves them out. Keep running these tests in full.",
+                file=sys.stderr,
+            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         if (

@@ -43,6 +43,8 @@ The listener appends across forks. Never reuse the marks file. Stop `watch` and 
 Disable Surefire `skipAfterFailureCount` when recording. JUnit Platform 6 can
 report tests left after cancellation as skipped. If the skip reason is exactly
 `Execution cancelled`, join refuses the run. Other skip reasons still count as skips.
+Kotest is not supported, since its tests have no `Class#method` name that a build can select. If they
+send requests, join warns that a picked run leaves them out.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
 `AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
 A failed or skipped row keeps the method out of the pool. Only the last attempt of each retried row owns requests.

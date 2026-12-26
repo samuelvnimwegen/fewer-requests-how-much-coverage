@@ -18,6 +18,8 @@ import org.junit.platform.launcher.TestPlan;
 public final class JUnitMarks implements TestExecutionListener {
     private final Map<TestIdentifier, SuiteMark> running = new HashMap<>();
     private final Map<String, Map<String, Outcome>> cases = new HashMap<>();
+    // Kotest and similar engines have tests that no Class#method names, so a pick cannot select them.
+    private final Map<TestIdentifier, Long> nameless = new HashMap<>();
     private TestPlan plan;
     private boolean cancelled;
 
@@ -70,6 +72,8 @@ public final class JUnitMarks implements TestExecutionListener {
             SuiteMark mark = new SuiteMark();
             mark.test = source.getClassName() + "#" + source.getMethodName();
             running.put(node, mark);
+        } else if (node.isTest() && method(node) == null) {
+            nameless.put(node, SuiteMark.now());
         }
     }
 
@@ -91,6 +95,13 @@ public final class JUnitMarks implements TestExecutionListener {
     }
 
     private void finish(TestIdentifier node, Outcome outcome) {
+        Long start = nameless.remove(node);
+        String path = System.getenv("LESSTESTS_MARKS");
+        if (start != null && path != null) {
+            String engine = node.getUniqueId().replaceAll("^\\[engine:([\\w-]+)].*", "$1").replaceAll("[^\\w-]", "");
+            SuiteMark.append(Path.of(path), "{\"nameless\":\"" + engine + "\",\"start_ns\":" + start
+                    + ",\"end_ns\":" + SuiteMark.now() + "}\n");
+        }
         TestIdentifier root = method(node);
         if (root == null && outcome != Outcome.passed && node.getSource().orElse(null) instanceof ClassSource) {
             // A disabled class or a broken class fixture can leave methods without any callback.
