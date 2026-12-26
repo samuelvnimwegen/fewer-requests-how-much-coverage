@@ -53,7 +53,15 @@ class ValueDomain:
         Returns:
             The item, like `GET /pet/findByStatus query:status=sold`.
         """
-        key = f"{operation} {self.location}:{self.name}={self.text_of(value)}"
+        text = self.text_of(value)
+        # When two JSON values have the same text, quoting every string also keeps '"true"' distinct from 'true'.
+        if (
+            self.location == "body"
+            and isinstance(value, str)
+            and len({self.text_of(v) for v in self.values}) < len(self.values)
+        ):
+            text = json.dumps(value)
+        key = f"{operation} {self.location}:{self.name}={text}"
         return CoverageItem(Criterion.PARAMETER_VALUE, key)
 
     def sent(self, request: "SentRequest") -> Iterator[Any]:
@@ -211,7 +219,11 @@ class DomainReader:
         joined: dict[tuple[str, str], ValueDomain] = {}
         for domain in domains:
             known = joined.get((domain.location, domain.name))
-            values = {json.dumps(value): value for value in (*(known.values if known else ()), *domain.values)}
+            values: dict[str, Any] = {}
+            for value in (*(known.values if known else ()), *domain.values):
+                # The body matcher treats 1 and 1.0 as equal. Text parameters need their exact spelling.
+                numeric = domain.location == "body" and isinstance(value, float) and value.is_integer()
+                values.setdefault(json.dumps(int(value) if numeric else value), value)
             separator = known.separator if known else domain.separator
             joined[domain.location, domain.name] = ValueDomain(
                 domain.location, domain.name, (*values.values(),), separator
@@ -384,7 +396,7 @@ class ParameterValues:
     """Counts the parameter value items each test reaches, and keeps them in their own file next to RESTCov's."""
 
     # A saved count from another reader is counted again, so a fix to the reader reaches old recordings.
-    READER = 2
+    READER = 3
     FILE = "parameter-values.json"
 
     def __init__(self, api: ApiDescription, domains: dict[str, list[ValueDomain]], spec_sha256: str = "") -> None:
