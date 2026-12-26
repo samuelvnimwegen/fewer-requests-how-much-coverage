@@ -239,7 +239,8 @@ class Watch:
 
     @staticmethod
     def _make_proxy(listen: Address, upstream: Address | HttpsUpstream | None) -> Proxy:
-        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream)
+        # The test decides how long it waits, so a long poll must not end in an error of the proxy.
+        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream, None)
 
     def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
         """Give each proxy its own label and share the log file, clock and lock."""
