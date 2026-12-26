@@ -179,6 +179,25 @@ def test_the_join_command_counts_what_it_wrote(tmp_path: Path, capsys: pytest.Ca
     assert (tmp_path / "suite.jsonl").is_file()
 
 
+@pytest.mark.parametrize(
+    ("jvm", "traffic", "hint"),
+    [(True, "", True), (False, "", False), (True, _exchange(50), False), (True, '{"ns":15,"error":"refused"}', False)],
+)
+def test_join_explains_empty_jvm_traffic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], jvm: bool, traffic: str, hint: bool
+) -> None:
+    """Give port advice only when the Java listener marked tests but no traffic arrived."""
+    _marks(tmp_path / "marks.jsonl", Mark("Api#one", 10, 20, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(traffic)
+    if jvm:
+        (tmp_path / "lesstests.jar").touch()
+    cli.main(["join", "--run", str(tmp_path)])
+    output = capsys.readouterr()
+    assert "0 requests with a test" in output.out
+    assert ("--listen" in output.err and "--upstream" in output.err and "java-test-server-ports" in output.err) is hint
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").tests == ["Api#one"]
+
+
 def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
     """Requirement: A run folder the suite never wrote into gives a message, not a trace."""
     with pytest.raises(SystemExit, match="marks plugin"):
