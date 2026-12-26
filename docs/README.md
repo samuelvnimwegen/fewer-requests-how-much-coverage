@@ -57,6 +57,7 @@ can record, pick and check for most runners. The separate steps give you more co
 
 | Page | What it explains |
 |---|---|
+| [Upgrade from 1.0.0](upgrade.md) | Compare the picks, check the new list and make a daily plan |
 | [How it works](how-it-works.md) | What every step does, and why it does it that way |
 | [Java setup](setup.md) | What to install for each thesis subject |
 | [Commands](commands.md) | Every command with its options |

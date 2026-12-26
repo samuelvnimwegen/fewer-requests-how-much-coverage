@@ -11,6 +11,8 @@ Decide before recording. To try the tool **once**, stop after `auto`. For
 **every push**, set `LESSTESTS_SOURCES=1` on the recording command for a
 [supported daily runner](docs/daily.md). Keep a full run at night.
 
+Already using 1.0.0? [Compare your old pick and upgrade](docs/upgrade.md).
+
 ## Try it with four tests
 
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
