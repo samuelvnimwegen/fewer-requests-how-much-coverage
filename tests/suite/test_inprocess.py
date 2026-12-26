@@ -1198,6 +1198,71 @@ def test_pet():
     assert summary["routes"]["openapi"] == 1
 
 
+@pytest.mark.parametrize("extra", [[], ["-n", "2"]])
+def test_litestar_client_is_recorded_once_beside_other_clients(tmp_path: Path, extra: list[str]) -> None:
+    """Requirement: Litestar's own test client needs no option and never gives two rows for one call."""
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    for name, module, transport in [
+        ("litestar/testing", "transport", "TestClientTransport"),
+        ("starlette", "testclient", "_TestClientTransport"),
+    ]:
+        package = tmp_path / name
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        (package.parent / "__init__.py").touch()
+        (package / f"{module}.py").write_text(f"""
+import httpx
+from types import SimpleNamespace
+
+class {transport}:
+    def __init__(self):
+        self.client = SimpleNamespace(app=None)
+
+    def handle_request(self, request):
+        return SimpleNamespace(status_code=200, stream=SimpleNamespace(_stream=b"{module}"))
+""")
+    (tmp_path / "test_api.py").write_text("""
+import asyncio
+import httpx
+from types import SimpleNamespace
+from litestar.testing.transport import TestClientTransport
+from starlette.testclient import _TestClientTransport
+
+def request(path, stream=None):
+    url = SimpleNamespace(scheme="http", raw_path=path)
+    return SimpleNamespace(method="GET", url=url, stream=stream)
+
+class Empty(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b""
+
+def test_all():
+    TestClientTransport().handle_request(request(b"/litestar"))
+    _TestClientTransport().handle_request(request(b"/starlette"))
+    asyncio.run(httpx.ASGITransport().handle_async_request(request(b"/asgi", Empty())))
+
+def test_litestar():
+    TestClientTransport().handle_request(request(b"/again"))
+""")
+    result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl", *extra)
+    assert result.returncode == 0, result.stdout + result.stderr
+    calls = SuiteRecording.load(tmp_path / "suite.jsonl").calls
+    assert sorted((call.test, call.target, call.answer_body) for call in calls) == [
+        ("test_api.py::test_all", "/asgi", b"got "),
+        ("test_api.py::test_all", "/litestar", b"transport"),
+        ("test_api.py::test_all", "/starlette", b"testclient"),
+        ("test_api.py::test_litestar", "/again", b"transport"),
+    ]
+
+
+def test_the_recorder_never_imports_litestar_itself(tmp_path: Path) -> None:
+    (tmp_path / "litestar").mkdir()
+    (tmp_path / "litestar/__init__.py").write_text("raise RuntimeError('imported')")
+    (tmp_path / "test_api.py").write_text("import sys\n\ndef test_quiet():\n    assert 'litestar' not in sys.modules\n")
+    result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_app_option_stops_before_xdist_workers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

@@ -121,6 +121,7 @@ class Recorder:
                 "tornado.simple_httpclient": self.tornado_client,
                 "webtest.app": self.webtest,
                 "ninja.testing.client": self.ninja,
+                "litestar.testing.transport": self._litestar,
             },
         )
 
@@ -1002,8 +1003,6 @@ def install(config: Any, output: str) -> None:
     if capture:
         recorder = config.pluginmanager.getplugin("lesstests-in-process")
         recorder.capture = True
-        recorder.clients.clients["litestar.testing.transport"] = recorder._litestar
-        recorder.clients.refresh()
 
 
 def observe(config: Any, path: Path) -> None:
