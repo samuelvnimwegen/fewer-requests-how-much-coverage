@@ -1,46 +1,59 @@
 defmodule LessTests do
-  @compile {:no_warn_undefined, Phoenix}
+  @compile {:no_warn_undefined, [Phoenix, Phoenix.ConnTest]}
 
   def install(mod) do
-    endpoint = Module.get_attribute(mod, :endpoint) || raise "Put the LessTests line after @endpoint"
-
-    Module.eval_quoted(mod, quote do
-      import ExUnit.Callbacks
-      @endpoint unquote(recorder(mod, endpoint))
-      setup context do
-        LessTests.owner(context, unquote(endpoint))
+    code =
+      quote do
+        import ExUnit.Callbacks
+        setup context, do: LessTests.owner(context)
       end
-    end)
+
+    Code.eval_quoted(code, [], %{__ENV__ | module: mod, function: nil})
   end
 
-  # Phoenix also asks @endpoint for paths, URLs and settings, as `~p` does. Only init and call are ours.
-  defp recorder(mod, endpoint) do
-    recorder = Module.concat(mod, LessTestsEndpoint)
+  # Every ConnTest request ends in ConnTest.dispatch/5, also one from a helper module or with another @endpoint.
+  # This changes the loaded copy of ConnTest and leaves the compiled file alone.
+  def listen do
+    mod = Phoenix.ConnTest
 
-    passed_on =
-      for {name, arity} <- endpoint.__info__(:functions), {name, arity} not in [init: 1, call: 2] do
-        args = Macro.generate_arguments(arity, __MODULE__)
-        quote do: defdelegate(unquote(name)(unquote_splicing(args)), to: unquote(endpoint))
-      end
+    with {^mod, beam, file} <- :code.get_object_code(mod),
+         {:ok, {_, [abstract_code: {:raw_abstract_v1, forms}]}} <- :beam_lib.chunks(beam, [:abstract_code]) do
+      args = for i <- 1..5, do: {:var, 1, :"Arg#{i}"}
+      call = {:call, 1, {:remote, 1, {:atom, 1, __MODULE__}, {:atom, 1, :dispatch}}, args}
+      ours = {:function, 1, :dispatch, 5, [{:clause, 1, args, [], [call]}]}
 
-    ours =
-      quote do
-        defdelegate init(opts), to: LessTests
-        defdelegate call(conn, opts), to: LessTests
-      end
+      forms =
+        Enum.flat_map(forms, fn
+          {:function, line, :dispatch, 5, clauses} -> [{:function, line, :original_dispatch, 5, clauses}, ours]
+          {:attribute, line, :export, names} -> [{:attribute, line, :export, [{:original_dispatch, 5} | names]}]
+          form -> [form]
+        end)
 
-    Module.create(recorder, [ours | passed_on], Macro.Env.location(__ENV__))
-    recorder
+      {:ok, ^mod, beam} = :compile.forms(forms, [])
+      {:module, ^mod} = :code.load_binary(mod, file, beam)
+    else
+      _ -> raise "Cannot read Phoenix.ConnTest. Compile Phoenix with debug_info"
+    end
+  end
+
+  # An atom names a controller action. Such a test has no route.
+  def dispatch(conn, endpoint, method, path, body) when is_nil(endpoint) or is_atom(path) do
+    Phoenix.ConnTest.original_dispatch(conn, endpoint, method, path, body)
+  end
+
+  def dispatch(conn, endpoint, method, path, body) do
+    Process.put({__MODULE__, :endpoint}, endpoint)
+    Phoenix.ConnTest.original_dispatch(conn, __MODULE__, method, path, body)
   end
 
   def id(tags) do
     "#{Path.relative_to_cwd(tags.file)}:#{tags.line}##{inspect(tags.module)}.#{tags.test}"
   end
 
-  def owner(context, endpoint) do
+  def owner(context) do
     name = id(context)
     if System.get_env("LESSTESTS_EXPECT", name) != name, do: raise("Unexpected Phoenix test")
-    Process.put(__MODULE__, {name, endpoint})
+    Process.put(__MODULE__, name)
     write(["owner", name])
     :ok
   end
@@ -57,7 +70,8 @@ defmodule LessTests do
         write("unknown")
         raise "ConnTest dispatch outside the test process"
 
-      {name, endpoint} ->
+      name ->
+        endpoint = Process.get({__MODULE__, :endpoint})
         write("request")
         {_, %{req_body: raw}} = conn.adapter
         body = if is_struct(conn.body_params), do: raw, else: Phoenix.json_library().encode!(conn.body_params)
@@ -84,7 +98,11 @@ end
 defmodule LessTests.Formatter do
   use GenServer
 
-  def init(_), do: {:ok, nil}
+  # ExUnit starts its formatters before the first test.
+  def init(_) do
+    LessTests.listen()
+    {:ok, nil}
+  end
 
   def handle_cast({:test_finished, test}, state) do
     case test.state do

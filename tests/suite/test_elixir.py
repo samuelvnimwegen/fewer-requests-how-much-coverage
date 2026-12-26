@@ -123,6 +123,9 @@ end
 defmodule Phoenix do
   def json_library, do: Json
 end
+defmodule Phoenix.ConnTest do
+  def original_dispatch(conn, endpoint, _, _, _), do: endpoint.call(conn, endpoint.init([]))
+end
 defmodule Endpoint do
   def init(opts), do: opts
   def call(%{request_path: "/raise"}, _), do: raise(ArgumentError, "bug")
@@ -132,10 +135,10 @@ defmodule Endpoint do
 end
 send = fn path ->
   conn = %{adapter: {nil, %{req_body: "{}"}}, body_params: %{}, request_path: path, query_string: "", method: "POST"}
-  LessTests.call(conn, [])
+  LessTests.dispatch(conn, Endpoint, :post, path, nil)
 end
 tags = %{file: Path.expand("pets_test.exs"), line: 8, module: PetsTest, test: "test fails"}
-LessTests.owner(tags, Endpoint)
+LessTests.owner(tags)
 ArgumentError = try do send.("/raise") rescue error -> error.__struct__ end
 :bug = try do send.("/throw") catch :throw, value -> value end
 :refused = try do send.("/exit") catch :exit, value -> value end
@@ -161,52 +164,67 @@ def test_an_exception_the_test_catches_is_an_unanswered_request(tmp_path: Path) 
     assert {call.request_body for call in suite.calls} == {b"{}"}
 
 
-# The ConnCase of a new Phoenix project, with stand ins for Phoenix and its verified routes.
-VERIFIED_ROUTES = """
+# Stand ins for Phoenix, compiled to files as a dependency is.
+CONN_TEST = """
+defmodule Phoenix.ConnTest do
+  defmacro get(conn, path) do
+    quote do: Phoenix.ConnTest.dispatch(unquote(conn), @endpoint, :get, unquote(path))
+  end
+  def build_conn do
+    %{adapter: {nil, %{req_body: ""}}, body_params: %{}, request_path: "/", query_string: "", method: "GET"}
+  end
+  def dispatch(conn, endpoint, method, path, body \\\\ nil)
+  def dispatch(_, nil, _, _, _), do: raise("no @endpoint set in test case")
+  def dispatch(conn, endpoint, _, path, _) when is_binary(path) do
+    endpoint.call(%{conn | request_path: path}, endpoint.init([]))
+  end
+  def dispatch(conn, endpoint, _, action, _), do: endpoint.call(conn, endpoint.init(action))
+end
 defmodule Endpoint do
   def init(opts), do: opts
   def call(_, _), do: %{status: 200, resp_body: "{}"}
-  def path(path), do: "/app" <> path
-  def url, do: "http://localhost"
-  def config(key, default \\\\ nil), do: {key, default}
-  def added_by_a_later_phoenix(a, b, c), do: {a, b, c}
 end
+defmodule Helper do
+  import Phoenix.ConnTest
+  @endpoint Endpoint
+  def log_in(conn), do: get(conn, "/helper")
+end
+"""
+EXUNIT = """
+ExUnit.start(formatters: [LessTests.Formatter], max_cases: 1, seed: 0)
 defmodule PetsTest do
   use ExUnit.Case
-  @endpoint Endpoint
+  import Phoenix.ConnTest
   LessTests.install(__MODULE__)
-  def endpoint, do: @endpoint
+  @endpoint Endpoint
+  test "own endpoint", do: get(build_conn(), "/own")
+  test "helper", do: Helper.log_in(build_conn())
+  test "direct", do: Phoenix.ConnTest.dispatch(build_conn(), Endpoint, :get, "/direct")
+  test "action", do: %{status: 200} = get(build_conn(), :index)
 end
-"/app/pets" = PetsTest.endpoint().path("/pets")
-"http://localhost" = PetsTest.endpoint().url()
-{:otp_app, nil} = PetsTest.endpoint().config(:otp_app)
-{:otp_app, 1} = PetsTest.endpoint().config(:otp_app, 1)
-{1, 2, 3} = PetsTest.endpoint().added_by_a_later_phoenix(1, 2, 3)
-"/app/pets" = Task.await(Task.async(fn -> PetsTest.endpoint().path("/pets") end))
-"""
-SEND = """
-tags = %{file: Path.expand("pets_test.exs"), line: 8, module: PetsTest, test: "test list"}
-LessTests.owner(tags, Endpoint)
-%{status: 200} = PetsTest.endpoint().call(
-  %{adapter: {nil, %{req_body: "{}"}}, body_params: %{}, request_path: "/pets", query_string: "", method: "GET"},
-  PetsTest.endpoint().init([])
-)
-LessTests.write(["passed", LessTests.id(tags)])
-LessTests.write("done")
 """
 
 
 @pytest.mark.skipif(shutil.which("elixir") is None, reason="Elixir is not installed")
-def test_the_recording_endpoint_passes_on_every_other_function(tmp_path: Path) -> None:
-    script, events = tmp_path / "routes.exs", tmp_path / "events"
-    phoenix = ENDPOINT.partition("defmodule Endpoint")[0]
-    script.write_text("ExUnit.start(autorun: false)\n" + phoenix + VERIFIED_ROUTES + SEND, "utf-8")
+def test_every_conntest_request_is_recorded_whatever_sets_the_endpoint(tmp_path: Path) -> None:
+    library, script, events = tmp_path / "library.ex", tmp_path / "pets_test.exs", tmp_path / "events"
+    library.write_text(ENDPOINT.partition("defmodule Phoenix.ConnTest")[0] + CONN_TEST, "utf-8")
+    script.write_text(EXUNIT, "utf-8")
+    subprocess.run(["elixirc", str(library)], cwd=tmp_path, check=True)
+    compiled = (tmp_path / "Elixir.Phoenix.ConnTest.beam").read_bytes()
     env = dict(os.environ, LESSTESTS_EVENTS=str(events))
-    subprocess.run(["elixir", "-r", str(HOOK), str(script)], cwd=tmp_path, env=env, check=True)
-    assert [(call.method, call.target) for call in PhoenixTests.read(events, 0).calls] == [("GET", "/pets")]
+    subprocess.run(["elixir", "-pa", ".", "-r", str(HOOK), str(script)], cwd=tmp_path, env=env, check=True)
+    suite = PhoenixTests.read(events, 0)
+    assert {(call.test.partition(".test ")[2], call.target) for call in suite.calls} == {
+        ("own endpoint", "/own"),
+        ("helper", "/helper"),
+        ("direct", "/direct"),
+    }
+    assert len(suite.tests) == 4
+    assert (tmp_path / "Elixir.Phoenix.ConnTest.beam").read_bytes() == compiled
 
 
-def test_a_recording_without_requests_names_the_usual_cause(
+def test_a_recording_without_requests_says_which_files_to_choose(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def run(command: list[str], env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
@@ -220,5 +238,5 @@ def test_a_recording_without_requests_names_the_usual_cause(
     assert exc.value.code == 2
     error = " ".join(capsys.readouterr().err.split())
     assert "No Phoenix requests recorded." in error
-    assert "last line of the quote block" in error and "verified_routes" in error
+    assert "ConnTest verbs such as get and post" in error
     assert not (tmp_path / "run/suite.jsonl").exists()

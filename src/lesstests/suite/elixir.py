@@ -14,8 +14,7 @@ from lesstests.suite.layout import Call, SuiteRecording
 
 HOOK = Path(__file__).resolve().parents[1] / "support" / "phoenix.exs"
 NO_REQUESTS = (
-    "No Phoenix requests recorded. Make the LessTests line the last line of the quote block in ConnCase. "
-    "A later `use ..., :verified_routes` sets @endpoint again."
+    "No Phoenix requests recorded. Choose test files that send requests with ConnTest verbs such as get and post."
 )
 
 
