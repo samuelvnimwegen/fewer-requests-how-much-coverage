@@ -47,3 +47,20 @@ def test_proxy_keeps_response_headers_and_logs_only_the_final_answer(api: Addres
         exchanges, errors = proxy.log.take()
     assert not errors
     assert [entry.response.status for entry in exchanges] == [status]
+
+
+@pytest.mark.parametrize(("count", "expected"), [(99, 200), (100, 200), (101, 502)])
+def test_interim_limit_does_not_count_the_final_reply(
+    api: Address, count: int, expected: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hints = b"HTTP/1.1 103 Early Hints\r\n\r\n" * count
+    monkeypatch.setitem(_Api.replies, "/many", hints + b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+    with RecordingProxy(Address("127.0.0.1", 0), api) as proxy:
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
+            client.sendall(b"GET /many HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+            with client.makefile("rb") as stream:
+                reply = stream.read()
+        exchanges, errors = proxy.log.take()
+    assert f"HTTP/1.1 {expected} ".encode() in reply
+    assert len(exchanges) == (expected == 200)
+    assert len(errors) == (expected == 502)

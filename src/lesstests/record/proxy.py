@@ -220,14 +220,15 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     HTTPException: If the service keeps sending informational replies.
                 """
                 initial = self.headers
-                for _ in range(100):
+                for count in range(101):
                     super().begin()
                     # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
                     if self.status == 101 or not 100 <= self.status < 200:
                         return
+                    if count == 100:
+                        raise http.client.HTTPException("Too many informational replies")
                     forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
                     self.headers = initial
-                raise http.client.HTTPException("Too many informational replies")
 
         connection.response_class = UpstreamResponse
         with connection.getresponse() as answer:
