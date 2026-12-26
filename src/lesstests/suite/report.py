@@ -169,8 +169,7 @@ class PickReport:
                 limits[pick.budget] = self._budget(pick)
             self._dropped(pick)
         doc.save(out)
-        if limits:
-            (out / "limits.json").write_text(json.dumps(limits, indent=1), encoding="utf-8")
+        (out / "limits.json").write_text(json.dumps(limits, indent=1), encoding="utf-8")
 
     def _excluded(self) -> None:
         recording = self.picker.recording

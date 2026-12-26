@@ -124,5 +124,6 @@ of item on its own. The report lists every item the pick lost.
 
 These extra calculations can take time on large suites. They need no new test
 run. `limits.json` holds the same counts per percentage and the missing items.
+It holds an empty object when only the cover is requested.
 Keep the reports private. They can include test ids, routes, field names and
 command or mode values.
