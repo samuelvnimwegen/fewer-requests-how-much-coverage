@@ -163,7 +163,7 @@ FAST++ here differs from the paper and from its public code in these points:
 * The paper's text weighs a word by its count. The tool scales every vector to length 1, as the public code does.
 * The public code measures every distance to the first test only. The tool measures the distance to the nearest test already taken, as the paper's algorithm says.
 * The paper reads whole test classes for Java. The tool reads one method, so the method name and its annotation are words of the vector. Two tests with the same body and different names are close but not equal.
-* Distances are rounded to 9 decimals, so that equal texts are at distance zero exactly. A test at distance zero from a taken test is never drawn while another text is left.
+* Distances are not rounded. Proportional word counts give identical vectors. For very close vectors the tool subtracts their coordinates directly so a small difference is still counted. A test at distance zero from a taken test is never drawn while a different vector is left.
 * Draw `n` of FAST++ gets the seed of draw `n` of Random. Python gives both the same first number, so every FAST++ suite starts from the first test that Random drew in the same draw. The first test is still uniform over the pool, so the FAST++ mean is not biased. But the two baselines are tied draw by draw and are not independent.
 
 ### Tied picks
