@@ -209,3 +209,45 @@ def test_an_unreachable_api_still_gives_a_502_for_a_slow_upload(refused_port: in
         assert _until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 502")
         client.shutdown(socket.SHUT_WR)
         assert len(proxy.log.take()[1]) == 1
+
+
+EXPECT = b"Expect: 100-continue\r\n"
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_the_api_decides_about_an_expected_body(asks: bool) -> None:
+    """Requirement: RFC 9110 section 10.1.1. The proxy says 100 only when the API does."""
+
+    def api(connection: socket.socket) -> None:
+        assert _until(connection, b"\r\n\r\n").endswith(b"\r\n\r\n")
+        if asks:
+            connection.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+        _until(connection, b"body")
+        connection.sendall(_answer(b"200 OK"))
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(EXPECT, b"Content-Length: 4\r\n"))
+        if asks:
+            assert _until(client, b"\r\n\r\n") == b"HTTP/1.1 100 Continue\r\n\r\n"
+        else:
+            client.settimeout(0.3)
+            with pytest.raises(TimeoutError):
+                client.recv(1)
+            client.settimeout(5)
+        client.sendall(b"body")
+        assert _until(client, b"no").startswith(b"HTTP/1.1 200")
+        assert _rows(log) == [(200, b"body")]
+
+
+def test_an_api_can_refuse_an_expected_body() -> None:
+    def api(connection: socket.socket) -> None:
+        assert _until(connection, b"\r\n\r\n").endswith(b"\r\n\r\n")
+        connection.sendall(_answer(b"417 Expectation Failed"))
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(EXPECT, b"Content-Length: 4\r\n"))
+        assert _until(client, b"no") == _answer(b"417 Expectation Failed").replace(
+            b"Content", b"Connection: close\r\nContent"
+        )
+        client.close()
+        assert _rows(log) == [(417, b"")]

@@ -399,6 +399,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         finally:
             connection.close()
 
+    def handle_expect_100(self) -> bool:
+        """Leave the decision to the API, unless the whole body is needed first.
+
+        Returns:
+            True, since the request always goes on.
+        """
+        return self._streams or super().handle_expect_100()
+
     @property
     def _streams(self) -> bool:
         """Whether a body can go on in parts. One TLS connection cannot read and write in two threads."""
@@ -424,6 +432,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         with contextlib.suppress(BrokenPipeError, ConnectionResetError):
             self._send_body(connection, request)
         forward = self._send_response
+        waits = self._upload is not None and "Expect" in self.headers
         trailers = bytearray()
 
         class UpstreamResponse(http.client.HTTPResponse):
@@ -444,6 +453,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     if not extra:
                         forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
                     self.headers = initial
+
+            def _read_status(self) -> tuple[str, int, str]:
+                version, status, reason = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
+                if status == 100 and waits:
+                    forward(HttpResponse(status, reason.strip(), Headers(), Body()), None)
+                return version, status, reason
 
             def _read_and_discard_trailer(self) -> None:
                 # Keep the trailer fields that http.client normally discards after the last chunk.
@@ -580,7 +595,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The bytes so far. The upload takes care of the rest.
         """
         # Nearly every body follows its headers at once, and then one thread is enough.
-        self._patience = time.monotonic() + 0.05 if self._streams else None
+        self._patience = time.monotonic() + (0 if "Expect" in self.headers else 0.05) if self._streams else None
         parts, data = self._body_parts(), bytearray()
         for part in parts:
             data += part or b""
