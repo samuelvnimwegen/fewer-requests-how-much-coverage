@@ -1,7 +1,8 @@
 # ASP.NET Core with WebApplicationFactory
 
-The factory can call the API in memory. In one xUnit test project with VSTest,
-run these commands from the project folder. Use Python with lesstests installed.
+The factory can call the API in memory. Run these commands from one VSTest project
+with lesstests installed in your Python environment. The examples use xUnit.
+For [NUnit or MSTest](#nunit-and-mstest), choose the runner before installing the hook.
 
 ```sh
 dotnet restore
@@ -41,6 +42,7 @@ xUnit version. I did not check older v3 releases.
 
 ## NUnit and MSTest
 
+Check that `python -m lesstests.suite.dotnet --help` lists `--runner`.
 Add `--runner nunit` or `--runner mstest` to each Python command above, including
 `--install` and the command in `--run`. Make the test classes or their common base
 inherit `LessTests.MarkAttribute`. Use its client and run serially as above.

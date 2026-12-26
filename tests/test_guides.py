@@ -65,3 +65,18 @@ def test_start_pages_cover_supported_setups_and_guides_use_repair_exit_status() 
         assert any(name in line for line in docs.splitlines() if line.startswith("|"))
     for guide in ["javascript", "jvm", "postman", "hurl", "karate"]:
         assert "sys.exit(not json.load" not in (DOCS / f"{guide}.md").read_text()
+
+
+def test_start_rows_distinguish_runner_and_client_choices() -> None:
+    rows = (DOCS / "README.md").read_text().splitlines()
+    for name, option in [
+        ("Vitest, Mocha or node:test", "--in-process"),
+        ("Supertest with a URL", "--listen"),
+        ("Minitest", "test/integration/"),
+        ("RSpec", "--rspec"),
+        ("NUnit", "--runner nunit --install"),
+        ("MSTest", "--runner mstest --install"),
+    ]:
+        assert any(name in row and option in row for row in rows)
+    guide = (DOCS / "dotnet.md").read_text()
+    assert guide.index("#nunit-and-mstest") < guide.index("--install")

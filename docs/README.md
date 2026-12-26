@@ -2,8 +2,8 @@
 
 [Install the wheel and try four pytest tests](quick-start.md). The default pick
 keeps recorded traffic items such as a route and its status. A smaller suite
-can miss a bug even at 100%. [Repair](commands.md#repair) checks whether the
-picked tests still run together.
+can [miss a bug](../README.md#what-the-tool-does-not-see) even at 100%.
+[Repair](commands.md#repair) checks whether the picked tests still run together.
 
 Choose **once** for a single pick. For **every push**, set `LESSTESTS_SOURCES=1`
 on the recording command first. See [daily plans and supported runners](daily.md).
@@ -19,15 +19,19 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | FastAPI, Flask, Django or aiohttp with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Tornado default client and test server with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](javascript.md#jest-and-supertest-in-one-process) |
+| Vitest, Mocha or node:test with Supertest and an app object | Set `JS` and `RUNNER` in the guide, then `node "$JS" "$RUNNER" --in-process run -- test/api.js` | [Server in the test process](javascript.md#a-server-in-the-test-process) |
 | Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](javascript.md#requests-sent-straight-to-a-handler) |
-| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](javascript.md#choose-where-the-server-runs) |
+| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, including Supertest with a URL, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](javascript.md#choose-where-the-server-runs) |
 | Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](jvm.md#spring-boot-without-a-proxy) |
 | JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](jvm.md) |
 | Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](postman.md) |
 | PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](php.md) |
 | Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](php.md#pest-with-laravel) |
-| Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](rails.md) |
-| ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit, NUnit and MSTest](dotnet.md) |
+| Rails with Minitest | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` | [Integration tests](rails.md#minitest) |
+| Rails RSpec request specs through ActionDispatch | `python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb` | [Request specs and limits](rails.md#rspec) |
+| ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](dotnet.md) |
+| ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](dotnet.md#nunit-and-mstest) |
+| ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](dotnet.md#nunit-and-mstest) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](control.md#go-run-with-go-12612) |
 | Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](rust.md) |
 | Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](any-suite.md#recording-several-apis-in-one-run) |
