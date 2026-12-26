@@ -249,6 +249,8 @@ class SuiteFile:
         raw = json.loads(line)
         if not isinstance(raw, dict):
             raise ValueError(f"{file.name} needs a recording head object")
+        if raw.get("complete", True) is not True:
+            raise ValueError("The recording is incomplete. Record the full suite again.")
         self._raw_head = raw
         tests = raw["tests"]
         if not isinstance(tests, list) or any(

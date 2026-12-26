@@ -162,9 +162,9 @@ class WorkerLog:
         if nodeid not in self.retrying:
             self.completed += 1
 
-    def pytest_sessionfinish(self, exitstatus: int) -> None:
+    def pytest_sessionfinish(self, exitstatus: int, session: Any) -> None:
         """Check that all reported tests left a mark before publishing a finish."""
-        if self.lost or self.retrying or exitstatus not in (0, 1, 5):
+        if self.lost or self.retrying or exitstatus not in (0, 1, 5) or self.completed < session.testscollected:
             return
         with self.path.open(encoding="utf-8") as file:
             for line in file:
@@ -186,9 +186,11 @@ class MarkWriter:
         self._file = private_file(Path(path), append=bool(worker))
         self._sources: dict[str, str | None] = {}
         self._running: dict[str, TestWindow] = {}
+        self._remaining: set[str] = set()
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
+        self._remaining = {item.nodeid for item in session.items}
         self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
@@ -204,6 +206,7 @@ class MarkWriter:
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
+        self._remaining.discard(nodeid)
         mark = self._running.pop(nodeid, None)
         if mark is not None and mark.outcome is not None:
             row: dict[str, Any] = {
@@ -228,7 +231,7 @@ class MarkWriter:
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
         """Accept passing, failing and empty suites, but never an interrupted run."""
-        self._complete = exitstatus in (0, 1, 5) and not self._running
+        self._complete = exitstatus in (0, 1, 5) and not self._running and not self._remaining
 
     def pytest_unconfigure(self) -> None:
         """Close the file."""

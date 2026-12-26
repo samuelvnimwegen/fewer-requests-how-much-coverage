@@ -390,10 +390,14 @@ def test_interrupted():
     (tmp_path / "finished.jsonl").write_bytes((tmp_path / "marks.jsonl").read_bytes())
     marks = SuiteJoin.read(tmp_path / "finished.jsonl").marks
     assert [mark.test for mark in marks] == ["test_api.py::test_passes"]
-    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
-    assert suite.outcomes == {mark.test: mark.outcome for mark in marks}
-    assert [call.target for call in suite.calls] == ["/first"]
-    assert suite.unowned == 1
+    path = tmp_path / "suite.jsonl"
+    head, *calls = map(json.loads, path.read_text().splitlines())
+    assert head["outcomes"] == {mark.test: mark.outcome for mark in marks}
+    assert [call["target"] for call in calls] == ["/first"]
+    assert head["unowned"] == 1
+    assert head["complete"] is False
+    with pytest.raises(ValueError, match="incomplete"):
+        SuiteRecording.load(path)
 
 
 def test_overlapping_calls_and_a_thread_that_outlives_its_test(tmp_path: Path) -> None:
@@ -473,9 +477,39 @@ def test_abrupt_exit_cannot_leave_an_old_recording(tmp_path: Path) -> None:
 def test_stop_after_failure_retains_the_completed_failed_test(tmp_path: Path) -> None:
     result = _direct(tmp_path, 'def test_red():\n    send("/red")\n    assert False\ndef test_after(): pass', "-x")
     assert result.returncode == 1
-    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
-    assert suite.outcomes == {"test_api.py::test_red": "failed"}
-    assert [call.target for call in suite.calls] == ["/red"]
+    path = tmp_path / "suite.jsonl"
+    head, *calls = map(json.loads, path.read_text().splitlines())
+    assert head["outcomes"] == {"test_api.py::test_red": "failed"}
+    assert [call["target"] for call in calls] == ["/red"]
+    with pytest.raises(ValueError, match="incomplete"):
+        SuiteRecording.load(path)
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_maxfail_only_invalidates_a_run_that_left_tests_out(tmp_path: Path, cut: bool) -> None:
+    from lesstests import cli
+    from lesstests.suite.daily import DailyPick
+
+    source = 'def test_one(): send("/one")\ndef test_red(): assert False\n'
+    if cut:
+        source += "def test_later(): pass\n"
+    result = _direct(tmp_path, source, "--maxfail=1", "--lesstests-marks", "marks.jsonl")
+    assert result.returncode == 1
+    layout = tmp_path / "suite.jsonl"
+    marks = tmp_path / "marks.jsonl"
+    pick = tmp_path / "pick"
+    if cut:
+        with pytest.raises(ValueError, match="interrupted"):
+            SuiteJoin.read(marks)
+        with pytest.raises(ValueError, match="incomplete"):
+            DailyPick(tmp_path, ["test_api.py::test_one"])
+        with pytest.raises(SystemExit):
+            cli.main(["reduce", "--recording", str(layout), "--out", str(pick)])
+        assert not pick.exists()
+    else:
+        assert len(SuiteJoin.read(marks).marks) == 2
+        cli.main(["reduce", "--recording", str(layout), "--out", str(pick)])
+        assert (pick / "cover.txt").read_text().splitlines() == ["test_api.py::test_one"]
 
 
 def test_xdist_each_cannot_combine_a_pass_and_a_failure_into_one_test(tmp_path: Path) -> None:
@@ -801,3 +835,31 @@ def pytest_sessionstart(session):
     plan = out / "plan.json"
     cli.main(["daily", "--run", str(out), "--kept", str(out / "checked/repaired.txt"), "--out", str(plan)])
     assert all(json.loads(plan.read_text())["sources"].values())
+
+
+def test_repair_refuses_a_pick_beside_an_interrupted_recording(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from lesstests import cli
+
+    pick = tmp_path / "pick"
+    pick.mkdir()
+    for name in ("order.txt", "cover.txt"):
+        (pick / name).write_text("test_api.py::test_passes\n")
+    (tmp_path / "suite.jsonl").write_text('{"complete":false,"tests":[],"outcomes":{}}\n')
+    with pytest.raises(SystemExit):
+        cli.main(
+            [
+                "repair",
+                "--order",
+                str(pick / "order.txt"),
+                "--kept",
+                str(pick / "cover.txt"),
+                "--out",
+                str(tmp_path / "checked"),
+                "--run",
+                "false {tests} {report}",
+            ]
+        )
+    assert "recording is incomplete" in capsys.readouterr().err
+    assert not (tmp_path / "checked").exists()

@@ -180,7 +180,13 @@ class Recorder:
             return
         outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
-        if self.sources and not self.running and session.exitstatus in (0, 1):
+        # The xdist controller knows the collection size but has no local items.
+        missing = any(item.nodeid not in self.outcomes for item in session.items)
+        if not session.items and len(self.outcomes) < session.testscollected:
+            missing = True
+        if session.exitstatus not in (0, 1, 5) or self.running or missing:
+            head["complete"] = False
+        elif self.sources and session.exitstatus in (0, 1):
             head["sources"] = {test: self.sources.get(test) for test in outcomes}
             head["recorded"] = self.recorded
         with private_file(self.path) as file:

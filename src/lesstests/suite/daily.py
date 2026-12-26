@@ -29,6 +29,8 @@ class DailyItems:
         """
         with layout.open(encoding="utf-8") as file:
             head = json.loads(next((line for line in file if line.strip()), "{}"))
+        if isinstance(head, dict) and head.get("complete", True) is not True:
+            raise ValueError("The recording is incomplete. Record the full suite again.")
         if not isinstance(head, dict) or "sources" not in head:
             return {}
         if any((layout.parent / name).exists() for name in (MARKS, EXCHANGES)):
