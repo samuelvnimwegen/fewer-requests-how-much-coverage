@@ -204,6 +204,7 @@ RUNNERS = ("pytest", "node", *NODE, *Listener.SERVICES, "maven", "gradle", *WRAP
 class PytestSuite(Suite):
     """The pytest command and its standalone marks plugin."""
 
+    ROOT = "pytest.root"
     ids = PytestIds()
     hint = "Check that the command runs pytest and inherits PYTHONPATH and PYTEST_ADDOPTS."
 
@@ -222,7 +223,22 @@ class PytestSuite(Suite):
             else Watch.plugin_arguments(folder)
         )
         environment["PYTEST_ADDOPTS"] = f"{options} {environment.get('PYTEST_ADDOPTS', '')}"
+        environment["LESSTESTS_PYTEST_ROOT"] = str(folder / self.ROOT)
         return self.command
+
+    @classmethod
+    def take_root(cls, folder: Path) -> Path | None:
+        """Read the folder the ids start from, as pytest told the marks plugin, and remove the note.
+
+        Returns:
+            The root, or None if the plugin could not write here, as in a container.
+        """
+        note = folder / cls.ROOT
+        if not note.is_file():
+            return None
+        root = Path(note.read_text(encoding="utf-8"))
+        note.unlink()
+        return root
 
     def default_repair(self, out: Path) -> str:
         """Reuse the pytest launcher without the original test paths.
@@ -248,21 +264,23 @@ class PytestSuite(Suite):
             return self.command[: start + 3]
         raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
 
-    def prefix(self, tests: list[str]) -> str:
+    def prefix(self, tests: list[str], root: Path | None = None) -> str:
         """Find the way to the test files. Pytest writes ids from its root but reads them from the working folder.
+
+        Without the root of the recording, or with one from another machine, the first folder with all files counts.
 
         Returns:
             The relative path to the root, or an empty text when it is the working folder or unknown.
         """
         here = Path.cwd()
-        places = [here, *here.parents]
+        places = [*([root] if root else []), here, *here.parents]
         for word in self.command[len(self._launcher()) :]:
             target = here / word.partition("::")[0]
             if os.path.exists(target):  # noqa: PTH110
                 places.extend([target, *target.parents])
         files = {test.partition("::")[0] for test in tests}
-        root = next((place for place in places if all((place / file).is_file() for file in files)), here)
-        return "" if root == here else os.path.relpath(root) + os.sep
+        found = next((place for place in places if all((place / file).is_file() for file in files)), here)
+        return "" if found.resolve() == here.resolve() else os.path.relpath(found) + os.sep
 
     def explain_missing(self, code: int) -> None:
         """Explain the first unusable pytest check without replaying recording plugins."""
