@@ -226,14 +226,18 @@ def _has_rack() -> bool:
     return shutil.which("ruby") is not None and not subprocess.run(command, capture_output=True, check=False).returncode
 
 
+def _rack_project(folder: Path, monkeypatch: pytest.MonkeyPatch, tests: str) -> RailsTests:
+    (folder / "bundle").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    (folder / "bundle").chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder), prepend=os.pathsep)
+    (folder / "pets_test.rb").write_text(tests)
+    monkeypatch.chdir(folder)
+    return RailsTests("minitest", ["pets_test.rb"], rack=True)
+
+
 @pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
 def test_rack_calls_are_recorded_and_repaired_without_rails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "bundle").write_text('#!/bin/sh\nshift\nexec "$@"\n')
-    (tmp_path / "bundle").chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-    (tmp_path / "pets_test.rb").write_text(RACK_TEST)
-    monkeypatch.chdir(tmp_path)
-    runner = RailsTests("minitest", ["pets_test.rb"], rack=True)
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST)
     assert runner.record(tmp_path / "run") == 0
     head, *calls = map(json.loads, (tmp_path / "run/suite.jsonl").read_text().splitlines())
     ids = ["PetsTest#test_1get", "PetsTest#test_2add", "PetsTest#test_3raise", "PetsTest#test_4leave"]
@@ -264,3 +268,35 @@ def test_a_run_without_requests_names_the_next_step(
     monkeypatch.setenv("LESSTESTS_RUBY_RACK", "1")
     with pytest.raises(ValueError, match=hint):
         RailsTests("minitest", ["api.rb"], rack=rack).record(tmp_path / "run")
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_a_gem_that_wraps_the_run_of_a_test_does_not_count_it_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: The gem minitest-reporters replaces `run` by alias. Recording and repair still work."""
+    wrap = """
+class Minitest::Test
+  def run_with_hooks(*args) = run_without_hooks(*args)
+  alias_method :run_without_hooks, :run
+  alias_method :run, :run_with_hooks
+end
+"""
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST + wrap)
+    assert runner.record(tmp_path / "run") == 0
+    assert runner.run(["PetsTest#test_1get", "PetsTest#test_2add"], tmp_path / "report.xml") == 0
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_a_space_after_a_test_name_does_not_stop_the_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: A helper can define names such as `test_method: pets `. The id drops the last space."""
+    spaced = """
+class PetsTest
+  define_method("test_method: pets ") { get "/pets/2" }
+end
+"""
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST + spaced)
+    assert runner.record(tmp_path / "run") == 0
+    marks = [json.loads(line)["test"] for line in (tmp_path / "run" / "marks.jsonl").read_text().splitlines()]
+    assert "PetsTest#test_method: pets" in marks
+    assert runner.run(["PetsTest#test_method: pets", "PetsTest#test_1get"], tmp_path / "report.xml") == 0

@@ -127,7 +127,8 @@ module LessTests
 
   module Cases
     def run
-      id = "#{self.class.name}##{name}"
+      # Lists of ids lose a space at the end of a line, and a helper can define such a name.
+      id = "#{self.class.name}##{name}".rstrip
       LessTests.start(id)
       result = super
       LessTests.finish(id, result.skipped? ? "skipped" : result.passed? ? "passed" : "failed")
@@ -140,7 +141,7 @@ module LessTests
       available = super
       PICK.filter_map do |id|
         owner, method = id.split("#", 2)
-        method if owner == name && available.include?(method)
+        available.find { |test| test.rstrip == method } if owner == name
       end
     end
   end
@@ -190,9 +191,10 @@ if ARGV.shift == "rspec"
 else
   require "minitest/autorun"
   Minitest.after_run { LessTests.complete }
-  Minitest::Test.prepend(LessTests::Cases)
   Minitest::Test.singleton_class.prepend(LessTests::Selection) if defined?(LessTests::PICK)
   files = ARGV.dup
   ARGV.replace(["--seed", "1"])
   files.each { |file| require File.expand_path(file) }
+  # A gem such as minitest-reporters replaces run by alias in these files. An earlier prepend would run twice.
+  Minitest::Test.prepend(LessTests::Cases)
 end
