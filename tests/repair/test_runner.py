@@ -196,3 +196,51 @@ def test_jvm_report_with_a_failed_shared_fixture_cannot_be_green(tmp_path: Path)
     )
     report.path.rename(tmp_path / "TEST-Pets.xml")
     assert JUnitReport(tmp_path).red(["Pets#getPet"], JUnitIds()) is None
+
+
+def test_interrupt_stops_the_repair_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wait = subprocess.Popen.wait
+    processes: list[subprocess.Popen[bytes]] = []
+
+    def interrupt(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if not processes:
+            processes.append(process)
+            raise KeyboardInterrupt
+        return wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            CommandRunner("exec sleep 30", tmp_path, PytestIds())(["test.py::one"])
+        assert processes[0].poll() is not None
+    finally:
+        processes[0].kill()
+        processes[0].wait()
+
+
+def test_repair_interrupt_gives_the_runner_time_to_clean_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("suite.py").write_text("""
+import time
+from pathlib import Path
+try:
+    Path("ready").touch()
+    time.sleep(30)
+except KeyboardInterrupt:
+    Path("clean").touch()
+""")
+    wait = subprocess.Popen.wait
+
+    def interrupt(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if not Path("sent").exists():
+            deadline = time.monotonic() + 5
+            while not Path("ready").exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            Path("sent").touch()
+            raise KeyboardInterrupt
+        return wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        CommandRunner(f'exec "{sys.executable}" suite.py', tmp_path, PytestIds())(["test.py::one"])
+    assert Path("clean").exists()

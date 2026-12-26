@@ -242,3 +242,11 @@ def test_xdist_cannot_overwrite_the_marks_file(tmp_path: Path) -> None:
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert "xdist" in result.stderr
     assert marks.read_text() == "previous run\n"
+
+
+def test_a_busy_port_closes_the_new_log(api: Address, tmp_path: Path) -> None:
+    watch = Watch(api, Address("127.0.0.1", 1), tmp_path)
+    with pytest.raises(OSError), watch:
+        pytest.fail("The port is already in use")
+    watch._log.fail("late")  # noqa: SLF001
+    assert (tmp_path / "exchanges.jsonl").read_text() == ""

@@ -1,0 +1,140 @@
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from lesstests import cli
+from lesstests.suite.layout import SuiteRecording
+
+PYTEST = ["--", sys.executable, "-m", "pytest", "-q"]
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = str(sock.getsockname()[1])
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COUNTER_PORT", port)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    shutil.copy(Path(__file__).parents[2] / "examples/test_counter.py", "test counter.py")
+    return ["auto", "--upstream", port, "--out", "my run"]
+
+
+def test_auto_checks_a_real_pick_and_keeps_the_first_run(project: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_PORT", "0")
+    args = [*project, "--repair", "--before", 'echo "$API_PORT" >> resets', *PYTEST, "test counter.py"]
+    cli.main(args)
+    run = Path("my run")
+    recording = SuiteRecording.load(run / "suite.jsonl")
+    assert len(recording.calls) == 5
+    assert (run / "pick/order.txt").read_text().splitlines() == recording.tests
+    assert (run / "pick/cover.txt").read_text().splitlines() == recording.tests[1:3]
+    assert (run / "checked/repaired.txt").read_text().splitlines() == recording.tests[:3]
+    assert json.loads((run / "checked/repair.json").read_text())["green"]
+    assert Path("resets").read_text().splitlines() == [os.environ["COUNTER_PORT"]] * 6
+    assert os.environ["API_PORT"] == "0"
+    exchanges = (run / "exchanges.jsonl").read_bytes()
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(args)
+    assert stopped.value.code == 2
+    assert (run / "exchanges.jsonl").read_bytes() == exchanges
+
+
+def test_auto_can_set_a_base_url_and_pick_at_a_budget(project: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    Path("conftest.py").write_text(
+        """import os
+from urllib.parse import urlsplit
+url = urlsplit(os.environ["BASE_URL"])
+assert url.scheme == "http" and url.hostname == "127.0.0.1"
+os.environ["API_PORT"] = str(url.port)
+"""
+    )
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k 'increment or reset'")
+    cli.main([*project, "--url-env", "BASE_URL", "--budget", "25", *PYTEST, "test counter.py"])
+    assert len(Path("my run/pick/25.txt").read_text().splitlines()) == 1
+    assert len(Path("my run/pick/order.txt").read_text().splitlines()) == 3
+    assert not Path("my run/checked").exists()
+
+
+def test_an_all_failed_suite_leaves_its_recording_without_repair(project: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--repair", *PYTEST, "test counter.py::test_second_increment"])
+    assert stopped.value.code == 1
+    assert SuiteRecording.load(Path("my run/suite.jsonl")).outcomes == {
+        "test counter.py::test_second_increment": "failed"
+    }
+    assert not Path("my run/pick").exists()
+    assert not Path("my run/checked").exists()
+
+
+def test_no_proxy_traffic_explains_which_variable_to_read(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("test_quiet.py").write_text("def test_quiet(): pass")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--port-env", "MY_PORT", *PYTEST, "test_quiet.py"])
+    assert stopped.value.code == 1
+    assert "No test sent a request through the proxy" in (error := capsys.readouterr().err)
+    assert "MY_PORT" in error
+    assert not Path("my run/pick").exists()
+
+
+def test_auto_handles_runner_errors_and_missing_marks(project: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--", sys.executable, "-c", "raise SystemExit(17)"])
+    assert stopped.value.code == 17
+    with pytest.raises(SystemExit) as missing:
+        cli.main([*project[:-1], "another run", "--", sys.executable, "-c", "pass"])
+    assert missing.value.code == 2
+
+
+def test_busy_port_never_starts_the_suite(project: list[str], refused_port: int) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--listen", str(refused_port), "--", "touch", "started"])
+    assert stopped.value.code == 2
+    assert not Path("started").exists()
+
+
+def test_interrupt_closes_proxy_and_stops_runner(project: list[str]) -> None:
+    script = """import os, signal, time
+from pathlib import Path
+Path('running').write_text(f"{os.getpid()} {os.environ['API_PORT']}")
+try:
+    os.kill(os.getppid(), signal.SIGINT)
+    time.sleep(30)
+except KeyboardInterrupt:
+    Path("teardown").write_text("clean")
+"""
+    command = [sys.executable, "-m", "lesstests", *project, "--", sys.executable, "-c", script]
+    result = subprocess.run(command, timeout=15, capture_output=True)
+    assert result.returncode == 128 + signal.SIGINT
+    assert b"Traceback" not in result.stderr
+    assert Path("teardown").read_text() == "clean"
+    pid, port = map(int, Path("running").read_text().split())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", port))
+
+
+def test_a_mixed_suite_still_picks_and_repairs_but_exits_one(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(
+            [*project, "--repair", *PYTEST, "test counter.py::test_second_increment", "test counter.py::test_reset"]
+        )
+    assert stopped.value.code == 1
+    assert "1 failed" in (error := capsys.readouterr().err)
+    assert "excluded from the pick" in error
+    assert Path("my run/pick/cover.txt").read_text() == "test counter.py::test_reset\n"
+    assert Path("my run/checked/repaired.txt").read_text() == "test counter.py::test_reset\n"
+    assert json.loads(Path("my run/checked/repair.json").read_text())["green"]

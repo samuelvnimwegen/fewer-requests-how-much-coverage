@@ -42,7 +42,7 @@ def api() -> Iterator[None]:
     Yields:
         Control to the tests while the server runs.
     """
-    with HTTPServer(("127.0.0.1", 8765), Counter) as server:
+    with HTTPServer(("127.0.0.1", int(os.getenv("COUNTER_PORT", "8765"))), Counter) as server:
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
@@ -58,7 +58,7 @@ def count(method: str) -> int:
     Returns:
         The counter after the request.
     """
-    connection = HTTPConnection("127.0.0.1", int(os.getenv("API_PORT", "8765")), timeout=5)
+    connection = HTTPConnection("127.0.0.1", int(os.getenv("API_PORT", os.getenv("COUNTER_PORT", "8765"))), timeout=5)
     try:
         connection.request(method, "/counter")
         return json.load(connection.getresponse())["count"]

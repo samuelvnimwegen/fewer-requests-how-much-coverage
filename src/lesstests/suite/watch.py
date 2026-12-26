@@ -83,7 +83,11 @@ class Watch:
         Returns:
             The running watch.
         """
-        self._proxy.start()
+        try:
+            self._proxy.start()
+        except BaseException:
+            self._log.close()
+            raise
         return self
 
     def __exit__(self, *error: object) -> None:
