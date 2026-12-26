@@ -68,12 +68,14 @@ class Limits:
         return cls._read(_Schemas({}), schema, (), required)
 
     @classmethod
-    def _read(cls, reader: "_Schemas", schema: Any, path: FieldPath, required: bool) -> Self:
+    def _read(cls, reader: "_Schemas", schema: Any, path: FieldPath, required: bool, allow_list: bool = True) -> Self:
         try:
             parts = reader.parts(schema)
             for key in path:
                 parts, required = reader.child(parts, key)
             if any(part.get("type") == "array" for part in parts):
+                if not allow_list:
+                    return cls(skip="cannot replace a whole array with one item")
                 parts, _ = reader.child(parts, 0)
                 if not parts:
                     return cls(skip="missing item schema")
@@ -285,7 +287,7 @@ class ApiLimits:
             return cls(json.loads(text, parse_float=_Loader.number))
         return cls(yaml.load(text, Loader=_Loader))
 
-    def parameter(self, operation: Operation, location: str, name: str) -> Limits | None:
+    def parameter(self, operation: Operation, location: str, name: str, *, on_wire: bool = False) -> Limits | None:
         """Read a query, path or header parameter.
 
         Returns:
@@ -298,12 +300,18 @@ class ApiLimits:
                 if p.get("in") == location and fold(str(p.get("name"))) == fold(name):
                     if "content" in p or p.get("style") not in (None, "simple", "form"):
                         return Limits(skip="unsupported parameter encoding")
-                    return Limits._read(self._schemas, p.get("schema", p), (), bool(p.get("required")))
+                    repeated = (
+                        p.get("collectionFormat") == "multi"
+                        if "swagger" in self._schemas.document
+                        else p.get("style", "form") == "form" and p.get("explode", True)
+                    )
+                    allow_list = not on_wire or (location == "query" and repeated)
+                    return Limits._read(self._schemas, p.get("schema", p), (), bool(p.get("required")), allow_list)
         except (ValueError, TypeError):
             return Limits(skip="unresolved parameter")
         return None
 
-    def field(self, operation: Operation, path: FieldPath) -> Limits | None:
+    def field(self, operation: Operation, path: FieldPath, *, on_wire: bool = False) -> Limits | None:
         """Read one JSON body field.
 
         Returns:
@@ -322,7 +330,7 @@ class ApiLimits:
                 schema = media[0].get("schema", {})
             else:
                 schema = body.get("schema", {})
-            limits = Limits._read(self._schemas, schema, path, bool(body.get("required")))
+            limits = Limits._read(self._schemas, schema, path, bool(body.get("required")), not on_wire)
             return limits if limits != Limits() else None
         except (ValueError, TypeError):
             return Limits(skip="unresolved body")
