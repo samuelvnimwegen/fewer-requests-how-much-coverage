@@ -13,7 +13,14 @@ from lesstests.subject.service import ContainerMemory, DockerService, HealthChec
 from lesstests.subject.subjects import FINERACT, VAMPI, Connection
 
 
+def _write_test(project: Path) -> None:
+    folder = project / "src/test/java/generations"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "Api.java").write_text("package generations; class Api { @Test public void a() {} }")
+
+
 def _args(tmp_path: Path) -> list[str]:
+    _write_test(tmp_path / "source")
     return [
         "record",
         "--subject",
@@ -28,9 +35,7 @@ def _args(tmp_path: Path) -> list[str]:
 
 
 def _prepare(project: MavenProject) -> None:
-    folder = project.workdir / "src/test/java/generations"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "Api.java").write_text("package generations; class Api { @Test public void a() {} }")
+    _write_test(project.workdir)
     (project.workdir / "classpath.txt").write_text("tests.jar")
 
 
