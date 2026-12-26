@@ -167,7 +167,8 @@ lesstests watch --runner junit --in-process ktor --out run
 With a custom `--classpath` include the Kotlin compiler jar, since the agent uses its ASM.
 Continue with [join and reduce](#spring-boot-without-a-proxy) and the usual [repair command](#check-the-pick).
 
-* This works with Ktor 2 and with Ktor 3 before 3.6. Other versions, `externalServices` and a missing hook make `join` refuse the run.
+* I checked Ktor 2.3.12, 3.1.3 and 3.6.3. If a hook is missing in another version, `join` refuses the run.
 * Requests may run in parallel inside one test. Finish them before it returns, and keep the tests serial.
-* A request with a body is marked as an incomplete upload, so its test always stays in the pick.
+* Calls to `externalServices` are left out.
 * A WebSocket and a request that gets no answer count as unanswered. With Ktor 2 this includes a server error that no handler catches.
+* A large upload that the server never reads and an answer that breaks off are marked `incomplete`. Ktor 3.6 hides such a break from the client, and then the recording holds what the client got.
