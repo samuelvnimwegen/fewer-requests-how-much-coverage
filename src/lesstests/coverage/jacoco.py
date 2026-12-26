@@ -175,6 +175,11 @@ class ServerCoverage(Protocol):
         """Whether the server runs with the agent."""
         ...
 
+    @property
+    def needs_idle(self) -> bool:
+        """Whether the recording needs a dump of the server running alone."""
+        ...
+
     def clear(self) -> None:
         """Set the counters back to zero, such as after the server started."""
         ...
@@ -206,6 +211,11 @@ class NoServerCoverage:
     @property
     def on(self) -> bool:
         """No agent."""
+        return False
+
+    @property
+    def needs_idle(self) -> bool:
+        """Whether the recording needs a dump of the server running alone."""
         return False
 
     def clear(self) -> None:
@@ -306,6 +316,11 @@ class AgentCoverage:
     def on(self) -> bool:
         """The agent runs."""
         return True
+
+    @property
+    def needs_idle(self) -> bool:
+        """Whether the recording needs a dump of the server running alone."""
+        return self.code.idle_seconds > 0
 
     def clear(self) -> None:
         """Dump to a file that gets thrown away, since a dump is the only way the agent resets."""

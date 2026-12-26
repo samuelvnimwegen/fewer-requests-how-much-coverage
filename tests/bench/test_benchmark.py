@@ -229,6 +229,8 @@ class FakeCode:
     def dump(self, path: Path) -> None:
         self.calls.append(f"dump {path.name}")
 
+    needs_idle = True
+
     def idle(self, path: Path) -> None:
         self.calls.append("idle")
 

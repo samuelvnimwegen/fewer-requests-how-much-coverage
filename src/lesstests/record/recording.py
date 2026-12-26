@@ -249,6 +249,32 @@ class Recording:
         if gone:
             raise ValueError(f"{self.folder} holds tests the suite no longer has: {', '.join(gone)}")
 
+    def pending(self, tests: list[JavaTest], reset: "ResetPolicy") -> set[JavaTest]:
+        """Include any earlier tests the policy needs to replay.
+
+        Returns:
+            The tests that still need to run.
+        """
+        recorded = {test for test in tests if self.has(test)}
+        return (set(tests) - recorded) | reset.redo(recorded, tests)
+
+    def complete(self, tests: list[JavaTest], code: ServerCoverage) -> bool:
+        """Check the coverage evidence once no test needs to run.
+
+        Returns:
+            False if the service still needs to run alone.
+
+        Raises:
+            FileNotFoundError: If a saved test lacks its coverage dump.
+        """
+        if code.on:
+            for test in tests:
+                if not self.exec_of(test).is_file():
+                    raise FileNotFoundError(f"No code coverage dump for {test.id}")
+            if code.needs_idle and not self.idle_file.is_file():
+                return False
+        return True
+
     def skipped(self) -> list[JavaTest]:
         """List the recorded tests that TestNG or JUnit skipped.
 
@@ -452,15 +478,25 @@ class Recorder:
             meta["redo_skipped"] = self._redo_skipped
         self._recording.check_resume(meta, tests)
         started = datetime.now(UTC).isoformat(timespec="seconds")
-        if self._recording.has_meta:
-            started = self._recording.meta().get("started", started)
+        stored = self._recording.meta() if self._recording.has_meta else {}
+        started = stored.get("started", started)
+        pending = self._recording.pending(tests, self._reset)
+        if not pending and self._recording.complete(tests, self._code):
+            if not stored.get("finished"):
+                self._recording.write_meta(
+                    {
+                        **meta,
+                        "tests": len(tests),
+                        "started": started,
+                        "finished": datetime.now(UTC).isoformat(timespec="seconds"),
+                    }
+                )
+            return
         self._recording.write_meta({**meta, "tests": len(tests), "started": started})
         with self._proxy:
             try:
                 self._service.start()
                 self._code_after_start()
-                recorded = {test for test in tests if self._recording.has(test)}
-                pending = (set(tests) - recorded) | self._reset.redo(recorded, tests)
                 previous: JavaTest | None = None
                 for number, test in enumerate(tests, start=1):
                     if test not in pending:

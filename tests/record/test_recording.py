@@ -296,6 +296,8 @@ class FakeCode:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("dump")
 
+    needs_idle = True
+
     def idle(self, path: Path) -> None:
         self.calls.append("idle")
         path.parent.mkdir(parents=True, exist_ok=True)
