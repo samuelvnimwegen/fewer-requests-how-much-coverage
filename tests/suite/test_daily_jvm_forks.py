@@ -47,3 +47,39 @@ def test_discovery_only_fork_does_not_leave_an_unfinished_plan(tmp_path: Path) -
     with pytest.raises(ValueError, match="marks.jsonl"):
         list(LogStatus.rows(marks))
     assert subprocess.run([*cmd, "discover"], env=env, check=False).returncode != 0
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_retried_jvm_method_cannot_supply_a_daily_source(tmp_path: Path) -> None:
+    harness = tmp_path / "Retry.java"
+    harness.write_text("""
+        package lesstests;
+        class Retry {
+            public static void main(String[] args) {
+                SuiteMark.begin();
+                boolean first = true;
+                for (String id : new String[]{"one", "two", "one", "two", "three"}) {
+                    SuiteMark mark = new SuiteMark();
+                    mark.test = "lesstests.Retry#" + id;
+                    mark.end = mark.start;
+                    if (id.equals("one") && first) mark.include(SuiteMark.Outcome.failed);
+                    if (id.equals("two") && first) {
+                        mark.row = "retry";
+                        mark.include(SuiteMark.Outcome.skipped);
+                    }
+                    if (id.equals("two")) first = false;
+                    mark.write();
+                }
+                SuiteMark.finish();
+            }
+        }
+    """)
+    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    marks = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_SOURCES="1")
+    subprocess.run(["java", "-cp", tmp_path, "lesstests.Retry"], env=env, check=True)
+    rows = list(LogStatus.rows(marks))
+    assert [row["outcome"] for row in rows] == ["failed", "skipped", "passed", "passed", "passed"]
+    assert [row["row"] for row in rows] == ["data", "retry", "data", "data", "data"]
+    assert all(not row.get("source") for row in rows[:4])
+    assert rows[-1]["source"]

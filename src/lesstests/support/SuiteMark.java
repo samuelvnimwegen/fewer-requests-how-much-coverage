@@ -17,12 +17,15 @@ import java.time.Instant;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** One interval on the same clock as the proxy. Forks append to the same file. */
 final class SuiteMark {
     enum Outcome { passed, skipped, failed, omitted }
 
     private static final Map<String, String[]> rules = rules();
+    private static final Set<String> unsuccessful = ConcurrentHashMap.newKeySet();
 
     private static Map<String, String[]> rules() {
         Map<String, String[]> result = new HashMap<>();
@@ -139,6 +142,7 @@ final class SuiteMark {
     }
 
     String test;
+    String row = "data";
     final long start = now();
     long end;
     Outcome outcome = Outcome.passed;
@@ -160,10 +164,14 @@ final class SuiteMark {
             return;
         }
         String id = test.replace("\\", "\\\\").replace("\"", "\\\"");
-        String digest = "1".equals(System.getenv("LESSTESTS_SOURCES")) ? source(test) : "";
+        String digest = "";
+        if ("1".equals(System.getenv("LESSTESTS_SOURCES"))) {
+            if (outcome == Outcome.failed || outcome == Outcome.skipped || row.equals("retry")) unsuccessful.add(test);
+            if (!unsuccessful.contains(test)) digest = source(test);
+        }
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"";
         String line = "{\"test\":\"" + id + "\",\"start_ns\":" + start + ",\"end_ns\":" + end
-                + ",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
+                + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);
         if (afterTest != null) afterTest.run();
     }

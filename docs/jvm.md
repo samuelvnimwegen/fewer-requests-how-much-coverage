@@ -38,7 +38,8 @@ The listener appends across forks. Never reuse the marks file. Stop `watch` and 
 `lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
 `AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
-A failed or skipped row keeps the method out of the pool. A retry gets a new window. Tests the runner omits
+A failed or skipped row keeps the method out of the pool. Only the last attempt of each retried row owns requests.
+If older logs do not distinguish rows from retries, join warns and keeps all their requests. Tests the runner omits
 entirely, such as disabled TestNG methods, leave no mark.
 
 ## Check the pick

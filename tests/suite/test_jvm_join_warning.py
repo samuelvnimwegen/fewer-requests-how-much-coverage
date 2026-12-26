@@ -8,7 +8,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.jvm import Listener
-from lesstests.suite.watch import Watch
+from lesstests.suite.watch import SuiteJoin, Watch
 
 
 @pytest.mark.parametrize("jvm,code", [(True, None), (False, None), (True, "0"), (True, "1")])
@@ -76,3 +76,63 @@ def test_both_printed_commands_keep_the_build_status(
                 assert status.read_text() == f"{code}\n"
                 if os.name == "posix":
                     assert status.stat().st_mode & 0o077 == 0
+
+
+def test_join_distinguishes_retries_from_other_rows_of_the_same_method(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        ("JUnit#one", "first", "failed"),
+        ("JUnit#one", "second", "passed"),
+        ("JUnit#one", "first", "passed"),
+        ("TestNG#two", "retry", "skipped"),
+        ("TestNG#two", "data", "passed"),
+        ("TestNG#two", "data", "passed"),
+    ]
+    with (tmp_path / "marks.jsonl").open("w") as marks, (tmp_path / "exchanges.jsonl").open("w") as calls:
+        for i, (name, row, outcome) in enumerate(rows):
+            mark = {"test": name, "row": row, "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark), file=marks)
+            print(json.dumps({"ns": i * 10 + 1, "method": "GET", "target": f"/{i}", "status": 200}), file=calls)
+    cli.main(["join", "--run", str(tmp_path)])
+    output = capsys.readouterr()
+    assert "cannot distinguish" not in output.err
+    assert "2 from earlier attempts" in output.out
+    head, *calls_saved = [json.loads(line) for line in (tmp_path / "suite.jsonl").read_text().splitlines()]
+    assert [call["target"] for call in calls_saved] == ["/1", "/2", "/4", "/5"]
+    assert head["unowned"] == 2
+
+
+def test_old_jvm_marks_warn_once_and_keep_all_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "lesstests.jar").touch()
+    (tmp_path / "build.status").write_text("0")
+    with (tmp_path / "marks.jsonl").open("w") as marks, (tmp_path / "exchanges.jsonl").open("w") as calls:
+        for i, name in enumerate(["A#a", "A#a", "A#a", "B#b", "B#b", "C#c"]):
+            mark = {"test": name, "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": "passed"}
+            print(json.dumps(mark), file=marks)
+            print(json.dumps({"ns": i * 10 + 1, "method": "GET", "target": f"/{i}", "status": 200}), file=calls)
+    cli.main(["join", "--run", str(tmp_path)])
+    output = capsys.readouterr()
+    assert output.err.count("cannot distinguish") == 1
+    assert "2 tests" in output.err
+    assert "6 requests with a test" in output.out
+
+
+def test_join_counts_only_answered_retries_on_the_sending_worker(tmp_path: Path) -> None:
+    marks = tmp_path / "marks.jsonl"
+    name = "test.py::test_api[x#1]"
+    with marks.open("w") as file:
+        for i, test in enumerate((name, "Other#case", name)):
+            start = 10 if i != 2 else 30
+            row = dict(test=test, start_ns=start, end_ns=start + 5, outcome="passed", worker=f"gw{i % 2}")
+            print(json.dumps(row), file=file)
+    with (tmp_path / "exchanges.jsonl").open("w") as file:
+        for i, worker in enumerate(("gw0", "gw1", "gw0")):
+            call = dict(worker=worker, sent_ns=11, ns=31, method="GET", target=f"/{i}", status=200)
+            if i == 2:
+                call["error"] = "stopped"
+            print(json.dumps(call), file=file)
+    join = SuiteJoin.read(marks)
+    recording = join.run_folder(tmp_path)
+    assert [(call.test, call.target) for call in recording.calls] == [("Other#case", "/1")]
+    assert (join.ambiguous, join.retried, join.unanswered, join.unowned) == (0, 1, 1, 1)

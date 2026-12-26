@@ -9,6 +9,7 @@ import signal
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -299,6 +300,7 @@ class Mark:
     outcome: str
     worker: str | None = None
     source: str | None = None
+    row: str | None = None
 
 
 class SuiteJoin:
@@ -329,7 +331,14 @@ class SuiteJoin:
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
-        self._last = {mark.test: mark for mark in self.marks}
+        self._last: dict[tuple[str, str | None], Mark] = {}
+        old: Counter[str] = Counter()
+        for mark in self.marks:
+            if mark.row is None and "#" in mark.test and not any(part in mark.test for part in ("/", "::", "@")):
+                old[mark.test] += 1
+            elif mark.row not in ("data", "retry"):
+                self._last[mark.test, mark.row] = mark
+        self.ambiguous = sum(count > 1 for count in old.values())
         self.retried = 0
 
     @classmethod
@@ -356,6 +365,7 @@ class SuiteJoin:
                     row["outcome"],
                     row.get("worker"),
                     row.get("source"),
+                    row.get("row"),
                 )
             )
         return cls(marks)
@@ -374,6 +384,9 @@ class SuiteJoin:
             return None
         return windows[number]
 
+    def _final(self, mark: Mark) -> bool:
+        return mark.row != "retry" and self._last.get((mark.test, mark.row), mark) is mark
+
     def owner(self, ns: int, worker: str | None = None) -> str | None:
         """Find the final attempt running on this worker.
 
@@ -381,7 +394,7 @@ class SuiteJoin:
             The test id or None outside its final window.
         """
         mark = self._window(ns, worker)
-        return mark.test if mark and self._last[mark.test] is mark else None
+        return mark.test if mark and self._final(mark) else None
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -408,7 +421,7 @@ class SuiteJoin:
             if "error" in row:
                 if not row.get("answered"):
                     self.unanswered += 1
-            elif mark is None or self._last[mark.test] is not mark:
+            elif mark is None or not self._final(mark):
                 self.unowned += 1
                 self.retried += mark is not None
             else:
