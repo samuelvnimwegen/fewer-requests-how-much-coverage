@@ -61,9 +61,9 @@ async def run():
                 return SimpleNamespace(status=201, content_length=4)
             for chunk in [b"first", b"second"]:
                 await request.writer._on_chunk_sent(chunk)
-            return SimpleNamespace(status=201)
+            return SimpleNamespace(status=101 if path == "/ws" else 201)
         answer, reset = await RequestHandler(manager)._handle_request(req, 0, handler)
-        assert answer.status == 201 and not reset
+        assert answer.status == (101 if path == "/ws" else 201) and not reset
         assert observed == ([] if path == "/sendfile" else [b"first", b"second"])
         assert writer._on_chunk_sent is original
     await asyncio.gather(request(server.runner.server, "/x?a=1", {}),
@@ -87,5 +87,8 @@ def test_requests(): asyncio.run(run())
     assert suite.calls == [
         Call("test_app.py::test_requests", "POST", path, 201, b"already " + path.encode(), b"firstsecond")
         for path in ["/x?a=1", "/y"]
-    ] + [Call("test_app.py::test_requests", "POST", "/sendfile", 201, b"already /sendfile")]
+    ] + [
+        Call("test_app.py::test_requests", "POST", "/sendfile", 201, b"already /sendfile"),
+        Call("test_app.py::test_requests", "POST", "/ws", 101),
+    ]
     assert "1 streams not read to the end" in result.stdout
