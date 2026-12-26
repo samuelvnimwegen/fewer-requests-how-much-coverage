@@ -3,11 +3,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from lesstests.repair.runner import JUnitIds, JUnitReport
+from lesstests.suite import ruby
 from lesstests.suite.ruby import RailsTests
 
 MINITEST = ["Api::PetsTest#test_get/#name", "Api::PetsTest#test_add_猫", "Api::PetsTest#test_skip"]
@@ -59,8 +61,11 @@ def test_rails_recording_and_repair_share_ids(
     assert list(head["outcomes"].values()) == ["passed", "failed", "skipped"]
     with pytest.raises(FileExistsError):
         runner.record(output)
-    report = tmp_path / "report.xml"
-    assert runner.run(ids, report) == 1
+    report, pick = tmp_path / "report.xml", tmp_path / "pick.txt"
+    pick.write_text("\n".join(ids))
+    flags = ["--rspec"] if framework == "rspec" else []
+    monkeypatch.setattr(sys, "argv", ["ruby", *flags, "--file", str(pick), "--report", str(report), "pets.rb"])
+    assert ruby.main() == 1
     assert JUnitReport(report).red(ids, JUnitIds()) == set(ids[1:])
 
 
@@ -260,6 +265,17 @@ def test_rack_calls_are_recorded_and_repaired_without_rails(tmp_path: Path, monk
     assert base64.b64decode(calls[1]["request_body"]) == b'{"name":"Tom"}'
     assert base64.b64decode(calls[1]["answer_body"]) == b'/pets{"name":"Tom"}'
     assert runner.run(ids[1:], tmp_path / "report.xml") == 0
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_a_rack_call_on_another_thread_refuses_the_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: Nobody knows which test owns such a request, also when the test itself stays green."""
+    tests = RACK_TEST.replace(
+        "def test_1get\n", 'def test_0thread = (Thread.new { get "/pets" }.join rescue nil)\n  def test_1get\n'
+    )
+    runner = _rack_project(tmp_path, monkeypatch, tests)
+    with pytest.raises(ValueError, match="background requests"):
+        runner.record(tmp_path / "run")
 
 
 @pytest.mark.parametrize(("rack", "hint"), [(False, "Add --rack"), (True, "Check the test files")])
