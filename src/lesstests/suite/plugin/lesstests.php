@@ -25,8 +25,8 @@ final class Recorder
 
     public static function end(string $name): void
     {
-        foreach (self::$pending as [$request, $ns]) {
-            self::write('exchanges', ['ns' => $ns, 'error' => 'No RequestHandled event']);
+        foreach (self::$pending as [$request, $ns, $error]) {
+            self::write('exchanges', ['ns' => $ns, 'error' => $error] + self::fields($request));
         }
         self::$pending = [];
         self::write('windows', [
@@ -40,7 +40,7 @@ final class Recorder
     public static function laravel($app): void
     {
         $app['events']->listen(\Illuminate\Routing\Events\Routing::class, static function ($event) {
-            self::$pending[spl_object_id($event->request)] = [$event->request, hrtime(true)];
+            self::$pending[spl_object_id($event->request)] = [$event->request, hrtime(true), 'No RequestHandled event'];
         });
         $app['events']->listen(RequestHandled::class, static function ($event) {
             unset(self::$pending[spl_object_id($event->request)]);
@@ -48,26 +48,42 @@ final class Recorder
         });
     }
 
+    public static function request($event): void
+    {
+        if ($event->isMainRequest()) {
+            $request = $event->getRequest();
+            self::$pending[spl_object_id($request)] = [$request, hrtime(true), 'No kernel.terminate event'];
+        }
+    }
+
     public static function terminate($event): void
     {
         if ($event->isMainRequest()) {
-            self::exchange($event->getRequest(), $event->getResponse());
+            $request = $event->getRequest();
+            unset(self::$pending[spl_object_id($request)]);
+            self::exchange($request, $event->getResponse());
         }
+    }
+
+    private static function fields($request, array $status = []): array
+    {
+        $body = $request->getContent();
+        if ($body === '' && $request->request->count()) {
+            $body = http_build_query($request->request->all());
+        }
+        return [
+            'method' => $request->getRealMethod(),
+            'target' => $request->getRequestUri(),
+        ] + $status + [
+            'request_body' => base64_encode($body),
+        ];
     }
 
     private static function exchange($request, $response): void
     {
         // StreamedResponse returns false. Never invoke its callback to get the body.
-        $body = $request->getContent();
-        if ($body === '' && $request->request->count()) {
-            $body = http_build_query($request->request->all());
-        }
-        self::write('exchanges', [
-            'ns' => hrtime(true),
-            'method' => $request->getRealMethod(),
-            'target' => $request->getRequestUri(),
-            'status' => $response->getStatusCode(),
-            'request_body' => base64_encode($body),
+        $fields = self::fields($request, ['status' => $response->getStatusCode()]);
+        self::write('exchanges', ['ns' => hrtime(true)] + $fields + [
             'answer_body' => base64_encode((string) $response->getContent()),
         ]);
     }
