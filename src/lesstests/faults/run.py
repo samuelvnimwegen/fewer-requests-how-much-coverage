@@ -19,6 +19,7 @@ from lesstests.faults.faults import FaultFamily, ProxyFault
 from lesstests.faults.plan import FaultPlan as FaultPlan
 from lesstests.faults.plan import FaultTrial as FaultTrial
 from lesstests.http.api import ApiDescription
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
 from lesstests.subject.lane import Lane
@@ -197,7 +198,7 @@ class FaultRun:
     @staticmethod
     def _write(path: Path, data: Any) -> None:
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(data, indent=1))
+        write_private(temporary, json.dumps(data, indent=1))
         temporary.replace(path)
 
     def identity(self, env: dict[str, str]) -> str:

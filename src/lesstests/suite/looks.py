@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from lesstests.privacy import write_private
 from lesstests.repair.runner import CommandRunner
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.replay import Probe, Replay
@@ -88,7 +89,7 @@ class Looks:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         shapes = RouteShapes.learn(self.recording.calls)
         rows = [Evidence(test) for test in self.recording.tests]
-        out.mkdir(parents=True, exist_ok=False)
+        out.mkdir(mode=0o700, parents=True, exist_ok=False)
         with self.replay:
             port = self.replay.port
             value = f"http://127.0.0.1:{port}" if self.url else str(port)
@@ -144,8 +145,8 @@ class Looks:
             "seconds": round(seconds, 3),
             "tests": {row.test: row.summary() for row in rows},
         }
-        (out / "looks.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
-        doc = Document()
+        write_private(out / "looks.json", json.dumps(data, indent=1))
+        doc = Document(self.recording)
         doc.text("Changes that made a test fail", 1)
         summary = (
             f"{self.runner.runs} runs in {seconds:.1f} seconds. "

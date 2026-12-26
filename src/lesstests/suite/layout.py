@@ -14,6 +14,7 @@ from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.privacy import private_file
 
 PASSED = "passed"
 
@@ -22,7 +23,7 @@ PASSED = "passed"
 class Call:
     """One request with the test that sent it and the answer it got.
 
-    The layout keeps no headers, so no token or authorization value enters it.
+    The layout omits headers. Targets, bodies and test ids can contain secrets.
     """
 
     test: str
@@ -198,7 +199,7 @@ class SuiteRecording:
     def save(self, path: Path) -> None:
         """Write the layout as JSON lines: one head line, then one line per request."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as file:
+        with private_file(path) as file:
             self.write_head(file, len(self.calls))
             file.writelines(json.dumps(call.to_dict()) + "\n" for call in self.calls)
 

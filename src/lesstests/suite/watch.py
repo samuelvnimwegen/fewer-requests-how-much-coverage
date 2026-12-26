@@ -16,6 +16,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange
+from lesstests.privacy import message as safe_message
+from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
@@ -33,7 +35,7 @@ Pending = dict[threading.Thread, dict[str, object]]
 class ArrivalLog(ExchangeLog):
     """Writes every exchange to a file when its answer is back, with the time on this machine's clock.
 
-    No header is written, so no token or authorization value reaches the file. A request that got no full
+    Headers are omitted. The target and bodies can hold secrets. A request that got no full
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
@@ -81,7 +83,7 @@ class ArrivalLog(ExchangeLog):
 
     def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
         """Keep delivery errors separate from requests the API never answered."""
-        row: dict[str, object] = {"ns": time.time_ns(), "error": message}
+        row: dict[str, object] = {"ns": time.time_ns(), "error": safe_message(message)}
         if sent_ns is not None:
             row["sent_ns"] = sent_ns
         if answered:
@@ -122,7 +124,7 @@ class Watch:
         self._host = listen.host
         self._url_env = url_env
         folder.mkdir(parents=True, exist_ok=True)
-        self._file = (folder / EXCHANGES).open("w", buffering=1, encoding="utf-8")
+        self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
         self._control = Control(folder / MARKS, control) if control is not None else None
         self._pending: Pending = {}
@@ -362,7 +364,7 @@ class SuiteJoin:
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT
-                with layout.open("w", encoding="utf-8") as file:
+                with private_file(layout) as file:
                     recording.write_head(file, count)
                     shutil.copyfileobj(calls, file)
                 layout.replace(folder / LAYOUT)

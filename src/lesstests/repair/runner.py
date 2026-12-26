@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import IO, Protocol
 
+from lesstests.privacy import private_file, write_private
 from lesstests.repair.loop import OutOfRuns
 
 
@@ -146,9 +147,9 @@ class CommandRunner:
             raise OutOfRuns
         self.runs += 1
         run = self.folder / f"run-{self.runs:03d}"
-        run.mkdir(parents=True, exist_ok=True)
+        run.mkdir(mode=0o700, parents=True, exist_ok=True)
         listed, report = run / "tests.txt", run / "report.xml"
-        listed.write_text("".join(f"{test}\n" for test in tests), encoding="utf-8")
+        write_private(listed, "".join(f"{test}\n" for test in tests))
         report.unlink(missing_ok=True)
         marks: dict[str, str] = {}
         if "{tests}" in self.command:
@@ -163,7 +164,7 @@ class CommandRunner:
 
         # One pass, so a test id that holds the text of a mark is never filled in itself.
         command = re.sub(r"\{(tests|file|reports?)\}", lambda match: marks[match.group(1)], self.command)
-        with (run / "output.txt").open("w", encoding="utf-8") as log:
+        with private_file(run / "output.txt") as log:
             if self.before and self._shell(self.before, log) != 0:
                 raise RuntimeError(f"The reset command failed or ran out of time, see {run}")
 

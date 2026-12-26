@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from lesstests.privacy import private_file, write_private
 from lesstests.repair.runner import JUnitIds
 from lesstests.suite.layout import Call, SuiteRecording
 
@@ -70,7 +71,7 @@ class PostmanCollection:
     def export(self, path: Path) -> None:
         """Write a runnable copy without overwriting an existing file."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("x", encoding="utf-8") as file:
+        with private_file(path, exclusive=True) as file:
             json.dump(self.collection, file, indent=2, ensure_ascii=False)
 
     @staticmethod
@@ -147,7 +148,7 @@ class PostmanRun:
     def save(self, out: Path) -> None:
         """Write the normal recording and the check counts needed for repair."""
         self.recording.save(out / "suite.jsonl")
-        (out / "checks.json").write_text(json.dumps(self.checks, indent=2), "utf-8")
+        write_private(out / "checks.json", json.dumps(self.checks, indent=2))
 
     def report(self, path: Path, checks: Path) -> None:
         """Write JUnit cases for repair, including items a script jumped over.
@@ -166,4 +167,5 @@ class PostmanRun:
                 ET.SubElement(case, "failure")
             elif not self.recording.passed(test) or self.checks[test] != expected[test]:
                 ET.SubElement(case, "skipped", message="Item skipped or visits or assertion counts changed")
-        ET.ElementTree(suite).write(path, encoding="utf-8")
+        with private_file(path) as output:
+            ET.ElementTree(suite).write(output, encoding="unicode")

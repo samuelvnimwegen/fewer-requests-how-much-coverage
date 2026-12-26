@@ -86,6 +86,8 @@ def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path
             check=True,
         )
     after = time.time_ns()
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o077 == 0
     marks = SuiteJoin.read(path).marks
     assert [mark.test for mark in marks] == tests
     assert all(mark.outcome == "failed" and before <= mark.start_ns <= mark.end_ns <= after for mark in marks)

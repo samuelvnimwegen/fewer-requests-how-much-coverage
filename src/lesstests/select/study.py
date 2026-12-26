@@ -17,6 +17,7 @@ from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCov
 from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.previous import PreviousResults
+from lesstests.privacy import write_private
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
@@ -350,7 +351,7 @@ class SelectionStudy:
             for entry, pick in zip(result["named"], named, strict=True):
                 entry["failed_alone"] = needs.count(pick.tests)
         out.mkdir(parents=True, exist_ok=True)
-        (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        write_private(out / "selection.json", json.dumps(result, indent=1))
         report = StudyReport(result)
         (out / "report.md").write_text(report.markdown(), encoding="utf-8")
         lost = out / "code-lost.md"
@@ -393,7 +394,7 @@ class CoverStudy:
             self._code.annotate(plan)
         groups = {version.name: version.to_dict() for version in plan.versions}
         result = {**plan.settings(), "passing_only": passing_only, "groups": groups}
-        (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        write_private(out / "selection.json", json.dumps(result, indent=1))
         (out / "report.md").write_text(plan.markdown(), encoding="utf-8")
         (out / "code-lost.md").unlink(missing_ok=True)
 

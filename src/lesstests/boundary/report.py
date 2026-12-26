@@ -12,6 +12,7 @@ from lesstests.boundary.study import KEPT, NOT_APPLIED, REFUSED, SAME_VALUE, Bou
 from lesstests.coverage.restcov import Criterion, RestCov, SuiteCoverage
 from lesstests.coverage.values import ParameterValues
 from lesstests.http.exchange import Exchange
+from lesstests.privacy import write_private
 from lesstests.record.recording import RestCovLogFolder
 from lesstests.subject.java import JavaTest
 
@@ -123,7 +124,7 @@ class BoundaryReport:
             RestCovLogFolder(logs / "trials" / str(number)).write(exchanges)
         arm = restcov.measure(logs / "final", out / "restcov" / "final").items().items
         every = restcov.measure(logs, out / "restcov" / "any-value").items().items
-        (out / ".boundary-files.json").write_text(json.dumps(self._files(out)))
+        write_private(out / ".boundary-files.json", json.dumps(self._files(out)))
         kept = suite.of(JavaTest.from_id(test) for test in study.kept).items
         items = Recovery(suite.full.items, kept, arm, every)
         found = {criterion.value: items.only(criterion) for criterion in Criterion.restcov()}

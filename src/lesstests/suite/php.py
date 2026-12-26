@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from lesstests.privacy import private_file, write_private
 from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 
 
@@ -93,7 +94,8 @@ class PhpTests:
             xml, outcomes, code = self._run(Path(temp), ids)
             if list(outcomes) != ids:
                 raise ValueError("PHPUnit ran a different list or order. Check the test paths, data sets and ordering.")
-            report.write_bytes(xml.read_bytes())
+            with xml.open("rb") as source, private_file(report) as target:
+                shutil.copyfileobj(source, target.buffer)
             return code
 
     def record(self, output: Path) -> int:
@@ -117,11 +119,12 @@ class PhpTests:
                 if row.pop("method") != owner.replace(".", "\\") + "::" + name.partition(" ")[0]:
                     raise ValueError("PHPUnit test windows and JUnit results disagree.")
                 marks.append(json.dumps(dict(row, test=test, outcome=outcomes[test])) + "\n")
-            (output / MARKS).write_text("".join(marks), encoding="utf-8")
+            write_private(output / MARKS, "".join(marks))
             calls = folder / EXCHANGES
             if not calls.exists():
                 raise ValueError("No HTTP calls recorded. Check the Laravel or Symfony kernel listener.")
-            shutil.copyfile(calls, output / EXCHANGES)
+            with calls.open("rb") as source, private_file(output / EXCHANGES) as target:
+                shutil.copyfileobj(source, target.buffer)
         _, count = SuiteJoin.read(output / MARKS).write(output)
         print(f"Recorded {count} requests in {len(outcomes)} PHPUnit tests.")
         return code

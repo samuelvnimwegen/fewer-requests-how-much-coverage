@@ -5,18 +5,34 @@ Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, a
 or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 """
 
+import contextlib
 import hashlib
 import json
 import os
+import stat
 import time
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 OPTION = "--lesstests-marks"
 DIRECT = "--lesstests-in-process"
 DAILY = "--lesstests-daily"
+
+
+def private_file(path: Path, *, append: bool = False) -> TextIO:
+    """Open a private log even when only the standalone plugin is installed.
+
+    Returns:
+        A line buffered stream for this process.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
+    stream = os.fdopen(os.open(path, flags, 0o600), "a" if append else "w", buffering=1, encoding="utf-8")
+    if hasattr(os, "fchmod") and stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+        with contextlib.suppress(PermissionError):
+            os.fchmod(stream.fileno(), 0o600)
+    return stream
 
 
 def sources(items: list[Any]) -> dict[str, str | None]:
@@ -62,7 +78,7 @@ class MarkWriter:
     def __init__(self, path: str, worker: str | None = None) -> None:
         """Open the marks file, line buffered so a killed run still leaves the finished tests."""
         self._worker = worker
-        self._file = open(path, "a" if worker else "w", buffering=1, encoding="utf-8")  # noqa: SIM115
+        self._file = private_file(Path(path), append=bool(worker))
         self._sources: dict[str, str | None] = {}
         self._running: dict[str, TestWindow] = {}
 
@@ -174,7 +190,7 @@ def pytest_configure(config: Any) -> None:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if urls and not worker:
                 # Only the controller truncates the file. It also receives copies of worker events.
-                Path(path).write_text("", encoding="utf-8")
+                private_file(Path(path)).close()
                 return
             writer = MarkWriter(path, worker)
         except OSError as error:

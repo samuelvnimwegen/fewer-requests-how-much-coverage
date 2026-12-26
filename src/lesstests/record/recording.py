@@ -13,6 +13,7 @@ from lesstests.checkpoint import JsonCheckpoint
 from lesstests.coverage.failures import Failure, FailureReports
 from lesstests.coverage.jacoco import NoServerCoverage, ServerCoverage
 from lesstests.http.exchange import Exchange
+from lesstests.privacy import message, write_private
 from lesstests.record.proxy import Proxy
 from lesstests.subject.java import JavaTest, JvmRunner, Outcome, SuiteFinder
 from lesstests.subject.service import Service
@@ -92,8 +93,8 @@ class RestCovLogFolder:
             shutil.rmtree(self.folder)
         self.folder.mkdir(parents=True)
         for number, exchange in enumerate(exchanges, start=1):
-            (self.folder / f"{number}-request.txt").write_text(exchange.request.to_restcov_text(), encoding="utf-8")
-            (self.folder / f"{number}-response.txt").write_text(exchange.response.to_restcov_text(), encoding="utf-8")
+            write_private(self.folder / f"{number}-request.txt", exchange.request.to_restcov_text())
+            write_private(self.folder / f"{number}-response.txt", exchange.response.to_restcov_text())
         return self.folder
 
 
@@ -584,7 +585,8 @@ class Recorder:
         for attempt in range(1, self._redo_skipped + 1):
             if record.outcome is not Outcome.SKIPPED:
                 break
-            print(f"Redo {attempt} of {self._redo_skipped}: {test.id} was skipped, so it runs again", flush=True)
+            name = message(test.id)
+            print(f"Redo {attempt} of {self._redo_skipped}: {name} was skipped, so it runs again", flush=True)
             record = self._attempt(test, True)
         return record
 

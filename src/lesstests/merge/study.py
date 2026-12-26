@@ -14,6 +14,7 @@ from lesstests.coverage.jacoco import JaCoCo
 from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.merge.merger import MergedTest, MergeOutcome, MergePlanner, Merger
+from lesstests.privacy import write_private
 from lesstests.record.recording import RecordedTest, Recorder, Recording
 from lesstests.select.prerequisites import Prerequisites
 from lesstests.select.selection import CoverOptions
@@ -156,7 +157,7 @@ class MergeFolder:
     def save_meta(self, meta: dict[str, Any]) -> None:
         """Write the facts."""
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        write_private(self.folder / "meta.json", json.dumps(meta, indent=2))
 
     def save(self, meta: dict[str, Any], outcome: MergeOutcome, skipped: list[tuple[JavaTest, str]]) -> None:
         """Write the facts and every merge tried, kept, or skipped with its reason."""
@@ -166,7 +167,7 @@ class MergeFolder:
             "attempts": outcome.attempts,
             "skipped": [{"test": test.id, "reason": reason} for test, reason in skipped],
         }
-        (self.folder / "merges.json").write_text(json.dumps(merges, indent=1), encoding="utf-8")
+        write_private(self.folder / "merges.json", json.dumps(merges, indent=1))
 
     def save_plan(self, plan: VersionPlan, note: str = "") -> None:
         """Write the plan as JSON for the benchmark and as Markdown for a reader, with an optional note below."""

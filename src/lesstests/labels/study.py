@@ -8,6 +8,7 @@ from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlan
 from lesstests.labels.labels import LabelFile
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.select.selection import Budget
 from lesstests.subject.java import Outcome
@@ -102,7 +103,7 @@ class KnownBugsStudy:
             "versions": versions,
         }
         out.mkdir(parents=True, exist_ok=True)
-        (out / "known-bugs.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        write_private(out / "known-bugs.json", json.dumps(result, indent=1))
         (out / "report.md").write_text(KnownBugsReport(result).markdown(), encoding="utf-8")
         return result
 

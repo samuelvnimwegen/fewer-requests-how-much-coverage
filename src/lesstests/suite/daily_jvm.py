@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from lesstests.privacy import private_file
 from lesstests.repair.runner import CommandRunner
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.jvm import Listener
@@ -50,7 +51,7 @@ class DailyJvm:
                 case _:
                     raise ValueError("Use mvn, mvnw, gradle or gradlew.")
             self.listener.build(folder, classpath, daily=True)
-            with rules.open("w", encoding="utf-8") as file:
+            with private_file(rules) as file:
                 for test, owners in self.plan.dropped.items():
                     fields = [f"{name}\t{self.plan.sources[name]}" for name in [test, *owners]]
                     print("\t".join(fields), file=file)

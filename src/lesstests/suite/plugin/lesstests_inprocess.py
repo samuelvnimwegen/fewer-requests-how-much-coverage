@@ -20,9 +20,10 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import TestWindow
+    from .lesstests_marks import TestWindow, private_file
 else:
     TestWindow = import_module("lesstests_marks").TestWindow
+    private_file = import_module("lesstests_marks").private_file
 
 
 @dataclass
@@ -166,7 +167,7 @@ class Recorder:
             return
         outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
-        with self.path.open("w", encoding="utf-8") as file:
+        with private_file(self.path) as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)
 
@@ -572,7 +573,7 @@ def install(config: Any, output: str) -> None:
     if not hasattr(config, "workerinput"):
         try:
             recorder.path.parent.mkdir(parents=True, exist_ok=True)
-            recorder.path.write_bytes(b"")
+            private_file(recorder.path).close()
         except OSError as error:
             raise pytest.UsageError(f"Cannot write --lesstests-in-process file: {error}") from error
     patch = pytest.MonkeyPatch()

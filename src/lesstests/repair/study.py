@@ -8,7 +8,9 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from lesstests.previous import PreviousResults
+from lesstests.privacy import write_private
 from lesstests.repair.loop import OutOfRuns, RepairLoop, Run
+from lesstests.suite.display import Display
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,8 +108,8 @@ class AloneStudy:
         out.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=out) as temporary:
             staged = Path(temporary)
-            (staged / "repaired.txt").write_text("".join(f"{test}\n" for test in repaired), encoding="utf-8")
-            (staged / "repair.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+            write_private(staged / "repaired.txt", "".join(f"{test}\n" for test in repaired))
+            write_private(staged / "repair.json", json.dumps(summary, indent=1))
             for name in ("repair.json", "repaired.txt"):
                 (staged / name).replace(out / name)
         return summary
@@ -116,9 +118,10 @@ class AloneStudy:
 class RepairReport:
     """The summary of a repair in a few lines of Markdown."""
 
-    def __init__(self, summary: dict[str, Any]) -> None:
+    def __init__(self, summary: dict[str, Any], display: Display | None = None) -> None:
         """Keep the summary written by `AloneStudy.repair`."""
         self.summary = summary
+        self.display = display or Display()
 
     def markdown(self) -> str:
         """Write what was red, what came back and whether the repaired list is green.
@@ -137,9 +140,10 @@ class RepairReport:
             lines += ["", "| Red test | Candidates | Added back | Runs | Result |", "|---|---|---|---|---|"]
         for repair in summary["repairs"]:
             result = "repaired" if repair["repaired"] else "still red"
-            added = ", ".join(f"`{test}`" for test in repair["added"]) or "nothing"
+            name = self.display.cell(repair["test"], "Test")
+            added = ", ".join(f"`{self.display.cell(test, 'Test')}`" for test in repair["added"]) or "nothing"
             lines.append(
-                f"| `{repair['test']}` | {len(repair['candidates'])} | {added} | {repair['runs']} "
+                f"| `{name}` | {len(repair['candidates'])} | {added} | {repair['runs']} "
                 f"| {result}{'' if repair['finished'] else ', out of runs'} |"
             )
         if summary["green"]:

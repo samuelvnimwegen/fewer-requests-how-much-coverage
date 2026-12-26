@@ -19,6 +19,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.http.api import METHODS, ApiDescription
 from lesstests.http.exchange import Exchange, HttpRequest
+from lesstests.privacy import write_private
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject.java import JavaTest
 
@@ -493,7 +494,7 @@ class ParameterValues:
 
         # A new file and a rename, so a job that reads at the same time never sees half a file.
         partial = path.with_suffix(".partial")
-        partial.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        write_private(partial, json.dumps(raw, indent=1))
         partial.replace(path)
 
     def saved(self, recording: Recording) -> ValueCount | None:

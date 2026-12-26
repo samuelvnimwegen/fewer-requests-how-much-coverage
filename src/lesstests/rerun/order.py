@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
 
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest
 
@@ -60,4 +61,4 @@ class RunOrder:
     def save(self, path: Path) -> None:
         """Write the order to a file that `load` reads back."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(self.text(), encoding="utf-8")
+        write_private(path, self.text())

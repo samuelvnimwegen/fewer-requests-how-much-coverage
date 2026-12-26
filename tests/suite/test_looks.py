@@ -213,3 +213,20 @@ def test_a_passing_group_needs_one_run_for_many_fields() -> None:
         row.record(probe, "passed", run)
     assert row.counts == {"passed": 1, "passed together": 100}
     assert not row.groups and not row.checks
+
+
+def test_looks_hides_credentials_without_changing_the_evidence(tmp_path: Path) -> None:
+    from lesstests.repair.runner import CommandRunner
+    from lesstests.suite.looks import Evidence, Looks
+
+    name = "test_one[password=example_title]"
+    call = Call(name, "GET", "/x?token=example_query&command=example_query", 200)
+    study = Looks(CommandRunner("unused", tmp_path, PytestIds()), Replay(), "API_PORT", False)
+    study.recording = SuiteRecording([name], {name: "passed"}, [call])
+    row = Evidence(name)
+    row.record(next(Probe.groups(0, "GET /x", call)), "failed", 1)
+    study._write(tmp_path, "digest", [row], 1)
+    text = (tmp_path / "looks.md").read_text()
+    assert "hidden" in text and "example_" not in text
+    data = json.loads((tmp_path / "looks.json").read_text())
+    assert data["tests"][name]["checks"][0]["command"] == "example_query"

@@ -12,6 +12,7 @@ from typing import Any, Protocol, Self
 
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Exchange, HttpResponse
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest, JvmRunner, Outcome
 from lesstests.subject.subjects import SUBJECTS, Connection, Runners, SuiteCatalog
@@ -159,11 +160,11 @@ class RunStore:
         path = self.path(run.test, run.plan, run.index)
         path.parent.mkdir(parents=True, exist_ok=True)
         if self._identity:
-            (self.folder / "recording.sha256").write_text(self._identity)
+            write_private(self.folder / "recording.sha256", self._identity)
         if run.errors or run.outcome is Outcome.ERROR:
             return
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+        write_private(temporary, json.dumps(run.to_dict(), indent=1))
         temporary.replace(path)
 
 

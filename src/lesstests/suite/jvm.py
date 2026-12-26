@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from lesstests.privacy import private_file
+
 SUPPORT = Path(__file__).parents[1] / "support"
 
 
@@ -98,5 +100,5 @@ class Listener:
                         services += "lesstests.TestNGMarks$Daily\n"
                 jar.writestr(f"META-INF/services/{self.service}", services)
         if spring:
-            (folder / "exchanges.jsonl").touch(exist_ok=False)
+            private_file(folder / "exchanges.jsonl", exclusive=True).close()
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")

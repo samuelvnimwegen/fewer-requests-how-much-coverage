@@ -10,6 +10,7 @@ from typing import Self
 
 from lesstests.faults.faults import FaultFamily, ResponseFaults
 from lesstests.http.api import ApiDescription
+from lesstests.privacy import write_private
 from lesstests.record.recording import RecordedTest, Recording
 
 
@@ -51,7 +52,7 @@ class FaultInventory:
     def save(self, path: Path) -> None:
         """Write the families in recording order with sorted test ids."""
         rows = [{**family.to_dict(), "tests": sorted(tests)} for family, tests in self.receivers.items()]
-        path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+        write_private(path, json.dumps(rows, indent=1))
 
     def report(self, kept: set[str] | None = None) -> dict[str, object]:
         """Summarise exposure across tests.

@@ -14,6 +14,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, Protocol, Self
 
+from lesstests.privacy import write_private
+
 
 @dataclass(frozen=True, slots=True, order=True)
 class JavaTest:
@@ -827,7 +829,7 @@ class TestNgLauncher:
             The arguments after the classpath.
         """
         suite_file = reports / "suite.xml"
-        suite_file.write_text(self.suite_xml(tests, name), encoding="utf-8")
+        write_private(suite_file, self.suite_xml(tests, name))
         return [self.MAIN, "-d", str(reports), *settings.testng_arguments(), str(suite_file)]
 
     def outcomes(self, reports: Path, tests: list[JavaTest]) -> dict[JavaTest, Outcome]:
@@ -943,7 +945,7 @@ class JUnitLauncher:
             The arguments after the classpath.
         """
         selection = reports / "selection.tsv"
-        selection.write_text("".join(f"{test.class_name}\t{test.method}\n" for test in tests), encoding="utf-8")
+        write_private(selection, "".join(f"{test.class_name}\t{test.method}\n" for test in tests))
         return [self.MAIN, "run", str(reports), str(selection)]
 
     def outcomes(self, reports: Path, tests: list[JavaTest]) -> dict[JavaTest, Outcome]:
@@ -1115,7 +1117,7 @@ class JvmRunner:
         except subprocess.TimeoutExpired:
             return None
         console = self._settings.hide_secrets(result.stdout + result.stderr)
-        (reports / "console.log").write_text(console, encoding="utf-8")
+        write_private(reports / "console.log", console)
         if self._settings.heap_mib is not None and result.returncode:
             # A normal TestNG failure can have the same exit status as a JVM out of memory.
             reported = (reports / "testng-results.xml").is_file() or (reports / "results.tsv").is_file()

@@ -14,6 +14,7 @@ from lesstests.faults.faults import FaultFamily
 from lesstests.faults.inventory import FaultInventory
 from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
+from lesstests.privacy import write_private
 from lesstests.record.recording import EveryClass, Recording
 from lesstests.subject.java import Outcome
 
@@ -152,7 +153,7 @@ class FaultPlan:
     def save(self, path: Path) -> None:
         """Write the plan with its short report."""
         data = {**self.to_dict(), "report": self.report(), "first_20": self.report(20)}
-        path.write_text(json.dumps(data, indent=1))
+        write_private(path, json.dumps(data, indent=1))
 
     @classmethod
     def load(cls, path: Path) -> Self:

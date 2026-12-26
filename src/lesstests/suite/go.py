@@ -10,6 +10,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+from lesstests.privacy import private_file, write_private
+
 
 class GoTests:
     """One exact list of Go leaf tests with their full subtest paths."""
@@ -57,7 +59,7 @@ class GoTests:
         env.pop("LESSTESTS_CONTROL_PORT", None)
         with TemporaryDirectory() as folder, TemporaryFile(mode="w+", encoding="utf-8") as events:
             pick = Path(folder) / "pick"
-            pick.write_text("\n" + "\n".join(self.names) + "\n", encoding="utf-8")
+            write_private(pick, "\n" + "\n".join(self.names) + "\n")
             env["LESSTESTS_GO_PICK"] = str(pick.resolve())
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
@@ -111,7 +113,8 @@ class GoTests:
             case = ET.SubElement(suite, "testcase", classname="go", name=name)
             if results[name] != "pass":
                 ET.SubElement(case, "skipped" if results[name] == "skip" else "failure")
-        ET.ElementTree(suite).write(path, encoding="utf-8")
+        with private_file(path) as output:
+            ET.ElementTree(suite).write(output, encoding="unicode")
 
 
 def main() -> None:

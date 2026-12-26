@@ -12,6 +12,7 @@ from lesstests.record.proxy import Address
 from lesstests.repair.runner import CommandRunner
 from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
+from lesstests.suite.display import Display
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
@@ -57,7 +58,7 @@ class AutoRun:
         checked = self.out / "checked"
         runner = suite.runner(repair, self.out, direct, before) if repair is not None else None
         try:
-            self.out.mkdir(parents=True)
+            self.out.mkdir(mode=0o700, parents=True)
         except FileExistsError as error:
             raise ValueError(
                 f"{self.out} already exists. Choose a new --out folder to keep the previous run."
@@ -95,7 +96,7 @@ class AutoRun:
             result = study.repair(checked)
         except RuntimeError as error:
             raise RuntimeError(f"{error}. Check the logs in {runner.folder}.") from error
-        print(RepairReport(result).markdown())
+        print(RepairReport(result, Display(recording)).markdown())
         print(f"Checked list saved in {checked / 'repaired.txt'}")
         return code if result["green"] else 1
 

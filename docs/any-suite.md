@@ -4,6 +4,25 @@ Start with the [quick start](quick-start.md) for a working example. This page ex
 For PHPUnit tests that call the application directly, see [Laravel and Symfony](php.md).
 
 
+## Keep the run private
+
+Never upload a run folder, raw recordings, runner output or machine readable evidence.
+The tool needs exact URLs, bodies and test ids for picking, replay and repair. Base64 is reversible.
+Java recordings and RESTCov logs can also contain full headers. Use a private folder even on Unix,
+where the tool requests owner access only for raw HTTP files. Files owned by others can keep wider permissions.
+Other runners set their own permissions.
+
+Review `report.md`, `report.html` and `looks.md` before sharing. A cell marked `(hidden)` contains
+a labelled credential or repeats a value from a named query, JSON or form field in this recording.
+The tool recognises Authorization, Proxy-Authorization, Cookie, Set-Cookie, API-Key, X-API-Key,
+password, passwd, secret, clientSecret, token, accessToken, refreshToken, idToken and authToken.
+Values with fewer than eight characters, numbers, booleans and credential names only match
+a whole command, mode, test id or path segment. Longer values can match inside text.
+Case does not matter for field names. Word separators can be hyphens or underscores. Messages also hide labelled
+assignments, bearer credentials and URLs with user information. A match can hide harmless text too.
+Other names, unlabelled values, arbitrary encodings and output from your own tests can still reveal secrets.
+Use dummy credentials and keep secrets out of test names.
+
 ## The layout
 
 One JSON lines file. The first line is the head, and every other line is one request.

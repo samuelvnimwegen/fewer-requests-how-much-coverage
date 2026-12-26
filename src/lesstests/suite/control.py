@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import cast
 
+from lesstests.privacy import private_file, write_private
+
 
 class Control:
     """Collect complete, unique test windows on the proxy's clock."""
@@ -52,7 +54,7 @@ class Control:
             raise
 
     def _invalidate(self, message: str) -> None:
-        self.path.write_text(json.dumps({"control_error": message}) + "\n", encoding="utf-8")
+        write_private(self.path, json.dumps({"control_error": message}) + "\n")
 
     def stop(self) -> None:
         """Publish the complete marks together so a partial run never looks successful.
@@ -71,7 +73,7 @@ class Control:
             raise ValueError(message)
         with TemporaryDirectory(dir=self.path.parent) as folder:
             pending = Path(folder) / self.path.name
-            with pending.open("w", encoding="utf-8") as file:
+            with private_file(pending) as file:
                 for mark in self._marks.values():
                     file.write(json.dumps(mark) + "\n")
             pending.replace(self.path)

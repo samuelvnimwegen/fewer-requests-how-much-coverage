@@ -351,6 +351,9 @@ fastify.inject("/test", () => fastify.inject("/again", () => {
     command = [node, Watch.plugin_folder() / "run.cjs", "mocha", "--in-process", "run"]
     subprocess.run(command, cwd=tmp_path, check=True)
     folder = tmp_path / "run"
+    if os.name == "posix":
+        for path in (folder / "marks.jsonl", folder / "exchanges.jsonl"):
+            assert path.stat().st_mode & 0o077 == 0
     assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode
     recording = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
     assert [call.target for call in recording.calls] == ["/test", "/again"]

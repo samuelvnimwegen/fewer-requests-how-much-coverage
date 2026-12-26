@@ -11,6 +11,7 @@ from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.api import ApiDescription, ValueItem
+from lesstests.privacy import write_private
 from lesstests.record.recording import RecordedTest
 from lesstests.select.prerequisites import Prerequisites
 from lesstests.select.selection import CoverOptions, SmallestCover
@@ -96,7 +97,7 @@ class VersionPlan:
         """Write the plan as JSON."""
         path.parent.mkdir(parents=True, exist_ok=True)
         raw = {"versions": [version.to_dict() for version in self.versions], **self.settings()}
-        path.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        write_private(path, json.dumps(raw, indent=1))
 
     def settings(self) -> dict[str, Any]:
         """Describe the selection rule for a saved result.

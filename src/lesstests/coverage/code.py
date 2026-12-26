@@ -8,6 +8,7 @@ from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.jacoco import CodeCheck, CodeCounter, CodeKept, JaCoCo, KeptPair, ServerCode
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest
 
@@ -126,7 +127,7 @@ class RecordingCode:
         if complete and saved.exists() and saved.stat().st_mtime >= max(newest, recording.last_change):
             return CodeCheck.from_dict(json.loads(saved.read_text(encoding="utf-8")))
         checked = self._counter.check(dumps, recording.code_folder / "check" / "report.xml")
-        saved.write_text(json.dumps(checked.to_dict(), indent=1), encoding="utf-8")
+        write_private(saved, json.dumps(checked.to_dict(), indent=1))
         return checked
 
     def annotate(self, plan: VersionPlan) -> None:

@@ -4,6 +4,16 @@ const { spawnSync } = require("node:child_process");
 const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
+function writePrivate(path, text, flag = "w") {
+  const fd = fs.openSync(path, flag, 0o600);
+  try {
+    if (process.platform !== "win32" && fs.fstatSync(fd).isFile()) fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, text);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 async function run(runner, args, workers) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
@@ -37,7 +47,7 @@ async function run(runner, args, workers) {
         const list = path.join(path.dirname(process.env.LESSTESTS_MARKS), "selected.json");
         const picked = fs.readFileSync(process.env.LESSTESTS_FILE, "utf8").split(/\r?\n/).filter(Boolean);
         const failedTests = picked.map(id => decodeURIComponent(id.slice(id.lastIndexOf("@") + 1)));
-        fs.writeFileSync(list, JSON.stringify({ status: "failed", failedTests }));
+        writePrivate(list, JSON.stringify({ status: "failed", failedTests }));
         flags.push("--last-failed", "--last-failed-file", list);
       }
       return launch("@playwright/test/cli", flags, ["test"]);
@@ -64,7 +74,7 @@ function report(marks, file, xml, status) {
     const result = outcome === "passed" ? "" : outcome === "failed" ? "<failure/>" : "<skipped/>";
     return `<testcase classname="${runner}" name="${name}">${result}</testcase>`;
   });
-  fs.writeFileSync(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");
+  writePrivate(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");
 }
 
 function readDaily(file) {
@@ -125,7 +135,7 @@ async function main() {
     if (!["mocha", "jest", "vitest"].includes(runner)) throw new Error("Use mocha, jest or vitest in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
-    fs.writeFileSync(log, "", { flag: "wx" });
+    writePrivate(log, "", "wx");
     process.env.LESSTESTS_EXCHANGES = log;
   }
   const temp = !marks && !direct && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
@@ -134,7 +144,7 @@ async function main() {
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
     process.env.LESSTESTS_RUNNER = runner;
-    fs.writeFileSync(output, "", { flag: direct ? "wx" : "w" });
+    writePrivate(output, "", direct ? "wx" : "w");
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
     const status = await run(runner, args, urls ? proxies.length - 1 : 0);
     if (file) report(output, file, xml, status);

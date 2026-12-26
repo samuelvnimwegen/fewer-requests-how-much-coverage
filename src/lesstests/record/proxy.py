@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.privacy import message as safe_message
 from lesstests.record.tls import CertificateAuthority
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
@@ -34,7 +35,7 @@ class Address:
 
 @dataclass(frozen=True, slots=True)
 class Redactor:
-    """Hides secret header values in what gets logged, so a recording never holds a token."""
+    """Hide the configured header values in the exchange log."""
 
     names: frozenset[str]
 
@@ -290,7 +291,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         Returns:
             The method and target.
         """
-        return f"{self.command} {self.path}"
+        return safe_message(f"{self.command} {self.path}")
 
     @staticmethod
     def _origin_form(target: str) -> str:
@@ -746,7 +747,7 @@ class ExchangeLog:
     def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
         """Store a request or delivery error."""
         with self._lock:
-            self._errors.append(message)
+            self._errors.append(safe_message(message))
 
     def take(self) -> tuple[list[Exchange], list[str]]:
         """Hand over everything seen so far and start empty again.

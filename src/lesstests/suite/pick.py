@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lesstests.privacy import write_private
 from lesstests.select.selection import (
     Budget,
     CoverageMatrix,
@@ -16,6 +17,7 @@ from lesstests.select.selection import (
     CoverSolution,
     SmallestCover,
 )
+from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
@@ -125,6 +127,7 @@ class SuitePicker:
             raise ValueError("The solver needs a positive finite number of seconds")
         self.solver_seconds = solver_seconds
         self.recording = recording
+        self.display = Display(recording, source) if source is not None else None
         self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
         counts = self.traffic.counts
@@ -244,9 +247,9 @@ class SuitePicker:
         picks = [self.pick(budget) for budget in budgets]
         self._retire(out, {pick.budget for pick in picks})
         for pick in picks:
-            (out / f"{pick.budget.rstrip('%')}.txt").write_text("".join(f"{test}\n" for test in pick.tests), "utf-8")
+            write_private(out / f"{pick.budget.rstrip('%')}.txt", "".join(f"{test}\n" for test in pick.tests))
         recorded = self.recording.tests
-        (out / "order.txt").write_text("".join(f"{test}\n" for test in recorded), "utf-8")
+        write_private(out / "order.txt", "".join(f"{test}\n" for test in recorded))
         summary = {
             "tests": len(recorded),
             "pool": len(self.tests),
@@ -263,10 +266,10 @@ class SuitePicker:
             summary["routes"] = self.traffic.shapes.summary()
         if self.required_tests:
             summary["required_tests"] = len(self.required_tests)
-        (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        write_private(out / "reduction.json", json.dumps(summary, indent=1))
         if any(pick.warning for pick in picks):
             text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()
-            (out / "reduction.md").write_text(text, encoding="utf-8")
+            write_private(out / "reduction.md", text)
         if report:
             from lesstests.suite.report import PickReport
 

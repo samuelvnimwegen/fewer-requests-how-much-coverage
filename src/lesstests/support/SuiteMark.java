@@ -9,9 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -98,9 +100,25 @@ final class SuiteMark {
         afterTest.run();
     }
 
+    private static FileChannel open(Path path) throws IOException {
+        var options = EnumSet.of(StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        if (!path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return FileChannel.open(path, options);
+        }
+        var permissions = PosixFilePermissions.fromString("rw-------");
+        FileChannel file = FileChannel.open(path, options, PosixFilePermissions.asFileAttribute(permissions));
+        try {
+            Files.setPosixFilePermissions(path, permissions);
+            return file;
+        } catch (IOException error) {
+            file.close();
+            throw error;
+        }
+    }
+
     static synchronized void append(Path path, String line) {
         ByteBuffer bytes = StandardCharsets.UTF_8.encode(line);
-        try (FileChannel file = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        try (FileChannel file = open(path);
              FileLock lock = file.lock()) {
             while (bytes.hasRemaining()) {
                 file.write(bytes);

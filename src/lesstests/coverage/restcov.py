@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, Self
 
+from lesstests.privacy import write_private
 from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest
 
@@ -383,7 +384,7 @@ class SuiteCoverage:
             "tests": {test.id: items.to_list() for test, items in sorted(self.per_test.items())},
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        write_private(path, json.dumps(raw, indent=1))
 
     @classmethod
     def load(cls, path: Path) -> Self:

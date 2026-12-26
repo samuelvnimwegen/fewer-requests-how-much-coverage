@@ -14,8 +14,11 @@ import numpy as np
 from scipy.optimize import Bounds, milp
 
 from lesstests.coverage.traffic import Item
+from lesstests.privacy import write_private
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverTimeoutError, SmallestCover
+from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet
+from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import Pick, SuitePicker
 
@@ -90,8 +93,9 @@ class FamilyLimit(CoverageSelector):
 class Document:
     """Write the same headings, text and tables to Markdown and standalone HTML."""
 
-    def __init__(self) -> None:
+    def __init__(self, recording: SuiteRecording, display: Display | None = None) -> None:
         """Start a document with no external resources."""
+        self.display = display or Display(recording)
         self.markdown: list[str] = []
         self.html = [
             '<!doctype html><html lang="en"><meta charset="utf-8">',
@@ -107,6 +111,7 @@ class Document:
 
     def text(self, value: str, level: int = 0) -> None:
         """Add a paragraph or a heading."""
+        value = self.display.cell(value, "Text")
         tag = f"h{level}" if level else "p"
         self.html.append(f"<{tag}>{html.escape(value)}</{tag}>")
         self.markdown.extend([("#" * level + " " if level else "") + value, ""])
@@ -116,7 +121,10 @@ class Document:
         self.html.append("<div><table><thead><tr>" + "".join(f"<th>{h}</th>" for h in headers) + "</tr></thead><tbody>")
         self.markdown.extend(["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"])
         for row in rows:
-            cells = [html.escape(str(cell), quote=False).replace("\n", r"\n").replace("\r", r"\r") for cell in row]
+            cells = [
+                html.escape(self.display.cell(cell, column), quote=False).replace("\n", r"\n").replace("\r", r"\r")
+                for column, cell in zip(headers, row, strict=True)
+            ]
             self.html.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
             escaped = [re.sub(r"([\\|`*\[\]~])", r"\\\1", cell) for cell in cells]
             self.markdown.append("| " + " | ".join(escaped) + " |")
@@ -138,7 +146,7 @@ class PickReport:
         """Reuse the actual picks, including the solver's choice among ties."""
         self.picker = picker
         self.picks = picks
-        self.document = Document()
+        self.document = Document(picker.recording, picker.display)
         self.target = picker.target.items
         self.counts = Counter(item[0] for item in self.target)
         self.limits: dict[str, FamilyLimit] = {}
@@ -210,7 +218,7 @@ class PickReport:
                 limits[pick.budget] = self._budget(pick)
             self._dropped(pick)
         doc.save(out)
-        (out / "limits.json").write_text(json.dumps(limits, indent=1), encoding="utf-8")
+        write_private(out / "limits.json", json.dumps(limits, indent=1))
 
     def _excluded(self) -> None:
         recording = self.picker.recording
