@@ -56,12 +56,16 @@ can change the answers and the tests that pass.
 
 ## Recording a pytest suite
 
-### When the client calls the app directly
+### When the client calls the app directly or uses an aiohttp test server
 
 If the tests call a Python app without opening a socket, record them in the pytest process.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, Django `Client` and `AsyncClient`, Django REST framework `APIClient`,
 and Django Ninja `TestClient` and `TestAsyncClient`.
+
+The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
+`aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
+The plugin observes the server, so the client can also be a regular HTTP client.
 
 ```bash
 python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
@@ -75,7 +79,11 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.
-  A followed redirect gives another request. Network clients and websockets are outside this recording.
+  A followed redirect gives another request. Websockets and calls to other network servers are outside this recording.
+* On an aiohttp test server the owner is the test running when the server starts handling the request.
+  The plugin observes uploads through the end of the handler and response chunks before transport compression.
+  A file sent directly by the operating system can bypass the writer. Its status is recorded but its
+  body can be missing. A missing body of known positive length counts as an unfinished stream.
 * Both recording modes only list tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
