@@ -2,15 +2,35 @@ defmodule LessTests do
   @compile {:no_warn_undefined, Phoenix}
 
   def install(mod) do
-    endpoint = Module.get_attribute(mod, :endpoint)
+    endpoint = Module.get_attribute(mod, :endpoint) || raise "Put the LessTests line after @endpoint"
 
     Module.eval_quoted(mod, quote do
       import ExUnit.Callbacks
-      @endpoint LessTests
+      @endpoint unquote(recorder(mod, endpoint))
       setup context do
         LessTests.owner(context, unquote(endpoint))
       end
     end)
+  end
+
+  # Phoenix also asks @endpoint for paths, URLs and settings, as `~p` does. Only init and call are ours.
+  defp recorder(mod, endpoint) do
+    recorder = Module.concat(mod, LessTestsEndpoint)
+
+    passed_on =
+      for {name, arity} <- endpoint.__info__(:functions), {name, arity} not in [init: 1, call: 2] do
+        args = Macro.generate_arguments(arity, __MODULE__)
+        quote do: defdelegate(unquote(name)(unquote_splicing(args)), to: unquote(endpoint))
+      end
+
+    ours =
+      quote do
+        defdelegate init(opts), to: LessTests
+        defdelegate call(conn, opts), to: LessTests
+      end
+
+    Module.create(recorder, [ours | passed_on], Macro.Env.location(__ENV__))
+    recorder
   end
 
   def id(tags) do

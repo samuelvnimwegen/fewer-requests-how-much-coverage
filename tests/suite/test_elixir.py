@@ -159,3 +159,66 @@ def test_an_exception_the_test_catches_is_an_unanswered_request(tmp_path: Path) 
         ("/good", 200),
     ]
     assert {call.request_body for call in suite.calls} == {b"{}"}
+
+
+# The ConnCase of a new Phoenix project, with stand ins for Phoenix and its verified routes.
+VERIFIED_ROUTES = """
+defmodule Endpoint do
+  def init(opts), do: opts
+  def call(_, _), do: %{status: 200, resp_body: "{}"}
+  def path(path), do: "/app" <> path
+  def url, do: "http://localhost"
+  def config(key, default \\\\ nil), do: {key, default}
+  def added_by_a_later_phoenix(a, b, c), do: {a, b, c}
+end
+defmodule PetsTest do
+  use ExUnit.Case
+  @endpoint Endpoint
+  LessTests.install(__MODULE__)
+  def endpoint, do: @endpoint
+end
+"/app/pets" = PetsTest.endpoint().path("/pets")
+"http://localhost" = PetsTest.endpoint().url()
+{:otp_app, nil} = PetsTest.endpoint().config(:otp_app)
+{:otp_app, 1} = PetsTest.endpoint().config(:otp_app, 1)
+{1, 2, 3} = PetsTest.endpoint().added_by_a_later_phoenix(1, 2, 3)
+"/app/pets" = Task.await(Task.async(fn -> PetsTest.endpoint().path("/pets") end))
+"""
+SEND = """
+tags = %{file: Path.expand("pets_test.exs"), line: 8, module: PetsTest, test: "test list"}
+LessTests.owner(tags, Endpoint)
+%{status: 200} = PetsTest.endpoint().call(
+  %{adapter: {nil, %{req_body: "{}"}}, body_params: %{}, request_path: "/pets", query_string: "", method: "GET"},
+  PetsTest.endpoint().init([])
+)
+LessTests.write(["passed", LessTests.id(tags)])
+LessTests.write("done")
+"""
+
+
+@pytest.mark.skipif(shutil.which("elixir") is None, reason="Elixir is not installed")
+def test_the_recording_endpoint_passes_on_every_other_function(tmp_path: Path) -> None:
+    script, events = tmp_path / "routes.exs", tmp_path / "events"
+    phoenix = ENDPOINT.partition("defmodule Endpoint")[0]
+    script.write_text("ExUnit.start(autorun: false)\n" + phoenix + VERIFIED_ROUTES + SEND, "utf-8")
+    env = dict(os.environ, LESSTESTS_EVENTS=str(events))
+    subprocess.run(["elixir", "-r", str(HOOK), str(script)], cwd=tmp_path, env=env, check=True)
+    assert [(call.method, call.target) for call in PhoenixTests.read(events, 0).calls] == [("GET", "/pets")]
+
+
+def test_a_recording_without_requests_names_the_usual_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(command: list[str], env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        write_events(Path(env["LESSTESTS_EVENTS"]), [["owner", ONE], ["passed", ONE], "done"])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sys, "argv", ["elixir", "--out", str(tmp_path / "run"), "test/pets_test.exs"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    error = " ".join(capsys.readouterr().err.split())
+    assert "No Phoenix requests recorded." in error
+    assert "last line of the quote block" in error and "verified_routes" in error
+    assert not (tmp_path / "run/suite.jsonl").exists()

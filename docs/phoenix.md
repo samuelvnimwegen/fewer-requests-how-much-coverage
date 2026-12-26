@@ -2,8 +2,9 @@
 
 ConnTest calls the endpoint in the test process. From the Mix project root,
 use Python with lesstests installed and put Elixir and Mix on PATH.
-In the shared ConnCase, inside the quote in `using do`, add this line
-immediately after the `@endpoint` assignment.
+In the shared ConnCase, make this the last line of the quote block in `using do`.
+It must come after `@endpoint` and after `use MyAppWeb, :verified_routes`, which sets
+`@endpoint` again. With the line above it, the run stops with no requests recorded.
 
 ```elixir
 if Code.ensure_loaded?(LessTests), do: apply(LessTests, :install, [__MODULE__])
