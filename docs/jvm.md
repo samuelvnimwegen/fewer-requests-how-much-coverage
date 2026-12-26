@@ -68,6 +68,7 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 ```
 
 The runner decides the order. Use standard XML names that include the method.
+Spock features keep their full names, with all rows of a `where` block under one name.
 Custom display names can prevent a match. Check the report before trusting the pick.
 
 ### Java test server ports
