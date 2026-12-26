@@ -131,6 +131,21 @@ class _LoggingServer(ThreadingHTTPServer):
         return fault.apply(exchange) if fault is not None else exchange.response
 
 
+class _RequestLine:
+    """Undo the handler's one to one decoding when writing the request line upstream."""
+
+    def _encode_request(self, request: str) -> bytes:
+        return request.encode("latin-1")
+
+
+class _HttpConnection(_RequestLine, http.client.HTTPConnection):
+    pass
+
+
+class _HttpsConnection(_RequestLine, http.client.HTTPSConnection):
+    pass
+
+
 class _ForwardingHandler(BaseHTTPRequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
@@ -144,6 +159,17 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         """Keep the console quiet, the recording holds every exchange."""
+
+    def parse_request(self) -> bool:
+        """Restore the leading slashes a redirecting file server would collapse.
+
+        Returns:
+            Whether the standard HTTP parser accepted the request.
+        """
+        if not super().parse_request():
+            return False
+        self.path = self.requestline.split()[1]
+        return True
 
     def handle_one_request(self) -> None:
         """Release a stream after its exchange has been recorded."""
@@ -244,7 +270,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return target
         parts = urlsplit(target)
         path = parts.path or "/"
-        return f"{path}?{parts.query}" if parts.query else path
+        return f"{path}?{parts.query}" if "?" in target.partition("#")[0] else path
 
     def _request(self, body: Body) -> HttpRequest:
         """Build the request as it goes upstream and into the log.
@@ -276,7 +302,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The connection, not yet connected.
         """
         server = cast("_ProxyServer", self.server)
-        return http.client.HTTPConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
+        return _HttpConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
 
     def _send_upstream(self, request: HttpRequest) -> HttpResponse:
         connection = self._connect()
@@ -506,7 +532,7 @@ class _TunnelHandler(_ForwardingHandler):
 
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context
-        return http.client.HTTPSConnection(self._host, self._port, timeout=60, context=context)
+        return _HttpsConnection(self._host, self._port, timeout=60, context=context)
 
     def _send_upstream(self, request: HttpRequest) -> HttpResponse:
         """Reuse one upstream connection per tunnel, so every request doesn't pay for a new TLS handshake.
