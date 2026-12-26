@@ -21,7 +21,7 @@ from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import message as safe_message
 from lesstests.record.tls import CertificateAuthority
-from lesstests.record.upstream import HttpsUpstream
+from lesstests.record.upstream import HttpsUpstream, LocalLinks
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
@@ -587,6 +587,15 @@ class _PlainHandler(_ForwardingHandler):
 
     _tunnel = False
 
+    def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
+        response = super()._send_upstream(request, extra=extra)
+
+        # A client with a proxy setting sends full addresses, and then every link leads back here.
+        links = self.server.links if isinstance(self.server, _ProxyServer) else None
+        if links is not None and not self._tunnel and self.path.startswith("/"):
+            links.check(response)
+        return response
+
     def do_CONNECT(self) -> None:  # noqa: N802
         """Acknowledge the tunnel and leave the buffered HTTP requests to the normal request loop."""
         authority = re.fullmatch(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\]):([0-9]{1,5})", self.path)
@@ -671,6 +680,7 @@ class _ProxyServer(_LoggingServer):
     def __init__(self, listen: Address, upstream: Address | HttpsUpstream, log: "ExchangeLog", timeout: float) -> None:
         super().__init__(listen, _PlainHandler, log)
         self.upstream = upstream
+        self.links = LocalLinks(upstream.host, upstream.port) if isinstance(upstream, Address) else None
         self.timeout = timeout
 
 
