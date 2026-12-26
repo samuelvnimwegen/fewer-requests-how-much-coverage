@@ -82,7 +82,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         Returns:
             The path with its query.
         """
-        if not target.lower().startswith(("http://", "https://")):
+        if not target.lower().startswith(("http://", "https://", "ws://")):
             return target
         parts = urlsplit(target)
         path = parts.path or "/"

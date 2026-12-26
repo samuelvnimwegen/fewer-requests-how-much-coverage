@@ -207,6 +207,26 @@ def test_a_client_with_a_proxy_setting_gets_through(tunnel: bool) -> None:
         assert [entry.response.status for entry in proxy.log.take()[0]] == [101]
 
 
+@pytest.mark.parametrize("fixed", [False, True])
+def test_a_client_may_ask_a_proxy_for_a_ws_address(fixed: bool) -> None:
+    """Regression: aiohttp sends the whole ws address to a proxy, and only http was accepted."""
+    seen: list[bytes] = []
+
+    def serve(connection: socket.socket) -> None:
+        seen.append(_head(connection))
+        connection.sendall(SWITCH)
+
+    with (
+        _api(serve) as api,
+        RecordingProxy(Address("127.0.0.1", 0), api) if fixed else LoopbackProxy(Address("127.0.0.1", 0)) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+    ):
+        host = f"127.0.0.1:{api.port}".encode()
+        client.sendall(ASK.replace(b"/chat", b"ws://" + host + b"/chat", 1).replace(b"127.0.0.1\r", host + b"\r", 1))
+        assert _head(client).startswith(b"HTTP/1.1 101 ")
+    assert seen[0].startswith(b"GET /chat?room=1 HTTP/1.1\r\n")
+
+
 def test_stopping_watch_ends_an_open_websocket(tmp_path: Path) -> None:
     def serve(connection: socket.socket) -> None:
         _head(connection)

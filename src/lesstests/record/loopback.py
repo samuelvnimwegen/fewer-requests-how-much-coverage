@@ -32,7 +32,7 @@ class _LoopbackHandler(_PlainHandler):
                 url = urlsplit(self.path)
             except ValueError as error:
                 raise ValueError("Invalid absolute URL.") from error
-            if url.scheme != "http" or not url.netloc or "#" in self.path:
+            if url.scheme not in ("http", "ws") or not url.netloc or "#" in self.path:
                 raise ValueError("Expected an absolute HTTP URL.")
             self._destination = self._address(url.netloc)
         target = self._destination
