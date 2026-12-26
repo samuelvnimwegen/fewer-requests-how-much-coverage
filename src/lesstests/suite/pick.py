@@ -14,6 +14,7 @@ from lesstests.previous import exclusive_output
 from lesstests.privacy import write_private
 from lesstests.select.selection import (
     Budget,
+    BudgetTooSmallError,
     CoverageMatrix,
     CoverageSelector,
     CoverBudget,
@@ -90,14 +91,14 @@ class RemainingItems:
             The additional tests and any lower bound on their count.
 
         Raises:
-            ValueError: If the listed tests and remaining checks do not fit the budget.
+            BudgetTooSmallError: If the listed tests and remaining checks do not fit the budget.
         """
         if isinstance(budget, CoverBudget):
             target = ItemSet(frozenset(item for reached in self.per_test.values() for item in reached.items))
             return SmallestCover().solve(self.per_test, requests, target, seconds=seconds)
         size = budget.size(len(self.tests) + fixed)
         if fixed > size:
-            raise ValueError(
+            raise BudgetTooSmallError(
                 f"{budget.label} allows {size} test{'s' if size != 1 else ''} but --keep requires {fixed} tests. "
                 "Use a larger budget or cover."
             )
@@ -145,6 +146,7 @@ class SuitePicker:
         self.requests = {test: counts[test] for test in self.tests}
         self.listed = required_tests
         self.required_tests = required_tests | self.automatic
+        self.missing: dict[str, str] = {}
         invalid = []
         for test in sorted(required_tests.difference(self.tests)):
             if test not in recording.by_test:
@@ -199,11 +201,11 @@ class SuitePicker:
             The pick. Both selectors break a tie by the fewest requests.
 
         Raises:
-            ValueError: If the required tests do not fit the budget.
+            BudgetTooSmallError: If the required tests do not fit the budget.
             RuntimeError: If the returned cover misses any item or contradicts the solver bound.
         """
         if self.automatic and isinstance(budget, Budget) and budget.size(len(self.tests)) < len(self.required_tests):
-            raise ValueError(
+            raise BudgetTooSmallError(
                 f"{budget.label} cannot fit {len(self.required_tests)} tests required by "
                 "incomplete uploads, unreadable requests or --keep. "
                 "Use a larger budget or cover."
@@ -277,7 +279,7 @@ class SuitePicker:
     def reduce(
         self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False, layout: Path | None = None
     ) -> dict[str, Any]:
-        """Pick at every budget and write one list per budget, the run order and `reduction.json`.
+        """Write one list per budget that fits, the run order and `reduction.json`, which names the missing picks.
 
         Returns:
             The summary that was written.
@@ -289,7 +291,14 @@ class SuitePicker:
         if len(set(labels)) != len(labels):
             raise ValueError(f"Every budget needs its own label, got {', '.join(labels)}")
         with exclusive_output(out):
-            return self._write_picks(out, [self.pick(budget) for budget in budgets], report, layout)
+            picks = []
+            self.missing = {}
+            for budget in budgets:
+                try:
+                    picks.append(self.pick(budget))
+                except BudgetTooSmallError as error:
+                    self.missing[budget.label] = str(error)
+            return self._write_picks(out, picks, report, layout)
 
     def _write_picks(self, out: Path, picks: list[Pick], report: bool, layout: Path | None) -> dict[str, Any]:
         """Replace the lists and their reports together under the output lock.
@@ -313,6 +322,8 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if self.missing:
+            summary["missing_picks"] = self.missing
         if self.recording.source_sha256:
             summary["recording_sha256"] = self.recording.source_sha256
         elif layout is not None and layout.is_file():
@@ -403,6 +414,8 @@ class ReductionReport:
                 f"| {budget} | {self._share(pick['tests'], pool)} | {self._share(pick['requests'], requests)} "
                 f"| {self._share(kept, items)} |"
             )
+        missing = self.summary.get("missing_picks", {})
+        lines.extend(f"| {budget} | missing | missing | missing |" for budget in missing)
         if "routes" in self.summary:
             lines.extend(OpenApiRoutes.report(self.summary["routes"]))
         if "required_tests" in self.summary:
@@ -412,6 +425,8 @@ class ReductionReport:
                     f"{budget} includes {pick['only_keep']} of {self.summary['required_tests']} listed tests "
                     "only because of --keep. The comparison uses the pick without the list."
                 )
+        for budget, reason in missing.items():
+            lines.extend(["", f"No pick at {budget}. {reason}"])
         for pick in self.summary["picks"].values():
             if "warning" in pick:
                 lines.extend(["", pick["warning"]])

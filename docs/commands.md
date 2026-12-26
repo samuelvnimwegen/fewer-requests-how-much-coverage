@@ -825,6 +825,7 @@ What it does:
 
 Use `&&` as above to take the next step only if every final check passed.
 A red or unverified list gives exit code 1. You can still inspect the list and the summary.
+Without the recording, `repair` prints red test ids as they are. If an id holds a password or token, keep the output private.
 If the initial runs gave no usable result, only the run logs are available.
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
