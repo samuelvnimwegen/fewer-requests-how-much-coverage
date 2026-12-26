@@ -24,9 +24,8 @@ final class Recorder
 
     public static function end(string $name): void
     {
-        // PHPUnit 9 includes provider arguments here. Keep only the method.
         self::write('windows', [
-            'method' => explode(' ', $name, 2)[0],
+            'method' => $name,
             'start_ns' => self::$start ?? hrtime(true),
             'end_ns' => hrtime(true),
         ]);
@@ -84,7 +83,8 @@ if (interface_exists(BeforeTestHook::class)) {
 
         public function executeAfterTest(string $test, float $time): void
         {
-            Recorder::end($test);
+            // PHPUnit 9 includes provider arguments here. Keep only the method.
+            Recorder::end(explode(' ', $test, 2)[0]);
         }
     }
 
@@ -103,7 +103,10 @@ if (interface_exists(BeforeTestHook::class)) {
                 (!$this->prepared && ($event instanceof Test\Skipped || $event instanceof Test\MarkedIncomplete ||
                     $event instanceof Test\Failed || $event instanceof Test\Errored))) {
                 $test = $event->test();
-                Recorder::end($test->className().'::'.$test->methodName());
+                $name = function_exists(__NAMESPACE__.'\\pestName')
+                    ? pestName($test)
+                    : $test->className().'::'.$test->methodName();
+                Recorder::end($name);
                 $this->prepared = false;
             }
         }

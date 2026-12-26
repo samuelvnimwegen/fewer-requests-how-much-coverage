@@ -1,4 +1,4 @@
-# PHPUnit with Laravel or Symfony
+# PHPUnit with Laravel or Symfony and Pest with Laravel
 
 These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. I checked PHP 8.3 with PHPUnit 9.5 and 12.5.
 
@@ -13,6 +13,21 @@ if (class_exists(\LessTests\Recorder::class, false)) {
 ```
 
 The listener uses `RequestHandled`. Keep it enabled if you fake other events. If a test replaces the application, register it on the new application too.
+
+### Pest with Laravel
+
+Use the same listener in the test class extended by your Pest files. Run from the project root with `vendor/bin/pest` installed. Use `--pest` for both recording and repair.
+
+```sh
+python -m lesstests.suite.php --pest --out run -- tests/Feature/Accessories/Api
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out checked --repeats 2 \
+  --run 'python -m lesstests.suite.php --pest --file {file} --report {report} -- tests/Feature/Accessories/Api'
+```
+
+The id includes the class Pest makes from the file and the full name in its JUnit report. Two files can both have a test called `requires permission`. Each data set has its own id. Give random data a fixed name so the id stays the same on the next run. A test that skips or fails after calling the API keeps its request.
+
+Run serially. The helper refuses `--parallel` and `-p`. Use the same paths and order each time and leave out other filters. Pest normally filters by description before it adds the data set. For repair the helper replaces PHPUnit's include filter in that process to match complete JUnit names, then checks the exact list and order. This depends on PHPUnit internals. I checked PHP 8.3.6, Pest 3.8.7, PHPUnit 11.5.56 and Laravel 12.76.0.
 
 ## Symfony WebTestCase
 
@@ -43,7 +58,7 @@ In `config/services_test.yaml`, under `services`, add
             - { name: kernel.event_listener, event: kernel.terminate }
 ```
 
-## Record and check a pick
+## Record and check a PHPUnit pick
 
 Pass the same PHPUnit paths after `--` both times. Replace `tests/Feature` with your own path.
 

@@ -1,4 +1,4 @@
-"""Record PHPUnit kernel calls or run an exact repair list with the project's PHPUnit."""
+"""Record kernel calls or run an exact repair list with the project's PHPUnit or Pest."""
 
 import argparse
 import json
@@ -16,9 +16,16 @@ from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 class PhpTests:
     """Match PHPUnit's JUnit cases with test windows, including individual data sets."""
 
-    def __init__(self, arguments: list[str]) -> None:
-        """Keep the same PHPUnit configuration and test paths on every run."""
+    def __init__(self, arguments: list[str], *, pest: bool = False) -> None:
+        """Keep the same configuration and test paths on every run.
+
+        Raises:
+            ValueError: If Pest would start parallel workers.
+        """
+        if pest and any(arg.split("=")[0] == "--parallel" or arg.startswith("-p") for arg in arguments):
+            raise ValueError("Pest needs serial tests. Remove --parallel or -p.")
         self.arguments = arguments
+        self.pest = pest
 
     @staticmethod
     def pattern(ids: list[str]) -> str:
@@ -70,11 +77,14 @@ class PhpTests:
         report = folder / "result.xml"
         env = os.environ.copy()
         command = ["php"]
-        if ids is None:
-            extension = Path(__file__).with_name("plugin") / "lesstests.php"
+        if ids is None or self.pest:
+            extension = Path(__file__).with_name("plugin") / ("pest.php" if self.pest else "lesstests.php")
             command.extend(["-d", f"auto_prepend_file={extension}"])
+        if ids is None:
             env["LESSTESTS_PHP_RUN"] = str(folder)
-        command.extend(["vendor/bin/phpunit", "--log-junit", str(report)])
+        else:
+            env.pop("LESSTESTS_PHP_RUN", None)
+        command.extend(["vendor/bin/pest" if self.pest else "vendor/bin/phpunit", "--log-junit", str(report)])
         if ids is not None:
             command.extend(["--filter", self.pattern(ids)])
         result = subprocess.run([*command, *self.arguments], env=env, check=False)
@@ -114,7 +124,8 @@ class PhpTests:
             for test, line in zip(outcomes, windows, strict=True):
                 row = json.loads(line)
                 owner, _, name = test.partition("#")
-                if row.pop("method") != owner.replace(".", "\\") + "::" + name.partition(" ")[0]:
+                method = name if self.pest else name.partition(" ")[0]
+                if row.pop("method") != owner.replace(".", "\\") + "::" + method:
                     raise ValueError("PHPUnit test windows and JUnit results disagree.")
                 marks.append(json.dumps(dict(row, test=test, outcome=outcomes[test])) + "\n")
             (output / MARKS).write_text("".join(marks), encoding="utf-8")
@@ -123,7 +134,7 @@ class PhpTests:
                 raise ValueError("No HTTP calls recorded. Check the Laravel or Symfony kernel listener.")
             shutil.copyfile(calls, output / EXCHANGES)
         _, count = SuiteJoin.read(output / MARKS).write(output)
-        print(f"Recorded {count} requests in {len(outcomes)} PHPUnit tests.")
+        print(f"Recorded {count} requests in {len(outcomes)} {'Pest' if self.pest else 'PHPUnit'} tests.")
         return code
 
 
@@ -138,10 +149,11 @@ def main() -> int:
     mode.add_argument("--out", type=Path, help="record into a new folder")
     mode.add_argument("--file", type=Path, help="run these PHPUnit ids in order")
     parser.add_argument("--report", type=Path, help="write the verified JUnit XML")
+    parser.add_argument("--pest", action="store_true", help="use vendor/bin/pest in one process")
     parser.add_argument("phpunit", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    runner = PhpTests(args.phpunit[1:] if args.phpunit[:1] == ["--"] else args.phpunit)
     try:
+        runner = PhpTests(args.phpunit[1:] if args.phpunit[:1] == ["--"] else args.phpunit, pest=args.pest)
         if args.out:
             if args.report:
                 parser.error("--report needs --file")
