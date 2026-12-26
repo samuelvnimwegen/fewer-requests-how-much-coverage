@@ -167,7 +167,7 @@ def test_scalatest_command_attaches_an_agent_with_the_asm_of_the_scala_compiler(
     words = shlex.split(capsys.readouterr().out)
     assert words[:2] == [
         f"LESSTESTS_MARKS={folder / 'marks.jsonl'}",
-        f'JAVA_TOOL_OPTIONS=-javaagent:"{folder / "lesstests.jar"}"=calls',
+        f"JAVA_TOOL_OPTIONS=-javaagent:{folder / 'lesstests.jar'}=calls",
     ]
     assert words[2:6] == ["sbt", "set every fork := true", "set every testForkedParallel := false", "test"]
     with ZipFile(folder / "lesstests.jar") as archive:
@@ -267,3 +267,12 @@ def test_join_explains_a_scalatest_recording_without_requests(
     assert ("http4s route" in message) is scala
     assert ("scalatest-with-sbt" in message) is scala
     assert ("java-test-server-ports" in message) is not scala
+
+
+def test_sbt_command_refuses_a_path_that_its_start_script_would_split(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Listener, "build", lambda *args, **kwargs: None)
+    folder = tmp_path / "my run"
+    with pytest.raises(SystemExit, match="path with a space"):
+        cli.main(["watch", "--runner", "scalatest", "--in-process", "--out", str(folder)])
