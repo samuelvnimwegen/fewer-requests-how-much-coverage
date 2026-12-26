@@ -17,7 +17,7 @@ from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCov
 from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.previous import PreviousResults
-from lesstests.privacy import write_private
+from lesstests.privacy import private_file, write_private
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
@@ -51,6 +51,7 @@ class SelectionLogs:
         """Publish the archive before removing the copies. Leave the recording itself alone."""
         with TemporaryDirectory(dir=logs.parent) as folder:
             archive = Path(folder) / f"{logs.name}.tar.gz"
+            private_file(archive).close()
             with tarfile.open(archive, "w:gz", compresslevel=1) as output:
                 output.add(logs, arcname=logs.name)
             archive.replace(logs.parent / archive.name)
@@ -353,11 +354,11 @@ class SelectionStudy:
         out.mkdir(parents=True, exist_ok=True)
         write_private(out / "selection.json", json.dumps(result, indent=1))
         report = StudyReport(result)
-        (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+        write_private(out / "report.md", report.markdown())
         lost = out / "code-lost.md"
         lost.unlink(missing_ok=True)
         if report.has_code:
-            lost.write_text(report.code_lost(), encoding="utf-8")
+            write_private(lost, report.code_lost())
 
 
 class CoverStudy:
@@ -395,7 +396,7 @@ class CoverStudy:
         groups = {version.name: version.to_dict() for version in plan.versions}
         result = {**plan.settings(), "passing_only": passing_only, "groups": groups}
         write_private(out / "selection.json", json.dumps(result, indent=1))
-        (out / "report.md").write_text(plan.markdown(), encoding="utf-8")
+        write_private(out / "report.md", plan.markdown())
         (out / "code-lost.md").unlink(missing_ok=True)
 
 
