@@ -22,7 +22,7 @@ below writes only the joined file and cannot make a daily plan.
 
 ## When the client calls the app directly or uses an aiohttp test server
 
-For one app with a description, ask the recorder to save its routes before the pick.
+Ask the recorder to save the routes of the apps that handled requests during tests.
 
 ```bash
 lesstests auto --in-process --openapi app --out run -- python -m pytest tests
@@ -33,8 +33,12 @@ This needs serial pytest. The recorder calls FastAPI `openapi()`, reads APIFlask
 `spec`, uses Django Ninja `get_openapi_schema(path_prefix="")` with its own
 test client and a NinjaAPI instance, or converts Litestar `openapi_schema` with
 `to_schema()`. This option also records Litestar's own test client transport.
-It uses only the app objects that handled requests during tests. Multiple
-instances, no supported app or an unusable description stop the pick.
+The recorder keeps up to 1,000 app instances until the last test has finished.
+Only then does it read each description. If all paths and HTTP methods agree,
+it saves the first description, even if other details differ. Otherwise it
+names a differing operation and stops before picking. Too many instances,
+no supported app or an unusable description also stop the pick. Keeping each
+instance alive can cost memory. For a large app factory, pass a file instead.
 For an app behind a wrapper, a Django Ninja router alone or a Connexion app,
 pass the description file instead. Write `--openapi ./app` for a file named
 `app`. The description can contain private examples. Keep it with the recording.

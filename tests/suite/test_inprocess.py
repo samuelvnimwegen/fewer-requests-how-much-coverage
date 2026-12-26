@@ -889,7 +889,10 @@ class FastAPI:
             out.write("x")
         if {case == "broken"}:
             raise RuntimeError("private app failure")
-        return {{"openapi":"3.1.0", "paths":{{"/pets/{{name}}":{{"get":{{}}}}}}}}
+        paths = {{"/pets/{{name}}":{{"get":{{}}}}}}
+        if {case == "two"} and self is not app:
+            paths["/pets/{{name}}"]["post"] = {{}}
+        return {{"openapi":"3.1.0", "paths":paths}}
 
 app = FastAPI()
 def send(name, instance):
@@ -922,6 +925,8 @@ def test_b():
             cli.main(command)
         output = capfd.readouterr()
         assert "--openapi app" in output.err
+        if case == "two":
+            assert "POST /pets/{name}" in output.err
         assert "private app failure" not in output.out + output.err
         assert not path.exists() and not Path("run/pick").exists()
 
@@ -1024,6 +1029,82 @@ def test_export_public_schema_keeps_existing_files(tmp_path: Path, kind: str) ->
     snapshot = tmp_path / "openapi.json"
     assert json.loads(snapshot.read_bytes()) == doc
     snapshot.write_bytes(b"existing")
+    recorder.apps = {id(app): app}
     with pytest.raises(FileExistsError):
         recorder._save_description()
     assert snapshot.read_bytes() == b"existing"
+
+
+@pytest.mark.parametrize("fresh", [True, False])
+def test_app_factory_and_late_routes_are_read_after_teardown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fresh: bool
+) -> None:
+    from lesstests import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    Path("httpx.py").write_text(HTTPX)
+    Path("test_api.py").write_text(f"""
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+import httpx
+
+class FastAPI:
+    __module__ = "fastapi.applications"
+
+    def __init__(self, title):
+        self.title = title
+        self.paths = {{"/pets/{{name}}":{{"get":{{}}}}}}
+
+    def openapi(self):
+        assert Path("finished").exists()
+        with Path("called").open("a") as out:
+            out.write(self.title)
+        return {{"openapi":"3.1.0", "info":{{"title":self.title}}, "paths": self.paths}}
+
+shared = FastAPI("first")
+@pytest.fixture
+def app(request):
+    current = FastAPI(request.param) if {fresh} else shared
+    yield current
+    if request.param == "last":
+        Path("finished").touch()
+
+@pytest.mark.parametrize("app", ["first", "last"], indirect=True)
+def test_pet(app):
+    assert not Path("called").exists()
+    if not {fresh} and Path("seen").exists():
+        app.paths["/late"] = {{"post":{{}}}}
+    Path("seen").touch()
+    transport = httpx.WSGITransport()
+    transport.app = app
+    url = SimpleNamespace(scheme="http", raw_path=b"/pets/alice")
+    transport.handle_request(SimpleNamespace(method="GET", url=url, stream=SimpleNamespace(_stream=b"")))
+""")
+    cli.main(["auto", "--in-process", "--out", "run", "--openapi", "app", "--", sys.executable, "-m", "pytest", "-q"])
+    document = json.loads(Path("run/openapi.json").read_bytes())
+    assert document["info"]["title"] == "first"
+    assert Path("called").read_text() == ("firstlast" if fresh else "first")
+    assert ("/late" in document["paths"]) is (not fresh)
+    assert Path("run/pick/cover.txt").is_file()
+
+
+def test_excess_app_instances_stop_before_schema_generation(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from lesstests.suite.plugin.lesstests_inprocess import Recorder
+    from lesstests.suite.plugin.lesstests_marks import TestWindow
+
+    recorder = Recorder.__new__(Recorder)
+    recorder.path = tmp_path / "suite.jsonl"
+    recorder.apps = {}
+    recorder.capture = True
+    recorder.current = TestWindow("one")
+    recorder.requests = []
+    for _ in range(1001):
+        recorder.start("GET", "/", client=SimpleNamespace(app=object()))
+    with pytest.raises(pytest.UsageError, match="1,000"):
+        recorder._save_description()
+    assert not (tmp_path / "openapi.json").exists()

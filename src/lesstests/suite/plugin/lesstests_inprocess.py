@@ -219,10 +219,8 @@ class Recorder:
                 print(f"Cannot save --openapi app. {error}", file=sys.stderr)
                 session.exitstatus = pytest.ExitCode.USAGE_ERROR
 
-    def _save_description(self) -> None:
-        if len(self.apps) > 1:
-            raise pytest.UsageError("Several apps were observed. Record one app at a time.")
-        app = next(iter(self.apps.values()), None)
+    @staticmethod
+    def _description(app: Any) -> tuple[bytes, set[str]]:
         if app is None:
             raise pytest.UsageError("No supported app was observed. Give an OpenAPI file instead.")
         classes = {(c.__module__.split(".")[0], c.__name__) for c in type(app).__mro__}
@@ -239,11 +237,33 @@ class Recorder:
                 raise ValueError
             if not isinstance(spec, dict):
                 raise ValueError
+            methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+            operations = {
+                f"{method.upper()} {path}"
+                for path, item in spec["paths"].items()
+                if path.startswith("/")
+                for method, operation in item.items()
+                if method.lower() in methods and isinstance(operation, dict)
+            }
+            if not operations:
+                raise ValueError
             data = json.dumps(spec).encode()
         except Exception:
             raise pytest.UsageError("Could not get a description. Give an OpenAPI file instead.") from None
         if len(data) > 8 * 1024 * 1024:
             raise pytest.UsageError("The description exceeds the 8 MiB limit.")
+        return data, operations
+
+    def _save_description(self) -> None:
+        if len(self.apps) > 1000:
+            raise pytest.UsageError("More than 1,000 app instances. Give an OpenAPI file instead.")
+        # Release each app after reading its final routes. Some frameworks cache the whole document.
+        apps = iter(list(self.apps))
+        data, operations = self._description(self.apps.pop(next(apps, 0), None))
+        for identity in apps:
+            _, other = self._description(self.apps.pop(identity))
+            if difference := operations ^ other:
+                raise pytest.UsageError(f"Apps disagree on {min(difference)}. Record them separately.")
         path = self.path.with_name("openapi.json")
         file = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
         try:
@@ -278,9 +298,10 @@ class Recorder:
         Returns:
             The request to fill in as the answer arrives.
         """
-        if self.capture and self.current and len(self.apps) < 2:
+        if self.capture and self.current and len(self.apps) <= 1000:
             app = getattr(client, attribute, None)
-            self.apps[id(app)] = app
+            # Count one extra identity without retaining another app.
+            self.apps.setdefault(id(app), app if len(self.apps) < 1000 else None)
         request = Request(self.current, method, target, body)
         self.requests.append(request)
         return request
