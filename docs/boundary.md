@@ -76,3 +76,19 @@ Each replacement runs alone. A value stays if the proxy applied it and the test 
 The first kept value for each place goes into a combined plan. The study checks each kept test
 again with its plan and flags differences in outcome or answer statuses and missed edits.
 A passing trial does not guarantee that all its changes work together.
+
+## Reading the report
+
+Run [boundary](commands.md#boundary) with a fresh output folder. Check the unsafe tests first.
+Coverage uses the first final run per kept test. The column for any kept value also includes
+the individual trials that passed. A trial can recover a lost item even when the combined
+plan does not. Parameter values use the same closed sets as [select](commands.md#select).
+
+A finding means the service reacted differently to a value the description allows.
+Other inputs and the state of the service can still make a request invalid. Check the
+saved exchange before treating a refusal, a missing resource or a changed echo as a bug.
+
+To count possible edges from the description alone, run
+`uv run python examples/count_boundary.py spec.json`. This counts each documented query
+or path parameter and JSON leaf once per operation, with one example item per array.
+It cannot tell which values tests actually send or which changes the service will accept.

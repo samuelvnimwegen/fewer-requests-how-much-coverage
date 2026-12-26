@@ -476,3 +476,33 @@ What it does:
 * The repaired list is checked in run order only. It can still fail in another order.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
 * A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.
+
+## boundary
+
+Try boundary values in a list of tests kept from a Java recording. Use a disposable local API.
+The recording must reset before every test. Put one recorded test id per line in `kept.txt`.
+The command needs [RESTCov](setup.md#what-to-install) and the original API description.
+
+```bash
+uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/edges
+uv run lesstests boundary --recording runs/petstore-single --kept kept.txt --out runs/edges --live
+```
+
+The first command prints the budget and skipped values. It stops at the first missing run.
+If all the runs are stored it writes the report without starting a service.
+The second command starts the service for missing runs and can change its data.
+Spell out `--live` in full. See [Boundary values](boundary.md) for what gets tried and kept.
+
+| Option | What it does |
+|---|---|
+| `--recording` | Read a folder made by `record` |
+| `--kept` | Read the text file of kept tests |
+| `--out` | Write the [report and logs](output.md#the-boundary-folder) outside the recording |
+| `--store` | Share a folder of runs across reports for one recording. The default is `runs` in the output folder. |
+| `--random SEED` | Try one seeded valid value per candidate instead of its edges |
+| `--two-way` | Translate matching values in answers and later requests |
+| `--final-runs N` | Check each kept test with all its accepted changes this many times. The default is 3. |
+| `--list-items N` | Consider only the first N items in each JSON array |
+| `--live` | Start the local service when needed |
+| `--restcov` | Path to `restcov.py` if `LESSTESTS_RESTCOV` is unset |
+| `--env-file` | Read test settings from a file of `NAME=value` lines |

@@ -485,3 +485,16 @@ def test_default_proxy_forwards_fixed_port_targets_to_its_own_backend(
     assert body == f"GET {expected_target} ".encode()
     assert exchanges[0].request.target == expected_target
     assert not errors
+
+
+def test_a_wire_plan_or_a_fault_needs_the_answer_buffered() -> None:
+    from lesstests.record.proxy import _LoggingServer
+
+    server = object.__new__(_LoggingServer)
+    server.fault = server.wire = None
+    assert not server.buffer_response
+    server.wire = WireSession(WirePlan(), ApiDescription([], []))
+    assert server.buffer_response
+    server.wire = None
+    server.fault = object.__new__(ProxyFault)
+    assert server.buffer_response

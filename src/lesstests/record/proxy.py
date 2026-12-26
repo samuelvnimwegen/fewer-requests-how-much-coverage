@@ -67,6 +67,11 @@ class _LoggingServer(ThreadingHTTPServer):
         self.fault: ProxyFault | None = None
         self.wire: WireSession | None = None
 
+    @property
+    def buffer_response(self) -> bool:
+        """Whether the proxy needs the whole answer before it can reply to the test."""
+        return self.fault is not None or self.wire is not None
+
     def response(self, exchange: Exchange) -> HttpResponse:
         """Apply the configured fault.
 
