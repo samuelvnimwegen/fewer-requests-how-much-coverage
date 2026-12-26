@@ -480,3 +480,33 @@ def test_xdist_each_cannot_combine_a_pass_and_a_failure_into_one_test(tmp_path: 
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert "--dist=each" in result.stderr
     assert output.read_text() == "before"
+
+
+def test_xdist_duplicate_from_collection_invalidates_the_recording(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("def test_api(worker_id): assert worker_id == 'gw0'\n")
+    (tmp_path / "conftest.py").write_text("def pytest_collection_modifyitems(items): items.extend(items[:])\n")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process=suite.jsonl", "-n2")
+    assert "1 failed, 1 passed" in result.stdout
+    assert "test_api.py::test_api" in result.stdout + result.stderr
+    assert "multiple workers" in result.stdout + result.stderr
+    assert (tmp_path / "suite.jsonl").read_bytes() == b""
+
+
+def test_a_serial_retry_keeps_the_last_outcome(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("attempts = iter([False, True])\ndef test_api(): assert next(attempts)\n")
+    (tmp_path / "conftest.py").write_text("def pytest_collection_modifyitems(items): items.extend(items[:])\n")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process=suite.jsonl")
+    assert "1 failed, 1 passed" in result.stdout
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").outcomes == {"test_api.py::test_api": "passed"}
+
+
+def test_overlapping_attempts_on_one_worker_leave_no_result(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("def test_api(): pass\n")
+    (tmp_path / "conftest.py").write_text("""
+def pytest_runtest_setup(item):
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process=suite.jsonl")
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED
+    assert "overlapped" in result.stdout + result.stderr
+    assert (tmp_path / "suite.jsonl").read_bytes() == b""
