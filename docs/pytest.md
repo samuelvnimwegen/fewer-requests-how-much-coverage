@@ -43,6 +43,10 @@ use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folde
 Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 If a test starts another pytest process, record that child suite separately with the plugin.
 
+* With `-p`, requests sent while importing `conftest.py` count outside all tests. They add no items
+  to any test. With pytest-xdist, the controller and each worker can import the file.
+  The plugin waits for your suite to import each client. If `conftest.py` inserts a client
+  directly into `sys.modules`, calls before pytest finishes loading that file can be missed.
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.

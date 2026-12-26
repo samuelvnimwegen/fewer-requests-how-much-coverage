@@ -19,6 +19,7 @@ from typing import Any, TextIO
 
 OPTION = "--lesstests-marks"
 DIRECT = "--lesstests-in-process"
+CLIENTS = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
 DAILY = "--lesstests-daily"
 
 
@@ -247,12 +248,14 @@ def pytest_addoption(parser: Any) -> None:
 
 
 def pytest_load_initial_conftests(early_config: Any) -> None:
-    """Set the API URL before pytest imports the project's first conftest.
+    """Attach clients and set the API URL before pytest imports the first conftest.
 
     Raises:
         UsageError: If the worker has no dedicated proxy.
     """
     options = early_config.known_args_namespace
+    if direct := options.lesstests_in_process:
+        import_module(CLIENTS, __package__).observe(early_config, Path(direct))
     if not options.lesstests_marks or not options.lesstests_urls:
         return
     from pytest import UsageError
@@ -275,8 +278,7 @@ def pytest_configure(config: Any) -> None:
     daily = config.getoption(DAILY)
     direct = config.getoption(DIRECT)
     if direct:
-        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
-        import_module(name, __package__).install(config, direct)
+        import_module(CLIENTS, __package__).install(config, direct)
     if path or daily:
         from pytest import UsageError
 
