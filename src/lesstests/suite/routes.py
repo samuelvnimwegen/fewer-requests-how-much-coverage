@@ -1,6 +1,6 @@
 """Route shapes learned from recorded traffic, for a suite with no API description."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Self
 
@@ -62,8 +62,10 @@ class RouteShapes:
                     below = path[depth + 1 : depth + 2] if len(path) > depth + 2 else ()
                     children[parent][path[depth]].update(part for part in below if part not in GROUPED)
             for parent, kids in children.items():
+                # Each set contributes at most once per sibling, even if several paths share that child.
+                counts = Counter(child for below in kids.values() for child in below)
                 for kid, below in kids.items():
-                    shared = any(below & other for name, other in kids.items() if name != kid)
+                    shared = any(counts[child] > 1 for child in below)
                     named = kid in seen and len(raw_parents[parent, kid]) < 3
                     if kid not in GROUPED and (named or shared):
                         shapes.variable.add((parent, kid))
