@@ -1979,6 +1979,13 @@ class RepairCommand:
             scope = Scope(re.compile(args.scope) if args.scope is not None else None)
         except re.error as error:
             raise SystemExit(f"Invalid --scope pattern: {error}") from error
+        # A previous pick can still be present after an interrupted new recording.
+        layout = args.order.parent.parent / "suite.jsonl"
+        if args.order.parent.name == "pick" and args.order.name == "order.txt" and layout.is_file():
+            from lesstests.suite.layout import SuiteFile
+
+            with layout.open(encoding="utf-8") as file:
+                SuiteFile(file)
         order, kept = self.ids(args.order), self.ids(args.kept)
         if not kept:
             raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")

@@ -120,3 +120,16 @@ def test_bad_unanswered_count(tmp_path: Path, invalid: object) -> None:
     source.write_text(json.dumps({"tests": [], "outcomes": {}, "unanswered": invalid}))
     with pytest.raises(ValueError, match="unanswered"):
         SuiteRecording.load(source)
+
+
+def test_refuse_an_interrupted_part_even_with_matching_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _parts(tmp_path)
+    path = tmp_path / "second"
+    head, body = path.read_text().split("\n", 1)
+    path.write_text(json.dumps({**json.loads(head), "complete": False}) + "\n" + body)
+    with pytest.raises(SystemExit):
+        cli.main([*args, "--same-api"])
+    assert "incomplete" in capsys.readouterr().err
+    assert not (tmp_path / "pick").exists()

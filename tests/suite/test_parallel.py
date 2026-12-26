@@ -330,6 +330,12 @@ def test_xdist_distinguishes_a_lost_worker_from_a_failing_test(tmp_path: Path) -
             with pytest.raises(ValueError, match="marks.jsonl"):
                 SuiteJoin.read(marks)
 
+    suite.write_text("def test_one(): pass\ndef test_two(): assert False\ndef test_three(): pass\n")
+    result = subprocess.run([*args, "-x"], cwd=tmp_path, env=env, capture_output=True, timeout=30, check=False)
+    assert result.returncode in (1, 2)
+    with pytest.raises(ValueError, match="interrupted"):
+        SuiteJoin.read(marks)
+
 
 @pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
 def test_worker_and_controller_ignore_the_attempt_pytest_retries(
@@ -356,7 +362,7 @@ def test_worker_and_controller_ignore_the_attempt_pytest_retries(
         worker.pytest_runtest_logfinish(name)
         controller.pytest_runtest_logfinish(name)
     worker.pytest_unconfigure()
-    controller.pytest_sessionfinish(0)
+    controller.pytest_sessionfinish(0, SimpleNamespace(testscollected=1))
     recorded = SuiteJoin.read(marks).marks
     assert [(mark.test, mark.outcome) for mark in recorded] == [(name, "passed")]
     assert recorded[0].source is None

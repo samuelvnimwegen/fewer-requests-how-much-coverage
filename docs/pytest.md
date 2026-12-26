@@ -63,7 +63,9 @@ If a test starts another pytest process, record that child suite separately with
   unanswered. The curl client and servers in another process are outside this recording.
 * The direct recording only lists tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
-  When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
+  If the run stops early, for example with `-x` or `--maxfail`, the head says `"complete": false`.
+  These rows are for diagnosis only. Record the full suite again. A finished suite can have failing tests.
+  With a proxy, an interrupted pytest run leaves an incomplete marks log that blocks the join.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
   Leave out `--dist=each` because it runs each test on every worker under the same name.
   If a worker crashes before sending its recording, the controller names it and leaves the file empty.
