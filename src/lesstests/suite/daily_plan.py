@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
+from .jvm_files import JvmFiles
 from .plugin.lesstests_marks import OpenedFiles, PytestSources
 
 
@@ -72,6 +73,8 @@ class DailyPlan:
         Returns:
             The files and folders that differ now.
         """
+        if any(name.startswith(JvmFiles.PREFIX) for name in self.opened):
+            return sorted(name for name, _ in self.opened.items() ^ JvmFiles(root).opened().items())
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
 
     @staticmethod
@@ -90,6 +93,8 @@ class DailyPlan:
         try:
             if not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
                 return None
+            if path.suffix == ".class":
+                return JvmFiles.source(path)
             with path.open("rb") as file:
                 return hashlib.file_digest(file, "sha256").hexdigest()
         except (OSError, RuntimeError, ValueError):
