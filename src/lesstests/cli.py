@@ -430,7 +430,10 @@ class WatchCommand:
             help="repeat for each API instead of --listen and --upstream",
         )
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
-        parser.add_argument("--upstream", help="API port, host:port or https://host[:port][/base]")
+        parser.add_argument(
+            "--upstream",
+            help="API port, host:port, https://host[:port][/base] or any-local for changing loopback ports",
+        )
         parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
@@ -480,7 +483,7 @@ class WatchCommand:
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")
-        endpoints: dict[str, tuple[Address, Address | HttpsUpstream]] = {}
+        endpoints: dict[str, tuple[Address, Address | HttpsUpstream | None]] = {}
         for name, local, target in args.service or [("", args.listen, args.upstream)]:
             if not local or not target:
                 raise SystemExit("Set --listen and --upstream for a proxy.")
@@ -488,6 +491,9 @@ class WatchCommand:
                 raise SystemExit("Use unique service names with letters, digits, underscores or dashes.")
             try:
                 listen = self.address(local) if args.service else local
+                if not args.service and target == "any-local":
+                    endpoints[name] = listen.loopback(), None
+                    continue
                 upstream = (
                     HttpsUpstream(target, args.upstream_ca)
                     if target.lower().startswith("https://")
@@ -501,7 +507,7 @@ class WatchCommand:
         if args.upstream_ca and not any(isinstance(up, HttpsUpstream) for _, up in endpoints.values()):
             raise ValueError("--upstream-ca requires an HTTPS upstream.")
         listeners = {addr for addr, _ in endpoints.values()}
-        if any(Address(up.host, up.port) in listeners for _, up in endpoints.values()):
+        if any(Address(up.host, up.port) in listeners for _, up in endpoints.values() if up is not None):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
         if args.control is not None and args.workers is not None:
             raise SystemExit("Use --control for a serial run without --workers.")

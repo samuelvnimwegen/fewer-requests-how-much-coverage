@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader
+from ipaddress import ip_address
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
@@ -33,6 +34,23 @@ class Address:
 
     host: str
     port: int
+
+    def loopback(self) -> "Address":
+        """Validate a local address without looking up any host name.
+
+        Returns:
+            The numeric address to bind or connect to.
+
+        Raises:
+            ValueError: If the host is outside the loopback range.
+        """
+        if self.host.lower() == "localhost":
+            return Address("127.0.0.1", self.port)
+        with contextlib.suppress(ValueError):
+            ip = ip_address(self.host)
+            if (ip.version == 4 and ip.is_loopback) or str(ip) == "::1":
+                return Address(str(ip), self.port)
+        raise ValueError("any-local requires a loopback address (localhost, 127.x.x.x or ::1).")
 
 
 @dataclass(frozen=True, slots=True)
@@ -340,7 +358,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         return _HttpConnection(upstream.host, upstream.port, timeout=server.timeout)
 
     def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
-        upstream = cast("_ProxyServer", self.server).upstream
+        upstream = self.server.upstream if isinstance(self.server, _ProxyServer) else None
         connection = self._connect()
         try:
             if isinstance(upstream, HttpsUpstream):
@@ -591,6 +609,61 @@ class _PlainHandler(_ForwardingHandler):
             self.wfile.write(b"\x15\x03\x03\x00\x02\x02\x31")
             return
         super().handle_one_request()
+
+
+class _LoopbackHandler(_PlainHandler):
+    """Choose one numeric loopback address per request or CONNECT tunnel."""
+
+    _destination: Address
+
+    @staticmethod
+    def _address(authority: str) -> Address:
+        match = re.fullmatch(r"(?:\[([a-fA-F0-9:.]+)\]|([a-zA-Z0-9.]+))(?::([0-9]{1,5}))?", authority)
+        if not match or not 1 <= (port := int(match[3] or 80)) <= 65535:
+            raise ValueError("Invalid host or port.")
+        return Address(match[1] or match[2], port).loopback()
+
+    def _check_destination(self) -> None:
+        if self._tunnel:
+            if not self.path.startswith("/") or self.path.startswith("//"):
+                raise ValueError("Expected a path inside CONNECT.")
+        elif self.command == "CONNECT":
+            self._destination = self._address(self.path)
+        else:
+            try:
+                url = urlsplit(self.path)
+            except ValueError as error:
+                raise ValueError("Invalid absolute URL.") from error
+            if url.scheme != "http" or not url.netloc or "#" in self.path:
+                raise ValueError("Expected an absolute HTTP URL.")
+            self._destination = self._address(url.netloc)
+        target = self._destination
+        if (target.host, target.port) == self._proxy.server_address[:2]:
+            raise ValueError("Cannot forward to the proxy itself.")
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) > 1 or (hosts and self._address(hosts[0]) != target):
+            raise ValueError("Host does not match the destination.")
+
+    def parse_request(self) -> bool:
+        """Check the target before reading a body or accepting CONNECT.
+
+        Returns:
+            Whether the request can go to the requested local server.
+        """
+        if not super().parse_request():
+            return False
+        try:
+            self._check_destination()
+        except ValueError as error:
+            message = f"any-local refused the request. {error}"
+            self._proxy.log.fail(message)
+            self.send_error(403, message)
+            return False
+        del self.headers["Proxy-Authorization"]
+        return True
+
+    def _connect(self) -> http.client.HTTPConnection:
+        return _HttpConnection(self._destination.host, self._destination.port, timeout=60)
 
 
 class _ProxyServer(_LoggingServer):
@@ -869,6 +942,17 @@ class Proxy:
     ) -> None:
         """Stop the proxy."""
         self.stop()
+
+
+class LoopbackProxy(Proxy):
+    """Serve only loopback clients and connect only to numeric loopback addresses."""
+
+    def __init__(self, listen: Address) -> None:
+        """Check the listener before opening a recording."""
+        super().__init__(listen.loopback())
+
+    def _make_server(self) -> _LoggingServer:
+        return _LoggingServer(self._listen, _LoopbackHandler, self.log)
 
 
 class RecordingProxy(Proxy):

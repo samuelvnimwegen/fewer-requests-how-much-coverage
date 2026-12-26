@@ -19,7 +19,7 @@ from typing import Self, TextIO
 from lesstests.http.exchange import Exchange
 from lesstests.privacy import message as safe_message
 from lesstests.privacy import private_file
-from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
+from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
@@ -61,7 +61,7 @@ class ArrivalLog(ExchangeLog):
         self.service = ""
         self.received = False
 
-    def listen(self, stack: ExitStack, proxy: RecordingProxy, worker: str | None) -> None:
+    def listen(self, stack: ExitStack, proxy: Proxy, worker: str | None) -> None:
         """Open a port and identify its worker before the first write."""
         with self._write:
             proxy.log = self
@@ -136,7 +136,7 @@ class Watch:
     def __init__(
         self,
         listen: Address,
-        upstream: Address | HttpsUpstream,
+        upstream: Address | HttpsUpstream | None,
         folder: Path,
         workers: int = 0,
         url_env: str = "API_URL",
@@ -144,7 +144,7 @@ class Watch:
         control: int | None = None,
         service: str = "",
     ) -> None:
-        """Set up the proxy without opening the port yet."""
+        """Use a fixed upstream or, with None, a proxy restricted to loopback addresses."""
         self.folder = folder
         self._host = listen.host
         self._url_env = url_env
@@ -156,15 +156,19 @@ class Watch:
         self._control = Control(folder / MARKS, control) if control is not None else None
         self._pending: Pending = {}
         self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
-        self._services: list[tuple[Address, RecordingProxy, ArrivalLog]] = []
+        self._services: list[tuple[Address, Proxy, ArrivalLog]] = []
         self.add_service(service, listen, upstream)
         self._proxy = self._services[0][1]
-        self._workers = [RecordingProxy(Address(listen.host, 0), upstream) for _ in range(workers)]
+        self._workers = [self._make_proxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
 
-    def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream) -> None:
+    @staticmethod
+    def _make_proxy(listen: Address, upstream: Address | HttpsUpstream | None) -> Proxy:
+        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream)
+
+    def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
         """Give each proxy its own label and share the log file, clock and lock."""
-        proxy = RecordingProxy(listen, upstream)
+        proxy = self._make_proxy(listen, upstream)
         log = (
             ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
             if self._services
