@@ -1,15 +1,18 @@
 """A pytest plugin that writes when every test started and ended, and how it ended.
 
 Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, add this folder to
-`PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`. Run tests in order.
+`PYTHONPATH` and use `-p lesstests_marks`. Use `--lesstests-marks marks.jsonl` for the proxy
+or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 """
 
 import json
 import time
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 OPTION = "--lesstests-marks"
+DIRECT = "--lesstests-in-process"
 
 
 class MarkWriter:
@@ -46,7 +49,8 @@ class MarkWriter:
 
 
 def pytest_addoption(parser: Any) -> None:
-    """Declare the option that names the marks file."""
+    """Declare the two recording options."""
+    parser.addoption(DIRECT, help="record direct HTTP test client calls in this suite file")
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
 
 
@@ -54,9 +58,13 @@ def pytest_configure(config: Any) -> None:
     """Start writing when the option is given.
 
     Raises:
-        UsageError: If the marks file cannot be opened.
+        UsageError: If an output file cannot be opened.
     """
     path = config.getoption(OPTION)
+    direct = config.getoption(DIRECT)
+    if direct:
+        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
+        import_module(name, __package__).install(config, direct)
     if path:
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)

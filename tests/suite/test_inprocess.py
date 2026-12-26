@@ -1,0 +1,341 @@
+import os
+import runpy
+import subprocess
+import sys
+from pathlib import Path
+from threading import Thread
+from wsgiref.simple_server import make_server
+
+import pytest
+
+from lesstests.record.proxy import Address
+from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.watch import SuiteJoin, Watch
+
+# Only the transport contract is needed. The project's own environment supplies the real clients.
+HTTPX = """
+from types import SimpleNamespace
+
+class AsyncByteStream:
+    pass
+
+class ASGITransport:
+    async def handle_async_request(self, request):
+        if request.method == 'FAIL':
+            raise LookupError('no answer')
+        body = b''.join([part async for part in request.stream])
+        return SimpleNamespace(status_code=201, stream=SimpleNamespace(_body=[b'got ', body]))
+
+class WSGITransport:
+    def handle_request(self, request):
+        return SimpleNamespace(status_code=202, stream=request.stream)
+
+class SyncByteStream:
+    pass
+"""
+
+SUITE = """
+import asyncio
+import pytest
+import httpx
+from types import SimpleNamespace
+
+class Chunks(httpx.AsyncByteStream):
+    async def __aiter__(self):
+        yield b'one'
+        yield b'two'
+
+def send(path, method='POST'):
+    chunks = Chunks()
+    url = SimpleNamespace(scheme='http', raw_path=path.encode())
+    request = SimpleNamespace(method=method, url=url, stream=chunks)
+    response = asyncio.run(httpx.ASGITransport().handle_async_request(request=request))
+    assert request.stream is chunks
+    assert response.stream._body == [b'got ', b'onetwo']
+
+send('/unowned')
+
+@pytest.fixture(scope='module')
+def shared():
+    send('/setup')
+    yield
+    send('/cleanup')
+
+def test_a(shared):
+    send('/%2F?a=b%20c')
+    with pytest.raises(LookupError):
+        send('/fail', 'FAIL')
+
+def test_b(shared):
+    send('/b')
+"""
+
+
+def _pytest(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", *args],
+        cwd=folder,
+        env={**os.environ, "PYTHONPATH": str(Watch.plugin_folder())},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_direct_transport_keeps_test_owners_and_raw_chunks(tmp_path: Path, workers: int) -> None:
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_api.py").write_text(SUITE)
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "run/suite.jsonl", "-n", str(workers))
+    assert result.returncode == 0, result.stdout + result.stderr
+    suite = SuiteRecording.load(tmp_path / "run/suite.jsonl")
+    first, last = "test_api.py::test_a", "test_api.py::test_b"
+    assert suite.outcomes == {first: "passed", last: "passed"}
+    assert suite.unowned == (workers or 1)
+    assert "1 unanswered" in result.stdout
+    for test, targets in (
+        (first, ["/setup", "/%2F?a=b%20c", "/cleanup"] if workers else ["/setup", "/%2F?a=b%20c"]),
+        (last, ["/setup", "/b", "/cleanup"] if workers else ["/b", "/cleanup"]),
+    ):
+        assert suite.by_test[test] == [Call(test, "POST", path, 201, b"onetwo", b"got onetwo") for path in targets]
+
+
+def test_starlette_streams_and_websockets_are_left_to_the_client(tmp_path: Path) -> None:
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    package = tmp_path / "starlette"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "testclient.py").write_text("""
+import httpx
+from types import SimpleNamespace
+events = []
+class Stream(httpx.SyncByteStream):
+    def __iter__(self):
+        events.append("first")
+        yield b"abc"
+        events.append("second")
+        yield b"def"
+    def close(self):
+        events.append("close")
+
+class _TestClientTransport:
+    def handle_request(self, request):
+        if request.url.scheme == "ws":
+            raise RuntimeError("upgrade")
+        if request.method == 'HEAD':
+            return SimpleNamespace(status_code=200, stream=SimpleNamespace(_stream=b''))
+        return SimpleNamespace(status_code=200, stream=Stream())
+""")
+    (tmp_path / "test_app.py").write_text("""
+from types import SimpleNamespace
+import pytest
+import httpx
+from starlette.testclient import _TestClientTransport, events
+
+def test_stream():
+    client = _TestClientTransport()
+    req = SimpleNamespace(method="GET", url=SimpleNamespace(scheme="ws", raw_path=b"/ws"))
+    with pytest.raises(RuntimeError, match="upgrade"):
+        client.handle_request(req)
+    req.url = SimpleNamespace(scheme="https", raw_path=b"/data")
+    result = client.handle_request(req)
+    assert not events
+    assert isinstance(result.stream, httpx.SyncByteStream)
+    assert next(iter(result.stream)) == b"abc"
+    result.stream.close()
+    assert events == ["first", "close"]
+    req.method = 'HEAD'
+    client.handle_request(req)
+""")
+    result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1 streams not read to the end" in result.stdout
+    assert "0 unanswered" in result.stdout
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == [
+        Call("test_app.py::test_stream", "GET", "/data", 200, b"", b"abc"),
+        Call("test_app.py::test_stream", "HEAD", "/data", 200),
+    ]
+
+
+def test_django_handlers_keep_uploads_and_lazy_answers(tmp_path: Path) -> None:
+    package = tmp_path / "django/test"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").touch()
+    (package / "__init__.py").touch()
+    (package / "client.py").write_text("""
+from types import SimpleNamespace
+from io import BytesIO
+
+class FakePayload:
+    def __init__(self):
+        self.__content = BytesIO(b"upload")
+        self.__content.seek(6)
+    def read(self):
+        assert self.__content.tell() == 6
+        self.__content.seek(0)
+        return self.__content.read()
+
+class ClientHandler:
+    def __call__(self, environ):
+        return SimpleNamespace(status_code=200, streaming=False, content=environ["wsgi.input"].read())
+
+class AsyncClientHandler:
+    async def __call__(self, scope):
+        async def chunks():
+            yield b"first"
+            yield b"second"
+        return SimpleNamespace(status_code=201, streaming=True, is_async=True, streaming_content=chunks())
+""")
+    (tmp_path / "test_django.py").write_text("""
+import asyncio
+import pytest
+from django.test.client import FakePayload,ClientHandler,AsyncClientHandler
+
+@pytest.fixture()
+def cleanup():
+    yield
+    raise ValueError("fixture failed")
+
+def test_sync(cleanup):
+    env = {"PATH_INFO": "/a b", "REQUEST_METHOD": "POST", "QUERY_STRING": "x=1", "wsgi.input": FakePayload()}
+    assert ClientHandler()(env).content == b"upload"
+
+def test_async():
+    async def send():
+        result = await AsyncClientHandler()({"path": "/stream", "query_string": b"a=b", "method": "GET"})
+        assert [x async for x in result.streaming_content] == [b"first",b"second"]
+    asyncio.run(send())
+
+@pytest.mark.skip
+def test_skipped(): pass
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 1 and "fixture failed" in result.stdout
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert suite.outcomes == {
+        "test_django.py::test_sync": "failed",
+        "test_django.py::test_async": "passed",
+        "test_django.py::test_skipped": "skipped",
+    }
+    assert suite.calls == [
+        Call("test_django.py::test_sync", "POST", "/a%20b?x=1", 200, b"upload", b"upload"),
+        Call("test_django.py::test_async", "GET", "/stream?a=b", 201, b"", b"firstsecond"),
+    ]
+
+
+def test_httpx_wsgi_keeps_the_owner_when_the_next_test_reads_the_answer(tmp_path: Path) -> None:
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_wsgi.py").write_text("""
+import httpx
+from types import SimpleNamespace
+
+class Stream:
+    def __iter__(self):
+        yield b"hello"
+        yield b"there"
+    def close(self):
+        self.closed = True
+
+stream = Stream()
+def test_start():
+    global response
+    url = SimpleNamespace(raw_path=b"/a", scheme="https")
+    req = SimpleNamespace(method="POST", url=url, _content=b"data", stream=stream)
+    response = httpx.WSGITransport().handle_request(req)
+
+def test_read():
+    assert list(response.stream) == [b"hello", b"there"]
+    response.stream.close()
+    assert stream.closed
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == [
+        Call("test_wsgi.py::test_start", "POST", "/a", 202, b"data", b"hellothere")
+    ]
+
+
+def test_fixture_owners_and_bodies_match_the_same_wsgi_app_through_watch(tmp_path: Path) -> None:
+    package = tmp_path / "werkzeug"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "test.py").write_text("""
+class Client:
+    def __init__(self, app):
+        self.app = app
+    def run_wsgi_app(self, environ, buffered=False):
+        status = []
+        chunks = self.app(environ, lambda code, headers: status.append(code))
+        return list(chunks) if buffered else iter(chunks), status[0], []
+""")
+    (tmp_path / "app.py").write_text("""
+def app(env, start):
+    answer = b"ok:" + env["wsgi.input"].read(int(env["CONTENT_LENGTH"]))
+    start("201 Created", [("Content-Length", str(len(answer)))])
+    return [answer[:2], answer[2:]]
+""")
+    (tmp_path / "test_wsgi.py").write_text("""
+from io import BytesIO
+from pathlib import Path
+from urllib.request import urlopen
+import pytest
+from app import app
+from werkzeug.test import Client
+
+def send(path):
+    body = path.encode()
+    if Path("port").exists():
+        with urlopen("http://127.0.0.1:" + Path("port").read_text() + path + "?x=1", data=body) as result:
+            answer = result.read()
+    else:
+        env = {"RAW_URI": path.lstrip("/") + "?x=1", "REQUEST_METHOD": "POST", "QUERY_STRING": "x=1",
+               "wsgi.input": BytesIO(body), "CONTENT_LENGTH": str(len(body))}
+        result, status, _ = Client(app).run_wsgi_app(env, buffered=path == "/setup")
+        assert status == "201 Created"
+        answer = b"".join(result)
+    assert answer == b"ok:" + body
+
+@pytest.fixture(scope="module", autouse=True)
+def shared():
+    send("/setup")
+    yield
+    send("/cleanup")
+
+@pytest.fixture(autouse=True)
+def each():
+    send("/before")
+    yield
+    send("/after")
+
+def test_first(): send("/first")
+def test_last(): send("/last")
+""")
+    namespace = runpy.run_path(str(tmp_path / "app.py"))
+    port = tmp_path / "port"
+    with make_server("127.0.0.1", 0, namespace["app"]) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            with Watch(Address("127.0.0.1", 0), Address("127.0.0.1", server.server_port), tmp_path) as proxy:
+                port.write_text(str(proxy.port))
+                watched = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-marks", "marks.jsonl")
+                assert watched.returncode == 0, watched.stdout + watched.stderr
+        finally:
+            server.shutdown()
+            thread.join()
+    port.unlink()
+    direct = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "direct.jsonl")
+    assert direct.returncode == 0, direct.stdout + direct.stderr
+    joined = SuiteJoin.read(tmp_path / "marks.jsonl").run_folder(tmp_path)
+    assert joined.requests == {"test_wsgi.py::test_first": 4, "test_wsgi.py::test_last": 4}
+    assert SuiteRecording.load(tmp_path / "direct.jsonl") == joined
+
+
+def test_output_conflict_is_a_usage_error_before_truncation(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    path.write_text("existing")
+    result = _pytest(
+        tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", str(path), "--lesstests-marks", "./suite.jsonl"
+    )
+    assert result.returncode == 4 and "different files" in result.stderr
+    assert path.read_text() == "existing"
