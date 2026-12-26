@@ -98,7 +98,7 @@ async function run(runner, args, workers) {
       return process.exitCode || 0;
     }
     case "mocha":
-      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
