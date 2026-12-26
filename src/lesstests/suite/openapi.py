@@ -67,6 +67,35 @@ class _Route:
         return (not scheme or scheme == origin[0]) and (host, port) == origin[1:]
 
 
+class _RouteIndex:
+    """Narrow a ranked list of equal length paths by one literal segment."""
+
+    def __init__(self, routes: list[_Route]) -> None:
+        self.routes = routes
+        self.position = 0
+        self.groups: dict[str, list[_Route]] = defaultdict(list)
+        # A template at this position could match several groups. Only split on fixed text.
+        best = 1
+        for position in range(len(routes[0].segments)):
+            parts = [route.segments[position] for route in routes]
+            if all(len(part) == 1 for part in parts):
+                count = len(set(parts))
+                if count > best:
+                    best = count
+                    self.position = position
+        if best > 1:
+            for route in routes:
+                self.groups[route.segments[self.position][0]].append(route)
+
+    def candidates(self, pieces: tuple[str, ...]) -> list[_Route]:
+        """Find routes that can still match this path.
+
+        Returns:
+            The candidates in their original rank order.
+        """
+        return self.groups.get(pieces[self.position], []) if self.groups else self.routes
+
+
 class OpenApiRoutes:
     """Resolve each recorded call once. Keep distinct services separate even when their paths are identical."""
 
@@ -82,6 +111,7 @@ class OpenApiRoutes:
         by_depth: dict[int, list[_Route]] = defaultdict(list)
         for route in sorted(routes, key=lambda route: route.rank):
             by_depth[len(route.segments)].append(route)
+        indexes = {depth: _RouteIndex(group) for depth, group in by_depth.items()}
         documented = {f"{route.method} {route.path}" for route in routes}
         if any(c.service for c in calls):
             raise ValueError("A single --openapi file cannot describe named services. Omit --openapi.")
@@ -96,7 +126,9 @@ class OpenApiRoutes:
         self.services = len(services)
         for index, (call, origin) in enumerate(zip(calls, origins, strict=True), 1):
             pieces = tuple(unquote(part, errors="surrogateescape") for part in (call.raw_path or "/").split("/"))
-            choice = self._match(by_depth[len(pieces)], pieces, call.method.upper(), origin)
+            routes_at_depth = indexes.get(len(pieces))
+            candidates = routes_at_depth.candidates(pieces) if routes_at_depth else []
+            choice = self._match(candidates, pieces, call.method.upper(), origin)
             if choice:
                 name = f"{choice.method} {choice.path}"
                 self.openapi_calls.append(index)
