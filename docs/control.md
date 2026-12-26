@@ -181,6 +181,8 @@ A failed Go replay writes its JUnit report before exiting with code 1.
 Repair reads that report to find the failed tests.
 A panic ends the whole Go process. The tests after it count as failed, so repair
 can look for a dropped test that prevented the panic.
+A test table in a `map` runs its subtests in a new order every time. The check accepts
+that order and prints a line about it. All other tests must keep the order of the list.
 
 Mark all selected leaf tests and wrap every dispatch you want counted.
 The hook uses the full test name, including subtests.
