@@ -169,3 +169,32 @@ def test_daily_never_drops_failures_skips_retries_or_unreadable_files(tmp_path: 
             print(json.dumps({"ns": i, "method": "GET", "target": "/x", "status": 200}), file=exchanges)
     plan = json.loads(_export(tmp_path, "ok\n").read_text())
     assert plan["dropped"] == {"copy": ["ok"]}
+
+
+def test_daily_requires_the_covering_test_to_finish_cleanup(tmp_path: Path) -> None:
+    path = tmp_path / "test_api.py"
+    path.write_text("""
+import pytest
+
+@pytest.fixture
+def cleanup():
+    yield
+    pytest.skip("cleanup did not finish")
+
+def test_kept(cleanup): pass
+def test_copy(): pass
+""")
+    kept, copy = "test_api.py::test_kept", "test_api.py::test_copy"
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    plan = {
+        "version": 1,
+        "recorded": int(time.time()),
+        "sources": {kept: digest, copy: digest},
+        "dropped": {copy: [kept]},
+    }
+    (tmp_path / "daily.json").write_text(json.dumps(plan))
+    result = _pytest(tmp_path, "--lesstests-daily", "daily.json")
+    assert result.returncode == pytest.ExitCode.TESTS_FAILED
+    assert "covering test did not run" in result.stdout
+    assert "1 ran, 1 left out, 0 new or changed" in result.stdout
+    assert _pytest(tmp_path, "--lesstests-daily", "daily.json", "-k", "kept").returncode == 0
