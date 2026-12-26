@@ -210,3 +210,21 @@ ET.ElementTree(xml).write(report)
     summary = json.loads((tmp_path / "checked" / "repair.json").read_text())
     assert summary["kept"] == 1
     assert summary["final_runs"] == [[], []]
+
+
+def test_stop_counts_a_request_still_waiting_for_headers(
+    tmp_path: Path, delayed: tuple[Address, threading.Event, threading.Event]
+) -> None:
+    api, arrived, release = delayed
+    with Watch(LOCAL, api, tmp_path, control=0) as watch:
+        assert _mark(watch, "start") == 204
+        client = http.client.HTTPConnection(LOCAL.host, watch.port, timeout=3)
+        client.request("GET", "/slow")
+        assert arrived.wait(3)
+        assert _mark(watch, "passed") == 204
+    release.set()
+    assert client.getresponse().status == 204
+    client.close()
+    join = SuiteJoin.read(tmp_path / MARKS)
+    assert not join.run_folder(tmp_path).calls
+    assert join.unanswered == 1

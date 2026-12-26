@@ -39,6 +39,7 @@ class ArrivalLog(ExchangeLog):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._file = path.open("w", buffering=1, encoding="utf-8")
         self._write = threading.Lock()
+        self._pending: dict[threading.Thread, int] = {}
 
     def request_time(self) -> int:
         """Use the same clock for incoming requests and control calls.
@@ -46,7 +47,10 @@ class ArrivalLog(ExchangeLog):
         Returns:
             The request time in nanoseconds.
         """
-        return self._control.now() if self._control else super().request_time()
+        with self._write:
+            started = self._control.now() if self._control else super().request_time()
+            self._pending[threading.current_thread()] = started
+            return started
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
@@ -73,10 +77,14 @@ class ArrivalLog(ExchangeLog):
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
                 self._file.write(json.dumps(row) + "\n")
+                self._pending.pop(threading.current_thread(), None)
 
     def close(self) -> None:
-        """Close the file."""
+        """Count requests still waiting for an answer when the recording stops."""
         with self._write:
+            for started in self._pending.values():
+                self._file.write(json.dumps({"ns": started, "error": "Recording stopped before the answer"}) + "\n")
+            self._pending.clear()
             self._file.close()
 
 
