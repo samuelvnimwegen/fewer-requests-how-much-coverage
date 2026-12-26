@@ -601,7 +601,7 @@ class AutoCommand:
         from lesstests.suite.runners import RUNNERS
 
         parser.add_argument("--listen", type=WatchCommand.address, help="proxy address, default a free port")
-        source = parser.add_mutually_exclusive_group(required=True)
+        source = parser.add_mutually_exclusive_group()
         source.add_argument("--upstream", type=WatchCommand.address, help="API port or host:port")
         source.add_argument("--in-process", action="store_true", help="record calls within the suite without a proxy")
         parser.add_argument("--out", type=Path, required=True, help="a new run folder")
@@ -611,7 +611,7 @@ class AutoCommand:
         parser.add_argument(
             "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
         )
-        parser.add_argument("--runner", choices=RUNNERS, help="override runner detection")
+        parser.add_argument("--runner", choices=RUNNERS, help="choose a wrapper or override runner detection")
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
         parser.add_argument("--scope", help="regular expression that names the server a test uses during repair")
@@ -628,12 +628,19 @@ class AutoCommand:
         """
         from lesstests.repair.study import Scope
         from lesstests.suite.auto import AutoRun
-        from lesstests.suite.runners import suite_for
+        from lesstests.suite.runners import WRAPPERS, suite_for
 
-        if len(args.suite) < 2 or args.suite[0] != "--":
+        if (args.suite and args.suite[0] != "--") or (len(args.suite) < 2 and args.runner not in WRAPPERS):
             raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
         try:
-            if args.in_process and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
+            wrapper = WRAPPERS.get(args.runner)
+            if wrapper:
+                if wrapper.control != bool(args.upstream):
+                    mode = "with" if wrapper.control else "without"
+                    raise ValueError(f"Use --runner {args.runner} {mode} --upstream.")
+            elif not args.in_process and not args.upstream:
+                raise ValueError("Choose --in-process or --upstream.")
+            if not args.upstream and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
                 raise ValueError("Use --in-process without --listen, --port-env or --url-env.")
             suite = suite_for(args.suite[1:], args.runner, args.classpath)
             if args.scope is not None and args.repair is None:
