@@ -306,6 +306,16 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _forward  # noqa: N815
 
+    def end_headers(self) -> None:
+        """Tell an HTTP/1.0 client that its connection stays open, or it waits for the end."""
+        if self._old and not self.close_connection:
+            self.send_header("Connection", "keep-alive")
+        super().end_headers()
+
+    @property
+    def _old(self) -> bool:
+        return self.request_version < "HTTP/1.1"
+
     def _label(self) -> str:
         """Name the request in an error message.
 
@@ -333,8 +343,13 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         Returns:
             The request.
         """
-        target = self._origin_form(self.path)
-        return HttpRequest(self.command, target, Headers(tuple(self.headers.items())), body)
+        headers = Headers(tuple(self.headers.items()))
+        if self._old and headers.get("Host") is None:
+            # The request goes on as HTTP/1.1, which needs a Host.
+            host, port = self.connection.getsockname()[:2]
+            called = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+            headers = Headers((("Host", urlsplit(self.path).netloc.rpartition("@")[2] or called), *headers.pairs))
+        return HttpRequest(self.command, self._origin_form(self.path), headers, body)
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
         """Store the response the client receives.
@@ -403,7 +418,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if data or request.method in ("POST", "PUT", "PATCH"):
                 connection.putheader("Content-Length", str(len(data)))
             connection.endheaders(data or None)
-        forward = self._send_response
+        forward, old = self._send_response, self._old
         trailers = bytearray()
 
         class UpstreamResponse(http.client.HTTPResponse):
@@ -421,7 +436,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                         return
                     if count == 100:
                         raise http.client.HTTPException("Too many informational replies")
-                    if not extra:
+                    if not extra and not old:
                         forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
                     self.headers = initial
 
@@ -437,7 +452,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 raise http.client.HTTPException("Protocol upgrades are not supported")
             if request.method == "HEAD" or answer.status in (204, 304):
                 body = b""
-            elif self._proxy.buffer_response or self.request_version != "HTTP/1.1":
+            elif self._proxy.buffer_response:
                 body = answer.read()
             else:
                 body = self._relay(answer, headers, trailers)
@@ -478,7 +493,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         self.send_response_only(answer.status, answer.reason)
         for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
             self.send_header(key, value)
-        if answer.chunked:
+        chunked = answer.chunked and not self._old
+        if chunked:
             self.send_header("Transfer-Encoding", "chunked")
             for key, value in headers.pairs:
                 if key.lower() == "trailer":
@@ -499,7 +515,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 # Record before sending the final bytes that release a waiting test.
                 if answer.length == 0:
                     self._ending = part
-                elif answer.chunked:
+                elif chunked:
                     self._write_part(f"{len(part):x}\r\n".encode() + part + b"\r\n")
                 else:
                     self._write_part(part)
@@ -511,7 +527,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return bytes(data)
         if answer.length:
             raise http.client.IncompleteRead(bytes(data), answer.length)
-        if answer.chunked:
+        if chunked:
             self._ending = b"0\r\n" + bytes(trailers) + b"\r\n"
         return bytes(data)
 
