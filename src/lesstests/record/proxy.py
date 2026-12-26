@@ -418,13 +418,13 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if upload is None:
             self._deliver(log, Exchange(request, response, sent_ns))
         elif upload.ended(0.05):
-            self._deliver(log, Exchange(self._request(Body(bytes(upload.data))), response, sent_ns))
+            self._deliver(log, Exchange(self._request(Body(upload.take())), response, sent_ns))
             upload.finish()
         else:
             # The API answered early. The test may wait for that before it sends the rest, so the row comes last.
             self._deliver(log, Exchange(request, response, sent_ns), keep=False)
             upload.finish()
-            self._keep(Exchange(self._request(Body(bytes(upload.data))), response, sent_ns))
+            self._keep(Exchange(self._request(Body(upload.take())), response, sent_ns))
         if upload is not None and not upload.complete:
             self.close_connection = True
 

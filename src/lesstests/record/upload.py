@@ -16,7 +16,7 @@ class Upload:
         self, parts: Iterator[bytes | None], start: bytes, client: socket.socket, trailers: Callable[[], Headers]
     ) -> None:
         """Take over a body after its first bytes. The trailers are known once the parts end."""
-        self.data = bytearray(start)
+        self._data = bytearray(start)
         self.error: Exception | None = None
         self.complete = False
         self._parts = parts
@@ -40,10 +40,10 @@ class Upload:
 
     def _copy(self) -> None:
         try:
-            self._pass(bytes(self.data))
+            self._pass(bytes(self._data))
             for part in self._parts:
                 if part and self._api is not None:
-                    self.data += part
+                    self._data += part
                     self._pass(part)
             if self._chunked:
                 lines = "".join(f"{name}: {value}\r\n" for name, value in self._trailers().pairs)
@@ -75,6 +75,16 @@ class Upload:
         """
         self._thread.join(seconds)
         return not self._thread.is_alive()
+
+    def take(self) -> bytes:
+        """Hand the body over once, so a large one is not kept twice.
+
+        Returns:
+            Everything the client sent.
+        """
+        data = bytes(self._data)
+        self._data.clear()
+        return data
 
     def finish(self) -> None:
         """Read on after the answer until the client is done, or until the API hangs up."""
