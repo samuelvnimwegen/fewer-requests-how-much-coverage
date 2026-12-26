@@ -13,6 +13,7 @@ require_once getcwd().'/vendor/autoload.php';
 final class Recorder
 {
     private static ?int $start = null;
+    private static array $pending = [];
 
     public static function begin(): void
     {
@@ -24,6 +25,10 @@ final class Recorder
 
     public static function end(string $name): void
     {
+        foreach (self::$pending as [$request, $ns]) {
+            self::write('exchanges', ['ns' => $ns, 'error' => 'No RequestHandled event']);
+        }
+        self::$pending = [];
         self::write('windows', [
             'method' => $name,
             'start_ns' => self::$start ?? hrtime(true),
@@ -34,7 +39,11 @@ final class Recorder
 
     public static function laravel($app): void
     {
+        $app['events']->listen(\Illuminate\Routing\Events\Routing::class, static function ($event) {
+            self::$pending[spl_object_id($event->request)] = [$event->request, hrtime(true)];
+        });
         $app['events']->listen(RequestHandled::class, static function ($event) {
+            unset(self::$pending[spl_object_id($event->request)]);
             self::exchange($event->request, $event->response);
         });
     }

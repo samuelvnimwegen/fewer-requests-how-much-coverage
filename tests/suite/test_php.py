@@ -221,3 +221,43 @@ echo json_encode(array_keys(iterator_to_array($filter)));
         check=True,
     )
     assert json.loads(result.stdout) == [1, 3]
+
+
+def test_phpunit_reports_unanswered_calls_separately_from_responses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        result = _phpunit(command, env=env, check=check)
+        path = Path(env["LESSTESTS_PHP_RUN"]) / "exchanges.jsonl"
+        with path.open("a") as stream:
+            stream.write(json.dumps({"ns": 21, "error": "No RequestHandled event"}) + "\n")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    output = tmp_path / "run"
+    assert PhpTests(["tests/Feature"]).record(output) == 1
+    assert "1 with no answer" in capsys.readouterr().out
+    assert len((output / "suite.jsonl").read_text().splitlines()) == 3
+    assert len((output / "exchanges.jsonl").read_text().splitlines()) == 4
+
+
+def test_pest_keeps_the_failed_example_when_a_laravel_exception_escapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        result = _pest(command, env=env, check=check)
+        path = Path(env["LESSTESTS_PHP_RUN"]) / "exchanges.jsonl"
+        rows = path.read_text().splitlines()
+        rows[-1] = json.dumps({"ns": 31, "error": "No RequestHandled event"})
+        path.write_text("\n".join(rows) + "\n")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    output = tmp_path / "run"
+    assert PhpTests(["tests"], pest=True).record(output) == 2
+    head, *calls = map(json.loads, (output / "suite.jsonl").read_text().splitlines())
+    assert head["outcomes"][PEST_IDS[-1]] == "failed"
+    assert [row["test"] for row in calls] == PEST_IDS[:-1]
+    message = capsys.readouterr().out
+    assert "3 requests in 4 Pest tests" in message
+    assert "1 with no answer" in message

@@ -133,8 +133,11 @@ class PhpTests:
             if not calls.exists():
                 raise ValueError("No HTTP calls recorded. Check the Laravel or Symfony kernel listener.")
             shutil.copyfile(calls, output / EXCHANGES)
-        _, count = SuiteJoin.read(output / MARKS).write(output)
+        join = SuiteJoin.read(output / MARKS)
+        _, count = join.write(output)
         print(f"Recorded {count} requests in {len(outcomes)} {'Pest' if self.pest else 'PHPUnit'} tests.")
+        if join.unanswered:
+            print(f"{join.unanswered} with no answer. See {EXCHANGES}.")
         return code
 
 
