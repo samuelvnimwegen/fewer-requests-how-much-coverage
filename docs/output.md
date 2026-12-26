@@ -106,3 +106,17 @@ Every field but `thread` must be there, the times as whole numbers and the rest 
 | `candidates` | The rows of `hooks` around a test with at least one request |
 
 A fixture that sets up and tears down counts two calls.
+
+## The boundary folder
+
+Keep the output and store private. They can contain headers, request bodies and test output.
+Use a dedicated folder. Repeating the report replaces its coverage logs and reports.
+
+| Path | What it holds |
+|---|---|
+| `report.md` | Values tried and kept, skip reasons, cost, safety, coverage and findings |
+| `boundary.json` | The counts, reasons by candidate under `skipped`, plans and trials |
+| `runs/` | Stored runs and the recording digest, unless `--store` points elsewhere |
+| `reports/` | Framework output from the last live run per test |
+| `logs/`, `restcov/` | Traffic logs and RESTCov reports for final runs and accepted trials |
+| `.boundary-files.json` | Paths used to guard against mixing coverage logs from different commands |

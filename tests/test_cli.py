@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fake_boundary import ADD_PET, GET_ORDER, FakeSession, make_recording
 from fake_restcov import FakeRestCov
 
 from lesstests import cli
 from lesstests.bench import benchmark
+from lesstests.boundary.runs import BoundarySession
 from lesstests.coverage import code, jacoco
 from lesstests.coverage import restcov as restcov_module
 from lesstests.coverage.restcov import Criterion, SuiteCoverage
@@ -1323,3 +1325,82 @@ def test_budget_traffic_combines_with_parameter_values_and_baselines(
     report = (folder / "report.md").read_text().split("## What the red tests show")[1]
     assert "| Greedy | 1 | 0 | 1 | 1 |" in report
     assert "| Tied picks (" in report
+
+
+def test_boundary_prints_its_budget_and_needs_live_before_it_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: The boundary command starts nothing without consent, and reports the measures with it."""
+    recording = make_recording(tmp_path / "rec")
+    cli.CoverageCommand.coverage(recording, FakeRestCov()).save(recording.folder / "coverage" / "coverage.json")
+    kept = tmp_path / "kept.txt"
+    kept.write_text(f"{GET_ORDER}\n\n{ADD_PET}\n")
+    out = tmp_path / "out"
+    args = ["boundary", "--recording", str(recording.folder), "--kept", str(kept), "--out", str(out)]
+    args += ["--restcov", "restcov.py", "--two-way", "--final-runs", "2"]
+    with pytest.raises(SystemExit, match="Pass --live"):
+        cli.main(args)
+    assert '"values_to_try": 6' in capsys.readouterr().out and not out.exists()
+    with pytest.raises(SystemExit) as rejected:
+        cli.main([*args, "--liv"])
+    assert rejected.value.code == 2
+
+    session = FakeSession(recording)
+    monkeypatch.setattr(restcov_module, "RestCov", lambda script, spec, base_path=None: FakeRestCov())
+    monkeypatch.setattr(BoundarySession, "open", lambda recording, output, env: session.open())
+    cli.main([*args, "--live"])
+    assert session.opened == 1 and len(session.ran) == 6 + 2 * 2
+    data = json.loads((out / "boundary.json").read_text())
+    assert data["arm"] == "Boundary, two way" and data["values"]["kept"] == 4
+    assert (out / "runs" / GET_ORDER).is_dir()
+    assert "# Boundary values: Boundary, two way" in (out / "report.md").read_text()
+
+    # Without consent the command still reports when the store holds every run it needs.
+    again = [*args[:6], str(tmp_path / "again"), *args[7:], "--store", str(out / "runs")]
+    cli.main(again)
+    assert session.opened == 1 and json.loads((tmp_path / "again" / "boundary.json").read_text())["trials"]
+
+    # Random values with a seed share the store and the final runs of the unchanged plans.
+    cli.main([*args, "--live", "--random", "4", "--store", str(out / "runs"), "--list-items", "1"])
+    assert json.loads((out / "boundary.json").read_text())["arm"] == "Random values, seed 4, two way"
+
+
+def test_boundary_names_an_unknown_test_and_rejects_an_empty_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = make_recording(tmp_path / "rec")
+    kept = tmp_path / "kept.txt"
+    out = tmp_path / "out"
+    args = ["boundary", "--recording", str(recording.folder), "--kept", str(kept), "--out", str(out)]
+    for text, reason in [("gone.test", "holds no test gone.test"), ("", "kept list is empty")]:
+        kept.write_text(text)
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(args)
+        assert stopped.value.code == 2 and reason in capsys.readouterr().err
+        assert not out.exists()
+
+
+def test_boundary_explains_skipped_values_in_the_budget_and_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    recording = make_recording(tmp_path / "rec")
+    spec = Path(recording.meta()["spec"])
+    raw = json.loads(spec.read_text())
+    raw["paths"]["/store/order/{orderId}"]["get"]["parameters"][0]["format"] = "custom"
+    spec.write_text(json.dumps(raw))
+    kept = tmp_path / "kept.txt"
+    kept.write_text(GET_ORDER)
+    out = tmp_path / "out"
+    args = ["boundary", "--recording", str(recording.folder), "--kept", str(kept), "--out", str(out)]
+    args += ["--restcov", "restcov.py", "--final-runs", "1"]
+    with pytest.raises(SystemExit, match="Pass --live"):
+        cli.main(args)
+    assert "unsupported format" in capsys.readouterr().out
+    session = FakeSession(recording)
+    monkeypatch.setattr(restcov_module, "RestCov", lambda script, spec, base_path=None: FakeRestCov())
+    monkeypatch.setattr(BoundarySession, "open", lambda recording, output, env: session.open())
+    cli.main([*args, "--live"])
+    data = json.loads((out / "boundary.json").read_text())
+    assert data["trials"] == [] and list(data["skipped"].values()) == ["unsupported format"]
+    assert "unsupported format" in (out / "report.md").read_text()
+    assert len(session.ran) == 1

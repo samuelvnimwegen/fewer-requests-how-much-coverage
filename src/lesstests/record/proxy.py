@@ -122,6 +122,11 @@ class _LoggingServer(ThreadingHTTPServer):
                 stream.stop()
             self.changed.wait_for(lambda: not self.streams, timeout=2)
 
+    @property
+    def buffer_response(self) -> bool:
+        """Whether the proxy needs the whole answer before it can reply to the test."""
+        return self.fault is not None or self.wire is not None
+
     def response(self, exchange: Exchange) -> HttpResponse:
         """Apply the configured fault.
 
@@ -397,7 +402,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 raise http.client.HTTPException("Protocol upgrades are not supported")
             if request.method == "HEAD" or answer.status in (204, 304):
                 body = b""
-            elif self._proxy.fault is not None or self._wired() is not None or self.request_version != "HTTP/1.1":
+            elif self._proxy.buffer_response or self.request_version != "HTTP/1.1":
                 body = answer.read()
             else:
                 body = self._relay(answer, headers, trailers)

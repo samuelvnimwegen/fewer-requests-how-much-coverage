@@ -11,7 +11,7 @@ import sys
 import traceback
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, NoReturn, Protocol
 
 if TYPE_CHECKING:
     from lesstests.bench.benchmark import BenchRun
@@ -1478,6 +1478,78 @@ class RepairCommand:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
 
 
+class BoundaryCommand(RecordingCommand):
+    """Swaps made up request values of kept tests for edges, or for random valid values, and keeps what passes."""
+
+    name = "boundary"
+    help = "try edges of the API description in the requests of kept tests and keep the ones the tests accept"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, the kept tests, the output and how the values are picked."""
+        parser.add_argument("--recording", type=Path, required=True, help="a folder made by lesstests record")
+        RestCovOption.add_argument(parser)
+        parser.add_argument("--kept", type=Path, required=True, help="text file with one kept test id per line")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the report of this run")
+        parser.add_argument("--store", type=Path, help="folder of test runs to reuse, by default `runs` in --out")
+        parser.add_argument("--random", type=int, metavar="SEED", help="try one random valid value per candidate")
+        parser.add_argument("--two-way", action="store_true", help="give the test its own value back in answers")
+        parser.add_argument(
+            "--final-runs", type=BenchCommand.at_least_one, default=3, help="runs of the reduced suite at the end"
+        )
+        parser.add_argument(
+            "--list-items", type=BenchCommand.at_least_one, help="only this many items of a JSON list get new values"
+        )
+        parser.allow_abbrev = False
+        parser.add_argument("--live", action="store_true", help="start the service for runs the store lacks")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the budget, run the step and write its report.
+
+        Without `--live` the step only reads the store and stops at the first run the store lacks.
+
+        Raises:
+            ValueError: If the output folder is inside the recording.
+        """
+        from lesstests.boundary.report import BoundaryReport
+        from lesstests.boundary.runs import BoundarySession, PlanRuns, RunStore
+        from lesstests.boundary.study import BoundaryOptions, BoundaryStudy
+        from lesstests.record.recording import Recording
+
+        recording = Recording(args.recording.resolve())
+        ids = [line.strip() for line in args.kept.read_text(encoding="utf-8").splitlines() if line.strip()]
+        options = BoundaryOptions(args.random, args.two_way, args.final_runs, args.list_items)
+        study = BoundaryStudy(recording, ids, options)
+        out = args.out.resolve()
+        if out.is_relative_to(recording.folder):
+            raise ValueError("Use a boundary output folder outside the recording")
+        BoundaryReport.check_output(out)
+        store = RunStore.for_recording((args.store or out / "runs").resolve(), recording)
+        for place, why in study.skipped.items():
+            print(f"Skipped {place} because of {why}")
+        print(f"{options.arm}\n{json.dumps(study.budget(store), indent=2)}", flush=True)
+        restcov = RestCovOption.restcov(args, recording.meta())
+        env = EnvFile.read(args.env_file)
+        connect = (lambda: BoundarySession.open(recording, out, env)) if args.live else self._needs_live
+        with PlanRuns(store, connect) as runs:
+            result = study.run(runs)
+        out.mkdir(parents=True, exist_ok=True)
+        report = BoundaryReport(study, result)
+        data = report.data(report.coverage(self.coverage(recording, restcov), restcov, out))
+        (out / "boundary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+        (out / "report.md").write_text(report.markdown(data), encoding="utf-8")
+        print(report.markdown(data))
+
+    @staticmethod
+    def _needs_live() -> NoReturn:
+        """Stop at the first test run the store does not hold.
+
+        Raises:
+            SystemExit: Always.
+        """
+        raise SystemExit("Pass --live to start this boundary run")
+
+
 COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     RerunCommand(),
@@ -1497,6 +1569,7 @@ COMMANDS: tuple[Command, ...] = (
     FaultsCommand(),
     FaultPlanCommand(),
     FaultRunCommand(),
+    BoundaryCommand(),
     KnownBugsCommand(),
     CasesCommand(),
     HooksCommand(),
@@ -1518,7 +1591,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"auto", "watch", "join", "reduce", "repair", "postman", "har"}:
+    if args.command not in {"auto", "watch", "join", "reduce", "repair", "postman", "har", "boundary"}:
         command.run(args)
         return
     try:

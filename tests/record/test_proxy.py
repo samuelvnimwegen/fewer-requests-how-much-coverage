@@ -594,3 +594,16 @@ def test_tunnel_replaces_a_closed_idle_connection_before_a_post(
     finally:
         connection.close()
     assert writes == [b"one"]
+
+
+def test_a_wire_plan_or_a_fault_needs_the_answer_buffered() -> None:
+    from lesstests.record.proxy import _LoggingServer
+
+    server = object.__new__(_LoggingServer)
+    server.fault = server.wire = None
+    assert not server.buffer_response
+    server.wire = WireSession(WirePlan(), ApiDescription([], []))
+    assert server.buffer_response
+    server.wire = None
+    server.fault = object.__new__(ProxyFault)
+    assert server.buffer_response

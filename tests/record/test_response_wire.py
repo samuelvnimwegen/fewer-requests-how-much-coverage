@@ -360,3 +360,19 @@ def test_extra_requests_do_not_send_their_interim_replies_to_the_client(
             with client.makefile("rb") as stream:
                 assert stream.read() == reply
     assert len(session.log()["extras"]) == 1
+
+
+def test_streaming_respects_the_server_buffer_setting(api: Address, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.record.proxy import _LoggingServer
+
+    monkeypatch.setattr(_LoggingServer, "buffer_response", property(lambda self: True))
+    monkeypatch.setitem(
+        _Api.replies, "/buffer", b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+    )
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET /buffer HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        assert stream.read() == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
