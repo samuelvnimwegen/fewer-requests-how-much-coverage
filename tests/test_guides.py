@@ -54,6 +54,7 @@ def test_start_pages_cover_supported_setups_and_guides_use_repair_exit_status() 
     docs = (DOCS / "README.md").read_text()
     for name in [
         "Tornado",
+        "phoenix.md",
         "Pest",
         "rust.md",
         "LESSTESTS_FETCH",

@@ -53,6 +53,7 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](docs/postman.md) |
 | PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](docs/php.md) |
 | Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](docs/php.md#pest-with-laravel) |
+| Phoenix ConnTest with ExUnit | Add the hook to ConnCase, then run `python -m lesstests.suite.elixir --out run test/api_web` | [Phoenix](docs/phoenix.md) |
 | Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](docs/rails.md) |
 | ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit, NUnit and MSTest](docs/dotnet.md) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](docs/control.md#go-run-with-go-12612) |
