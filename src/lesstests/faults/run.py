@@ -3,26 +3,23 @@
 import hashlib
 import json
 import os
-import random
 import sqlite3
 import subprocess
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
 from importlib.metadata import version
-from itertools import pairwise
 from pathlib import Path
-from statistics import median
 from tempfile import TemporaryDirectory
 from typing import Any, Self
 from uuid import uuid4
 
 from lesstests.faults.faults import FaultFamily, ProxyFault
-from lesstests.faults.inventory import FaultInventory
-from lesstests.faults.rules import CaseRule
+from lesstests.faults.plan import FaultPlan as FaultPlan
+from lesstests.faults.plan import FaultTrial as FaultTrial
 from lesstests.http.api import ApiDescription
-from lesstests.record.recording import EveryClass, Recording
+from lesstests.record.recording import Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, Outcome, Overlay
 from lesstests.subject.lane import Lane
 from lesstests.subject.subjects import (
@@ -37,149 +34,6 @@ from lesstests.subject.subjects import (
 
 CATCHES = ("assertion failure", "client error")
 SUPPORT = Path(__file__).parents[1] / "support"
-
-
-@dataclass(slots=True)
-class FaultTrial:
-    """A family and the tests chosen from its receivers."""
-
-    family: FaultFamily
-    tests: list[str]
-
-    def to_dict(self) -> dict[str, Any]:
-        """Turn the trial into JSON friendly data.
-
-        Returns:
-            The family with its rule and the chosen tests.
-        """
-        return {"family": self.family.to_dict(), "tests": self.tests}
-
-
-@dataclass(slots=True)
-class FaultPlan:
-    """The sampled families, healthy outcomes and costs used for a run."""
-
-    recording: str
-    seed: int
-    test_limit: int
-    population: dict[str, int]
-    trials: list[FaultTrial]
-    inventory: dict[str, int]
-    reset_seconds: float | None
-    times: dict[str, float]
-
-    @classmethod
-    def build(cls, recording: Recording, size: int, seed: int, limit: int = 3) -> Self:
-        """Return a seeded schedule.
-
-        Returns: One trial per sampled family.
-        """
-        meta = recording.meta()
-        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        records = recording.records()
-        inventory = FaultInventory.from_records(records, api)
-        passing = {r.test.id for r in records if r.outcome == Outcome.PASSED and not r.errors}
-        groups: dict[str, list[FaultFamily]] = defaultdict(list)
-        for family, receivers in inventory.receivers.items():
-            if receivers & passing:
-                groups[family.kind].append(family)
-        population = {kind: len(group) for kind, group in groups.items()}
-        rng = random.Random(seed)
-        receiver_rng = random.Random(seed)
-        for group in groups.values():
-            rng.shuffle(group)
-        trials = []
-        while groups and len(trials) < size:
-            kinds = sorted(groups)
-            rng.shuffle(kinds)
-            for kind in kinds[: size - len(trials)]:
-                family = groups[kind].pop()
-                receivers = sorted(inventory.receivers[family] & passing)
-                if len(receivers) > limit:
-                    receiver_rng.shuffle(receivers)
-                    receivers = sorted(receivers[:limit])
-                trials.append(FaultTrial(family, receivers))
-                if not groups[kind]:
-                    del groups[kind]
-        class_reset = meta.get("reset") == EveryClass.NAME
-        ordered = sorted(
-            (((recording.tests_folder / f"{r.test.id}.json").stat().st_mtime, r) for r in records),
-            key=lambda item: item[0],
-        )
-        gaps = [
-            end - start - current.seconds
-            for (start, previous), (end, current) in pairwise(ordered)
-            if (not class_reset or previous.test.class_name != current.test.class_name)
-            and end - start >= current.seconds
-        ]
-        counts = dict(Counter(f.kind for f in inventory.receivers))
-        reset = median(gaps) if gaps else None
-        times = {r.test.id: r.seconds for r in records}
-        return cls(str(recording.folder.resolve()), seed, limit, population, trials, counts, reset, times)
-
-    def report(self, first: int | None = None) -> dict[str, Any]:
-        """Return the cost of a plan prefix.
-
-        Returns: The sampling frame and estimate.
-        """
-        trials = self.trials[:first]
-        pairs = [t for trial in trials for t in trial.tests]
-        runs = 2 * len(pairs)
-        jvm = 2 * sum(self.times[t] for t in pairs)
-        return {
-            "seed": self.seed,
-            "test_limit": self.test_limit,
-            "interpretation": "Not caught by the sampled tests leaves other receivers unknown.",
-            "inventory": self.inventory,
-            "excluded_without_passing_error_free_receiver": {
-                k: n - self.population.get(k, 0) for k, n in self.inventory.items()
-            },
-            "eligible": self.population,
-            "sampled": dict(Counter(t.family.kind for t in trials)),
-            "inventory_total": sum(self.inventory.values()),
-            "eligible_total": sum(self.population.values()),
-            "families": len(trials),
-            "fault_pairs": len(pairs),
-            "healthy_controls": len(pairs),
-            "seconds_per_reset": self.reset_seconds,
-            "cost_basis": "One control and one fault per pair before exclusions or repeat checks on catches.",
-            "estimated_seconds": None if self.reset_seconds is None else jvm + runs * self.reset_seconds,
-        }
-
-    def to_dict(self) -> dict[str, Any]:
-        """Turn the plan into JSON friendly data.
-
-        Returns:
-            The plan as a dict, with each rule under the key of its kind.
-        """
-        return {**asdict(self), "trials": [trial.to_dict() for trial in self.trials]}
-
-    def save(self, path: Path) -> None:
-        """Write the plan with its short report."""
-        data = {**self.to_dict(), "report": self.report(), "first_20": self.report(20)}
-        path.write_text(json.dumps(data, indent=1))
-
-    @classmethod
-    def load(cls, path: Path) -> Self:
-        """Return the saved plan.
-
-        Returns: The ordered schedule.
-        """
-        text = path.read_text(encoding="utf-8")
-        raw = json.loads(text)
-        raw.pop("report")
-        raw.pop("first_20")
-
-        rows = raw["trials"]
-
-        # Only the content of a rule is read with exact numbers. Every other value is read as before.
-        if any("rule" in row["family"] for row in rows):
-            exact = json.loads(text, parse_float=CaseRule.exact, parse_constant=CaseRule.exact)
-            for row, precise in zip(rows, exact["trials"], strict=True):
-                if "rule" in row["family"]:
-                    row["family"]["rule"] = precise["family"]["rule"]
-        raw["trials"] = [FaultTrial(FaultFamily.from_dict(row["family"]), row["tests"]) for row in rows]
-        return cls(**raw)
 
 
 @dataclass(slots=True)

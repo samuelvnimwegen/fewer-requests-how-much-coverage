@@ -71,3 +71,14 @@ def test_operations_take_turns_inside_a_kind(tmp_path: Path) -> None:
     assert len({trial.family for trial in plan.trials}) == 22
     assert _draw(folder, 25, 3).trials == plan.trials[:3]
     assert FaultPlan.build(Recording(folder), 100, 25, 1) == plan
+
+
+def test_every_fault_plan_builder_takes_turns_by_operation(tmp_path: Path) -> None:
+    from lesstests.faults.plan import FaultPlan as Planner
+
+    assert FaultPlan is Planner
+    paths = ["/pets", "/orders", "/users"]
+    folder = _record(tmp_path, paths, [f"/pets?command={i}" for i in range(20)] + paths[1:])
+    plan = FaultPlan.build(Recording(folder), 3, 25, 1)
+    assert {trial.family.operation for trial in plan.trials} == {f"GET {path}" for path in paths}
+    assert not any("build" in vars(base) for base in FaultPlan.__mro__[1:])
