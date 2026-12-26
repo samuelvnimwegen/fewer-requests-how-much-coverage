@@ -202,6 +202,7 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 |---|---|
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
+| `--looks` | Keep every observed check from [looks](commands.md#looks) on this same recording |
 | `--report` | Explain the picks and the limits of each percentage budget |
 | `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
 
@@ -215,6 +216,25 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
 | `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
+
+### Keep observed checks
+
+After [looks](commands.md#looks) has run, give its JSON file to `reduce`.
+
+```bash
+lesstests reduce --recording run/suite.jsonl --looks observed/looks.json --out checked-pick --report
+```
+
+The file must come from the exact recording. A check is the operation, original status,
+command query value, JSON path and change that made one test fail. A wrong value and a missing
+field count separately. If two tests notice the same change, keeping either one is enough.
+The answer number and actual values do not count. Two tests can check different values at the same path.
+
+With `--looks`, every pick keeps every observed check. A percentage still maximizes the other
+items within the budget. If the checks cannot fit, use a larger percentage or `cover`.
+The report counts observed checks as their own family. Minimum losses consider each family
+alone, without requiring the other families. Read `looks.md` for tests and changes that could
+not be judged. An untried change adds no item. Without `--looks`, only traffic counts as before.
 
 ## Reading the report
 

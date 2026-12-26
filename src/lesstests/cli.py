@@ -754,6 +754,7 @@ class ReduceCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
         self.add_report(parser)
+        parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
         parser.add_argument(
@@ -781,7 +782,12 @@ class ReduceCommand:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
+        checks = None
+        if args.looks:
+            from lesstests.suite.checks import CheckedAnswers
+
+            checks = CheckedAnswers.read(args.looks, args.recording, recording)
+        picker = SuitePicker(recording, checks)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)

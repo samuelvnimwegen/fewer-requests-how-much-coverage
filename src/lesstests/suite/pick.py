@@ -4,11 +4,14 @@ import json
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteRecording
+
+if TYPE_CHECKING:
+    from lesstests.suite.checks import CheckedAnswers
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,10 +39,11 @@ class SuitePicker:
     no pick could ever want it.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(self, recording: SuiteRecording, checks: "CheckedAnswers | None" = None) -> None:
         """Read the items and build the pool."""
         self.recording = recording
-        self.traffic = TrafficItems(recording)
+        self.traffic = TrafficItems(recording, checks.per_test if checks else None)
+        self.checks = checks
         counts = recording.requests
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
@@ -60,7 +64,8 @@ class SuitePicker:
             chosen = SmallestCover().select(self.per_test, self.requests, self.target)
         else:
             matrix = CoverageMatrix(self, self.requests, self.tests)
-            chosen = CoverageSelector().select(matrix, budget.size(len(self.tests)))
+            required = frozenset(item for item in matrix.items if item[0] == "check") if self.checks else frozenset()
+            chosen = CoverageSelector().select(matrix, budget.size(len(self.tests)), required=required)
         kept = set(chosen)
         in_order = [test for test in self.recording.tests if test in kept]
         return Pick(budget.label, in_order, sum(self.requests[test] for test in chosen), self.families(chosen))
@@ -95,6 +100,8 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if self.checks is not None:
+            summary["observed_checks"] = self.families(self.tests)["check"]
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
         if report:
             from lesstests.suite.report import PickReport
@@ -124,6 +131,11 @@ class ReductionReport:
             "| Budget | Tests | Requests | Items |",
             "|---|---|---|---|",
         ]
+        if "observed_checks" in self.summary:
+            lines[1:1] = [
+                "",
+                f"Every pick keeps all {self.summary['observed_checks']} observed checks. See looks.md for gaps.",
+            ]
         for budget, pick in self.summary["picks"].items():
             kept = sum(pick["items"].values())
             lines.append(

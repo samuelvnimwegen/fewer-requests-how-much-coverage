@@ -206,16 +206,21 @@ class CoverageSelector:
 
     name = "selected"
 
-    def select[T: Ordered](self, matrix: CoverageMatrix[T], size: int) -> list[T]:
-        """Pick the tests.
+    def select[T: Ordered](
+        self, matrix: CoverageMatrix[T], size: int, *, required: frozenset[Item] = frozenset()
+    ) -> list[T]:
+        """Pick the tests while keeping every required item.
 
         Returns:
             The picked tests, sorted.
 
         Raises:
+            ValueError: If the required items cannot fit this budget.
             RuntimeError: If the solver finds no plan.
         """
         size = min(size, len(matrix.tests))
+        if required and not required.issubset(matrix.items):
+            raise ValueError("The pool cannot cover the required items.")
         if not matrix.items:
             ranked = sorted(zip(matrix.requests, matrix.tests, strict=True))
             return sorted(test for _, test in ranked[:size])
@@ -223,11 +228,15 @@ class CoverageSelector:
         constraints = self._constraints(matrix, size)
         integrality = np.concatenate([np.ones(tests), np.zeros(items)])
         bounds = Bounds(0, 1)
+        if required:
+            bounds = Bounds(np.r_[np.zeros(tests), [item in required for item in matrix.items]], 1)
 
         options = {"mip_rel_gap": 0.0}
         most_items = np.concatenate([np.zeros(tests), -np.ones(items)])
         first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds, options=options)
         if not first.success:
+            if required and first.status == 2:
+                raise ValueError(f"Cannot keep all required items in {size} tests. Use a larger budget or cover.")
             raise RuntimeError(f"The coverage program failed: {first.message}")
         reachable = round(-first.fun)
 

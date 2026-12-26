@@ -23,6 +23,7 @@ FAMILIES = {
     "status": "Operation and status",
     "parameter": "Query parameter",
     "answer": "Response field",
+    "check": "Observed check",
     "commands": "Command",
     "modes": "Mode",
     "fields": "Request field",
@@ -160,6 +161,12 @@ class PickReport:
                 for p in self.picks
             ),
         )
+        if self.picker.checks is not None:
+            doc.text(
+                f"Every pick keeps all {self.counts['check']} observed checks. "
+                "These are changes that made a test fail. See looks.md for gaps and excluded tests. "
+                "A failure can come from setup or parsing. The minimum loss for each family considers it alone."
+            )
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}
@@ -187,6 +194,11 @@ class PickReport:
     @staticmethod
     def _item(item: Item) -> list[str]:
         family, operation, *details = item
+        if family == "check":
+            status, command, path, change = details
+            details = [status, change, path]
+            if command != "null":
+                details.append(f"command={command}")
         return [FAMILIES[family], operation, " ".join(details)]
 
     def _unique(self) -> None:
