@@ -464,3 +464,28 @@ def test_one_percent_does_not_warn(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.SelectCommand.budget("1") == Budget(0.01)
     assert cli.SelectCommand.budget("1%") == Budget(0.01)
     assert capsys.readouterr().err == ""
+
+
+def test_reduce_excludes_a_second_writer_until_the_report_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite import pick
+
+    picker = SuitePicker(_recording())
+    write = pick.write_private
+    attempted = False
+
+    def overlap(path: Path, contents: str) -> None:
+        nonlocal attempted
+        write(path, contents)
+        if path.name == "cover.txt" and not attempted:
+            attempted = True
+            with pytest.raises(ValueError, match="already writing"):
+                picker.reduce([Budget(0.5)], tmp_path)
+
+    monkeypatch.setattr(pick, "write_private", overlap)
+    picker.reduce([CoverBudget()], tmp_path, report=True)
+    assert attempted
+    assert (tmp_path / "cover.txt").is_file()
+    picker.reduce([Budget(0.5)], tmp_path)
+    assert not (tmp_path / "cover.txt").exists()

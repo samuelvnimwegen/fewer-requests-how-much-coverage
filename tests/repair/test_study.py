@@ -135,3 +135,17 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
     assert summary["final_runs"] == [["t.py::last"], ["t.py::last"]]
     assert not summary["green"]
     assert "still count in the final checks" in RepairReport(summary).markdown()
+
+
+def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Path) -> None:
+    other = AloneStudy(ORDER, ORDER[:2], Scope(), _run, 1)
+
+    def overlap(tests: list[str]) -> set[str]:
+        with pytest.raises(ValueError, match="already writing"):
+            other.repair(tmp_path)
+        return _run(tests)
+
+    AloneStudy(ORDER, ORDER[:1], Scope(), overlap, 1).repair(tmp_path)
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:1]
+    other.repair(tmp_path)
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:2]

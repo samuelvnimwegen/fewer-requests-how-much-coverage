@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from lesstests.previous import PreviousResults
+from lesstests.previous import PreviousResults, exclusive_output
 from lesstests.privacy import write_private
 from lesstests.repair.loop import OutOfRuns, RepairLoop, Run
 from lesstests.suite.display import Display
@@ -74,6 +74,15 @@ class AloneStudy:
 
         Returns:
             The summary that was written.
+        """
+        with exclusive_output(out):
+            return self._repair(out)
+
+    def _repair(self, out: Path) -> dict[str, Any]:
+        """Keep all runs and both result files under the same lock.
+
+        Returns:
+            The summary of the repair.
 
         Raises:
             RuntimeError: If a run of the picked list gave no usable report.
