@@ -394,10 +394,14 @@ def test_mocha_cleanup_failure_stays_with_last_active_test(node: str, tmp_path: 
 const runner = new (require("node:events").EventEmitter)();
 const test = { file: "api.js", titlePath: () => ["active"], retriedTest: () => null };
 const skip = { ...test, titlePath: () => ["skip"] };
-const suite = runner.suite = { tests: [test, skip], suites: [] };
+const inside = { ...test, titlePath: () => ["inside"] };
+const suite = runner.suite = { tests: [inside, test, skip], suites: [] };
 new (require(process.argv[1]))(runner);
 runner.emit("start");
 runner.emit("suite", suite);
+runner.emit("test", inside);
+runner.emit("pending", inside); // The test calls this.skip().
+runner.emit("test end", inside);
 runner.emit("test", test);
 runner.emit("pass", test);
 runner.emit("test end", test);
@@ -406,8 +410,8 @@ runner.emit("fail", { type: "hook", parent: suite, fullTitle: () => "after" }, E
 runner.emit("suite end", suite);
 runner.emit("end");
 """
-    active, skipped = _reporter(node, tmp_path, "mocha", script).marks
-    assert (active.outcome, skipped.outcome) == ("failed", "skipped")
+    inside, active, skipped = _reporter(node, tmp_path, "mocha", script).marks
+    assert (inside.outcome, active.outcome, skipped.outcome) == ("skipped", "failed", "skipped")
     assert active.end_ns == skipped.start_ns
 
 

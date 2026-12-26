@@ -300,6 +300,8 @@ class TlsEchoHandler(BaseHTTPRequestHandler):
         self.send_response(201 if self.command == "POST" else 200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Set-Cookie", "session=abc")
+        if self.path == "/last":
+            self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         self.wfile.write(answer)
@@ -567,6 +569,19 @@ def test_default_proxy_forwards_fixed_port_targets_to_its_own_backend(
     assert body == f"GET {expected_target} ".encode()
     assert exchanges[0].request.target == expected_target
     assert not errors
+
+
+def test_a_tunnel_outlives_a_service_that_closes_after_its_answer(
+    intercepting: InterceptingProxy, authorities: tuple[CertificateAuthority, CertificateAuthority], api_port: int
+) -> None:
+    connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
+    try:
+        assert _ask(connection, "GET", "/last")[0] == 200
+        assert _ask(connection, "POST", "/next", body=b"one")[0] == 201
+    finally:
+        connection.close()
+    exchanges, errors = intercepting.log.take()
+    assert [exchange.request.target for exchange in exchanges] == ["/last", "/next"] and not errors
 
 
 def test_tunnel_does_not_repeat_a_post_after_the_service_accepts_it(

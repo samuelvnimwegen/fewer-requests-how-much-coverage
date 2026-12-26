@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -17,14 +18,13 @@ STUBS = {
     "engine.TestDescriptor": """public interface TestDescriptor {
         boolean isTest(); boolean isContainer(); java.util.Optional<Object> getSource();
     }""",
-    "engine.TestExecutionResult": """public class TestExecutionResult {
+    "engine.TestExecutionResult": """public record TestExecutionResult(Status getStatus) {
         public enum Status { SUCCESSFUL, ABORTED, FAILED }
-        public Status getStatus() { return Status.SUCCESSFUL; }
+        public TestExecutionResult() { this(Status.SUCCESSFUL); }
     }""",
     "engine.support.descriptor.ClassSource": "public class ClassSource {}",
-    "engine.support.descriptor.MethodSource": """public class MethodSource {
+    "engine.support.descriptor.MethodSource": """public record MethodSource(String getMethodName) {
         public String getClassName() { return "Api"; }
-        public String getMethodName() { return "visit"; }
     }""",
     "launcher.PostDiscoveryFilter": """public interface PostDiscoveryFilter {
         org.junit.platform.engine.FilterResult apply(org.junit.platform.engine.TestDescriptor d);
@@ -36,20 +36,23 @@ STUBS = {
         void executionSkipped(TestIdentifier t, String reason);
         void executionFinished(TestIdentifier t, org.junit.platform.engine.TestExecutionResult r);
     }""",
-    "launcher.TestIdentifier": """public class TestIdentifier {
-        final String id;
-        public TestIdentifier() { this("visit"); }
-        public TestIdentifier(String id) { this.id = id; }
-        public boolean isTest() { return true; }
-        public java.util.Optional<Object> getSource() {
-            if (id.startsWith("[engine:kotest]")) return java.util.Optional.empty();
-            return java.util.Optional.of(new org.junit.platform.engine.support.descriptor.MethodSource());
+    "launcher.TestIdentifier": """public record TestIdentifier(String getUniqueId, TestIdentifier parent,
+                                                                 Object source) {
+        public TestIdentifier(String id) {
+            this(id, null, id.startsWith("[engine:kotest]") ? null
+                    : new org.junit.platform.engine.support.descriptor.MethodSource("visit"));
         }
-        public String getUniqueId() { return id; }
+        public boolean isTest() { return parent != null || source == null; }
+        public java.util.Optional<Object> getSource() { return java.util.Optional.ofNullable(source); }
     }""",
-    "launcher.TestPlan": """public class TestPlan {
-        public java.util.Optional<TestIdentifier> getParent(TestIdentifier t) { return java.util.Optional.empty(); }
-        public java.util.Set<TestIdentifier> getDescendants(TestIdentifier t) { return java.util.Set.of(); }
+    "launcher.TestPlan": """public record TestPlan(java.util.List<TestIdentifier> nodes) {
+        public TestPlan() { this(java.util.List.of()); }
+        public java.util.Optional<TestIdentifier> getParent(TestIdentifier t) {
+            return java.util.Optional.ofNullable(t.parent());
+        }
+        public java.util.Set<TestIdentifier> getDescendants(TestIdentifier t) {
+            return nodes.stream().filter(n -> t.equals(n.parent())).collect(java.util.stream.Collectors.toSet());
+        }
     }""",
 }
 
@@ -65,20 +68,34 @@ def write_stubs(folder: Path) -> None:
 def test_a_cancelled_junit_plan_cannot_publish_ordinary_skips(tmp_path: Path) -> None:
     write_stubs(tmp_path)
     (tmp_path / "Skip.java").write_text("""
+import java.util.List;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.*;
 import org.junit.platform.launcher.*;
 class Skip {
     public static void main(String[] args) {
         var listener = new lesstests.JUnitMarks();
-        var plan = new TestPlan();
+        var type = new TestIdentifier("type", null, new ClassSource());
+        var visit = new TestIdentifier("visit", type, new MethodSource("visit"));
+        var other = new TestIdentifier("other", type, new MethodSource("other"));
+        var plan = new TestPlan(List.of(type, visit, other));
         listener.testPlanExecutionStarted(plan);
-        listener.executionSkipped(new TestIdentifier(), args[0]);
+        if (args[0].equals("rerun")) {
+            // JUnit names no method when the setup of a class fails. The build then runs one of them again.
+            listener.executionStarted(type);
+            listener.executionFinished(type, new TestExecutionResult(TestExecutionResult.Status.FAILED));
+            listener.testPlanExecutionFinished(plan);
+            listener.testPlanExecutionStarted(plan);
+            listener.executionStarted(visit);
+            listener.executionFinished(visit, new TestExecutionResult(TestExecutionResult.Status.SUCCESSFUL));
+        } else listener.executionSkipped(visit, args[0]);
         listener.testPlanExecutionFinished(plan);
     }
 }
 """)
     sources = [SUPPORT / "SuiteMark.java", SUPPORT / "JUnitMarks.java", *tmp_path.glob("*.java")]
     subprocess.run(["javac", "-d", tmp_path, *sources], check=True)
-    for reason in ("disabled", "Execution cancelled"):
+    for reason in ("disabled", "rerun", "Execution cancelled"):
         marks = tmp_path / f"{reason}.jsonl"
         subprocess.run(
             ["java", "-cp", tmp_path, "Skip", reason],
@@ -87,6 +104,14 @@ class Skip {
         )
         if reason == "disabled":
             assert SuiteJoin.read(marks).marks[0].outcome == "skipped"
+        elif reason == "rerun":
+            joined = SuiteJoin.read(marks)
+            first = next(mark.start_ns for mark in joined.marks if mark.test == "Api#visit")
+            requests = tmp_path / "requests.jsonl"
+            requests.write_text(json.dumps({"ns": first, "method": "GET", "target": "/first", "status": 500}))
+            recording = joined.recording(requests)
+            assert recording.outcomes == {"Api#visit": "passed", "Api#other": "failed"}
+            assert (recording.calls, joined.retried) == ([], 1)
         else:
             with pytest.raises(ValueError, match="cancelled.*skipAfterFailureCount"):
                 SuiteJoin.read(marks)
