@@ -163,7 +163,11 @@ public class Clients {
         final CompletableFuture<byte[]> data = new CompletableFuture<>();
         public Sink getRecorder() { return this; }
         public Sink asMono() { return this; }
-        public CompletableFuture<byte[]> toFuture() { return data; }
+        Runnable onSubscribe = () -> {};
+        public CompletableFuture<byte[]> toFuture() {
+            onSubscribe.run();
+            return data;
+        }
     }
 
     public static void main(String[] args) {
@@ -182,7 +186,8 @@ public class Clients {
         SpringCalls.web(partial);
         partial.request.data.complete(null);
         Runnable finish = () -> partial.response.data.complete("prefix".getBytes());
-        SpringCalls.onCancel(finish, partial.response).run();
+        // The last signal can arrive as the listener subscribes to the saved body.
+        partial.response.onSubscribe = SpringCalls.onCancel(finish, partial.response);
         SuiteMark.afterTest = SpringCalls::flush;
         mark.end = SuiteMark.now();
         mark.write();

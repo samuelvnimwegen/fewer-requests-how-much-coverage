@@ -109,7 +109,6 @@ public final class SpringCalls {
     private byte[] recorded(String side) throws ReflectiveOperationException {
         // Calling getResponseBodyContent can subscribe to an unread stream. Only ask the existing sink.
         Object recorder = get(field(exchange, side), "getRecorder");
-        incomplete |= cancelled.contains(recorder);
         Object mono = get(field(recorder, "content"), "asMono");
         CompletableFuture<?> future = (CompletableFuture<?>) get(mono, "toFuture");
         if (!future.isDone()) {
@@ -117,6 +116,8 @@ public final class SpringCalls {
             incomplete = true;
             return null;
         }
+        // The cancellation callback sets the flag before making the prefix available.
+        incomplete |= cancelled.contains(recorder);
         return (byte[]) future.join();
     }
 
