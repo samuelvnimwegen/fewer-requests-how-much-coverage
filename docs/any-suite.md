@@ -162,7 +162,7 @@ Every item starts with the name of its family.
 | `answer` | One JSON leaf path per operation in the answer body. |
 | `commands` | Each distinct nonempty value of the exact query name `command` on an operation, including repeated parameters. |
 | `modes` | Each qualifying request value at a JSON path on an operation with 2 to 12 distinct qualifying values at that path across the recording. |
-| `fields` | One JSON leaf path per operation in the request body. |
+| `fields` | One JSON leaf path or form field name per operation in the request body. |
 | `readbacks` | One field per collection when a successful POST returns an integer `resourceId` and a later successful GET of that child in the same test returns the same top level field as the POST request, with the same type and value. |
 
 The first four stand in for what RESTCov reads from an API description.
@@ -174,6 +174,15 @@ Array positions share a path. For example, `{"rows":[{"id":1},{"id":2}]}` adds o
 A boolean qualifies as a mode at any field. All integers and strings of at most 63 characters
 also qualify for names ending in `type`, `method`, `strategy`, `strategyCode`, `rule`,
 `frequency`, `calculation` or `enabled`, ignoring case.
+
+For URL encoded requests, `reduce` decodes UTF-8 names and values, including repeated pairs and empty values.
+Values stay strings, so `type=1` follows the same mode rule as `{"type":"1"}`. A spelling like `true` stays a string.
+Names use the same path escaping as JSON. With no media header, a plain text body like `a=b` can also look like a form.
+The reader needs complete percent escapes and named pairs, with at most 4096 pairs and 8 MiB of encoded data.
+
+For multipart forms it counts the name of each field and adds a path like `.photo[file]` for a file upload.
+File names, contents and other multipart values add no items. The recording still contains raw bytes, so keep it private.
+The reader expects CRLF boundaries, a closing delimiter and at most 1024 parts with up to 8 KiB of headers per part.
 
 For a readback, both statuses must be in the 200s. The POST path must not end in a numeric id.
 The GET path must be the collection path followed by the returned id. A successful POST, PUT,

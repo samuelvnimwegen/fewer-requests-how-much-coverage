@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
 
 from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, ReadbackState, Request
+from lesstests.suite.forms import SuiteRequest
 from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
@@ -116,7 +117,7 @@ class TrafficItems:
             short = len(call.service) + len(call.target) + len(call.request_body) + len(call.answer_body) <= 1024
             saved = repeated.get(key) if short else None
             operation, items = saved or (self.shapes.operation(call), [])
-            requests = [Request(call.exchange, operation)]
+            requests: list[Request] = [SuiteRequest(call.exchange, operation)]
             if saved is None:
                 items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
                 if short and len(repeated) < 4096:
