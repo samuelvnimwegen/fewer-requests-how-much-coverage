@@ -174,6 +174,64 @@ def test_a_short_run_without_a_failure_at_its_end_has_no_report(
     assert not path.exists()
 
 
+def _pair(*names: str) -> list[tuple[str, str]]:
+    rows = [("TestA", "run")]
+    for name in names:
+        rows += [(name, "run"), (name, "pass")]
+    return [*rows, ("TestA", "pass")]
+
+
+def test_go_can_change_the_order_of_subtests_from_a_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = [*_pair("TestA/y", "TestA/x"), ("TestB", "run"), ("TestB", "pass"), ("", "pass")]
+    _stopped(monkeypatch, "TestA/y\nTestA/x\nTestB\n", *events, code=0)
+    ids, path = ["go#TestA/x", "go#TestA/y", "go#TestB"], tmp_path / "report.xml"
+    assert GoTests(ids).run(path) == 0
+    assert JUnitReport(path).red(ids, JUnitIds(), strict=True) == set()
+    assert "Go ran the subtests of TestA in another order" in capsys.readouterr().out
+
+
+def test_a_panic_in_a_table_from_a_map_still_gives_a_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events = [("TestA", "run"), ("TestA/y", "run"), ("TestA/y", "fail"), ("TestA", "fail"), ("", "fail")]
+    _stopped(monkeypatch, "TestA/y\n", *events)
+    ids, path = ["go#TestA/x", "go#TestA/y", "go#TestB"], tmp_path / "report.xml"
+    assert GoTests(ids).run(path) == 1
+    assert JUnitReport(path).red(ids, JUnitIds(), strict=True) == set(ids)
+
+
+@pytest.mark.parametrize(
+    ("seen", "events"),
+    [
+        ("TestA/y\nTestA/x\n", [*_pair("TestA/y", "TestA/x"), ("", "pass")]),
+        ("TestA/y\nTestA/y\nTestB\n", [*_pair("TestA/y"), ("TestB", "run"), ("TestB", "pass"), ("", "pass")]),
+        (
+            "TestB\nTestA/x\nTestA/y\n",
+            [("TestB", "run"), ("TestB", "pass"), *_pair("TestA/x", "TestA/y"), ("", "pass")],
+        ),
+        (
+            "TestA/y\nTestA/x\nTestB\n",
+            [
+                ("TestA/x", "pause"),
+                *_pair("TestA/y", "TestA/x"),
+                ("TestB", "run"),
+                ("TestB", "pass"),
+                ("", "pass"),
+            ],
+        ),
+    ],
+    ids=["missing", "twice", "top level", "parallel"],
+)
+def test_only_the_order_of_subtests_may_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: str, events: list[tuple[str, str]]
+) -> None:
+    _stopped(monkeypatch, seen, *events, code=0)
+    path = tmp_path / "report.xml"
+    with pytest.raises(ValueError):
+        GoTests(["go#TestA/x", "go#TestA/y", "go#TestB"]).run(path)
+    assert not path.exists()
+
+
 @pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")
 def test_repair_adds_the_test_that_prevents_a_go_panic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from lesstests.repair.study import AloneStudy, Scope
