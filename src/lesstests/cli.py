@@ -677,6 +677,7 @@ class GapsCommand:
         parser.add_argument("--openapi", type=Path, required=True, help="OpenAPI 3 or Swagger 2 file in JSON or YAML")
         parser.add_argument("--base-path", help="replace the server path in --openapi")
         parser.add_argument("--out", type=Path, help="new JSON file, by default gaps.json beside the recording")
+        parser.add_argument("--show", action="store_true", help="print up to 40 missed items from the description")
 
     def run(self, args: argparse.Namespace) -> None:
         """Report gaps across all passing tests.
@@ -693,7 +694,7 @@ class GapsCommand:
         except (KeyError, TypeError) as error:
             raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path, with_sources=True)
-        GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"))
+        GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
 
 
 class ReduceCommand:

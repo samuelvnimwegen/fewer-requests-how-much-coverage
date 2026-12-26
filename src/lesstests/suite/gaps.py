@@ -121,7 +121,7 @@ class GapReport:
             raise ValueError("Expected a query parameter name in --openapi.")
         return name
 
-    def write(self, path: Path) -> None:
+    def write(self, path: Path, *, show: bool = False) -> None:
         """Create a private report and print counts without URLs or test names."""
         counts = {"unowned": self.unowned, "unchecked_host": self.unchecked_host}
         with open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
@@ -138,3 +138,19 @@ class GapReport:
         if self.unchecked_host:
             print(f"Matched {self.unchecked_host} calls without checking the host.")
         print(f"Details in {path}")
+        if not show:
+            print("Use --show to list items no test reached. Keep names out of public logs.")
+            return
+        lines = [entry["operation"] for entry in self.rows["operation"]["never"]]
+        details = [
+            (entry["operation"], kind, entry[kind])
+            for kind in ("status", "query")
+            for entry in self.rows[kind]["never"]
+        ]
+        lines.extend(
+            f"{op}  {kind} {value}" for op, kind, value in sorted(details, key=lambda x: (x[0], x[1] == "query"))
+        )
+        for line in lines[:40]:
+            print("".join(c if c.isprintable() else ascii(c)[1:-1] for c in line))
+        if len(lines) > 40:
+            print(f"and {len(lines) - 40} more, see {path.name}")

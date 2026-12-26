@@ -248,3 +248,53 @@ paths:
     )
     assert report["query"]["passed"] == 1
     assert report["query"]["never"] == [{"operation": "GET /a", "query": "q"}]
+
+
+def test_show_lists_only_untouched_items_in_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    doc = """
+openapi: 3.0.0
+paths:
+  /a:
+    get:
+      parameters: [{in: query, name: q}]
+      responses: {200: {}, 400: {}, 404: {}}
+  /b:
+    post:
+      responses: {default: {}}
+  /c:
+    get: {}
+"""
+    calls = [
+        Call("green", "GET", "/a?private=data", 200),
+        Call("red", "GET", "/a", 404),
+        Call("grey", "GET", "/c", 200),
+    ]
+    default = run_gaps(tmp_path, doc, calls)
+    summary = capsys.readouterr().out
+    assert "--show" in summary and "/a" not in summary and "/b" not in summary
+    path = tmp_path / "second.json"
+    run_gaps(tmp_path, doc, calls, "--show", "--out", str(path))
+    assert path.read_bytes() == default.read_bytes()
+    output = capsys.readouterr().out
+    assert output.split(f"Details in {path}\n")[1].splitlines() == [
+        "POST /b",
+        "GET /a  status 400",
+        "GET /a  query q",
+        "POST /b  status default",
+    ]
+    assert "private" not in output and "data" not in output
+
+
+@pytest.mark.parametrize("size", [0, 40, 43])
+def test_show_limit_and_control_characters(tmp_path: Path, capsys: pytest.CaptureFixture[str], size: int) -> None:
+    paths = {f"/test/{i:02}": {"get": {}} for i in range(size)}
+    paths["/ok"] = {"get": {"parameters": [{"in": "query", "name": "a\n\x1b[2J"}]}}
+    calls = [Call("green", "GET", "/ok?a%0A%1B%5B2J=y" if size else "/ok", 200)]
+    out = tmp_path / "private.json"
+    run_gaps(tmp_path, json.dumps({"openapi": "3.1.0", "paths": paths}), calls, "--show", "--out", str(out))
+    shown = capsys.readouterr().out.split(f"Details in {out}\n")[1].splitlines()
+    if size == 0:
+        assert shown == [r"GET /ok  query a\n\x1b[2J"]
+    else:
+        expected = [f"GET /test/{i:02}" for i in range(40)]
+        assert shown == expected + (["and 3 more, see private.json"] if size > 40 else [])

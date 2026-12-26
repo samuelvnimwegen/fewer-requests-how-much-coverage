@@ -127,6 +127,9 @@ counts documented items once per operation. The command creates a private
 file. It refuses to overwrite a file. Keep the report private because it names
 operations and query parameters from the description.
 
+Add `--show` to print up to 40 items no test reached, with operations first,
+then missing statuses and query names per operation. Leave it off in public logs.
+
 | Item | Counting rule |
 |---|---|
 | Operation | Include deprecated operations. Use the same routes and `--base-path` as `reduce`. Several servers for one method and path count once. A call matching two distinct operations at the same URL is unmatched. |
