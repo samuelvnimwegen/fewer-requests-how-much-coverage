@@ -107,6 +107,8 @@ class AutoRun:
         failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
         if code or failed:
             print(f"Suite exited with code {code}. {failed} failed tests excluded from the pick.", file=sys.stderr)
+        if failed:
+            code = 1
         if not recording.calls:
             return 1
         picker = SuitePicker(recording)
