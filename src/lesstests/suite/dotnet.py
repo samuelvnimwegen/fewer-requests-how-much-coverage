@@ -34,7 +34,8 @@ class Dotnet:
         with events.open(encoding="utf-8") as file:
             for line in file:
                 row = json.loads(line)
-                if "error" in row:
+                # A call that got no answer names its method. Every other error makes the owners uncertain.
+                if "error" in row and "method" not in row:
                     raise ValueError(row["error"])
                 if row["ns"] <= last:
                     raise ValueError("Expected one serial test assembly.")
