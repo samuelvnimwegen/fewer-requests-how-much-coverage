@@ -90,6 +90,7 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
 Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
 When a runner reports an ordinary exit code, the launcher cannot tell a crash inside a worker from a test failure.
 Check the runner output before joining.
+If Jest or Vitest fails outside a test, check the coverage minimum and snapshots.
 
 ### Jest
 
