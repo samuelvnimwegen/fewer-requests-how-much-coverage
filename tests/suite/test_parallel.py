@@ -332,11 +332,15 @@ def test_xdist_distinguishes_a_lost_worker_from_a_failing_test(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
-def test_worker_and_controller_ignore_the_attempt_pytest_retries(tmp_path: Path, phase: str) -> None:
+def test_worker_and_controller_ignore_the_attempt_pytest_retries(
+    tmp_path: Path, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     marks = tmp_path / "marks.jsonl"
     controller = WorkerLog(marks)
     worker = MarkWriter(str(marks), "gw0")
     name = "test_one"
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    worker.pytest_collection_finish(SimpleNamespace(items=[SimpleNamespace(nodeid=name, path=Path(__file__))]))
     for retry in (True, False):
         controller.pytest_runtest_logstart(name)
         worker.pytest_runtest_logstart(name)
@@ -353,4 +357,6 @@ def test_worker_and_controller_ignore_the_attempt_pytest_retries(tmp_path: Path,
         controller.pytest_runtest_logfinish(name)
     worker.pytest_unconfigure()
     controller.pytest_sessionfinish(0)
-    assert [(mark.test, mark.outcome) for mark in SuiteJoin.read(marks).marks] == [(name, "passed")]
+    recorded = SuiteJoin.read(marks).marks
+    assert [(mark.test, mark.outcome) for mark in recorded] == [(name, "passed")]
+    assert recorded[0].source is None

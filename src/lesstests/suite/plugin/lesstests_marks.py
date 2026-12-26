@@ -199,6 +199,8 @@ class MarkWriter:
         """Keep the worst outcome of setup, call and teardown."""
         if mark := self._running.get(report.nodeid):
             mark.report(report)
+            if report.outcome == "rerun":
+                self._sources.pop(report.nodeid, None)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
