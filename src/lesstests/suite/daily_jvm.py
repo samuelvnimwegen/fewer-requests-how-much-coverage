@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from lesstests.privacy import private_file
 from lesstests.repair.runner import CommandRunner
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.jvm import Listener
+from lesstests.suite.jvm import SERIAL, Listener
 from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 
@@ -41,11 +41,7 @@ class DailyJvm:
             marks, rules = folder / "marks.jsonl", folder / "rules"
             match Path(command[0]).name:
                 case "mvn" | "mvnw":
-                    flags = [
-                        "-DforkCount=1",
-                        "-Djunit.jupiter.execution.parallel.enabled=false",
-                        f"-Dmaven.test.additionalClasspath={folder / 'lesstests.jar'}",
-                    ]
+                    flags = [*SERIAL, f"-Dmaven.test.additionalClasspath={folder / 'lesstests.jar'}"]
                 case "gradle" | "gradlew":
                     flags = ["-I", str(folder / "lesstests.gradle"), "--rerun-tasks"]
                 case _:

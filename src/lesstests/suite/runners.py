@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.jvm import Listener
+from lesstests.suite.jvm import SERIAL, Listener
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
@@ -394,12 +394,7 @@ class MavenSuite(JvmSuite):
         Returns:
             The Maven command.
         """
-        return [
-            *self.command,
-            "-DforkCount=1",
-            f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}",
-            "-Djunit.jupiter.execution.parallel.enabled=false",
-        ]
+        return [*self.command, *SERIAL, f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}"]
 
     def default_repair(self, out: Path) -> str:
         """Allow modules without a selected test to finish.
