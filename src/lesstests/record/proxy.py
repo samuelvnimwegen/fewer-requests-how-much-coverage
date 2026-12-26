@@ -2,6 +2,7 @@
 
 import contextlib
 import http.client
+import re
 import selectors
 import socket
 import ssl
@@ -9,6 +10,7 @@ import threading
 import time
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BufferedReader
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Self, cast
@@ -510,9 +512,39 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             pass
 
 
+class _PlainHandler(_ForwardingHandler):
+    """Accept plain HTTP after CONNECT without opening a socket to the requested host."""
+
+    _tunnel = False
+
+    def do_CONNECT(self) -> None:  # noqa: N802
+        """Acknowledge the tunnel and leave the buffered HTTP requests to the normal request loop."""
+        authority = re.fullmatch(r"(?:[a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\]):([0-9]{1,5})", self.path)
+        if self._tunnel or not authority or not 1 <= int(authority[1]) <= 65535:
+            self.send_error(400, "Expected one CONNECT to host:port")
+            return
+        if "Transfer-Encoding" in self.headers or any(n != "0" for n in self.headers.get_all("Content-Length", [])):
+            self.send_error(400, "CONNECT cannot have a body")
+            return
+        self._tunnel = True
+        self.close_connection = False
+        self.send_response_only(200, "Connection Established")
+        self.end_headers()
+
+    def handle_one_request(self) -> None:
+        """Reject a TLS handshake before the HTTP parser waits for a newline."""
+        if self._tunnel and cast(BufferedReader, self.rfile).peek(1).startswith(b"\x16"):
+            self.close_connection = True
+            self._proxy.log.fail("CONNECT only supports plain HTTP. TLS was refused.")
+            # A fatal TLS access_denied alert gives the client a reason it can read.
+            self.wfile.write(b"\x15\x03\x03\x00\x02\x02\x31")
+            return
+        super().handle_one_request()
+
+
 class _ProxyServer(_LoggingServer):
     def __init__(self, listen: Address, upstream: Address, log: "ExchangeLog", timeout: float) -> None:
-        super().__init__(listen, _ForwardingHandler, log)
+        super().__init__(listen, _PlainHandler, log)
         self.upstream = upstream
         self.timeout = timeout
 
