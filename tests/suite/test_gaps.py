@@ -307,3 +307,20 @@ def test_check_routes_before_treating_unmatched_calls_as_missing_tests(
     run_gaps(tmp_path, doc, [Call("green", "GET", "/v1/pets", 200)])
     text = capsys.readouterr().out
     assert "--base-path" in text and "/v1" not in text
+
+
+def test_show_hides_values_but_keeps_parameter_names(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    doc = """
+openapi: 3.0.0
+paths:
+  /a:
+    get:
+      parameters: [{in: query, name: token}, {in: query, name: "password=example-value"}]
+  /token=example-value:
+    get: {}
+"""
+    path = run_gaps(tmp_path, doc, [Call("green", "GET", "/a", 200)], "--show")
+    output = capsys.readouterr().out
+    assert "GET /a  query token" in output
+    assert "example-value" not in output
+    assert "example-value" in path.read_text()
