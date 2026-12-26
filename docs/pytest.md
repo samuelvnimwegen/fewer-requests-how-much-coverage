@@ -159,3 +159,19 @@ lesstests join --run runs/meili
 
 After joining, [reduce the recording](any-suite.md#reduce) and
 [check the pick](commands.md#repair). Run the checks directly against the API.
+
+## Generated ids that pytest cannot select directly
+
+If pytest collects the suite but reports "not found" for a generated node id,
+try collecting first and selecting from the finished list. Install the same build
+of lesstests in the pytest environment. Keep the original suite arguments.
+
+```bash
+lesstests auto --upstream "$PORT" --url-env API --out run \
+    --repair 'python -m pytest tests -p lesstests.suite.plugin.lesstests_select --lesstests-file {file} --junitxml={report}' \
+    -- python -m pytest tests
+```
+
+This plugin runs serially. It refuses missing or repeated ids and restores the
+requested order. Collection can run setup for other tests. Each selected test
+can generate new requests every time it runs.
