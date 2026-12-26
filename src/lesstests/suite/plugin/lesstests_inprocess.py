@@ -594,6 +594,7 @@ class Recorder:
         def observe(call: Request, response: Any) -> Any:
             call.status = response.status_code
             call.received = coding(getattr(response, "headers", {}).get("Content-Encoding"))
+            response._lesstests_call = call
             if response.streaming:
                 wrap = call.async_chunks if getattr(response, "is_async", False) else call.chunks
                 response.streaming_content = wrap(response.streaming_content)
@@ -617,6 +618,21 @@ class Recorder:
                 return observe(self.environ(scope), await handle_async(handler, scope))
 
             patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
+
+        if check := getattr(getattr(client, "ClientMixin", None), "check_exception", None):
+
+            @wraps(check)
+            def check_exception(used: Any, response: Any) -> None:
+                call = vars(response).pop("_lesstests_call", None)
+                try:
+                    check(used, response)
+                except Exception:
+                    # Django makes a 500 of the view's error first. The test never gets that answer.
+                    if call:
+                        call.status, call.received = None, ""
+                    raise
+
+            patch.setattr(client.ClientMixin, "check_exception", check_exception)
 
     def channels(self, patch: pytest.MonkeyPatch, module: Any) -> None:
         """Record how the app answers a WebSocket request of the Django Channels communicator."""

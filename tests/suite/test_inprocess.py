@@ -233,6 +233,72 @@ def test_skipped(): pass
     ]
 
 
+def test_a_view_error_that_the_django_client_raises_is_no_answer(tmp_path: Path) -> None:
+    """Requirement: Django makes a 500 of a view's error, but its client raises the error and drops that answer."""
+    package = tmp_path / "django/test"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").touch()
+    (package / "__init__.py").touch()
+    (package / "client.py").write_text("""
+from types import SimpleNamespace
+
+def answer():
+    headers = {"Content-Encoding": "br"}
+    return SimpleNamespace(status_code=500, streaming=False, content=b"Server Error", headers=headers)
+
+class ClientHandler:
+    def __call__(self, environ):
+        return answer()
+
+class AsyncClientHandler:
+    async def __call__(self, scope):
+        return answer()
+
+class ClientMixin:
+    def __init__(self, raises):
+        self.raises = raises
+    def check_exception(self, response):
+        if self.raises:
+            raise RuntimeError("from the view")
+
+class Client(ClientMixin):
+    def get(self, path):
+        response = ClientHandler()({"PATH_INFO": path, "REQUEST_METHOD": "GET"})
+        self.check_exception(response)
+        return response
+
+class AsyncClient(ClientMixin):
+    async def get(self, path):
+        response = await AsyncClientHandler()({"path": path, "method": "GET"})
+        self.check_exception(response)
+        return response
+""")
+    (tmp_path / "test_view.py").write_text("""
+import asyncio
+import pytest
+from django.test.client import AsyncClient, Client
+
+def test_raises():
+    with pytest.raises(RuntimeError, match="from the view"):
+        Client(True).get("/pets")
+
+def test_async_raises():
+    with pytest.raises(RuntimeError, match="from the view"):
+        asyncio.run(AsyncClient(True).get("/pets"))
+
+def test_answer():
+    assert Client(False).get("/pets").content == b"Server Error"
+""")
+    result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "3 requests, 0 outside tests, 2 unanswered, 0 streams not read to the end" in result.stdout
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == [
+        Call("test_view.py::test_raises", "GET", "/pets", None),
+        Call("test_view.py::test_async_raises", "GET", "/pets", None),
+        Call("test_view.py::test_answer", "GET", "/pets", 500, b"", b"Server Error", codings=("", "br")),
+    ]
+
+
 def test_httpx_wsgi_keeps_the_owner_when_the_next_test_reads_the_answer(tmp_path: Path) -> None:
     (tmp_path / "httpx.py").write_text(HTTPX)
     (tmp_path / "test_wsgi.py").write_text("""
