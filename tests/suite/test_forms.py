@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 import pytest
 
 from lesstests.select.selection import CoverBudget
+from lesstests.suite.display import Display
 from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.pick import SuitePicker
 
@@ -128,3 +129,18 @@ def test_multipart_mixed_keeps_only_the_outer_field() -> None:
     body = _part(b"photos", mixed).replace(b"\r\n\r\n", b"\r\nContent-Type: multipart/mixed; boundary=xyzInner\r\n\r\n")
     picker = _pick(body + b"\r\n--xyz--\r\n")
     assert {item[2] for item in picker.target.items if item[0] == "fields"} == {".photos"}
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b'name="access-token"',
+        b"NAME*=UTF-8'en'access%2Dtoken",
+        b'name*0="access-"; name*1="token"',
+        b'name="access\\-token"',
+    ],
+)
+def test_the_counted_name_is_one_of_the_names_used_to_hide(header: bytes) -> None:
+    body = b"--xyz\r\nContent-Disposition: form-data; " + header + b"\r\n\r\ntext\r\n--xyz--\r\n"
+    assert ("fields", "POST /pets", ".access-token") in _pick(body).target.items
+    assert "text" in Display(_pick(body).recording).values

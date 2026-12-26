@@ -1,14 +1,71 @@
 """Recognize complete form requests in the headerless suite layout."""
 
+import contextlib
 import re
 from email import policy
 from email.errors import MessageError
+from email.message import Message
 from email.parser import BytesHeaderParser
-from functools import cached_property
-from typing import Any, override
-from urllib.parse import parse_qsl
+from functools import cached_property, lru_cache
+from typing import Any, Self, override
+from urllib.parse import parse_qsl, unquote
 
 from lesstests.coverage.traffic import Request
+
+
+class PartHeader:
+    """Say what a multipart part is called, both to count its field and to hide its value."""
+
+    _PARSER = BytesHeaderParser(policy=policy.default)
+    _NAME = re.compile(r"(?<![\w-])name\s*(\*[\d*\s]*)?=([^;]*)", re.IGNORECASE | re.ASCII)
+    ERRORS = (MessageError, ValueError, RecursionError, IndexError)
+
+    def __init__(self, data: bytes) -> None:
+        """Read the header lines of one part, up to its blank line."""
+        self._data = data
+
+    @classmethod
+    @lru_cache(maxsize=1024)
+    def read(cls, data: bytes) -> Self:
+        """Parse a header once, since the tests of a suite repeat the same ones.
+
+        Returns:
+            The shared header.
+        """
+        return cls(data)
+
+    @cached_property
+    def _message(self) -> Message:
+        return self._PARSER.parsebytes(self._data)
+
+    @cached_property
+    def name(self) -> str:
+        """The field name, or an empty text when the header is not clear enough to count."""
+        message = self._message
+        if message.defects or len(message.get_all("content-disposition", [])) != 1:
+            return ""
+        name = message.get_param("name", header="content-disposition")
+        return name if message.get_content_disposition() == "form-data" and isinstance(name, str) else ""
+
+    @cached_property
+    def is_file(self) -> bool:
+        """Whether the part has a file name."""
+        return bool(self._message.get_param("filename", header="content-disposition"))
+
+    @cached_property
+    def possible_names(self) -> set[str]:
+        """The counted name and every name a lenient server could see in a broken header."""
+        names = set[str]()
+        sections = list[tuple[float, str]]()
+        for section, value in self._NAME.findall(self._data.decode("utf-8", "replace")):
+            words = [word for word in re.split(r"[\"'\s=]+", value.replace("\\", "")) if word]
+            names.update(map(unquote, words))
+            if section and words:
+                sections.append((float(re.sub(r"\D", "", section) or 0), words[-1]))
+        names.add(unquote("".join(word for _, word in sorted(sections, key=lambda s: s[0]))))
+        with contextlib.suppress(*self.ERRORS):
+            names.add(self.name)
+        return names
 
 
 class SuiteRequest(Request):
@@ -29,7 +86,7 @@ class SuiteRequest(Request):
             if line.startswith(b"--") and data.endswith((b"\r\n" + line + b"--", b"\r\n" + line + b"--\r\n")):
                 try:
                     return self._parts(data, offset)
-                except (MessageError, ValueError, RecursionError, IndexError):
+                except PartHeader.ERRORS:
                     return []
             offset += len(line) + 2
         if (
@@ -54,7 +111,6 @@ class SuiteRequest(Request):
         if boundary.endswith(b" ") or not re.fullmatch(rb"--[a-zA-Z0-9'()+_,./:=? -]{1,70}", boundary):
             return []
         fields = []
-        parser = BytesHeaderParser(policy=policy.default)
         marker = re.compile(rb"\r\n" + re.escape(boundary) + rb"(?=\r\n|--(?:\r\n|\Z))")
         start = offset + len(boundary) + 2
         for _ in range(1024):
@@ -62,15 +118,12 @@ class SuiteRequest(Request):
             end = data.find(b"\r\n\r\n", start, start + 8196)
             if end < 0:
                 return []
-            message = parser.parsebytes(data[start : end + 4])
-            if message.defects or len(message.get_all("content-disposition", [])) != 1:
+            header = PartHeader.read(data[start : end + 4])
+            if not header.name:
                 return []
-            name = message.get_param("name", header="content-disposition")
-            if message.get_content_disposition() != "form-data" or not isinstance(name, str) or not name:
-                return []
-            path = "." + name.translate(cls._escape)
+            path = "." + header.name.translate(cls._escape)
             fields.append((path, None))
-            if message.get_param("filename", header="content-disposition"):
+            if header.is_file:
                 fields.append((path + "[file]", None))
             match = marker.search(data, end + 4)
             if match is None:

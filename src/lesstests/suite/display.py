@@ -6,6 +6,7 @@ from typing import Any
 from urllib import parse
 
 from lesstests.privacy import CREDENTIAL, message
+from lesstests.suite.forms import PartHeader
 from lesstests.suite.layout import Call, SuiteRecording, SuiteSource
 
 
@@ -40,20 +41,20 @@ class Display:
 
     def _multipart(self, data: bytes) -> None:
         """Hide credential parts even when a missing delimiter rules out counting the form."""
-        for header in re.finditer(rb"(?im)^content-disposition:[^\n]*(?:\n[ \t][^\n]*)*", data):
-            name = re.search(rb'(?i);\s*name\s*=\s*"?([^";\s]+)', header[0])
-            if not name or not CREDENTIAL.fullmatch(name[1].decode("utf-8", "replace")):
-                continue
-            end = data.find(b"\r\n\r\n", header.start(), header.start() + 8196)
-            if end < 0:
-                continue
-            start = end + 4
-            stop = data.find(b"\r\n--", start)
-            value = data[start : stop if stop >= 0 else None].decode("utf-8", "replace")
-            self._remember(value)
+        for header in re.finditer(rb"(?im)^content-disposition[ \t]*:[^\n]*(?:\n[ \t][^\n]*)*", data):
+            limit = header.start() + 8196
+            for line in (b"\r\n", b"\n"):
+                end = data.find(line * 2, header.start(), limit)
+                if end < 0:
+                    continue
+                names = PartHeader.read(header[0].rstrip(b"\r") + b"\r\n\r\n").possible_names
+                if any(map(CREDENTIAL.fullmatch, names)):
+                    start, limit = end + 2 * len(line), end
+                    stop = data.find(line + b"--", start)
+                    self._remember(data[start : stop if stop >= 0 else None].decode("utf-8", "replace"))
 
     def _form(self, data: bytes) -> None:
-        if data.startswith(b"--") or b"\r\n--" in data:
+        if data.startswith(b"--") or b"\n--" in data:
             self._multipart(data)
         # ASCII separators cannot split a UTF-8 character. Decode only values with a credential name.
         for field in data.split(b"&"):
