@@ -185,6 +185,9 @@ class RecordCommand:
         parser.add_argument(
             "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
         )
+        parser.add_argument("--app-memory-mib", type=int, help="limit the application container to this many MiB")
+        parser.add_argument("--database-memory-mib", type=int, help="limit the database container to this many MiB")
+        parser.add_argument("--test-heap-mib", type=int, help="limit each test JVM heap to this many MiB")
         JaCoCoOption.add_argument(parser)
         EnvFile.add_argument(parser)
 
@@ -195,6 +198,7 @@ class RecordCommand:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
         from lesstests.record.recording import Recorder, Recording
+        from lesstests.subject.resources import MemoryLimits
         from lesstests.subject.subjects import Runners, SuiteCatalog
 
         subject = SuiteCatalog.subject(args.subject, args.suite)
@@ -203,16 +207,29 @@ class RecordCommand:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
+        limits = MemoryLimits(args.app_memory_mib, args.database_memory_mib, args.test_heap_mib)
+        recording.check_memory(limits.facts())
         built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
+        connection = subject.connect(EnvFile.read(args.env_file), jacoco)
+        verify = limits.apply(connection)
         print(f"Compiling a copy of {project} ...", flush=True)
         built.prepare()
-        connection = subject.connect(EnvFile.read(args.env_file), jacoco)
+        if limits.test_heap is not None:
+            connection.settings.heap_arguments(built.jvm_arguments)
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
         runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
         recorder = Recorder(
-            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
+            suite,
+            runner,
+            connection.service,
+            connection.proxy,
+            recording,
+            reset,
+            connection.code,
+            subject.redo_skipped,
+            verify,
         )
         meta = {
             "subject": subject.name,
@@ -223,6 +240,8 @@ class RecordCommand:
             "restcov_base_path": subject.restcov_base_path,
             **subject.meta(),
         }
+        if limits.facts():
+            meta["memory_limits"] = limits.facts()
         tests = None
         if args.only is not None:
             pattern = re.compile(args.only)

@@ -146,6 +146,7 @@ class FakeRecorder:
         reset: Any = None,
         code: Any = None,
         redo_skipped: int = 0,
+        verify: Any = None,
     ) -> None:
         self.suite = suite
         self.service = service

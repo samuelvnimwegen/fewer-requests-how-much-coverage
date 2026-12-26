@@ -180,6 +180,8 @@ class MergeStudy:
         folder = MergeFolder(out)
         folder.check_outside(self._recording)
         meta = self._recording.meta()
+        # Merge runs its own tests without the limits requested for Record.
+        meta.pop("memory_limits", None)
         subject = SuiteCatalog.recorded(meta)
         if not subject.toolchain.mergeable:
             suite = meta.get("suite")
