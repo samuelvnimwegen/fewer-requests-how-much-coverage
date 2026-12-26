@@ -85,6 +85,8 @@ class GapReport:
                 if method not in entry:
                     continue
                 op = entry[method]
+                if "$ref" in op:
+                    raise ValueError("Inline referenced operation definitions before running gaps.")
                 name = f"{method.upper()} {path}"
                 items.add(("operation", name, ""))
                 responses = op.get("responses", {})

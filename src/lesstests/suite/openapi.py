@@ -280,10 +280,10 @@ class OpenApiRoutes:
                         for segment in full.split("/")
                     )
                     routes.append(_Route(operation.method, operation.name, full, _origin(url), segments))
-            if not routes:
-                raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError, yaml.YAMLError, RecursionError) as error:
             raise ValueError("Check --openapi. Expected OpenAPI 3 or Swagger 2 with operations in paths.") from error
+        if not routes:
+            raise ValueError("Check --openapi. No operations in paths. Inline referenced path definitions first.")
         return cls(routes, calls, document if with_sources else None)
 
     @staticmethod
