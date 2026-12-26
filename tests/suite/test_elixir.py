@@ -49,6 +49,13 @@ def test_incomplete_or_uncertain_recording(tmp_path: Path, events: list[object],
         PhoenixTests.read(write_events(tmp_path / "events", events), code)
 
 
+def test_a_late_result_may_stand_inside_the_next_request(tmp_path: Path) -> None:
+    late = [["owner", ONE], "request", CALL.to_dict(), ["owner", TWO], "request", ["passed", ONE], POST.to_dict()]
+    suite = PhoenixTests.read(write_events(tmp_path / "events", [*late, ["passed", TWO], "done"]), 0)
+    assert suite.outcomes == {ONE: "passed", TWO: "passed"}
+    assert suite.calls == [CALL, POST]
+
+
 def test_a_test_without_the_hook_and_without_requests_may_run_along(tmp_path: Path) -> None:
     plain = "test/name_test.exs:3#NameTest.test plain"
     log = write_events(tmp_path / "events", [["passed", plain], *PASS, "done"])
@@ -285,6 +292,51 @@ def test_every_conntest_request_is_recorded_whatever_sets_the_endpoint(tmp_path:
     }
     assert len(suite.tests) == 4
     assert (tmp_path / "Elixir.Phoenix.ConnTest.beam").read_bytes() == compiled
+
+
+# The first test stops the formatter. The endpoint wakes it during the request of the second test.
+LATE = """
+ExUnit.start(formatters: [LessTests.Formatter], max_cases: 1, seed: 0)
+defmodule Formatter do
+  def pid do
+    Enum.find(Process.list(), fn pid ->
+      with {:dictionary, words} <- Process.info(pid, :dictionary) do
+        words[:"$initial_call"] == {LessTests.Formatter, :init, 1}
+      end
+    end)
+  end
+end
+defmodule Slow do
+  def init(opts), do: opts
+  def call(_, _) do
+    :sys.resume(Formatter.pid())
+    :sys.get_state(Formatter.pid())
+    %{status: 200, resp_body: "{}"}
+  end
+end
+defmodule PetsTest do
+  use ExUnit.Case
+  import Phoenix.ConnTest
+  LessTests.install(__MODULE__)
+  @endpoint Slow
+  test "first", do: :sys.suspend(Formatter.pid())
+  test "second", do: get(build_conn(), "/second")
+end
+"""
+
+
+@pytest.mark.skipif(shutil.which("elixir") is None, reason="Elixir is not installed")
+def test_exunit_may_report_a_test_after_the_next_one_started(tmp_path: Path) -> None:
+    library, script, events = tmp_path / "library.ex", tmp_path / "pets_test.exs", tmp_path / "events"
+    library.write_text(ENDPOINT.partition("defmodule Phoenix.ConnTest")[0] + CONN_TEST, "utf-8")
+    script.write_text(LATE, "utf-8")
+    subprocess.run(["elixirc", str(library)], cwd=tmp_path, check=True)
+    env = dict(os.environ, LESSTESTS_EVENTS=str(events))
+    subprocess.run(["elixir", "-pa", ".", "-r", str(HOOK), str(script)], cwd=tmp_path, env=env, check=True)
+    log = [json.loads(line) for line in events.read_text("utf-8").splitlines()]
+    assert log[log.index("request") + 1][0] == "passed"
+    suite = PhoenixTests.read(events, 0)
+    assert [(call.test.partition(".test ")[2], call.target) for call in suite.calls] == [("second", "/second")]
 
 
 def test_a_recording_without_requests_says_which_files_to_choose(
