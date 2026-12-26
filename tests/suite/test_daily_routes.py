@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from lesstests.cli import main
+from lesstests.suite.daily import DailyItems, DailyPick
 
 
 @pytest.fixture
@@ -25,6 +26,31 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _daily(kept: str, *args: str) -> dict[str, list[str]]:
     main(["daily", "--run", ".", "--kept", kept, "--out", "plan.json", *args])
     return json.loads(Path("plan.json").read_text())["dropped"]
+
+
+def test_joined_layout_uses_marks_for_daily_sources(run: Path) -> None:
+    assert DailyItems.direct(run) == {}
+    assert DailyItems.available(run)
+    assert DailyItems.available(run.with_name("other.jsonl")) is False
+    Path("exchanges.jsonl").unlink()
+    assert DailyItems.available(run) is False
+
+
+@pytest.mark.parametrize("kept", [[], ["first", "second", "unknown"]])
+def test_daily_rejects_empty_or_foreign_kept_lists(run: Path, kept: list[str]) -> None:
+    main(["reduce", "--recording", str(run), "--out", "pick"])
+    with pytest.raises(ValueError, match="nonempty.*same recording"):
+        DailyPick(run.parent, kept)
+
+
+def test_daily_export_preserves_an_existing_plan(run: Path) -> None:
+    main(["reduce", "--recording", str(run), "--out", "pick"])
+    plan = Path("plan.json")
+    plan.write_text("reviewed")
+    pick = DailyPick(run.parent, ["first", "second"])
+    with pytest.raises(FileExistsError):
+        pick.save(plan)
+    assert plan.read_text() == "reviewed"
 
 
 def test_daily_keeps_the_literal_operation_a_percentage_lost(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -116,3 +142,10 @@ def test_daily_uses_the_witness_of_an_observed_check_even_with_a_plain_test_firs
     main(["reduce", "--recording", str(run), "--out", "pick", "--looks", "looks.json", "--keep", "must.txt"])
     Path("looks.json").unlink()
     assert _daily("pick/cover.txt") == {"third": ["first", "second"]}
+
+
+def test_direct_sources_require_a_positive_recording_time(tmp_path: Path) -> None:
+    layout = tmp_path / "suite.jsonl"
+    layout.write_text(json.dumps({"tests": ["a"], "sources": {"a": "a" * 64}, "recorded": 0}))
+    with pytest.raises(ValueError, match="Invalid in process sources"):
+        DailyItems.direct(layout)

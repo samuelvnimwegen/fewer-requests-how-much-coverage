@@ -265,6 +265,7 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     join = SuiteJoin(marks)
     exchanges = tmp_path / "exchanges.jsonl"
     exchanges.write_text(_exchange(12) + '\n{"ns":7,"error":"broken"}\n' + _exchange(0) + _exchange(9))
+    assert join.retried == 0
     expected = join.run_folder(tmp_path)
     layout = tmp_path / "suite.jsonl"
     content = layout.read_bytes()
@@ -275,6 +276,10 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])["request_count"] == count
     assert (count, head.calls, head.unowned, join.unanswered, join.retried) == (1, [], 2, 1, 1)
     assert SuiteRecording.load(layout).unanswered == 1
+    assert (join.with_requests, join.incomplete) == ({"a"}, 0)
+    exchanges.write_text(json.dumps({**json.loads(_exchange(7)), "incomplete": True}))
+    join.write(tmp_path)
+    assert (join.with_requests, join.incomplete) == ({"b"}, 1)
 
 
 def test_join_refuses_overlapping_windows_before_writing(tmp_path: Path) -> None:

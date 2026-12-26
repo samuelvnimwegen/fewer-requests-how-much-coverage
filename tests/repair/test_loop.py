@@ -1,6 +1,6 @@
 import pytest
 
-from lesstests.repair.loop import OutOfRuns, RepairLoop
+from lesstests.repair.loop import OutOfRuns, Repair, RepairLoop
 
 PLAN = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "b1", "b2", "b3", "c1", "c2"]
 SCOPE = {test: test[0] for test in PLAN}
@@ -40,6 +40,7 @@ def test_a_test_that_needs_an_earlier_test_gets_it_back() -> None:
     suite = FakeSuite()
     loop = RepairLoop(PLAN, SCOPE, ["a1", "a5", "a6", "b3"], suite)
     repair = loop.repair("a5")
+    assert loop.repairs == [repair]
     assert (repair.repaired, repair.added, repair.candidates) == (True, ["a2"], ["a2", "a3", "a4"])
     assert loop.repaired_list() == ["a1", "a2", "a5", "a6", "b3"]
     assert all(SCOPE[test] == "a" for run in suite.runs for test in run)
@@ -285,3 +286,38 @@ def test_trying_every_complement_does_not_scan_each_part_for_each_id() -> None:
     assert attempts[-1] == plan[:-2] + plan[-1:]
     assert len({tuple(attempt) for attempt in attempts}) == len(attempts)
     assert comparisons < 10 * len(plan)
+
+
+def test_shrink_returns_the_working_subset_it_records() -> None:
+    loop = RepairLoop(PLAN, SCOPE, ["a5"], FakeSuite())
+    repair = Repair("a5", ["a1", "a2"])
+    assert loop.shrink("a5", repair.candidates, repair) == repair.added == ["a2"]
+
+
+def test_a_second_repair_cannot_break_the_first_one() -> None:
+    plan = ["setup", "first", "change", "second"]
+
+    def run(tests: list[str]) -> set[str]:
+        if "change" in tests:
+            return {"first"}
+        return {"second"} if "setup" in tests else {"first", "second"}
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, "api"), ["first", "second"], run)
+    first, second = loop.repair_all(["first", "second"])
+    assert first.repaired and not second.repaired
+    assert loop.repaired_list() == ["setup", "first", "second"]
+
+
+def test_shrink_finds_three_required_tests_within_the_run_budget() -> None:
+    plan = ["a", "b", "c", "d", "e", "f", "red"]
+    attempts = 0
+
+    def run(tests: list[str]) -> set[str]:
+        nonlocal attempts
+        if attempts == 19:
+            raise OutOfRuns
+        attempts += 1
+        return set() if {"a", "c", "d"}.issubset(tests) else {"red"}
+
+    repair = RepairLoop(plan, dict.fromkeys(plan, "api"), ["red"], run).repair("red")
+    assert repair.repaired and repair.added == ["a", "c", "d"]

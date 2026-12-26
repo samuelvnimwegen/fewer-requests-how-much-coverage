@@ -54,6 +54,7 @@ def test_only_the_owned_request_with_a_known_target_can_be_kept(tmp_path: Path) 
     join = SuiteJoin([Mark("case", 10, 20, "passed")])
     head, count = join.write(tmp_path)
     assert (head.unanswered, count, join.with_requests) == (3, 1, {"case"})
+    assert (head.unowned, join.retried) == (0, 0)
     suite = SuiteRecording.load(tmp_path / "suite.jsonl")
     assert suite.calls == [Call("case", "POST", "/pets", None, b"{}")]
 
