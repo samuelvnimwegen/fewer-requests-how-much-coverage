@@ -495,6 +495,12 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if (args.run / "lesstests.jar").is_file():
+            print(
+                "Warning: A build stopped between JVM test plans can leave a partial recording. "
+                "Check that the build finished and the test count is what you expected.",
+                file=sys.stderr,
+            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)

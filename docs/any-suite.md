@@ -121,7 +121,9 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 
 Run one module and test task at a time. Keep tests, data rows and forks serial.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
-Each serial fork checks the earlier logs and reads them again at the end. A stop between complete plans cannot be detected.
+Each serial fork checks the earlier logs and reads them again at the end.
+A stop between complete plans leaves valid logs. Keep `lesstests.jar` in the run folder so `join` can remind you
+to check that the build finished and the test count matches.
 The listener appends across forks. Never reuse the marks file. Stop `watch` and run
 `lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
