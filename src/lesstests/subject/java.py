@@ -8,7 +8,7 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -43,7 +43,7 @@ class MaskedJava:
 
     # Literals match before comments, so a "/*" inside a string can't open a comment.
     _LITERALS_AND_COMMENTS = re.compile(
-        r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+        r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
     )
 
     def __init__(self, text: str) -> None:
@@ -119,9 +119,10 @@ class JavaSuite:
     """The TestNG tests in one package of a Maven project, such as `generations.single_agent`."""
 
     _PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+    _TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([\w$]+)(?![\w$])[^;{}]*\{")
     TEST_METHOD = re.compile(
         r"@Test\b(?P<args>\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*"
-        r"public\s+(?:final\s+)?void\s+(?P<name>\w+)\s*\("
+        r"public\s+(?:final\s+)?void\s+(?P<name>[\w$]+)\s*\("
     )
     _CLASS_TEST = re.compile(
         r"@Test\b(?:\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*(?:public\s+)?(?:(?:final|abstract)\s+)*class\b"
@@ -170,15 +171,36 @@ class JavaSuite:
         if self._CLASS_TEST.search(source):
             raise ValueError(f"{path} puts @Test on the class, which lesstests does not support")
         package = self._PACKAGE.search(source)
-        class_name = f"{package.group(1)}.{path.stem}" if package else path.stem
+        prefix = f"{package.group(1)}." if package else ""
         return [
-            (
-                JavaTest(class_name, match.group("name")),
-                java.text[match.start() : java.closing(source.index("{", match.end())) + 1],
-            )
-            for match in self.TEST_METHOD.finditer(source)
-            if not self._DISABLED.search(match.group("args") or "")
+            (JavaTest(prefix + owner, match.group("name")), java.text[match.start() : java.closing(body) + 1])
+            for owner, match, body in self.methods(java)
         ]
+
+    @classmethod
+    def methods(cls, java: MaskedJava) -> Iterator[tuple[str, re.Match[str], int]]:
+        """Find enabled TestNG methods in their declaring classes.
+
+        Yields:
+            The binary class name without the package, the declaration and the opening brace of the body.
+        """
+        declarations = iter(cls._TYPE.finditer(java.masked))
+        upcoming = next(declarations, None)
+        owners: list[tuple[str, int]] = []
+        for match in cls.TEST_METHOD.finditer(java.masked):
+            if cls._DISABLED.search(match.group("args") or ""):
+                continue
+            while upcoming is not None and upcoming.start() < match.start():
+                while owners and owners[-1][1] < upcoming.start():
+                    owners.pop()
+                owners.append((upcoming.group(1), java.closing(upcoming.end() - 1)))
+                upcoming = next(declarations, None)
+            while owners and owners[-1][1] < match.start():
+                owners.pop()
+            if owners:
+                # A parameter annotation can contain an array initializer before the real body.
+                parameters_end = java.closing(match.end() - 1)
+                yield "$".join(name for name, _ in owners), match, java.masked.index("{", parameters_end)
 
 
 class SourceFix(Protocol):
@@ -794,10 +816,19 @@ class TestNgLauncher:
 
         Returns:
             The outcome of every test.
+
+        Raises:
+            ValueError: If TestNG also ran an unrequested nested test.
         """
         if not tests:
             return {}
         found = self._index(reports / "testng-results.xml")
+        # TestNG can automatically run public nested classes even with an explicit method list.
+        for extra in sorted(found.keys() - set(tests)):
+            if "$" in extra.class_name and any(extra.class_name.startswith(t.class_name + "$") for t in tests):
+                raise ValueError(
+                    f"TestNG also ran {extra.id}. Its traffic cannot be separated from the requested tests"
+                )
         return {test: found.get(test, Outcome.ERROR) for test in tests}
 
     @staticmethod
