@@ -231,3 +231,30 @@ def test_looks_hides_credentials_without_changing_the_evidence(tmp_path: Path) -
     assert "hidden" in text and "example_" not in text
     data = json.loads((tmp_path / "looks.json").read_text())
     assert data["tests"][name]["checks"][0]["command"] == "example_query"
+
+
+@pytest.mark.parametrize(
+    ("recorded", "requested", "status"),
+    [
+        ("//old/x", "//other/x", 502),
+        ("//old/x", "/x", 502),
+        ("/x", "//other/x", 502),
+        ("//old/x?b=1&a=2", "//old/x?a=2&b=1", 201),
+        ("https://api.example//old/x", "//old/x", 201),
+        ("//old/x", "http://api.example//other/x", 502),
+        ("//old/x", "//old%2Fx", 502),
+    ],
+)
+def test_replay_preserves_the_full_origin_path(recorded: str, requested: str, status: int) -> None:
+    with Replay() as replay:
+        replay.calls = [Call("one", "GET", recorded, 201, answer_body=b"ok")]
+        connection = HTTPConnection("127.0.0.1", replay.port, timeout=3)
+        try:
+            connection.request("GET", requested)
+            response = connection.getresponse()
+            assert response.status == status
+            assert replay.diverged == (status == 502)
+            assert replay.index == int(status == 201)
+            assert response.read() == (b"ok" if status == 201 else b"")
+        finally:
+            connection.close()
