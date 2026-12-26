@@ -198,3 +198,35 @@ def test_copy(): pass
     assert "covering test did not run" in result.stdout
     assert "1 ran, 1 left out, 0 new or changed" in result.stdout
     assert _pytest(tmp_path, "--lesstests-daily", "daily.json", "-k", "kept").returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("first", "retry", "expected"),
+    [
+        (("passed", "passed", "rerun"), ("skipped", None, "passed"), 1),
+        (("passed", "rerun", "passed"), ("passed", "skipped", "passed"), 1),
+        (("passed", "passed", "rerun"), ("passed", "passed", "passed"), 0),
+    ],
+)
+def test_daily_requires_one_complete_attempt(
+    tmp_path: Path, first: tuple[str, ...], retry: tuple[str | None, ...], expected: int
+) -> None:
+    from types import SimpleNamespace
+
+    from lesstests.suite.plugin.daily import Daily
+
+    path = tmp_path / "daily.json"
+    plan = {"version": 1, "recorded": 1, "sources": {"kept": "a" * 64, "copy": "b" * 64}, "dropped": {"copy": ["kept"]}}
+    path.write_text(json.dumps(plan))
+    daily = Daily(path)
+    daily.required.add("kept")
+    for attempt in (first, retry):
+        for when, outcome in zip(("setup", "call", "teardown"), attempt, strict=True):
+            if outcome:
+                report = SimpleNamespace(
+                    nodeid="kept", when=when, passed=outcome == "passed", skipped=outcome == "skipped", failed=False
+                )
+                daily.pytest_runtest_logreport(report)
+    session = SimpleNamespace(exitstatus=0, config=SimpleNamespace(option=SimpleNamespace(collectonly=False)))
+    daily.pytest_sessionfinish(session)
+    assert session.exitstatus == expected
