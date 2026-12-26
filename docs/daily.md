@@ -59,7 +59,8 @@ If a merge changes the file or an earlier plan has no checksum, make a new plan
 with `lesstests daily` as shown above. Use plans only from a trusted source.
 It holds the recording time, test ids,
 SHA256 hashes of test files, a list of covering ids for each dropped test and the
-relative paths of Python files that the suite read as data.
+relative paths of Python files that the suite read as data. A JavaScript plan holds the
+relative paths and hashes of the helpers, data, snapshots and settings of the tests.
 Even an id can expose a secret in a parameter. Never commit or upload the run
 folder, logs, reports or credentials. Ignore them in Git.
 
@@ -247,6 +248,28 @@ Only tests collected together can cover one another. With Jest and Vitest
 this can mean one file at a time. **Run the full Playwright suite.** Its helper
 can replay a list of selected ids but cannot safely exclude individual tests
 while still discovering new ones.
+
+A change of a helper, a data file, a snapshot or the settings brings back every JavaScript test. The run
+prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
+import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
+a test file this holds only for the tests of that file. Make the plan again after an update of lesstests, since an older
+JavaScript plan holds only the test files.
+
+### What counts as a change
+
+Application code never counts, because the tests are there to check it.
+
+| Runner | Brings tests back | Goes unseen |
+| --- | --- | --- |
+| pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See the [limits](#limits). | Other data files, packages and settings outside the test folder. |
+| Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
+| JUnit, TestNG | The compiled test class. | Base classes, helper classes and resources. |
+| Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
+
+A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
+a word in its name. The application is every script that no test reaches, an `index`, `app`, `main` or `server`
+file next to `package.json` or in its `src`, `lib` or `app` folder, and all that these import. A script that only
+tests import counts as a helper, even in `src/`.
 
 ### JUnit and TestNG
 
