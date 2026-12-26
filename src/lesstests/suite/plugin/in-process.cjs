@@ -46,6 +46,65 @@ exports.start = function (now) {
     dc.subscribe(name, handler);
     subscriptions.push(() => dc.unsubscribe(name, handler));
   }
+  observe("lesstests.fetch", call => {
+    if (!serving.getStore()) call.record = record;
+  });
+  function record(request, invoke) {
+    const url = new URL(request.url);
+    const row = { ns: now(), method: request.method, target: url.pathname + url.search };
+    const readers = new Set();
+    function finish(error) {
+      if (!pending.delete(finish)) return;
+      if (error) row.error = error;
+      for (const reader of readers) reader.cancel().catch(() => {});
+      fs.appendFileSync(output, JSON.stringify(row) + "\n");
+    }
+    async function body(message) {
+      if (!message.body) return "";
+      const reader = message.clone().body.getReader();
+      readers.add(reader);
+      const chunks = [];
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) return Buffer.concat(chunks).toString("base64");
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        readers.delete(reader);
+      }
+    }
+    pending.add(finish);
+    const upload = body(request).catch(() => finish("Incomplete fetch upload"));
+    function answered(response) {
+      if (!pending.has(finish)) return;
+      if (!response?.status) return finish("No HTTP response from fetch handler");
+      row.status = response.status;
+      Promise.all([upload, body(response)]).then(([sent, received]) => {
+        row.request_body = sent;
+        row.answer_body = received;
+        finish();
+      }, () => finish("Incomplete fetch answer"));
+    }
+    let result;
+    try {
+      result = serving.run(true, invoke);
+    } catch (error) {
+      finish("Fetch handler threw");
+      throw error;
+    }
+    if (typeof result?.then === "function") {
+      return result.then(response => {
+        answered(response);
+        return response;
+      }, error => {
+        finish("Fetch handler rejected");
+        throw error;
+      });
+    }
+    answered(result);
+    return result;
+  }
 
   // Match each HTTP/1 request from this worker to the receiving socket, including reuse.
   function sent(socket, call) {

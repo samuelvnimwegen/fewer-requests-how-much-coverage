@@ -87,6 +87,30 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
   `join` counts these as unanswered. A connection that never reaches a server leaves no row.
   Keep the files private.
 
+### Requests sent straight to a handler
+
+Hono's `app.request` constructs a Request and calls `app.fetch` without a socket.
+Add this in the test helper just after creating the app, before sending requests.
+Use the same `--in-process` command as above.
+
+```js
+if (process.env.LESSTESTS_FETCH) {
+  app.fetch = require(process.env.LESSTESTS_FETCH)(app.fetch);
+}
+```
+
+In an ES module use `createRequire(import.meta.url)` from `node:module` for `require`.
+Wrap the function that takes a standard Request and returns a Response or a promise.
+For Elysia replace both occurrences of `app.fetch` with `app.handle`. For a Next.js
+route, wrap the imported function in the test and call the returned function.
+This only covers direct calls through that wrapper. The application needs no change.
+I ran Hono 4.13.28, Elysia 1.4.34 and a direct Next.js 16.5.3 route on Node 22.23.5.
+
+The wrapper reads clones and returns the original response. Use finite bodies that
+fit in memory. Cloning can buffer streams and affect backpressure. A handler that
+throws, a body that cannot be cloned or a copy still open when the runner stops
+counts as unanswered. The wrapper is active only during recording.
+
 ### Jest
 
 ```bash

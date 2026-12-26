@@ -314,3 +314,62 @@ fastify.inject("/test", () => fastify.inject("/again", () => {
     recording = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
     assert [call.target for call in recording.calls] == ["/test", "/again"]
     assert all(call.request_body == b"hi" and call.answer_body == b"onetwo" for call in recording.calls)
+
+
+def test_direct_fetch_preserves_results_and_records_outer_requests_once(node: str, tmp_path: Path) -> None:
+    script = r"""
+const assert = require("node:assert/strict");
+const Marks = require(process.argv[1]);
+const wrap = require(process.argv[2]);
+const data = Buffer.alloc(160001, 255);
+const failure = new Error("expected");
+const nested = wrap(() => new Response("inside"));
+const app = {
+  fetch: wrap(async function(req, extra) {
+    assert.equal(this, app);
+    assert.equal(extra, 42);
+    assert.equal(await nested(new Request("http://x/inner")).text(), "inside");
+    assert.deepEqual(Buffer.from(await req.arrayBuffer()), data);
+    return new Response(data, {status:201});
+  })
+};
+const response = new Response(null, {status:204});
+const sync = wrap(() => response);
+const input = new Request("http://x/b");
+assert.equal(sync(input), response);
+const m = new Marks();
+m.select(1, "api.js", ["first"]);
+m.start(1);
+(async () => {
+  const request = new Request("http://x/a%20b?q=%2F", {method:"POST", body:data});
+  const result = await app.fetch(request, 42);
+  assert.equal(result.status, 201);
+  assert.deepEqual(Buffer.from(await result.arrayBuffer()), data);
+  assert.equal(sync(input), response);
+  assert.throws(() => wrap(() => { throw failure; })(input), e => e === failure);
+  await assert.rejects(wrap(async () => { throw failure; })(input), e => e === failure);
+  const unread = wrap(() => new Response(new ReadableStream({})));
+  assert.equal(unread(input).status, 200);
+  await new Promise(resolve => setImmediate(resolve));
+  m.end(1, "passed");
+  m.write();
+  assert.equal(sync(input), response);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+    env = dict(
+        os.environ,
+        LESSTESTS_MARKS=str(tmp_path / "marks.jsonl"),
+        LESSTESTS_EXCHANGES=str(tmp_path / "exchanges.jsonl"),
+        LESSTESTS_RUNNER="mocha",
+        LESSTESTS_FILE="",
+    )
+    folder = Watch.plugin_folder()
+    subprocess.run(
+        [node, "-e", script, folder / "marks.cjs", folder / "fetch-app.cjs"], env=env, check=True, timeout=15
+    )
+    join = SuiteJoin.read(tmp_path / "marks.jsonl")
+    first, second = join.run_folder(tmp_path).calls
+    assert (first.method, first.target, first.status) == ("POST", "/a%20b?q=%2F", 201)
+    assert first.request_body == first.answer_body == b"\xff" * 160001
+    assert (second.test, second.target, second.status) == ("mocha#api.js/first@1", "/b", 204)
+    assert join.unanswered == 3

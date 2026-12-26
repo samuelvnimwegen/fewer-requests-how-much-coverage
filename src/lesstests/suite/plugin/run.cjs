@@ -82,6 +82,7 @@ async function main() {
     const log = path.resolve(direct, "exchanges.jsonl");
     fs.writeFileSync(log, "", { flag: "wx" });
     process.env.LESSTESTS_EXCHANGES = log;
+    process.env.LESSTESTS_FETCH = require.resolve("./fetch-app.cjs");
   }
   const temp = file && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
