@@ -48,14 +48,13 @@ module LessTests
       previous = less_tests_last_request
       begin
         status = super
-      rescue Exception # Tests can also catch NotImplementedError. Always raise the original exception again.
+      ensure # A throw also ends a request and no rescue sees it. Timeout.timeout can use one.
         # Rails updates request only after the app returns. Rack already has the current request.
-        current = less_tests_last_request
+        current = less_tests_last_request unless status
         if current && !current.equal?(previous)
           sent = ActionDispatch::Request.new(current.env)
-          LessTests.write("exchanges", **less_tests_fields(sent), error: "Rails request raised", status: nil)
+          LessTests.write("exchanges", **less_tests_fields(sent), error: "Rails request ended early", status: nil)
         end
-        raise
       end
       LessTests.write("exchanges", **less_tests_fields(request), status: response.status,
                       answer_body: Base64.strict_encode64(response.body))
