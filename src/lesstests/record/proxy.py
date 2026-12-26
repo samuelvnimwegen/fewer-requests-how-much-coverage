@@ -119,6 +119,9 @@ class _LoggingServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    # The standard queue of 5 makes a burst of test clients wait for seconds or fail. The system may lower this.
+    request_queue_size = 1024
+
     def __init__(self, listen: Address, handler: type[BaseHTTPRequestHandler], log: "ExchangeLog") -> None:
         if ":" in listen.host:
             self.address_family = socket.AF_INET6
