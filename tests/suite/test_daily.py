@@ -21,10 +21,37 @@ def _pytest(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _export(folder: Path, kept: str) -> Path:
+def _export(folder: Path, kept: str, budget: str | None = None) -> Path:
     path = folder / "daily.json"
     (folder / "kept.txt").write_text(kept)
-    cli.main(["daily", "--run", str(folder), "--kept", str(folder / "kept.txt"), "--out", str(path)])
+    if budget:
+        cli.main(["join", "--run", str(folder)])
+        cli.main(
+            [
+                "reduce",
+                "--recording",
+                str(folder / "suite.jsonl"),
+                "--out",
+                str(folder / "pick"),
+                "--keep",
+                str(folder / "kept.txt"),
+                "--budgets",
+                budget,
+            ]
+        )
+    cli.main(
+        [
+            "daily",
+            "--pick",
+            str(folder / "pick"),
+            "--run",
+            str(folder),
+            "--kept",
+            str(folder / "kept.txt"),
+            "--out",
+            str(path),
+        ]
+    )
     return path
 
 
@@ -43,7 +70,7 @@ def test_daily_tracks_file_at_recording_and_requires_every_covering_test(tmp_pat
     changed = tmp_path / "test_both.py"
     original = changed.read_bytes()
     changed.write_text("def test_both(): assert False\n")
-    plan = _export(tmp_path, "test_a.py::test_a\ntest_b.py::test_b\ntest_restored.py::test_restored\n")
+    plan = _export(tmp_path, "test_a.py::test_a\ntest_b.py::test_b\ntest_restored.py::test_restored\n", "60")
     assert "private" not in plan.read_text()
     saved = json.loads(plan.read_text())
     assert saved["sources"]["test_both.py::test_both"] == hashlib.sha256(original).hexdigest()
@@ -167,5 +194,5 @@ def test_daily_never_drops_failures_skips_retries_or_unreadable_files(tmp_path: 
                 row.pop("source")
             print(json.dumps(row), file=marks)
             print(json.dumps({"ns": i, "method": "GET", "target": "/x", "status": 200}), file=exchanges)
-    plan = json.loads(_export(tmp_path, "ok\n").read_text())
+    plan = json.loads(_export(tmp_path, "ok\n", "25").read_text())
     assert plan["dropped"] == {"copy": ["ok"]}

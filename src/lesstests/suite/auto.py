@@ -17,7 +17,7 @@ from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
 from lesstests.suite.runners import Suite
-from lesstests.suite.watch import MARKS, SuiteJoin, Watch
+from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 
 @dataclass(frozen=True)
@@ -85,7 +85,7 @@ class AutoRun:
             print("No passing test sent a request through the proxy.", file=sys.stderr)
             return 1
         pick = self.out / "pick"
-        summary = picker.reduce([budget], pick, report=self.report)
+        summary = picker.reduce([budget], pick, report=self.report, layout=self.out / LAYOUT)
         kept = pick / f"{budget.label.rstrip('%')}.txt"
         print(ReductionReport(summary).markdown())
         print(f"Pick saved in {kept}")

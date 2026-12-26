@@ -96,6 +96,10 @@ class DailyPlan:
         removals = f"{len(gone)} gone, " if current is not None else ""
         hashes = f"{len(unknown)} without hashes, " if unknown else ""
         verdict = "Record again." if stale else "Keep the plan."
+        if not total:
+            verdict = "This plan never left out any tests. Run the full suite."
+            if unavailable:
+                verdict += " Record again if the suite changed."
         print(
             f"{age}d old, {len(self.sources)} recorded, {removals}{len(missing)} in missing files, "
             f"{hashes}{len(changed)} changed or possibly removed, {len(lost)} of {total} "

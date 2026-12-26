@@ -23,6 +23,12 @@ set `LESSTESTS_SOURCES=1` on the test process, then join and reduce as usual.
 Without repair, use the pick file such as `run/pick/cover.txt` as `--kept`.
 Check that the smaller suite works on its own.
 
+Keep `reduction.json` with the pick. It saves item numbers per test, including the
+routes and observed checks used by that reduction. For a separate repair, pass
+the folder from `reduce`, for example `lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json`.
+The list must include a complete pick. Repair can add tests. If an older reduction
+lacks the items, run `reduce` again with the same options on the original joined recording.
+
 Review `daily.json` before committing it. It holds the recording time, test ids,
 SHA256 hashes of test files and a list of covering ids for each dropped test.
 Even an id can expose a secret in a parameter. Never commit or upload the run
@@ -64,8 +70,8 @@ removed**. For exact counts of gone ids, add `--current ids.txt` with a complete
 current list, one runner id per line. Without discovery the check cannot see
 new tests or tell which methods remain in an edited file.
 
-Exit 1 means record again. At least half the planned omissions are lost or
-none remain. Exit 0 means keep the plan. A missing or broken plan gives exit 2.
+Exit 1 means at least half the planned omissions are lost or there were none.
+If the plan never saved any tests, run the full suite until it changes. Otherwise record again. Exit 0 means keep the plan. A missing or broken plan gives exit 2.
 Age alone does not trigger a new recording.
 
 ## GitHub Actions

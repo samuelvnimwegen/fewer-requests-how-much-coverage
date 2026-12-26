@@ -17,6 +17,7 @@ from lesstests.select.selection import (
     CoverSolution,
     SmallestCover,
 )
+from lesstests.suite.daily import DailyItems
 from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteFile, SuiteRecording
@@ -234,7 +235,9 @@ class SuitePicker:
             (out / "order.txt").unlink(missing_ok=True)
             summary.unlink()
 
-    def reduce(self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False) -> dict[str, Any]:
+    def reduce(
+        self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False, layout: Path | None = None
+    ) -> dict[str, Any]:
         """Pick at every budget and write one list per budget, the run order and `reduction.json`.
 
         Returns:
@@ -269,6 +272,8 @@ class SuitePicker:
             summary["routes"] = self.traffic.shapes.summary()
         if self.required_tests:
             summary["required_tests"] = len(self.required_tests)
+        if layout is not None and DailyItems.available(layout):
+            summary["daily"] = DailyItems.evidence(layout, self, picks)
         write_private(out / "reduction.json", json.dumps(summary, indent=1))
         if any(pick.warning for pick in picks):
             text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()

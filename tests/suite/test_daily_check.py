@@ -119,3 +119,14 @@ def test_a_plan_cannot_read_files_outside_the_project(project: Path, capsys: pyt
     with pytest.MonkeyPatch.context() as monkeypatch:
         monkeypatch.chdir("sub")
         assert "5 in missing files" in _check(capsys, 1)
+
+
+def test_an_unchanged_plan_that_never_saved_tests_does_not_send_me_in_circles(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    plan = json.loads(project.read_text())
+    plan["dropped"] = {}
+    project.write_text(json.dumps(plan))
+    line = _check(capsys, 1)
+    assert "never left out" in line and "full suite" in line
+    assert "Record again" not in line
