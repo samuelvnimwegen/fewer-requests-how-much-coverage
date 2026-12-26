@@ -38,6 +38,11 @@ function measure() {
 }
 
 function now() {
+  // Bun's fake timers also stop performance.now. Without a proxy only the order counts, so step past equal times.
+  if (process.env.LESSTESTS_RUNNER === "bun" && (process.env.LESSTESTS_EXCHANGES || process.env.LESSTESTS_FILE)) {
+    last = Math.max(last + 1000, wall() * 1e6);
+    return last;
+  }
   if (offset === undefined) return 0;
   for (let attempt = 0; attempt < 2; attempt++) {
     if (attempt) offset = measure();

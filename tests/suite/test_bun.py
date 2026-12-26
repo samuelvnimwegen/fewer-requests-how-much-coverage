@@ -8,7 +8,7 @@ from xml.etree import ElementTree
 
 import pytest
 
-from lesstests.suite.watch import Watch
+from lesstests.suite.watch import SuiteJoin, Watch
 
 # Exercise the real launcher and preload with just the Bun hook contract.
 BUN = r"""#!/usr/bin/env node
@@ -25,6 +25,10 @@ const args = process.argv;
 assert(args.includes("--max-concurrency=1"));
 const filepath = args.at(-1);
 assert.equal(process.env.LESSTESTS_SOURCE, filepath);
+const { performance } = require("node:perf_hooks");
+const ticks = performance.now.bind(performance);
+let frozen = false;
+performance.now = () => frozen ? 0 : ticks();
 require(args[args.indexOf("--preload") + 1]);
 const handle = require(process.env.LESSTESTS_FETCH || "node:path");
 async function main() {
@@ -35,11 +39,13 @@ async function main() {
       task.result = { retryCount: i };
       const ctx = {task, skip() { skipped++; task.result.state = "skip" }};
       await around(async () => {
+        frozen = filepath.endsWith("fake.ts");
         fs.appendFileSync("ran", id + "\n");
         if (process.env.LESSTESTS_EXCHANGES) {
           await handle(() => new Response(null))(new Request("http://local/" + id + i));
         }
         task.result.state = id === "one" && !i ? "fail" : "pass";
+        if (id === "one") frozen = false;
       }, ctx);
       if (task.result.state !== "fail") break;
     }
@@ -65,6 +71,17 @@ def bun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     Path("api.ts").touch()
     return ["node", str(Watch.plugin_folder() / "run.cjs"), "bun"]
+
+
+def test_bun_fake_timers_keep_each_request_in_its_test(bun: list[str]) -> None:
+    """Bun's fake timers also stop `performance.now`, and a test can leave them on."""
+    Path("fake.ts").touch()
+    subprocess.run([*bun, "--in-process", "run", "--", "fake.ts"], check=True, timeout=10)
+    recording = SuiteJoin.read(Path("run/marks.jsonl")).run_folder(Path("run"))
+    first, second = [f"bun#fake.ts/group/a%2Fb/same.*@{n}" for n in (1, 2)]
+    assert [(call.test, call.target) for call in recording.calls] == [(first, "/one1"), (second, "/two0")]
+    Path("pick").write_text(second + "\n")
+    subprocess.run([*bun, "--file", "pick", "--", "fake.ts"], check=True, timeout=10)
 
 
 def test_bun_attempts_and_exact_duplicate_selection(bun: list[str]) -> None:
