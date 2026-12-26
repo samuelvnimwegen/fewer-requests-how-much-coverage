@@ -55,6 +55,7 @@ def test_start_pages_cover_supported_setups_and_guides_use_repair_exit_status() 
     for name in [
         "Tornado",
         "phoenix.md",
+        "robot.md",
         "Pest",
         "rust.md",
         "LESSTESTS_FETCH",

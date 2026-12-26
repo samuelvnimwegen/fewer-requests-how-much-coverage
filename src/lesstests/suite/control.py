@@ -1,5 +1,6 @@
 """Receive serial test boundaries on a separate local HTTP port."""
 
+import http.client
 import json
 import threading
 import time
@@ -25,11 +26,27 @@ class Control:
         self.path = path
         self.port = port
         self._active: tuple[str, int] | None = None
+        self._attempts: list[dict[str, object]] = []
         self._marks: dict[str, dict[str, object]] = {}
         self._error = ""
         self._lock = threading.Lock()
         self._offset = time.time_ns() - time.monotonic_ns()
         self._last = 0
+
+    @staticmethod
+    def send(port: int, event: str, test: str) -> None:
+        """Wait for the local control port to acknowledge a test boundary.
+
+        Raises:
+            ValueError: If the control port rejects the mark.
+        """
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request("POST", f"/{event}", test.encode())
+            if connection.getresponse().status != 204:
+                raise ValueError(f"Control port rejected {event} for a test. Discard this run.")
+        finally:
+            connection.close()
 
     def now(self) -> int:
         """Order requests and marks even if the system clock changes or two readings tie.
@@ -74,7 +91,7 @@ class Control:
         with TemporaryDirectory(dir=self.path.parent) as folder:
             pending = Path(folder) / self.path.name
             with private_file(pending) as file:
-                for mark in self._marks.values():
+                for mark in (*self._attempts, *self._marks.values()):
                     file.write(json.dumps(mark) + "\n")
             pending.replace(self.path)
 
@@ -94,10 +111,14 @@ class Control:
     def _mark(self, event: str, test: str) -> str:
         if not test or test != test.strip() or len(test.splitlines()) != 1 or "\x00" in test:
             return "Send one nonempty test id without surrounding whitespace."
-        if event == "/start":
+        if event in ("/start", "/retry"):
             if self._active:
                 return "Tests overlap or an end mark is missing. Run tests serially."
-            if test in self._marks:
+            if event == "/retry":
+                if test not in self._marks:
+                    return "Cannot retry a test without a completed attempt."
+                self._attempts.append({**self._marks[test], "row": "retry"})
+            elif test in self._marks:
                 return "Duplicate test id. Use unique names and disable retries."
             self._active = test, self.now()
         elif event in ("/passed", "/failed", "/skipped"):

@@ -33,6 +33,7 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](dotnet.md) |
 | ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](dotnet.md#nunit-and-mstest) |
 | ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](dotnet.md#nunit-and-mstest) |
+| Robot Framework with RequestsLibrary | `python -m lesstests.suite.robot --control 7702 -- tests` after watch | [Small demo suites](robot.md) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](control.md#go-run-with-go-12612) |
 | Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](rust.md) |
 | Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](any-suite.md#recording-several-apis-in-one-run) |
