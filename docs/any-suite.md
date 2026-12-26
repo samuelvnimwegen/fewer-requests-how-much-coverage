@@ -52,7 +52,7 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * The tests must run one after another. With `pytest-xdist` two tests run at the same moment, and a time can not tell them apart.
 * A test's outcome is the worst of its setup, call and teardown.
-* For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
+* For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 
 ## The items
 

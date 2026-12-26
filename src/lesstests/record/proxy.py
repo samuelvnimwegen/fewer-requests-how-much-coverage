@@ -201,7 +201,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         fault = self._proxy.fault
         token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
         log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
-        sent_ns = time.time_ns()
+        sent_ns = log.request_time()
         self._trailers = Headers()
         try:
             body = self._read_body()
@@ -659,6 +659,14 @@ class ExchangeLog:
         self._lock = threading.Lock()
         self._exchanges: list[Exchange] = []
         self._errors: list[str] = []
+
+    def request_time(self) -> int:
+        """Read the clock used for this recording.
+
+        Returns:
+            The time the proxy received the request, in nanoseconds.
+        """
+        return time.time_ns()
 
     def add(self, exchange: Exchange) -> None:
         """Store one exchange."""

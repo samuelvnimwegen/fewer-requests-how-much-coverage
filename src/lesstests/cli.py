@@ -404,6 +404,7 @@ class WatchCommand:
         parser.add_argument(
             "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
         )
+        parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
 
@@ -419,11 +420,17 @@ class WatchCommand:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
-        watch = Watch(args.listen, args.upstream, args.out)
+        watch = Watch(args.listen, args.upstream, args.out, control=args.control)
 
         def ready() -> None:
             host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
             print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if watch.control_port:
+                print(
+                    f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
+                    flush=True,
+                )
+                return
             print(f"With lesstests installed:\n{watch.installed_pytest}")
             folder = shlex.quote(str(watch.plugin_folder()))
             print("Without lesstests in the suite environment:")

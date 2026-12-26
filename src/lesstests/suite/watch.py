@@ -17,6 +17,7 @@ from typing import Self
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
+from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
 
 EXCHANGES = "exchanges.jsonl"
@@ -31,12 +32,21 @@ class ArrivalLog(ExchangeLog):
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, control: Control | None = None) -> None:
         """Start a new file."""
         super().__init__()
+        self._control = control
         path.parent.mkdir(parents=True, exist_ok=True)
         self._file = path.open("w", buffering=1, encoding="utf-8")
         self._write = threading.Lock()
+
+    def request_time(self) -> int:
+        """Use the same clock for incoming requests and control calls.
+
+        Returns:
+            The request time in nanoseconds.
+        """
+        return self._control.now() if self._control else super().request_time()
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
@@ -45,7 +55,7 @@ class ArrivalLog(ExchangeLog):
     def add_stream(self, exchange: Exchange, started_ns: int) -> None:
         """Use the time the client was still reading when a stream ends after its test."""
         row = {
-            "ns": started_ns,
+            "ns": exchange.sent_ns if self._control else started_ns,
             "method": exchange.request.method,
             "target": exchange.request.target,
             "status": exchange.response.status,
@@ -73,10 +83,11 @@ class ArrivalLog(ExchangeLog):
 class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
-    def __init__(self, listen: Address, upstream: Address, folder: Path) -> None:
+    def __init__(self, listen: Address, upstream: Address, folder: Path, control: int | None = None) -> None:
         """Set up the proxy without opening the port yet."""
         self.folder = folder
-        self._log = ArrivalLog(folder / EXCHANGES)
+        self._control = Control(folder / MARKS, control) if control is not None else None
+        self._log = ArrivalLog(folder / EXCHANGES, self._control)
         self._proxy = RecordingProxy(listen, upstream)
         self._proxy.log = self._log
 
@@ -86,13 +97,27 @@ class Watch:
         Returns:
             The running watch.
         """
-        self._proxy.start()
+        try:
+            self._proxy.start()
+            if self._control:
+                self._control.start()
+        except BaseException:
+            self._proxy.stop()
+            self._log.close()
+            raise
         return self
 
     def __exit__(self, *error: object) -> None:
         """Close the port and the file."""
         self._proxy.stop()
         self._log.close()
+        if self._control:
+            self._control.stop()
+
+    @property
+    def control_port(self) -> int | None:
+        """The local control port when requested."""
+        return self._control.port if self._control else None
 
     @property
     def port(self) -> int:
@@ -171,10 +196,17 @@ class SuiteJoin:
 
         Returns:
             The join.
+
+        Raises:
+            ValueError: If the control run is incomplete or invalid.
         """
+        marks = []
         with path.open(encoding="utf-8") as file:
-            rows = (json.loads(line) for line in file if line.strip())
-            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
+            for row in (json.loads(line) for line in file if line.strip()):
+                if "control_error" in row:
+                    raise ValueError(row["control_error"])
+                marks.append(Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]))
+        return cls(marks)
 
     def owner(self, ns: int) -> str | None:
         """Find the test that was running at a time.
