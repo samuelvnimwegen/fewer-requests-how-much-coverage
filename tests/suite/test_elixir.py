@@ -76,7 +76,7 @@ def fake_mix(monkeypatch: pytest.MonkeyPatch, *, wrong: bool = False) -> list[st
         assert "LessTests.Formatter" in command
         assert not check
         ran.append(command[-1])
-        selected = env.get("LESSTESTS_EXPECT")
+        selected = Path(env["LESSTESTS_EXPECT"]).read_text("utf-8") if "LESSTESTS_EXPECT" in env else ""
         skipped = [["skipped", SKIP]]
         by_id = {ONE: PASS, TWO: FAIL, SKIP: skipped}
         events = PASS if wrong else by_id[selected] if selected else [*PASS, *skipped, *FAIL]
@@ -87,7 +87,54 @@ def fake_mix(monkeypatch: pytest.MonkeyPatch, *, wrong: bool = False) -> list[st
         return subprocess.CompletedProcess(command, 2 if ["failed", TWO] in events else 0)
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(PhoenixTests, "version", staticmethod(lambda: (1, 17)))
     return ran
+
+
+def one_start(monkeypatch: pytest.MonkeyPatch, version: str, order: list[str]) -> list[list[str]]:
+    """Fake a Mix that runs the wanted tests of one start in the given order.
+
+    Returns:
+        The file arguments of every start.
+    """
+    starts: list[list[str]] = []
+
+    def run(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        if command == ["elixir", "--short-version"]:
+            return subprocess.CompletedProcess(command, 0, version + "\n")
+        env = options["env"]
+        assert isinstance(env, dict)
+        wanted = Path(env["LESSTESTS_EXPECT"]).read_text("utf-8").splitlines()
+        starts.append([part for part in command if part.partition(":")[0].endswith("_test.exs")])
+        assert ("--max-requires" in command) == (len(wanted) > 1)
+        by_id = {ONE: PASS, TWO: FAIL}
+        events = [event for test in order if test in wanted for event in by_id[test]]
+        write_events(Path(env["LESSTESTS_EVENTS"]), [*events, "done"])
+        return subprocess.CompletedProcess(command, 2 if TWO in wanted else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    return starts
+
+
+@pytest.mark.parametrize(
+    ("version", "order", "starts"),
+    [
+        ("1.18.0", [ONE, TWO], [2]),
+        ("1.20.5", [ONE, TWO], [2]),
+        ("1.20.5", [TWO, ONE], [2, 1, 1]),
+        ("1.17.3", [ONE, TWO], [1, 1]),
+    ],
+)
+def test_one_start_runs_the_list_if_mix_keeps_its_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, order: list[str], starts: list[int]
+) -> None:
+    ran = one_start(monkeypatch, version, order)
+    report = tmp_path / "report.xml"
+    assert not PhoenixTests.replay([ONE, TWO], report)
+    assert [len(paths) for paths in ran] == starts
+    first = TWO if version == "1.20.5" else ONE
+    assert ran[0][0] == first.partition("#")[0]
+    assert JUnitReport(report).red([ONE, TWO], JUnitIds()) == {TWO}
 
 
 def test_record_uses_suite_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

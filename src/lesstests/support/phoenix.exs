@@ -52,7 +52,8 @@ defmodule LessTests do
 
   def owner(context) do
     name = id(context)
-    if System.get_env("LESSTESTS_EXPECT", name) != name, do: raise("Unexpected Phoenix test")
+    list = System.get_env("LESSTESTS_EXPECT")
+    if list && name not in String.split(File.read!(list), "\n"), do: raise("Unexpected Phoenix test")
     Process.put(__MODULE__, name)
     write(["owner", name])
     :ok
