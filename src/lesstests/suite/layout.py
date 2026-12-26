@@ -44,7 +44,7 @@ class Call:
     @property
     def query(self) -> list[tuple[str, str]]:
         """The query as name and value pairs, empty values included."""
-        return parse_qsl(urlsplit(self.target).query, keep_blank_values=True)
+        return parse_qsl(urlsplit(self.target).query, keep_blank_values=True, errors="surrogateescape")
 
     @staticmethod
     def plain(data: bytes) -> bytes:

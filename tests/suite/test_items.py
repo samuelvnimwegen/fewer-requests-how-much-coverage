@@ -65,3 +65,13 @@ def test_joined_items_are_the_union() -> None:
     rule = TrafficItems(_recording(Call("a", "GET", "/a", 200), Call("b", "GET", "/b", 200)))
     assert rule.of(["a", "b"]).items == rule.per_test["a"].items | rule.per_test["b"].items
     assert rule.of([]).items == frozenset()
+
+
+def test_invalid_query_bytes_do_not_merge_with_each_other_or_valid_text() -> None:
+    encoded = ["%FF", "%FE", "%EF%BF%BD", "%25FF"]
+    calls = [Call(code, "GET", f"/x?{code}=&command={code}", 200) for code in encoded]
+    items = TrafficItems(_recording(*calls)).of(encoded).items
+    for family in ("parameter", "commands"):
+        assert len({item[2] for item in items if item[0] == family and item[2] != "command"}) == len(encoded)
+    assert len({call.query[0][0] for call in calls}) == len(encoded)
+    assert len({call.query[1][1] for call in calls}) == len(encoded)

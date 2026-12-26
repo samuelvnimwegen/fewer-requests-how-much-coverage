@@ -112,8 +112,10 @@ class Document:
 
     def save(self, out: Path) -> None:
         """Write both files in the pick folder."""
-        (out / "report.md").write_text("\n".join(self.markdown), encoding="utf-8")
-        (out / "report.html").write_text("\n".join([*self.html, "</main></body></html>"]), encoding="utf-8")
+        (out / "report.md").write_text("\n".join(self.markdown), encoding="utf-8", errors="backslashreplace")
+        (out / "report.html").write_text(
+            "\n".join([*self.html, "</main></body></html>"]), encoding="utf-8", errors="backslashreplace"
+        )
 
 
 class PickReport:
