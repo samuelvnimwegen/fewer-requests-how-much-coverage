@@ -8,6 +8,8 @@ gradle.projectsEvaluated {
             def tests = System.getenv('LESSTESTS_TESTS')
             def output = System.getenv('LESSTESTS_REPORTS')
             if (marks) {
+                // Each worker can finish its log before failFast cancels the next one.
+                task.doFirst { task.failFast = false }
                 def jar = project.file(System.getenv('LESSTESTS_JAR') ?: new File(new File(marks).parentFile, 'lesstests.jar'))
                 task.classpath = task.classpath + project.files(jar)
                 new java.util.jar.JarFile(jar).withCloseable { file ->
