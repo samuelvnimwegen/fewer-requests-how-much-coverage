@@ -71,6 +71,13 @@ class PartHeader:
 class SuiteRequest(Request):
     """Use the same field names and mode rules for JSON and URL encoded requests."""
 
+    # A second raw `=` means a list like `a=1,b=2`, unless the value is a URL, a path or JSON.
+    _pair = re.compile(
+        r"[A-Za-z_][\w.%~-]*(\[[\w.%~-]*\])*="
+        r"([A-Za-z][A-Za-z0-9+.-]*://.*|[/{\[].*|[^=]*=*|[A-Za-z0-9+.%_~*=\[\]-]*)",
+        re.ASCII,
+    )
+
     @cached_property
     @override
     def fields(self) -> list[tuple[str, Any]]:
@@ -89,21 +96,50 @@ class SuiteRequest(Request):
                 except PartHeader.ERRORS:
                     return []
             offset += len(line) + 2
-        if (
-            len(data) > 8 * 1024 * 1024
-            or b"=" not in data
-            or re.search(rb"[^A-Za-z0-9+.%_~*=&\[\]-]|%(?![\da-fA-F]{2})", data)
-        ):
+        if len(data) > 8 * 1024 * 1024 or not self._is_form(data):
             return []
         try:
             pairs = parse_qsl(
-                data.decode("ascii"), keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=4096
+                data.decode("utf-8"), keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=4096
             )
         except ValueError:
             return []
         if any(not name for name, _ in pairs):
             return []
         return [("." + name.translate(self._escape), value) for name, value in pairs]
+
+    @classmethod
+    def _is_form(cls, data: bytes) -> bool:
+        """Accept encoded pairs, and raw characters only when the names look like field names.
+
+        A raw space stays out, since `name=John Doe` and `error=disk full` look the same.
+
+        Returns:
+            Whether the text can be read as a form.
+        """
+        if b"=" not in data or data.startswith(b"[") or re.search(rb"%(?![\da-fA-F]{2})", data) or cls._is_blob(data):
+            return False
+        if not re.search(rb"[^A-Za-z0-9+.%_~*=&\[\]-]", data):
+            return True
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            return False
+        return " " not in text and text.isprintable() and all(map(cls._pair.fullmatch, text.split("&")))
+
+    @staticmethod
+    def _is_blob(data: bytes) -> bool:
+        """Recognize a whole body of padded base64 or a padded token.
+
+        Returns:
+            Whether the final `=` is padding.
+        """
+        if re.fullmatch(rb"eyJ[^=]*=+", data):
+            return True
+        if not re.fullmatch(rb"[A-Za-z0-9+/_-]+={1,2}", data):
+            return False
+        mixed = all(re.search(kind, data) for kind in (rb"[A-Z]", rb"[a-z]", rb"[0-9]"))
+        return data.endswith(b"==") or (mixed and len(data) % 4 == 0)
 
     @classmethod
     def _parts(cls, data: bytes, offset: int) -> list[tuple[str, Any]]:

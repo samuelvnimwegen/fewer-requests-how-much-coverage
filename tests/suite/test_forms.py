@@ -80,6 +80,56 @@ def test_other_or_incomplete_bodies_give_no_partial_form_items(body: bytes) -> N
     assert _pick(body).families(["0"]) == {"operation": 1, "status": 1}
 
 
+@pytest.mark.parametrize(
+    ("body", "fields"),
+    [
+        ("email=a@b.com&password=p!ss$1", {".email", ".password"}),
+        ("url=https://x.y/z?q=1&title=a", {".url", ".title"}),
+        ("next=/home?tab=2", {".next"}),
+        ("user[email]=a@b.com&user[tags][]=x", {r".user\[email\]", r".user\[tags\]\[\]"}),
+        ('payload={"text":"a=b"}&x=1', {".payload", ".x"}),
+        ("token=abc/def==&name=José", {".token", ".name"}),
+        ("date=2026-12-26T10:00:00Z", {".date"}),
+    ],
+)
+def test_forms_can_hold_raw_characters_in_a_value(body: str, fields: set[str]) -> None:
+    """Requirement: A client such as `curl -d` sends the text as typed, and its fields still count."""
+    items = _pick(body.encode()).target.items
+    assert {item[2] for item in items if item[0] == "fields"} == fields
+
+
+def test_a_raw_value_follows_the_mode_rule() -> None:
+    modes = {item[2:] for item in _pick(b"type=a:b", b"type=a/b").target.items if item[0] == "modes"}
+    assert modes == {(".type", '"a:b"'), (".type", '"a/b"')}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"name=John Doe",
+        b"a=1&b=2 means both",
+        b"id=1,name=Rex",
+        b"a=x@y;b=2",
+        b"cn=John,ou=People,dc=example",
+        b"https://x.y/?a=1&b=2",
+        b"a=1&amp;b=x@y",
+        b"{user(id=1){name}}",
+        b"FOO=/bar\n",
+        b"a=10%&b=x@y",
+        b"a=x@y&b",
+        b"a=\xff@",
+        b"a=\x00@",
+        b"[a=1",
+        b"YQ==",
+        b"aGVsbG8gd29ybGQ=",
+        b"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc=",
+    ],
+)
+def test_text_that_is_no_form_gives_no_fields(body: bytes) -> None:
+    """Requirement: Prose, lists, URLs, code and base64 never become field names."""
+    assert "fields" not in _pick(body).families(["0"])
+
+
 def test_multipart_large_upload_still_contributes_its_name_and_file_presence() -> None:
     picker = _pick(_part(b"asset", b"x" * (9 * 1024 * 1024), True) + b"--xyz--")
     assert picker.families(["0"])["fields"] == 2

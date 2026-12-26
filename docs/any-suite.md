@@ -212,8 +212,10 @@ For URL encoded requests, `reduce` decodes UTF-8 names and values, including rep
 Values stay strings, so `type=1` follows the same mode rule as `{"type":"1"}`. A spelling like `true` stays a string.
 Names use the same path escaping as JSON. With no media header, a plain text body like `a=b` can also look like a form.
 The reader needs complete percent escapes and named pairs, with at most 4096 pairs and 8 MiB of encoded data.
-Apart from those escapes it accepts only ASCII letters, digits and the characters `+ . _ ~ * - = & [ ]`.
-Any other raw character, such as a space, a line break or the `@` in `email=a@b.com`, means the body adds no fields.
+Characters such as `@`, `:` and `/` can stand raw in a value, as in `email=a@b.com` from `curl -d`. Each name must then
+look like a field name, such as `user[email]`, and only a URL, a path or JSON can hold another `=`.
+A body with a raw space or line break adds no fields, because `name=John Doe` can also be a line of a log.
+Encode the space to count it. A body that is one padded base64 text is no form either.
 
 For multipart forms it counts the name of each field and adds a path like `.photo[file]` for a file upload.
 File names, contents and other multipart values add no items. The recording still contains raw bytes, so keep it private.
