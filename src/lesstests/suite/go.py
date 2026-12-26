@@ -94,6 +94,8 @@ class GoTests:
             ids: list[str] = []
             marked: set[str] = set()
             calls: list[Call] = []
+            unanswered = 0
+            owners: set[str] = set()
             with log.open(encoding="utf-8") as stream:
                 for line in stream:
                     row = json.loads(line)
@@ -107,22 +109,28 @@ class GoTests:
                             )
                         marked.add(test)
                         ids.append(test)
+                        continue
+                    owners.add(row["test"])
+                    if "error" in row:
+                        unanswered += 1
                     else:
                         calls.append(Call.from_dict(row))
-            if not calls or not {call.test for call in calls}.issubset(marked):
+            if not owners or not owners.issubset(marked):
                 raise ValueError(
                     "Expected handler calls owned by marked tests. Check lessTests and lessTestsServeHTTP."
                 )
             tests = cls(ids)
             results = tests._results(events, result.returncode, recording=True)
         outcomes = {"go#" + name: "passed" if results[name] == "pass" else "skipped" for name in tests.names}
-        suite = SuiteRecording(ids, outcomes, calls)
+        suite = SuiteRecording(ids, outcomes, calls, unanswered=unanswered)
         path.parent.mkdir(parents=True, exist_ok=True)
         with private_file(path, exclusive=True) as output:
             suite.write_head(output, len(calls))
             for call in calls:
                 print(json.dumps(call.to_dict()), file=output)
         print(f"Recorded {len(calls)} calls from {len(ids)} marked Go tests in {path}.")
+        if unanswered:
+            print(f"{unanswered} with no answer.")
 
     def run(self, path: Path, serial: list[Path] | None = None) -> int:
         """Run the selected paths and verify which test bodies the hook entered.
