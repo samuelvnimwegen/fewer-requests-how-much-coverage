@@ -52,9 +52,28 @@ lesstests join --run runs/meili
 * A request with no answer from the API counts once as unanswered and stays out of the layout. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
-* The tests must run one after another. Disable pytest-xdist workers with `-n 0` when recording. The plugin refuses distributed runs because workers would write the same file. The join rejects overlapping test times and tests that end before they start.
+* With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
 * For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
+
+## Parallel recording
+
+If the suite reads its base URL from `BOOKS_URL`, start the API once on port 7701 and run this command.
+
+```bash
+lesstests watch --listen 0 --upstream 7701 --out run --workers 4 --url-env BOOKS_URL
+```
+
+Run the printed command in the suite folder. Stop the proxy after the run and use `lesstests join --run run` as usual.
+
+* `--workers 4` opens four free ports on the same host as `--listen`. The main process gets the `--listen` port to itself. Its calls count as outside every test.
+* `--url-env` defaults to `API_URL`. Each worker must use its own value, including the port, for every API call. Wait for all calls before ending each test.
+* For pytest, install pytest-xdist in the suite environment. The plugin sets the URL before loading the first `conftest.py`. Use local workers and keep the printed worker count. Avoid `--dist=each`, which repeats every test.
+* For Jest or Vitest, add `--runner jest` or `--runner vitest` to `watch`. The helper sets the URL before loading the test file. Read it there or in a test hook. Earlier runner configuration can still see the main URL.
+* Each exchange has a `port` and a `worker`. Test marks use the same worker names, `gw0`, `gw1` and so on. The main process has no tests. The joined layout stays the same and lists tests by start time.
+
+Workers share the API, so a change by one worker can affect another test's answer and the items that `reduce` sees.
+Run `repair` serially (with `-n 0` for pytest) because it checks one order and cannot reproduce changes made by another worker during a test.
 
 ## JavaScript and TypeScript API suites
 
@@ -70,7 +89,7 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
 ```
 
 Use Jest 30 with its default test runner. The helper supplies a Node environment,
-runs in one process and limits concurrent tests to one. Leave out custom test
+runs in one process by default and limits concurrent tests to one per worker. Leave out custom test
 environments, including per file overrides.
 
 ### Vitest
@@ -80,7 +99,7 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
 ```
 
 Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
-each worker, disables parallel files and limits concurrency to one.
+each worker, disables parallel files by default and limits concurrency to one per worker.
 
 ### Mocha
 
@@ -122,7 +141,7 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Use one project per run and keep the order fixed. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. Retries keep all their requests and the last outcome. Skipped and pending tests stay out of the pool.
-* Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows. A request outside all tests, such as a call during collection, stays unowned.
+* Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
 
 ## Recording a Java or Kotlin suite
 

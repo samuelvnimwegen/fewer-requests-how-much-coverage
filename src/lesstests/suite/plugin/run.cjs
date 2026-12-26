@@ -4,7 +4,7 @@ const { spawnSync } = require("node:child_process");
 const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
-async function run(runner, args) {
+async function run(runner, args, workers) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
     if (result.error) throw result.error;
@@ -12,13 +12,16 @@ async function run(runner, args) {
   }
   switch (runner) {
     case "jest":
-      return launch("jest/bin/jest", ["--runInBand", "--maxConcurrency=1", "--no-cache",
-        "--env=" + require.resolve("./jest.cjs")]);
+      return launch("jest/bin/jest", [
+        workers ? "--maxWorkers=" + workers : "--runInBand",
+        "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs"),
+      ]);
     case "vitest": {
       const { parseCLI, startVitest } = await import(local.resolve("vitest/node"));
       const { filter, options } = parseCLI(["vitest", "run", ...args]);
       const ctx = await startVitest("test", filter, {
-        ...options, watch: false, fileParallelism: false, maxConcurrency: 1, cache: false,
+        ...options, watch: false, fileParallelism: !!workers, maxConcurrency: 1, cache: false,
+        ...(workers && { maxWorkers: workers }),
         runner: require.resolve("./vitest.mjs"),
       });
       await ctx.close();
@@ -64,10 +67,20 @@ function report(marks, file, xml, status) {
 }
 
 async function main() {
-  const { positionals: [runner, ...args], values: { marks, file, report: xml } } = parseArgs({
-    allowPositionals: true, options: { marks: { type: "string" }, file: { type: "string" }, report: { type: "string" } },
+  const { positionals: [runner, ...args], values: { marks, file, report: xml, urls, "url-env": variable } } = parseArgs({
+    allowPositionals: true, options: {
+      marks: { type: "string" }, file: { type: "string" }, report: { type: "string" },
+      urls: { type: "string" }, "url-env": { type: "string", default: "API_URL" },
+    },
   });
   if (!!marks === !!file || (xml && !file)) throw new Error("Use --marks PATH or --file PATH [--report PATH]");
+  const proxies = urls ? urls.split(",") : [];
+  if (urls && (!marks || proxies.length < 2 || new Set(proxies).size !== proxies.length || proxies.includes(""))) {
+    throw new Error("Use the distinct proxy URLs printed by watch with --marks.");
+  }
+  process.env.LESSTESTS_URLS = urls || "";
+  process.env.LESSTESTS_URL_ENV = variable;
+  if (urls) process.env[variable] = proxies[0];
   const temp = file && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
     const output = marks ? path.resolve(marks) : path.join(temp, "marks.jsonl");
@@ -76,7 +89,7 @@ async function main() {
     process.env.LESSTESTS_RUNNER = runner;
     fs.writeFileSync(output, "");
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
-    const status = await run(runner, args);
+    const status = await run(runner, args, urls ? proxies.length - 1 : 0);
     if (file) report(output, file, xml, status);
     process.exitCode = status;
   } finally {
