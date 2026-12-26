@@ -142,7 +142,8 @@ class PostmanRun:
                 outcomes[test] = "failed"
             elif not visit.get("sent") and outcomes[test] != "failed":
                 outcomes[test] = "skipped"
-        self.recording = SuiteRecording(list(outcomes), outcomes, calls)
+        unanswered = sum(call.status is None for call in calls)
+        self.recording = SuiteRecording(list(outcomes), outcomes, calls, unanswered=unanswered)
         self.selected = tests
 
     def save(self, out: Path) -> None:

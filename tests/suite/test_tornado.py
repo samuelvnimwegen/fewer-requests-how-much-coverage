@@ -106,6 +106,7 @@ def test_client(server):
         Call(owner, "POST", "/send%2Fa?q=x+y", 302, b"data", b"firstlast"),
         Call(owner, "GET", "/here", 200, b"", b"firstlast"),
         Call(owner, "GET", "/error", 404, b"", b"firstlast"),
+        Call(owner, "GET", "/closed", None),
         Call(owner, "PUT", "/?a=b", 201, b"onetwo", b"firstlast"),
         Call(owner, "GET", "/wsgi", 202, b"", b"ok"),
         Call(owner, "GET", "/cleanup", 200, b"", b"firstlast"),

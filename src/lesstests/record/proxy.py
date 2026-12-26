@@ -249,6 +249,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         wire = self._wired()
         passage = wire.outgoing(request) if wire is not None else None
         request = passage.sent if passage is not None else request
+        log.sent(request)
         try:
             response = self._send_upstream(request)
             if wire is not None and passage is not None:
@@ -843,6 +844,9 @@ class ExchangeLog:
             The time the proxy received the request, in nanoseconds.
         """
         return time.time_ns()
+
+    def sent(self, request: HttpRequest) -> None:
+        """Let a recorder keep a request until the service answers."""
 
     def add(self, exchange: Exchange) -> None:
         """Store one exchange."""

@@ -75,13 +75,14 @@ exports.start = function (now) {
       }
     }
     pending.add(finish);
-    const upload = body(request).catch(() => finish("Incomplete fetch upload"));
+    const upload = body(request).then(sent => {
+      row.request_body = sent;
+    }, () => finish("Incomplete fetch upload"));
     function answered(response) {
       if (!pending.has(finish)) return;
       if (!response?.status) return finish("No HTTP response from fetch handler");
       row.status = response.status;
-      Promise.all([upload, body(response)]).then(([sent, received]) => {
-        row.request_body = sent;
+      Promise.all([upload, body(response)]).then(([, received]) => {
         row.answer_body = received;
         finish();
       }, () => finish("Incomplete fetch answer"));
@@ -155,10 +156,10 @@ exports.start = function (now) {
     if (!injected) copy(response, "end", answer);
     function finish(error) {
       if (!pending.delete(finish)) return;
+      row.request_body = Buffer.concat(upload).toString("base64");
       if (error) row.error = error;
       else {
         row.status = response.statusCode;
-        row.request_body = Buffer.concat(upload).toString("base64");
         row.answer_body = response._hasBody ? Buffer.concat(answer).toString("base64") : "";
       }
       fs.appendFileSync(output, JSON.stringify(row) + "\n");

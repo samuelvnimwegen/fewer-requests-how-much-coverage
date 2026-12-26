@@ -328,7 +328,7 @@ const bytes = async stream => {
 const server = http.createServer(async (req, res) => {
   if (req.url === "/internal") return res.end("ignore");
   if (req.url === "/reject") return res.writeHead(415).end();
-  if (req.url === "/abort") return res.destroy();
+  if (req.url === "/abort") { await bytes(req); return res.destroy(); }
   if (req.method === "HEAD") return res.end("not sent");
   const body = await bytes(req);
   await (await fetch(url + "/internal")).text();
@@ -357,7 +357,7 @@ server.listen(0, "127.0.0.1", async () => {
     const req = http.request(url + "/reject", {method:"POST"}, r => r.resume().on("end", resolve));
     req.end("ff", "hex");
   });
-  await assert.rejects(fetch(url + "/abort", {method:"POST"}));
+  await assert.rejects(fetch(url + "/abort", {method:"POST", body:"sent"}));
   m.end(2, "passed");
   m.write();
   server.close();
@@ -374,7 +374,9 @@ server.listen(0, "127.0.0.1", async () => {
     join = SuiteJoin.read(tmp_path / "marks.jsonl")
     recording = join.run_folder(tmp_path)
     assert join.unanswered == 1
-    first, second, rejected = recording.calls
+    first, second, rejected, aborted = recording.calls
+    assert (aborted.method, aborted.target, aborted.status) == ("POST", "/abort", None)
+    assert aborted.request_body == b"sent"
     assert (rejected.status, rejected.request_body) == (415, b"\xff")
     assert (first.test, first.target, first.status) == ("mocha#api.js/one@1", "/a?b=%2F", 201)
     assert first.request_body == first.answer_body == b"\xff" * 125000
@@ -617,6 +619,12 @@ m.start(1);
   assert.equal(sync(input), response);
   assert.throws(() => wrap(() => { throw failure; })(input), e => e === failure);
   await assert.rejects(wrap(async () => { throw failure; })(input), e => e === failure);
+  const rejected = wrap(async req => {
+    assert.equal(await req.text(), "sent");
+    await new Promise(resolve => setImmediate(resolve));
+    throw failure;
+  });
+  await assert.rejects(rejected(new Request("http://x/reject", {method:"POST", body:"sent"})), e => e === failure);
   const unread = wrap(() => new Response(new ReadableStream({})));
   assert.equal(unread(input).status, 200);
   await new Promise(resolve => setImmediate(resolve));
@@ -637,8 +645,12 @@ m.start(1);
         [node, "-e", script, folder / "marks.cjs", folder / "fetch-app.cjs"], env=env, check=True, timeout=15
     )
     join = SuiteJoin.read(tmp_path / "marks.jsonl")
-    first, second = join.run_folder(tmp_path).calls
+    calls = join.run_folder(tmp_path).calls
+    first, second = [call for call in calls if call.status is not None]
+    lost = [call for call in calls if call.status is None]
+    assert [call.target for call in lost] == ["/b", "/b", "/reject"]
+    assert lost[-1].request_body == b"sent"
     assert (first.method, first.target, first.status) == ("POST", "/a%20b?q=%2F", 201)
     assert first.request_body == first.answer_body == b"\xff" * 160001
     assert (second.test, second.target, second.status) == ("mocha#api.js/first@1", "/b", 204)
-    assert join.unanswered == 3
+    assert join.unanswered == 4

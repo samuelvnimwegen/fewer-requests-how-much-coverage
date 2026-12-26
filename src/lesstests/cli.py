@@ -664,7 +664,7 @@ class HarCommand:
         except (OSError, ValueError) as error:
             raise SystemExit(f"har: {error}") from error
         print(
-            f"{len(recording.tests)} pages, {len(recording.calls)} answered requests, "
+            f"{len(recording.tests)} pages, {len(recording.calls) - capture.unanswered} answered requests, "
             f"{capture.unanswered} unanswered, {capture.missing} known missing bodies. HAR has no test assertions."
         )
 

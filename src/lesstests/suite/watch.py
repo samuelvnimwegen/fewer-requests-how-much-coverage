@@ -16,7 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
-from lesstests.http.exchange import Exchange
+from lesstests.http.exchange import Exchange, HttpRequest
 from lesstests.privacy import message as safe_message
 from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
@@ -83,6 +83,20 @@ class ArrivalLog(ExchangeLog):
             self._pending[threading.current_thread()] = {"ns": started, **self._source}
             return started
 
+    def sent(self, request: HttpRequest) -> None:
+        """Keep the request while waiting for an answer."""
+        with self._write:
+            if pending := self._pending.get(threading.current_thread()):
+                pending["request"] = request
+
+    @staticmethod
+    def _prepare_error(row: dict[str, object]) -> None:
+        """Replace the pending request with just its method, target and encoded body."""
+        if isinstance(request := row.pop("request", None), HttpRequest):
+            row.update(
+                method=request.method, target=request.target, request_body=base64.b64encode(request.body.data).decode()
+            )
+
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
         row = {
@@ -110,8 +124,11 @@ class ArrivalLog(ExchangeLog):
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
+                pending = self._pending.pop(threading.current_thread(), None)
+                if pending and "error" in row:
+                    self._prepare_error(pending)
+                    row = pending | row
                 self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
-                self._pending.pop(threading.current_thread(), None)
 
     def finish_service(self) -> None:
         """Keep empty services in the log so join can repeat the warning."""
@@ -123,6 +140,7 @@ class ArrivalLog(ExchangeLog):
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
             for row in self._pending.values():
+                self._prepare_error(row)
                 line = json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n"
                 self._file.write(self._status.record(line))
             self._pending.clear()
@@ -375,7 +393,7 @@ class SuiteJoin:
 
         Returns:
             The recording. A test that ran more than once keeps its last outcome. Requests that got no
-            answer are left out and counted in `unanswered`.
+            answer count towards `unanswered` and keep their sent fields when available.
         """
         return self._recording(list(self._calls(exchanges)))
 
@@ -393,14 +411,18 @@ class SuiteJoin:
                 raise ValueError(row["unsupported"])
             test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
             if "error" in row:
-                if not row.get("answered"):
-                    self.unanswered += 1
-            elif test is None:
+                if row.get("answered"):
+                    continue
+                self.unanswered += 1
+                if test is None or row.get("status") or not row.get("method") or not row.get("target"):
+                    continue
+                row["status"] = None
+            if test is None:
                 self.unowned += 1
-            else:
-                self.incomplete += row.get("incomplete") is True
-                row["test"] = test
-                yield Call.from_dict(row)
+                continue
+            self.incomplete += row.get("incomplete") is True
+            row["test"] = test
+            yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.

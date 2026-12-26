@@ -109,7 +109,7 @@ class TrafficItems:
         families = STAND_INS | FAMILIES
         modes: dict[Item, set[str]] = defaultdict(set)
         del families["readbacks"]
-        repeated: dict[tuple[str, str, str, int, bytes, bytes], tuple[str, list[Item]]] = {}
+        repeated: dict[tuple[str, str, str, int | None, bytes, bytes], tuple[str, list[Item]]] = {}
         for call in calls:
             test = call.test
             key = call.service, call.method, call.target, call.status, call.request_body, call.answer_body
@@ -119,6 +119,8 @@ class TrafficItems:
             requests = [Request(call.exchange, operation)]
             if saved is None:
                 items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
+                if call.status is None:
+                    items = [("status", operation, "no answer") if item[0] == "status" else item for item in items]
                 if short and len(repeated) < 4096:
                     repeated[key] = operation, items
             for item in items:

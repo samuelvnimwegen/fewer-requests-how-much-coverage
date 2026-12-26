@@ -143,7 +143,7 @@ class AutoRun:
         join = SuiteJoin.read(marks)
         recording = join.run_folder(self.out)
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
-        if not recording.calls:
+        if not any(call.status is not None for call in recording.calls):
             if join.unanswered:
                 message = "No test received an answer through the proxy. Check --upstream and the API server."
             else:

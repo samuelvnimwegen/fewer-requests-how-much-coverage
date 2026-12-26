@@ -433,7 +433,7 @@ lesstests reduce --recording run/suite.jsonl --out pick
 
 * Use an API capture where each page groups the requests of one test. Leave out unrelated sites and page assets. The [recording](any-suite.md) keeps the path and query without the host. Keep both files private because URLs and bodies can hold secrets.
 * Each `log.pages` entry needs a unique `id` on one line. Each request in `log.entries` needs a `pageref` naming its page. The importer refuses missing or ambiguous groups. The pick lists use the page ids in page order.
-* HAR contains no assertion results. A page counts as passed if all its requests have HTTP answers, including error statuses. Status 0, −1 or an interim response such as 100 or 103 means no final answer and fails the page. A 101 protocol switch ends the HTTP exchange. A page without requests is skipped.
+* HAR contains no assertion results. A page counts as passed if all its requests have HTTP answers, including error statuses. Status 0, −1, null or an interim response such as 100 or 103 means no final answer and fails the page. The request keeps a null status. A 101 protocol switch ends the HTTP exchange. A page without requests is skipped.
 * Export with content to keep body fields. The importer reads text and base64 and counts bodies known to be missing. It cannot recover omitted data. A pick describes traffic coverage only. The archive has no runner for `repair`.
 
 ## reduce

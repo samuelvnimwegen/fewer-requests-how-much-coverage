@@ -47,22 +47,21 @@ class HarImport:
                 if not isinstance(test, str) or test not in outcomes:
                     raise ValueError("Each HAR entry needs a pageref that matches a declared page")
                 call = self._call(test, entry["request"], entry["response"])
-                if call is None:
+                calls.append(call)
+                if call.status is None:
                     self.unanswered += 1
                     outcomes[test] = "failed"
-                else:
-                    calls.append(call)
-                    if outcomes[test] != "failed":
-                        outcomes[test] = "passed"
+                elif outcomes[test] != "failed":
+                    outcomes[test] = "passed"
         except (AttributeError, KeyError, TypeError) as error:
             raise ValueError("Expected HAR pages and entries with a request and response") from error
         return SuiteRecording(list(outcomes), outcomes, calls, unanswered=self.unanswered)
 
-    def _call(self, test: str, request: dict[str, Any], response: dict[str, Any]) -> Call | None:
+    def _call(self, test: str, request: dict[str, Any], response: dict[str, Any]) -> Call:
         """Read one HTTP exchange, excluding headers and the URL authority.
 
         Returns:
-            A call, or None for a request without an HTTP answer.
+            A call, with an empty status if there was no final answer.
 
         Raises:
             ValueError: If the method, URL or status is invalid.
@@ -73,14 +72,14 @@ class HarImport:
         parts = urlsplit(url)
         if parts.scheme not in {"http", "https"} or not parts.hostname:
             raise ValueError("Expected an absolute HTTP or HTTPS URL in the HAR")
-        if not isinstance(status, int) or isinstance(status, bool):
-            raise ValueError("Expected an integer HAR response status")
-        if status in {0, -1} or (100 <= status < 200 and status != 101):
-            return None
-        if not 100 <= status <= 599:
-            raise ValueError("Invalid HAR response status")
         target = (parts.path or "/") + ("?" + parts.query if parts.query else "")
         sent = self._body(request.get("postData"), request.get("bodySize"))
+        if status is not None and type(status) is not int:
+            raise ValueError("Expected an integer HAR response status or null")
+        if status is None or status in {0, -1} or (100 <= status < 200 and status != 101):
+            return Call(test, method, target, None, sent)
+        if not 100 <= status <= 599:
+            raise ValueError("Invalid HAR response status")
         answer = self._body(response.get("content"), response.get("bodySize"))
         return Call(test, method, target, status, sent, answer)
 

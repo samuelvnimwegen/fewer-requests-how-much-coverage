@@ -153,5 +153,5 @@ class Replay(Proxy):
             if call.answer_json is not None or response.body.data.strip() == b"null"
             else "text/plain"
         )
-        status = HTTPStatus(call.status).phrase if call.status in HTTPStatus else ""
+        status = HTTPStatus(response.status).phrase if response.status in HTTPStatus else ""
         return replace(response, reason=status, headers=Headers((("Content-Type", kind),)))

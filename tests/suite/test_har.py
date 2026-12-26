@@ -59,7 +59,7 @@ def test_an_http_error_is_an_answer_but_a_missing_answer_fails_the_whole_page(tm
     assert recording.outcomes == {"expected": "passed", "lost": "failed", "drop": "failed"}
     assert capture.unanswered == 2
     assert recording.unanswered == 2
-    assert [call.status for call in recording.calls] == [404, 200]
+    assert [call.status for call in recording.calls] == [404, None, 200, None]
 
 
 def test_an_export_with_omitted_bodies_keeps_the_calls_and_reports_the_gap(tmp_path: Path) -> None:
@@ -110,7 +110,7 @@ def test_an_interim_status_cannot_make_a_page_pass(tmp_path: Path) -> None:
     recording = capture.read(_write(tmp_path, ["a", "b"], entries))
     assert recording.outcomes == {"a": "failed", "b": "failed"}
     assert capture.unanswered == 2
-    assert [call.status for call in recording.calls] == [200]
+    assert [call.status for call in recording.calls] == [None, None, 200]
 
 
 def test_empty_text_with_a_positive_content_size_counts_as_missing(tmp_path: Path) -> None:
