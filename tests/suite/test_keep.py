@@ -144,6 +144,8 @@ def test_no_keep_matches_the_old_solver_even_with_repeated_recorded_ids() -> Non
     picker = SuitePicker(recording)
     assert picker.pick(CoverBudget()).requests == 1
     assert picker.pick(Budget(1)).requests == 2
+    with pytest.raises(ValueError, match="repeats a test id"):
+        SuitePicker(recording, required_tests=frozenset({"a"}))
 
 
 def test_keep_distinguishes_ids_that_differ_only_in_outer_spaces(tmp_path: Path) -> None:

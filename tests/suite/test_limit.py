@@ -161,7 +161,7 @@ def test_timed_cover_counts_listed_tests_in_the_lower_bound(tmp_path: Path, monk
     cli.main([*_args(tmp_path), "--keep", str(keep), "--solver-seconds", "0.5"])
     result = json.loads((tmp_path / "out/reduction.json").read_text())["picks"]["cover"]
     assert result["lower_bound"] == result["tests"] == 2
-    assert "at least 2" in result["warning"]
+    assert "2 tests found, at least 2 are needed" in result["warning"]
 
 
 def test_solver_warning_cannot_overwrite_keep_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
