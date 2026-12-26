@@ -31,3 +31,21 @@ of validity and the boundary command does not use them.
 
 A `WirePlan` identifies each request by position and operation, and each replacement by
 its query name and occurrence, path name or JSON body path. It can be saved as JSON.
+
+## The proxy plan
+
+The proxy counts requests from zero in arrival order. Run one test at a time with sequential requests.
+It changes a query occurrence, a whole path segment or a JSON leaf only when the operation matches.
+It percent encodes the replacement in a URL and preserves the other values. Passthrough hosts
+are neither counted nor changed. The recording holds the request sent to the service and the answer
+returned to the test.
+
+With two way translation, the proxy replaces exact matches of the new value with the original
+in JSON and simple XML answers, including the first answer. It carries the new value forward in
+later requests. It compares values as text. A matching field name wins, then the earliest swap.
+An unrelated field with the same value can change too.
+
+A plan can also send extra copies of a request after its answer arrives. The test never sees them.
+`WireSession.log()` keeps the plan and the request count. It lists changed exchanges under
+`changed`, extra copies with their answers or errors under `extras`, and unapplied edits and
+copies under `missed`. Keep this log private. It can contain request headers and bodies.

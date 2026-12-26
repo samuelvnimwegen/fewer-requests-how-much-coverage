@@ -29,6 +29,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `http/limits.py` | The limits the API description gives to a parameter or a body field |
 | `boundary/values.py` | Valid edges, off points and random values |
 | `wire/plan.py` | The request changes for one test |
+| `wire/rewrite.py` | Read and replace values of a request and translate answers |
+| `wire/session.py` | Apply a plan and log the changes |
 | `record/proxy.py` | The proxies between the tests and the API |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
