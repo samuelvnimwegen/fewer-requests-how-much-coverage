@@ -8,6 +8,7 @@ import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from lesstests.coverage.traffic import Item
@@ -286,8 +287,8 @@ class SuitePicker:
         return Counter(item[0] for item in self.traffic.of(tests).items)
 
     @staticmethod
-    def retire(out: Path, current: set[str]) -> None:
-        """Remove obsolete picks and the old report. With no replacement, remove the order and summary too.
+    def retire(out: Path) -> None:
+        """Remove the picks, the order, the summary and the report of an earlier run.
 
         Raises:
             ValueError: If the previous summary cannot be read.
@@ -303,7 +304,7 @@ class SuitePicker:
             return
         if previous.get("parts"):
             raise ValueError("Earlier picks cover multiple parts. Use an empty output folder.")
-        for label in previous["picks"].keys() - current:
+        for label in previous["picks"]:
             # A saved label is data. Only a budget can name an output file.
             if re.fullmatch(r"cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%", label):
                 (out / f"{label.removesuffix('%')}.txt").unlink(missing_ok=True)
@@ -318,9 +319,8 @@ class SuitePicker:
                 if stream.readline(64).strip() == b"# REST API test reduction":
                     for name in ("report.md", "report.html", "limits.json"):
                         (out / name).unlink(missing_ok=True)
-        if not current:
-            (out / "order.txt").unlink(missing_ok=True)
-            summary.unlink()
+        (out / "order.txt").unlink(missing_ok=True)
+        summary.unlink()
 
     def reduce(
         self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False, layout: Path | None = None
@@ -345,11 +345,19 @@ class SuitePicker:
         Returns:
             The summary of the new picks.
         """
-        self.retire(out, {pick.budget for pick in picks})
-        for pick in picks:
-            write_private(out / f"{pick.budget.rstrip('%')}.txt", "".join(f"{test}\n" for test in pick.tests))
         recorded = self.recording.tests
-        write_private(out / "order.txt", "".join(f"{test}\n" for test in recorded))
+        lists = {f"{pick.budget.rstrip('%')}.txt": pick.tests for pick in picks}
+
+        # Repair needs the order. It leaves first and comes back last, so a stopped run leaves nothing to repair.
+        lists["order.txt"] = recorded
+        self.retire(out)
+        for name in reversed(lists):
+            (out / name).unlink(missing_ok=True)
+        with TemporaryDirectory(dir=out, prefix=".lists-") as whole:
+            for name, tests in lists.items():
+                write_private(Path(whole) / name, "".join(f"{test}\n" for test in tests))
+            for name in lists:
+                (Path(whole) / name).replace(out / name)
         summary = {
             "tests": len(recorded),
             "pool": len(self.tests),

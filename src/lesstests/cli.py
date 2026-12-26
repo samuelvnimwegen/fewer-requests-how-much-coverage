@@ -1242,7 +1242,7 @@ class ReduceCommand:
                 from lesstests.previous import exclusive_output
 
                 with exclusive_output(args.out):
-                    picker.retire(args.out, set())
+                    picker.retire(args.out)
             raise SystemExit(1)
         try:
             summary = picker.reduce(
