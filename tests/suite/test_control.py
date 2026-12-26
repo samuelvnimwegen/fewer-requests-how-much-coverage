@@ -1,6 +1,7 @@
 import http.client
 import json
 import shlex
+import socket
 import subprocess
 import sys
 import threading
@@ -25,6 +26,29 @@ def _mark(watch: Watch, event: str, name: str | bytes = "a", **headers: str) -> 
         return connection.getresponse().status
     finally:
         connection.close()
+
+
+def test_control_announces_close_before_the_next_mark(tmp_path: Path) -> None:
+    with Watch(LOCAL, LOCAL, tmp_path, control=0) as watch:
+        assert watch.control_port
+        address = (LOCAL.host, watch.control_port)
+        with socket.create_connection(address, timeout=3) as client:
+            for event in ("start", "passed"):
+                request = (
+                    f"POST /{event} HTTP/1.1\r\nHost: {LOCAL.host}:{watch.control_port}\r\n"
+                    "Connection: keep-alive\r\nContent-Length: 3\r\n\r\nabc"
+                )
+                client.sendall(request.encode())
+                reply = http.client.HTTPResponse(client)
+                reply.begin()
+                assert reply.status == 204
+                assert reply.read() == b""
+                if reply.getheader("Connection") == "close":
+                    assert client.recv(1) == b""
+                    if event == "start":
+                        assert _mark(watch, "passed", "abc") == 204
+                    break
+    assert SuiteJoin.read(tmp_path / MARKS).marks[0].outcome == "passed"
 
 
 @pytest.fixture
