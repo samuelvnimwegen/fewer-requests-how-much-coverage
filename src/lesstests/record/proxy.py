@@ -431,6 +431,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     trailers.extend(f"{name}: {value}\r\n".encode("latin-1"))
 
         connection.response_class = UpstreamResponse
+        upstream = cast(socket.socket, connection.sock)
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
             if answer.status == 101:
@@ -440,10 +441,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             elif self._proxy.buffer_response or self.request_version != "HTTP/1.1":
                 body = answer.read()
             else:
-                body = self._relay(answer, headers, trailers)
+                body = self._relay(answer, headers, trailers, upstream)
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
 
-    def _relay(self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray) -> bytes:
+    def _relay(
+        self, answer: http.client.HTTPResponse, headers: Headers, trailers: bytearray, upstream: socket.socket
+    ) -> bytes:
         """Forward available data while keeping a copy for the recording.
 
         Returns:
@@ -459,14 +462,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if answer.length is not None and answer.headers.get_content_type() != "text/event-stream":
             if not answer.length:
                 return b""
-            first = answer.read1(65536)
-            if not answer.length:
-                return first
-            if not first:
-                raise http.client.IncompleteRead(first, answer.length)
-            with selectors.DefaultSelector() as selector:
-                selector.register(answer.fp, selectors.EVENT_READ)
-                if selector.select(0.02) and not answer.fp.peek(1):
+            if self._arrived(answer, upstream):
+                first = answer.read1(65536)
+                if not answer.length:
+                    return first
+                if not first or (self._arrived(answer, upstream) and not answer.fp.peek(1)):
                     raise http.client.IncompleteRead(first, answer.length)
 
         with self._proxy.changed:
@@ -514,6 +514,26 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if answer.chunked:
             self._ending = b"0\r\n" + bytes(trailers) + b"\r\n"
         return bytes(data)
+
+    @staticmethod
+    def _arrived(answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
+        """Give the body a moment to arrive, so a slow one does not hold back its headers.
+
+        Returns:
+            True if a read returns at once with data or with the end of the connection.
+        """
+        # Some of the body can already sit in the buffer, where a selector cannot see it.
+        limit = upstream.gettimeout()
+        upstream.settimeout(0)
+        try:
+            with contextlib.suppress(ssl.SSLWantReadError):
+                if answer.fp.peek(1):
+                    return True
+        finally:
+            upstream.settimeout(limit)
+        with selectors.DefaultSelector() as selector:
+            selector.register(upstream, selectors.EVENT_READ)
+            return bool(selector.select(0.02))
 
     def _write_part(self, data: bytes) -> None:
         # A client may stop after one event. Finish reading a finite reply for the recording.
