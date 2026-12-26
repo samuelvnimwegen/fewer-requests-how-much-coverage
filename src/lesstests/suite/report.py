@@ -18,7 +18,7 @@ from lesstests.privacy import write_private
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverTimeoutError, SmallestCover
 from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import Pick, SuitePicker
 
@@ -234,7 +234,12 @@ class PickReport:
         )
 
     @staticmethod
-    def _item(item: Item) -> list[str]:
+    def item_cells(item: Item) -> list[str]:
+        """Describe an item as it appears in the report.
+
+        Returns:
+            The family label, operation or collection and detail.
+        """
         family, operation, *details = item
         if family == "check":
             status, command, path, change = details
@@ -254,7 +259,7 @@ class PickReport:
         doc.table(
             ["Only test", "Item", "Operation or collection", "Detail"],
             (
-                [test, *self._item(item)]
+                [test, *self.item_cells(item)]
                 for test, reached in self.picker.per_test.items()
                 for item in sorted(reached.items)
                 if counts[item] == 1
@@ -345,7 +350,7 @@ class PickReport:
                 doc.text("Unknown means the solver did not prove a minimum within the time limit.")
         if missing:
             doc.text("Items missing from this pick", 3)
-            doc.table(["Item", "Operation or collection", "Detail"], (self._item(item) for item in missing))
+            doc.table(["Item", "Operation or collection", "Detail"], (self.item_cells(item) for item in missing))
         return {"tests": size, "tests_for_all": minimum, "families": families, "lost_items": missing}
 
     @cached_property
@@ -355,3 +360,62 @@ class PickReport:
                 return len(pick.tests) if pick.lower_bound is None else None
         limit = FamilyLimit(self.picker.remaining.per_test, self.picker.requests, self.picker.solver_seconds)
         return len(self.picker.required_tests) + limit.minimum if limit.minimum is not None else None
+
+
+class PickExplanation:
+    """Compare one test with the actual ids saved by reduce."""
+
+    def __init__(self, picker: SuitePicker, kept: list[str]) -> None:
+        """Use the same display and item sets as the reduction report."""
+        self.picker = picker
+        self.kept = kept
+        self.display = picker.display or Display(picker.recording)
+
+    def _cell(self, value: str, column: str = "Test") -> str:
+        """Hide private values and escape control characters.
+
+        Returns:
+            One printable cell.
+        """
+        text = self.display.cell(value, column)
+        return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
+
+    def show(self, query: str, calls: Iterable[Call]) -> None:
+        """List the calls and up to three other kept tests per item.
+
+        Raises:
+            ValueError: If the test id is missing or ambiguous.
+        """
+        recording = self.picker.recording
+        matches = [query] if query in recording.tests else [test for test in recording.tests if query in test]
+        if not matches:
+            raise ValueError("No test matches that id.")
+        if len(matches) > 1:
+            raise ValueError("Several tests match. Give a longer id.\n" + "\n".join(map(self._cell, matches)))
+        test = matches[0]
+        kept = test in self.kept
+        if test not in self.picker.per_test:
+            reason = "no requests" if recording.passed(test) else self._cell(recording.outcomes.get(test, "unknown"))
+            print(f"Outside the pool ({reason})", self._cell(test))
+        else:
+            print("Kept" if kept else "Dropped", self._cell(test))
+        for index, call in enumerate((c for c in calls if c.test == test), 1):
+            print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), call.status)
+        if test not in self.picker.per_test:
+            return
+        print("Recorded items can overlap even when assertions differ.")
+        unmatched = 0
+        for item in sorted(self.picker.per_test[test].items):
+            owners = [t for t in self.kept if t != test and item in self.picker.per_test[t].items]
+            label, operation, details = PickReport.item_cells(item)
+            names = ", ".join(map(self._cell, owners[:3]))
+            if len(owners) > 3:
+                names += f" (+{len(owners) - 3} more)"
+            unmatched += not owners
+            result = names or ("Only here" if kept else "Lost")
+            description = f"{label} {self._cell(operation, 'Operation')} {self._cell(details, 'Detail')}".rstrip()
+            print(description, "=>", result)
+        if kept:
+            print(f"Items unique to this test in the pick: {unmatched}")
+        elif not unmatched:
+            print("Kept tests cover every recorded item of this test.")

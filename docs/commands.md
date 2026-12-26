@@ -441,6 +441,14 @@ lesstests reduce --recording run/suite.jsonl --out pick
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
 
+## why
+
+`lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
+Give a full test id or a unique part. A folder uses `cover.txt` or the sole percentage list.
+Use `--pick pick/50.txt` to choose a percentage.
+Repeat any `--looks`, `--openapi` and `--base-path` options from `reduce`. Only here means unique in this pick.
+Matching items do not guarantee that the tests check the same things.
+
 ## daily
 
 [Save covered tests to leave out on each push](daily.md) with

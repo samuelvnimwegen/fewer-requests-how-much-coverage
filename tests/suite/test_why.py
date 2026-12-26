@@ -1,0 +1,93 @@
+from pathlib import Path
+
+import pytest
+
+from lesstests.cli import main
+from lesstests.suite.layout import Call, SuiteRecording
+
+
+@pytest.fixture
+def pick(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> list[str]:
+    kept = ["case", "caseB", "caseC", "caseD", "caseE"]
+    tests = [*kept, "dropped", "empty", "failed"]
+    calls = [Call(test, "GET", "/pets", 200) for test in kept]
+    calls += [
+        Call("caseE", "GET", "/pets?filter=1", 200, answer_body=b'{"price":2}'),
+        Call("dropped", "GET", "/pets", 200),
+        Call("dropped", "GET", "/pets?filter=2", 200, answer_body=b'{"price":3}'),
+        Call("failed", "GET", "/error", 500),
+    ]
+    source, out, keep = tmp_path / "suite.jsonl", tmp_path / "pick", tmp_path / "keep"
+    SuiteRecording(tests, {**dict.fromkeys(tests, "passed"), "failed": "failed"}, calls).save(source)
+    keep.write_text("\n".join(kept))
+    args = ["--recording", str(source)]
+    main(["reduce", *args, "--out", str(out), "--keep", str(keep)])
+    keep.write_text("case\n")
+    main(["reduce", *args, "--out", str(out / "small"), "--budgets", "17", "--keep", str(keep)])
+    capsys.readouterr()
+    return [*args, "--pick", str(out)]
+
+
+def test_reports_calls_and_each_items_actual_owners(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    main(["why", "ropp", *pick])
+    text = capsys.readouterr().out
+    assert "Dropped" in text and "dropped" in text
+    assert "1. GET /pets 200" in text and "2. GET /pets 200" in text
+    assert "case, caseB, caseC (+2 more)" in text and "caseD" not in text
+    assert "Response field GET /pets .price" in text and "Query parameter GET /pets filter" in text
+    assert text.count("caseE") == 2 and "Lost" not in text
+
+
+def test_loss_and_unique_are_relative_to_the_list(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    main(["why", "caseE", *pick])
+    text = capsys.readouterr().out
+    assert "Kept" in text and "Only here" in text and "filter" in text and "price" in text
+    main(["why", "dropped", *pick[:-1], str(Path(pick[-1]) / "small/17.txt")])
+    text = capsys.readouterr().out
+    assert text.count("Lost") == 2 and "filter" in text and "price" in text and "case" in text
+    main(["why", "dropped", *pick[:-1], str(Path(pick[-1]) / "small")])
+    assert capsys.readouterr().out == text
+
+
+def test_match_and_exclusions(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    main(["why", "case", *pick])
+    assert "Kept" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["why", "cas", *pick])
+    error = capsys.readouterr().err
+    assert "caseB" in error and "caseE" in error
+    with pytest.raises(SystemExit):
+        main(["why", "absent", *pick])
+    assert "No test" in capsys.readouterr().err
+    for test, reason in [("failed", "failed"), ("empty", "no requests")]:
+        main(["why", test, *pick])
+        text = capsys.readouterr().out
+        assert "Outside" in text and reason in text
+
+
+def test_invalid_saved_list(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    (Path(pick[-1]) / "cover.txt").write_text("absent\n")
+    with pytest.raises(SystemExit):
+        main(["why", "case", *pick])
+    assert "pick" in capsys.readouterr().err
+
+
+def test_masks_matches_owners_and_calls(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    tests = ["alpha-hiddenvalue", "alpha-visible", "other"]
+    calls = [Call(t, "GET", "/hiddenvalue?token=hiddenvalue", 200) for t in tests]
+    source = tmp_path / "suite.jsonl"
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(source)
+    keep = tmp_path / "must"
+    keep.write_text(tests[0])
+    args = ["--recording", str(source)]
+    main(["reduce", *args, "--out", str(tmp_path), "--keep", str(keep)])
+    args += ["--pick", str(tmp_path)]
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        main(["why", "alpha", *args])
+    error = capsys.readouterr().err
+    assert "hiddenvalue" not in error and "(hidden)" in error
+    for test in ("other", tests[0]):
+        main(["why", test, *args])
+        text = capsys.readouterr().out
+        assert "hiddenvalue" not in text and "(hidden)" in text
