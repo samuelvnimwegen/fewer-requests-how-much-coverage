@@ -188,10 +188,9 @@ class Watch:
         self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
         self._pending: Pending = {}
-        self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         self._services: list[tuple[Address, Proxy, ArrivalLog]] = []
         self.add_service(service, listen, upstream)
-        self._proxy = self._services[0][1]
+        _, self._proxy, self._log = self._services[0]
         self._workers = [self._make_proxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
 
@@ -202,11 +201,7 @@ class Watch:
     def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
         """Give each proxy its own label and share the log file, clock and lock."""
         proxy = self._make_proxy(listen, upstream)
-        log = (
-            ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
-            if self._services
-            else self._log
-        )
+        log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         log.service = name
         proxy.log = log
         self._services.append((listen, proxy, log))
