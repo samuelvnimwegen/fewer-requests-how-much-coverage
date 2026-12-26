@@ -5,13 +5,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from java_harness import JavaHarness
 
-from lesstests.suite.jvm import SUPPORT
 from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_discovery_only_fork_does_not_leave_an_unfinished_plan(tmp_path: Path) -> None:
+def test_discovery_only_fork_does_not_leave_an_unfinished_plan(tmp_path: Path, java_harness: JavaHarness) -> None:
     """Surefire can filter methods in a process which never starts a test plan."""
     harness = tmp_path / "People.java"
     harness.write_text("""
@@ -31,7 +31,7 @@ def test_discovery_only_fork_does_not_leave_an_unfinished_plan(tmp_path: Path) -
             }
         }
     """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     digest = hashlib.sha256((tmp_path / "lesstests/People.class").read_bytes()).hexdigest()
     rules = tmp_path / "rules"
     rules.write_text(f"lesstests.People#copy\t{digest}\tlesstests.People#list\t{digest}\n")
@@ -50,7 +50,7 @@ def test_discovery_only_fork_does_not_leave_an_unfinished_plan(tmp_path: Path) -
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_retried_jvm_method_cannot_supply_a_daily_source(tmp_path: Path) -> None:
+def test_retried_jvm_method_cannot_supply_a_daily_source(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Retry.java"
     harness.write_text("""
         package lesstests;
@@ -74,7 +74,7 @@ def test_retried_jvm_method_cannot_supply_a_daily_source(tmp_path: Path) -> None
             }
         }
     """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     marks = tmp_path / "marks.jsonl"
     env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_SOURCES="1")
     subprocess.run(["java", "-cp", tmp_path, "lesstests.Retry"], env=env, check=True)

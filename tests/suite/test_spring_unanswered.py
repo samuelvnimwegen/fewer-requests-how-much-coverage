@@ -5,13 +5,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from java_harness import JavaHarness
 
-from lesstests.suite.jvm import SUPPORT
 from lesstests.suite.watch import SuiteJoin
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_mockmvc_dispatch_without_a_result_counts_once(tmp_path: Path) -> None:
+def test_mockmvc_dispatch_without_a_result_counts_once(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Dispatch.java"
     harness.write_text("""
 package lesstests;
@@ -51,9 +51,7 @@ public class Dispatch {
     }
 }
 """)
-    subprocess.run(
-        ["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", SUPPORT / "SpringCalls.java", harness], check=True
-    )
+    java_harness.compile(harness, tmp_path)
     marks = tmp_path / "marks.jsonl"
     subprocess.run(
         ["java", "-cp", tmp_path, "lesstests.Dispatch"],
