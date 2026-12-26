@@ -187,7 +187,8 @@ lesstests auto --in-process --out run --runner junit --repair -- mvn test
 
 Use `--in-process` instead of proxy options for [pytest clients](any-suite.md),
 [Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files,
-and [Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle.
+[Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle,
+and [Ktor](jvm.md#ktor-without-a-proxy) when a build file names `ktor-server-test-host` and no Spring library.
 Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
@@ -276,7 +277,8 @@ These five wrappers record in process without a proxy.
 | [Phoenix](phoenix.md) | `lesstests auto --runner phoenix --out run --repair -- test/api_web` |
 
 For Pest, put `--pest` before the PHP paths. For RSpec, use `--rspec spec/requests/*_spec.rb`
-after `--`. Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
+after `--`. Add `--rack` for [Sinatra, Grape and other Rack apps](rails.md#sinatra-grape-and-other-rack-apps).
+Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
 Repair uses the exact ids in the pick.
 
 For [Rust](rust.md), [Robot Framework](robot.md) and [Behave](behave.md), start the API first.
@@ -295,7 +297,7 @@ and uses the same wrapper for each requested check under `run/checked`.
 
 ## watch and join
 
-When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
+When you run `watch` or `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
 Only a complete new recording appears at the original path.
 
 `watch` records calls through the proxy. `join` matches them to test times and [counts calls outside tests separately](any-suite.md#the-layout).
@@ -521,6 +523,12 @@ lesstests reduce --recording run/suite.jsonl --out pick
 
 `reduce` picks from a recording of a suite in any framework. An API description is optional. Its options, input file and output are on [Suites of any framework](any-suite.md).
 
+A request can fail before its method, target or whole answer is known. An example is a TLS tunnel, which the
+proxy cannot read. `join` then counts it for the passing test that sent it, in `incomplete_requests` in the head
+of `suite.jsonl`. Every pick keeps these tests, also when they have no other request. `looks` skips them.
+Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
+Older versions refuse a recording with this field and ask for an update.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
@@ -714,7 +722,7 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 | `--seed` | The seed of the random fills (default 1) |
 | `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
 
-It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases. A credential shows as `(hidden)`, and so does every value after it. The query names and the test stay visible.
 
 ```text
 POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
@@ -788,12 +796,18 @@ the server. The address given to the tests leads through the proxy.
 4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
    order while it can reserve a first change for each. It takes turns among those tests until the
    budget runs out. Passing groups may hide checks when changes cancel each other out.
+5. After all other changes, each `null` gets the text `changed` in its place. This finds a check like
+   `body.get("error") is None`. A client that reads a number or a date there can fail for that reason alone.
+   The report calls this change `wrong value.null`.
 
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-An XML error, skip or unexpected test makes the result unusable. A failure can still come from setup,
-parsing or a flaky test. Even a passing test can check something the change missed.
+A change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
+one that does not fit the requested test or the exit code, the command still writes both files. It then
+ends with exit code 1 and says how many changes had no usable report.
+A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
 ### Compiled JUnit Jupiter tests
@@ -842,26 +856,30 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 | `--scope` | The first group in the regular expression names the scope, or the whole match if there are no groups. Unmatched ids share a scope. By default all tests share one scope. |
 | `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
 | `--repeats` | How often each full list runs (default 2) |
-| `--max-runs` | Stops starting runs after this many |
+| `--max-runs` | Stops starting runs after this many. It needs at least the number of `--repeats`. |
 | `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
 
 ### How repair works
 
 1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks.
-2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative.
+2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative. It repairs one red test at a time and only with tests that ran before it. If a fixed test makes a later test fail and only a dropped test in between would clean up, the list stays red and the exit code is 1. Add that test to the list by hand then.
 3. If an earlier repair added tests in this scope, it checks whether the red test now passes before adding more.
 4. If the list changed, it runs it `--repeats` times. Otherwise it reuses the first checks. Incomplete checks with no observed failure give an unverified verdict.
 
 Use `&&` as above to take the next step only if every final check passed.
 A red or unverified list gives exit code 1. You can still inspect the list and the summary.
-If the initial runs gave no usable result, only the run logs are available.
+Without the recording, `repair` prints red test ids as they are. If an id holds a password or token, keep the output private.
+If no initial run gives a usable report, for example because a test ended the whole process,
+the tool adds all dropped tests back once. If that run has a report, it looks for the few
+dropped tests that the pick needs. If not, it stops and only the run logs are available.
+A test without a result in the report never counts as passed.
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
 | File in `--out` | What it holds |
 |---|---|
 | `repaired.txt` | The picked list with every added test, in run order |
-| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. After a search for a report, `no_report_without` names the tests it added. |
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.

@@ -26,7 +26,7 @@ set `LESSTESTS_SOURCES=1` on the test process, then join and reduce as usual.
 Without repair, use the pick file such as `run/pick/cover.txt` as `--kept`.
 Check that the smaller suite works on its own.
 
-Keep `reduction.json` with the pick. It saves item numbers per test, including the
+Keep `reduction.json` with the pick. For a recording made with `LESSTESTS_SOURCES=1` it saves item numbers per test, including the
 routes and observed checks used by that reduction. For a separate repair, pass
 the folder from `reduce`, for example `lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json`.
 The list must include a complete pick. Repair can add tests. If an older reduction
@@ -263,7 +263,8 @@ Either framework works with either build tool. The command builds a temporary
 listener using the local jars or `--classpath`. It filters exact `Class#method`
 ids at discovery. New and renamed methods run. The build must report a passing
 result for each covering method or the command fails. Use serial tests and
-disable retries. JUnit containers such as test factories stay in the run.
+disable retries. JUnit containers such as test factories stay in the run. Use
+Surefire 3 for JUnit. Surefire 2.22.2 ignores the plan, runs every test and reports 0 left out.
 
 The listener hashes the compiled class the runner can read. This works for
 Java and Kotlin without guessing the source path. A change to that class
@@ -284,7 +285,11 @@ In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
 and CSV files count for the whole folder. Files matching pytest's `python_files`
 count when the test, a fixture or a helper imports them. Star imports and dynamic
 imports can bring back extra tests. Root tests also check Python files at the root.
-Elsewhere only fixtures count. `daily --check` can miss command line settings.
+For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
+files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
+application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that
+only tests import counts as a helper. If an import depends on running the code, such as `import_module(name)`,
+the test always runs. Data files next to these tests go unseen. `daily --check` can miss command line settings.
 Other files, indirect loading and the API can change unseen. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.

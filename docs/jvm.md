@@ -44,6 +44,8 @@ The listener appends across forks. Never reuse the marks file. Stop `watch` and 
 Disable Surefire `skipAfterFailureCount` when recording. JUnit Platform 6 can
 report tests left after cancellation as skipped. If the skip reason is exactly
 `Execution cancelled`, join refuses the run. Other skip reasons still count as skips.
+Kotest is not supported, since its tests have no `Class#method` name that a build can select. If they
+send requests, join warns that a picked run leaves them out.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
 `AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
 A failed or skipped row keeps the method out of the pool. Only the last attempt of each retried row owns requests.
@@ -70,7 +72,10 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 ```
 
 The runner decides the order. Use standard XML names that include the method.
+Spock features keep their full names, with all rows of a `where` block under one name.
 Custom display names can prevent a match. Check the report before trusting the pick.
+Repair counts a TestNG test as red when it passes only on a retry, since the report also
+lists the first attempt as skipped. Turn retries off or run that test apart from the pick.
 
 ### Java test server ports
 
@@ -118,8 +123,14 @@ For direct reruns remove the proxy options and `-Dapi.url`. I used
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
 and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
-Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
-folder and run one of the two commands this prints. For TestNG use `--runner testng`.
+Run the tests once to put the jars in the Maven or Gradle cache. For TestNG use
+`--runner testng`. One command can record, pick and check.
+
+```bash
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
+```
+
+To take the steps by hand, use a fresh folder and run one of the two commands this prints.
 
 ```bash
 lesstests watch --runner junit --in-process --out run
@@ -142,7 +153,7 @@ reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
   same request. If a filter or controller throws and MockMvc returns no result, `join`
-  counts one unanswered request. It gives the test no items for that request.
+  counts one unanswered request. See [how it counts](any-suite.md#the-items).
   For GET with no query string, I encode the MockMvc parameters as a query.
 * WebTestClient works with a controller or a server. The agent reads Spring's own saved
   bytes after the test. A call through MockMvcWebTestClient counts only once.
@@ -152,7 +163,10 @@ reading each response in its test.
 * A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
   upload or a request that cannot be read twice. The recorder warns about known gaps
   and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
-  the bytes available. WebTestClient and REST Assured can miss calls that fail before a result exists.
+  the bytes available.
+* A WebTestClient or REST Assured call that fails, such as a timeout or a closed connection,
+  counts as unanswered. So does an answer that comes after its test ended. A REST Assured
+  call that cannot connect sends no request and is not recorded.
 * The agent uses internal client methods and fields. If a method it needs is missing,
   it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
 

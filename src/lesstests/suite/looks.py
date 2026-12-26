@@ -17,6 +17,9 @@ from lesstests.suite.replay import Probe, Replay
 from lesstests.suite.report import Document
 from lesstests.suite.routes import RouteShapes
 
+MISSING = "no usable report"
+STOPPED = "error or skip"
+
 
 @dataclass
 class Evidence:
@@ -33,6 +36,11 @@ class Evidence:
     def remaining(self) -> int:
         """The number of edits still waiting for a verdict."""
         return self.deferred + sum(len(group.changes) for group in self.groups)
+
+    @property
+    def missing(self) -> int:
+        """The number of edits without a usable report, also when the unchanged run already had none."""
+        return self.remaining if self.reason == f"unchanged replay: {MISSING}" else self.counts[MISSING]
 
     def record(self, probe: Probe, outcome: str, run: int) -> None:
         """Split failed groups and keep only failures of single edits."""
@@ -71,8 +79,11 @@ class Looks:
     variable: str
     url: bool
 
-    def run(self, path: Path, out: Path) -> None:
+    def run(self, path: Path, out: Path) -> str:
         """Check unchanged tests first, then share the remaining runs across them.
+
+        Returns:
+            A warning if some changes had no usable report, else an empty text.
 
         Raises:
             ValueError: If the runner settings or recording cannot be used.
@@ -88,6 +99,8 @@ class Looks:
         self.recording = SuiteRecording.load(path)
         if any(call.incomplete_upload for call in self.recording.calls):
             raise ValueError("looks cannot replay an incomplete upload.")
+        if any(call.status == 101 for call in self.recording.calls):
+            raise ValueError("looks cannot replay a WebSocket.")
         if any(call.status is None for call in self.recording.calls):
             raise ValueError("looks cannot replay a request without an answer.")
         if any(call.service for call in self.recording.calls):
@@ -106,6 +119,9 @@ class Looks:
             ready: deque[Evidence] = deque()
             sizes: dict[tuple[str, str, bytes], int] = {}
             for row in rows:
+                if row.test in self.recording.incomplete_requests:
+                    row.reason = "incomplete request"
+                    continue
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:
                     row.reason = "did not pass" if calls else "no requests"
@@ -122,6 +138,7 @@ class Looks:
                     continue
                 for index, call in enumerate(calls):
                     row.groups.extend(Probe.groups(index, shapes.operation(call), call))
+                row.groups = deque(sorted(row.groups, key=lambda group: group.late))
                 for _ in range(2):
                     outcome = self._run(row.test)
                     if outcome != "passed":
@@ -129,14 +146,15 @@ class Looks:
                         break
                 else:
                     ready.append(row)
-            while ready and (limit is None or self.runner.runs < limit):
-                row = ready.popleft()
+            late: deque[Evidence] = deque()
+            while (ready or late) and (limit is None or self.runner.runs < limit):
+                row = (ready or late).popleft()
                 probe = row.groups.popleft()
                 row.record(probe, self._run(row.test, probe), self.runner.runs)
                 if row.groups:
-                    ready.append(row)
+                    (late if row.groups[0].late else ready).append(row)
 
-        self._write(out, digest, rows, time.monotonic() - start)
+        return self._write(out, digest, rows, time.monotonic() - start)
 
     def _run(self, test: str, probe: Probe | None = None) -> str:
         self.replay.reset()
@@ -147,10 +165,14 @@ class Looks:
         if errors or self.replay.diverged or (red is not None and self.replay.index != len(self.replay.calls)):
             return "replay diverged"
         if red is None:
-            return "unusable run"
+            return STOPPED if self.runner.stopped else MISSING
         return "failed" if red else "passed"
 
-    def _write(self, out: Path, digest: str, rows: list[Evidence], seconds: float) -> None:
+    @staticmethod
+    def _changes(count: int) -> str:
+        return f"{count} change" if count == 1 else f"{count} changes"
+
+    def _write(self, out: Path, digest: str, rows: list[Evidence], seconds: float) -> str:
         data = {
             "recording_sha256": digest,
             "mode": "live" if self.replay.upstream else "replay",
@@ -177,6 +199,17 @@ class Looks:
         print(f"Read {out / 'looks.md'} for exclusions and changes that could not be judged.")
         doc.text(summary)
         doc.text(coverage)
+        if stopped := sum(row.counts[STOPPED] for row in rows):
+            line = f"{self._changes(stopped)} ended in an error or skip and could not be judged."
+            print(line)
+            doc.text(line)
+        warning = ""
+        if missing := sum(row.missing for row in rows):
+            warning = (
+                f"{self._changes(missing)} had no usable report, so {out / 'looks.json'} can miss checks. "
+                f"See the logs in {self.runner.folder}."
+            )
+            doc.text(warning)
         if excluded["run limit"] or any(row.remaining and not row.reason for row in rows):
             doc.text("Raise --max-runs and use a new output folder to try more changes.")
         if any(row.checks for row in rows):
@@ -215,3 +248,4 @@ class Looks:
             ),
         )
         write_private(out / "looks.md", "\n".join(doc.markdown))
+        return warning

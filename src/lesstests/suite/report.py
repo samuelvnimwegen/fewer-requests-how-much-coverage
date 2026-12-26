@@ -180,7 +180,7 @@ class PickReport:
         )
         doc.table(
             ["Pick", "Tests kept", "Requests kept", "Items kept"],
-            (
+            [
                 [
                     p.budget,
                     f"{len(p.tests)} of {pool}",
@@ -188,7 +188,8 @@ class PickReport:
                     f"{p.items.total()} of {len(self.target)}",
                 ]
                 for p in self.picks
-            ),
+            ]
+            + [[budget, "missing", "missing", "missing"] for budget in self.picker.missing],
         )
         shapes = self.picker.traffic.shapes
         if isinstance(shapes, OpenApiRoutes):
@@ -201,14 +202,19 @@ class PickReport:
                 "These are changes that made a test fail. See looks.md for gaps and excluded tests. "
                 "A failure can come from setup or parsing. The minimum loss for each family considers it alone."
             )
-        if self.picker.automatic:
-            doc.text(ReductionReport.upload_notice(self.picker.traffic.incomplete_uploads.total()))
+        if websockets := self.picker.traffic.websockets.total():
+            doc.text(ReductionReport.websocket_notice(websockets))
+        if self.picker.incomplete:
+            tests = len(self.picker.incomplete) if recording.incomplete_requests else 0
+            doc.text(ReductionReport.keep_notice(self.picker.traffic.incomplete_uploads.total(), tests))
         if self.picker.no_requests:
             doc.text(self.picker.no_request_notice)
         doc.text(
             "Use lesstests why with a test id to inspect its coverage. "
             "Run lesstests repair on fresh state before relying on the pick."
         )
+        for budget, reason in self.picker.missing.items():
+            doc.text(f"No pick at {budget}. {reason}")
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}
@@ -422,8 +428,12 @@ class PickExplanation:
             else:
                 print("Kept tests cover every recorded item of this test.")
             print("Recorded items can overlap even when assertions differ.")
-        if test in self.picker.automatic:
+        if test in recording.incomplete_requests:
+            print("Every pick keeps this test because a request could not be recorded in full.")
+        elif test in self.picker.incomplete:
             print("Every pick keeps this test because it has an incomplete upload.")
+        elif test in self.picker.automatic:
+            print("Every pick keeps this test because it opened a WebSocket.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):
             status = call.status if call.status is not None else "no answer"
             print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), status)

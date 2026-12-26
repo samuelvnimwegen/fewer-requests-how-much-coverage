@@ -1,5 +1,7 @@
 const dc = require("node:diagnostics_channel");
 const fs = require("node:fs");
+const http = require("node:http");
+const https = require("node:https");
 const { performance } = require("node:perf_hooks");
 const { setTimeout, clearTimeout } = require("node:timers");
 const { AsyncLocalStorage, AsyncResource } = require("node:async_hooks");
@@ -38,6 +40,8 @@ function copy(stream, name, chunks) {
     return original.apply(this, arguments);
   };
 }
+
+exports.outside = callback => serving.run(undefined, callback);
 
 exports.start = function (now) {
   const subscriptions = [];
@@ -199,6 +203,50 @@ exports.start = function (now) {
     response.once("close", () => finish("Response closed early"));
     response.once("finish", () => finish());
   });
+
+  // A WebSocket request gets no response object. The server writes its answer straight to the socket.
+  function upgraded(request, socket) {
+    const call = sockets.get(socket.remotePort + ":" + socket.localPort)?.shift();
+    if (!call) return;
+    const row = { ns: call.ns, method: request.method, target: request.url, request_body: "" };
+    const { write, end } = socket;
+    const answer = [];
+    function finish(error = "Connection closed before the WebSocket answer") {
+      if (!pending.delete(finish)) return;
+      Object.assign(socket, { write, end });
+      const text = Buffer.concat(answer).toString("latin1");
+      const head = /^HTTP\/1\.\d (\d{3})[^]*?\r\n\r\n/.exec(text);
+      if (head) {
+        row.status = Number(head[1]);
+
+        // After a 101 come the messages, which are no HTTP.
+        const body = row.status === 101 ? "" : text.slice(head[0].length);
+        row.answer_body = Buffer.from(body, "latin1").toString("base64");
+      } else row.error = error;
+      fs.appendFileSync(output, JSON.stringify(row) + "\n", { mode: 0o600 });
+    }
+    function watch(original) {
+      return function (data, encoding) {
+        if (typeof data === "string" || ArrayBuffer.isView(data)) {
+          answer.push(Buffer.from(data, typeof encoding === "string" ? encoding : undefined));
+        }
+        if (/^HTTP\/1\.\d 101 [^]*\r\n\r\n/.test(Buffer.concat(answer).toString("latin1"))) finish();
+        return original.apply(this, arguments);
+      };
+    }
+    pending.add(finish);
+    Object.assign(socket, { write: watch(write), end: watch(end) });
+    socket.once("close", () => finish());
+  }
+  for (const { prototype } of [http.Server, https.Server]) {
+    const emit = prototype.emit;
+    prototype.emit = function (name, request, socket) {
+      if (name !== "upgrade") return emit.apply(this, arguments);
+      upgraded(request, socket);
+      return serving.run(true, () => emit.apply(this, arguments));
+    };
+    subscriptions.push(() => { prototype.emit = emit; });
+  }
   return () => {
     for (const unsubscribe of subscriptions) unsubscribe();
     for (const finish of pending) finish("Request still open at the end of the run");

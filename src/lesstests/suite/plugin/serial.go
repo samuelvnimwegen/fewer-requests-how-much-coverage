@@ -52,7 +52,7 @@ func main() {
 	if len(files) == 0 {
 		fmt.Println("Omitted 0 Parallel calls")
 	}
-	data, err := json.Marshal(map[string]any{"Replace": files})
+	data, err := json.Marshal(map[string]interface{}{"Replace": files})
 	check(err)
 	check(os.WriteFile(overlay, data, 0600))
 }

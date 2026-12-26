@@ -14,7 +14,7 @@ from importlib.machinery import PathFinder, SourceFileLoader
 from io import BufferedRandom, BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote_from_bytes, urlsplit
+from urllib.parse import quote, quote_from_bytes, urlsplit
 from weakref import WeakSet
 
 import pytest
@@ -114,6 +114,7 @@ class Recorder:
                 "starlette.testclient": self.starlette,
                 "werkzeug.test": self.werkzeug,
                 "django.test.client": self.django,
+                "channels.testing.websocket": self.channels,
                 "tornado.httpserver": self.tornado_server,
                 "tornado.simple_httpclient": self.tornado_client,
                 "webtest.app": self.webtest,
@@ -385,10 +386,12 @@ class Recorder:
         """Use the HTTPX version that Starlette itself imported."""
         if httpx := getattr(module, "httpx", None):
             self._sync_transport(patch, httpx, getattr(module, "_TestClientTransport", None))
+            self.websocket_session(patch, module)
 
     def _litestar(self, patch: pytest.MonkeyPatch, module: Any) -> None:
         if httpx := sys.modules.get("httpx"):
             self._sync_transport(patch, httpx, getattr(module, "TestClientTransport", None), litestar=True)
+            self.websocket_session(patch, module)
 
     def _sync_transport(self, patch: pytest.MonkeyPatch, httpx: Any, client: Any, *, litestar: bool = False) -> None:
         if not hasattr(client, "handle_request"):
@@ -425,6 +428,34 @@ class Recorder:
             return response
 
         patch.setattr(client, "handle_request", dispatch)
+
+    def websocket_session(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Record how the app answers a WebSocket request of the Starlette or Litestar test client."""
+        session = getattr(module, "WebSocketTestSession", None)
+        if session is None or not hasattr(session, "__enter__"):
+            return
+        enter = session.__enter__
+
+        @wraps(enter)
+        def connect(opened: Any) -> Any:
+            scope = opened.scope
+            target = scope.get("raw_path") or quote(scope["path"]).encode("ascii")
+            if query := scope.get("query_string"):
+                target += b"?" + query
+            call = self.start("GET", target.decode("ascii"), client=getattr(opened, "client", opened))
+            call.complete = True
+            try:
+                result = enter(opened)
+            except Exception as error:
+                if hasattr(error, "code"):
+                    # ASGI servers answer a close before the accept with a 403.
+                    call.status = getattr(error, "status_code", 403)
+                    call.answer.extend(getattr(error, "content", b""))
+                raise
+            call.status = 101
+            return result
+
+        patch.setattr(session, "__enter__", connect)
 
     def environ(self, env: Any, client: Any = None, attribute: str = "app") -> Request:
         """Read a test client's prepared WSGI environment or Django ASGI scope.
@@ -582,6 +613,27 @@ class Recorder:
 
             patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
 
+    def channels(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        """Record how the app answers a WebSocket request of the Django Channels communicator."""
+        communicator = getattr(module, "WebsocketCommunicator", None)
+        if communicator is None or not hasattr(communicator, "connect"):
+            return
+        connect = communicator.connect
+
+        @wraps(connect)
+        async def dispatch(opened: Any, *args: Any, **kwargs: Any) -> Any:
+            target = quote(opened.scope["path"])
+            if query := opened.scope.get("query_string"):
+                target += f"?{query.decode('latin-1')}"
+            call = self.start("GET", target)
+            call.complete = True
+            result = await connect(opened, *args, **kwargs)
+            # ASGI servers answer a close before the accept with a 403.
+            call.status = 101 if result[0] else 403
+            return result
+
+        patch.setattr(communicator, "connect", dispatch)
+
     def aiohttp(self, patch: pytest.MonkeyPatch, utils: Any) -> None:
         """Observe only servers started by aiohttp test utilities, whatever port they received."""
         protocol = import_module("aiohttp.web_protocol").RequestHandler
@@ -606,9 +658,12 @@ class Recorder:
 
         @wraps(handle)
         async def dispatch(connection: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
-            if connection._manager not in servers or request.headers.get("Upgrade", "").lower() == "websocket":
+            if connection._manager not in servers:
                 return await handle(connection, request, *args, **kwargs)
             call = self.start(request.method, request.raw_path)
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                # The handler can still run when the recording ends. A refusal changes this below.
+                call.status, call.complete = 101, True
             stream = request.content
             # The parser can deliver some or all of the upload before the handler starts.
             body = bytearray(b"".join(getattr(stream, "_buffer", ())))
@@ -630,6 +685,10 @@ class Recorder:
                 uploads.pop(id(stream), None)
                 call.body = bytes(body)
             call.status = response.status
+            if call.status == 101:
+                call.body = b""
+                call.answer.clear()
+
             # A sendfile transfer can bypass the writer's callback entirely.
             expected = getattr(response, "content_length", None)
             empty = call.method == "HEAD" or call.status in (204, 304)
@@ -685,11 +744,20 @@ class Recorder:
         @wraps(run)
         async def dispatch(client: Any) -> None:
             request = client.request
-            # WebSocket connections have no HTTP client.
-            if client.client is None or (target := self._tornado_target(request.url)) is None:
+            if (target := self._tornado_target(request.url)) is None:
                 return await run(client)
             call = self.start(request.method, target, request.body or b"")
             client._lesstests_call = call
+
+            # Only WebSocket connections have no HTTP client. They never finish as a request.
+            if client.client is None and (received := getattr(client, "headers_received", None)):
+
+                async def answered(line: Any, headers: Any) -> None:
+                    if line.code == 101:
+                        call.status, call.complete = 101, True
+                    await received(line, headers)
+
+                client.headers_received = answered
             producer = request.body_producer
             if producer is None:
                 return await run(client)

@@ -181,6 +181,24 @@ def test_a_named_resource_or_an_unsuccessful_creation_still_groups() -> None:
     assert shapes.operation(calls[0]) == shapes.operation(calls[3]) == "POST /projects/{name}"
 
 
+def test_a_word_seen_under_three_parents_can_still_be_a_created_collection() -> None:
+    """Requirement: A sighting that does not make a word a name does not remove its creation protection either."""
+    calls = [_sent("/words", {"names": ["one", "two", "three"], "kinds": ["issues", "pulls"]})]
+    for name in ("one", "two", "three"):
+        for kind in ("issues", "pulls"):
+            calls += [
+                Call("a", "POST", f"/projects/{name}/{kind}", 201),
+                Call("a", "GET", f"/projects/{name}/{kind}/5", 200),
+                Call("a", "GET", f"/projects/{name}/{kind}/search/open", 200),
+            ]
+    shapes = RouteShapes.learn(calls)
+    assert {shapes.operation(call) for call in calls[1:]} == {
+        f"{method} /projects/{{name}}/{kind}{rest}"
+        for kind in ("issues", "pulls")
+        for method, rest in (("POST", ""), ("GET", "/{id}"), ("GET", "/search/open"))
+    }
+
+
 def test_branches_with_more_private_than_shared_words_stay_separate() -> None:
     calls = [
         Call("t", "GET", f"/{root}/{group}/1", 422, answer_body=b'["books","authors"]')
@@ -217,3 +235,11 @@ def test_repeated_paths_below_one_word_do_not_count_as_two_branches() -> None:
         Call("t", "GET", "/teams/blue/summary", 200),
     ]
     assert RouteShapes.learn(calls).operation(calls[0]) == "GET /teams/{name}/users/{id}"
+
+
+def test_a_three_character_name_inside_an_array_can_identify_a_resource() -> None:
+    create = _sent("/users", {"members": [{"name": "amy"}]})
+    read = Call("a", "GET", "/users/amy", 200)
+    shapes = RouteShapes.learn([create, read])
+    assert shapes.operation(read) == "GET /users/{name}"
+    assert shapes.shaped(["users", "amy"]) == ["users", "{name}"]

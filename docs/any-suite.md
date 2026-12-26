@@ -15,6 +15,7 @@ Review `report.md`, `report.html` and `looks.md` before sharing. A cell marked `
 a labelled credential or repeats a value from a named query, JSON or form field in this recording.
 The tool recognises Authorization, Proxy-Authorization, Cookie, Set-Cookie, API-Key, X-API-Key,
 password, passwd, secret, clientSecret, token, accessToken, refreshToken, idToken and authToken.
+Nested names such as `user[password]`, `token[0]` and `user.password` count too.
 Values with fewer than eight characters, numbers, booleans and credential names only match
 a whole command, mode, test id or path segment. Longer values can match inside text.
 Case does not matter for field names. Word separators can be hyphens or underscores. Messages also hide labelled
@@ -37,11 +38,12 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `outcomes` | `passed`, `failed` or `skipped` per test |
 | `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
 | `unanswered` | How many requests had no answer, including ones without a known owner or target. Older files may omit this count. |
-| `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. |
+| `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. With 101 the call became a WebSocket. Its messages are not recorded and every pick keeps the passing test. |
 | `incomplete_upload` | Optional. If true, the recorder could not copy the full upload. The request body is empty and every pick keeps the passing test. |
 | `test` | The test that was running when the proxy received the request |
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
+| `service` | Optional name of the API in a run with several APIs |
 | `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. Invalid base64 stops the command. |
 | `codings` | Optional pair of fixed labels for the request and response. An empty label means no declared coding. |
 
@@ -97,6 +99,15 @@ Use `--service` without `--workers` or `--in-process`. One API description
 cannot assign paths to these labels. Omit `--openapi` for named services.
 The `looks` replay accepts one API only.
 
+## Links to the real address
+
+The proxy passes links on unchanged. If the API sends a link with its own address,
+such as `Location: http://localhost:7701/pets/1`, a test that follows it skips the proxy.
+That call is missing from the recording. `watch` warns once about such links in
+headers and in plain, gzip or deflate bodies. Let the API build its links from the
+Host header, set its public address to the proxy, or use the
+[proxy settings](fixed-address.md). With those settings every call goes through the proxy.
+
 ## Recording an HTTPS API
 
 Point the tests at `http://127.0.0.1:7700`. Keep the listener on this machine.
@@ -126,6 +137,27 @@ sent directly to the API or find every encoded link.
 
 Use your own test data on a shared remote API. Changes by others during a run
 can change the answers and the tests that pass.
+
+## What the proxy cannot pass on
+
+A test should see the same through the proxy as without it. These cases differ.
+Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
+
+* **Dropped connections.** If the API hangs up before its answer or early in it, the test gets a 502
+  and no broken connection. A test that expects a connection error can then fail.
+* **WebSocket and HTTP/2.** A WebSocket passes through unchanged and its messages are not recorded.
+  It gets a 501 if the API uses HTTPS. Every other call stays on HTTP/1.1.
+* **Very large headers.** The proxy refuses over 100 headers or one line over 64 KB. A request gets a 4xx
+  and such an answer becomes a 502.
+* **Other transfer codings.** The proxy reads `Transfer-Encoding: chunked` only. Anything else gets a 400.
+* **Uploads to an HTTPS API.** The proxy sends an upload on once it is complete, and it answers
+  `Expect: 100-continue` itself. The API cannot refuse the upload early.
+* **Trailers without a notice.** The proxy drops a trailer field of an upload if no `Trailer` header names it.
+* **Tests that stop waiting.** The API does not notice that the test left. Its work goes on as usual.
+* **APIs that break HTTP rules.** The proxy can repair an answer that a strict client refuses, such as a
+  `100 Continue` that nobody asked for. Such a test fails without the proxy and passes with it.
+
+Record tests about these cases without the proxy, or keep them with `--keep`.
 
 ## Recording Rails tests
 
@@ -184,8 +216,8 @@ When a test owns a request with a known method and target, a missing answer
 still counts for the operation, query and recorded request fields. A full cover
 keeps at least one passing test for each such operation with `no answer`.
 A 502 from the API is an answer. A 502 that the proxy sends because it could
-not reach the API is not. Old recordings keep their original picks. Record
-again if the file has only a count and no request rows for these calls.
+not reach the API is not. A file made by an older version can hold only a count
+of these calls. Record again to give them items.
 `gaps` gives no credit for a response, even a default one.
 `looks` cannot replay a recording with a request that has no answer.
 
@@ -194,6 +226,7 @@ The last four also appear in [select with traffic](commands.md#selecting-the-few
 
 A leaf is a scalar, including null, or an empty array or object. The root alone never counts.
 Array positions share a path. For example, `{"rows":[{"id":1},{"id":2}]}` adds only `.rows[].id`.
+JSON can be UTF-8, UTF-16 or UTF-32. `NaN` and `Infinity` are read as numbers.
 
 For XML, `reduce` counts element paths below the root and attribute names, such as `xml:/pets/pet/@id`.
 Repeated siblings share a path. Namespace URIs distinguish names even when two documents use the same prefix.
@@ -204,12 +237,16 @@ or more than 2,097,152 characters of paths in total. The separate `answers` comm
 
 A boolean qualifies as a mode at any field. All integers and strings of at most 63 characters
 also qualify for names ending in `type`, `method`, `strategy`, `strategyCode`, `rule`,
-`frequency`, `calculation` or `enabled`, ignoring case.
+`frequency`, `calculation` or `enabled`, ignoring case. A value in an array uses the name of the field that holds the array.
 
 For URL encoded requests, `reduce` decodes UTF-8 names and values, including repeated pairs and empty values.
 Values stay strings, so `type=1` follows the same mode rule as `{"type":"1"}`. A spelling like `true` stays a string.
 Names use the same path escaping as JSON. With no media header, a plain text body like `a=b` can also look like a form.
 The reader needs complete percent escapes and named pairs, with at most 4096 pairs and 8 MiB of encoded data.
+Characters such as `@`, `:` and `/` can stand raw in a value, as in `email=a@b.com` from `curl -d`. Each name must then
+look like a field name, such as `user[email]`, and only a URL, a path or JSON can hold another `=`.
+A body with a raw space or line break adds no fields, because `name=John Doe` can also be a line of a log.
+Encode the space to count it. A body that is one padded base64 text is no form either.
 
 For multipart forms it counts the name of each field and adds a path like `.photo[file]` for a file upload.
 File names, contents and other multipart values add no items. The recording still contains raw bytes, so keep it private.
@@ -220,6 +257,9 @@ For a readback, both statuses must be in the 200s. The POST path must not end in
 The GET path must be the collection path followed by the returned id. A successful POST, PUT,
 PATCH or DELETE on that child before the GET ends the match. Null, objects and arrays
 do not match. Integers and decimals count as different types, so `1` does not match `1.0`.
+Both bodies must be JSON. A final slash and the query do not matter here. If a test gets the same id twice
+from one collection, reads after the second POST do not match. The collection is the POST path with each number
+replaced, so `/owners/1/pets` and `/owners/2/pets` are one collection. Learned names and UUIDs stay apart.
 
 ### Operations without a description
 
@@ -243,14 +283,18 @@ word in a response. This can split one route if the tests use more paths
 for one tenant than for others.
 
 A shared lookup path alone does not turn a collection into a variable if the recording
-shows a POST that returned 201 at that collection and a direct child with a number,
-UUID or mixed token. For example, `/books/slug/abc` and `/authors/slug/xyz` can stay
+shows a POST that returned 201 at that collection and a call that ends at a direct child
+with a number, UUID or mixed token. Both need the same path, apart from ids. A call that goes deeper,
+like `/books/1/pages`, is no item call. For example, `/books/slug/abc` and `/authors/slug/xyz` can stay
 separate when both collections show creation and item calls. A name seen as a value
 can still group. This rule can split a real variable if a tenant name itself has both
 kinds of calls. It only protects the collection word, so creating issues under
 `/projects/a/issues` and `/projects/b/issues` still allows the project names to group.
 
 Version markers such as `v1`, `v2.0` and `v3beta1` and the word just before them stay fixed. This keeps `/users/v1` and `/books/v1` separate. It can split a route if the word before the version is a tenant name.
+
+Without `--openapi` the host and port of an absolute URL are ignored, so all of them count as one API.
+[Record with service names](#recording-several-apis-in-one-run) to keep two APIs apart.
 
 The tool splits the path before decoding each segment. It keeps empty segments, including a final slash, so `/files/a%2Fb`, `/files/a/b` and `/files/a/b/` stay distinct.
 
@@ -359,14 +403,16 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 | `--budgets` | `cover` (the default) to keep every item with as few tests as possible, or percentages of the pool to keep. Each budget needs a distinct label. |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
-* By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
+* By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. The number of tests is rounded to the nearest whole number, with halves up and at least one test.
+  For example, 50 percent of 5 tests keeps 3 and 25 percent of 5 keeps 1. Both use the selectors of `select`.
+* A percentage below the size of `cover` leaves items out. There is no proof that such a short list finds more faults than a random list of the same size. Use `cover` if you can.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
 | File in `--out` | What it holds |
 |---|---|
 | `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
-| `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
+| `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps. `not_passed` counts failed and skipped tests, `no_requests` counts passing tests without requests and `unreadable` counts bodies per coding that could not be decoded. |
 
 ### Reduce parts together
 
@@ -382,6 +428,10 @@ For unnamed calls, use `--same-api` only if all parts test one API. The files us
 For different APIs, record every call with a service name and use the same name for the same API in every part.
 Outside and unanswered counts add up. Older files omit unanswered counts and contribute zero.
 Observed checks (`--looks`) and daily plans need a single recording.
+
+If a percentage is too small for the tests or checks that must stay, `reduce` writes the other picks and
+exits with code 2. It names the budget and the reason, also in the reports and as `missing_picks`
+in `reduction.json`. A list of that budget from an earlier run is removed. `cover` always fits.
 
 If no passing test has a request, `reduce` exits with an error and writes no pick.
 It removes pick lists named in the previous `reduction.json`, the order, the summary
@@ -452,7 +502,7 @@ fills the remaining places for the most coverage. With `--looks`, a check
 covered by a listed test needs no extra place. Both break ties by the
 fewest requests. Picks stay in run order.
 
-An empty list, an unknown id or a budget smaller than the list stops the
+An empty list or an unknown id stops the
 command before it replaces any pick. An unknown id can be a typo or a renamed
 test. Failed and skipped tests lack a passing run to rely on. Tests without
 requests have no recorded REST items. The command identifies each of these

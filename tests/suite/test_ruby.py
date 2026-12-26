@@ -1,4 +1,7 @@
+import base64
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -70,6 +73,14 @@ def test_rails_refuses_unsafe_recordings(tmp_path: Path, monkeypatch: pytest.Mon
     assert not (tmp_path / "run/suite.jsonl").exists()
 
 
+def test_rails_names_the_test_that_ran_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: A retry plugin that runs a Minitest test again gets a message that says what to do."""
+    monkeypatch.setattr(subprocess, "run", _rails)
+    monkeypatch.setenv("RUN_MODE", "duplicate")
+    with pytest.raises(ValueError, match=r"Api::PetsTest#test_get/#name ran twice. Turn retries off"):
+        RailsTests("minitest", ["api.rb"]).record(tmp_path / "run")
+
+
 @pytest.mark.parametrize("ids", [MINITEST[::-1], MINITEST[:1], MINITEST + ["Other#test_one"]])
 def test_rails_refuses_a_different_order_extra_or_missing_tests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: list[str]
@@ -127,3 +138,173 @@ def test_rspec_fail_fast_can_finish_without_running_every_selected_example(
     with pytest.raises(ValueError, match="RSpec stopped early"):
         RailsTests("rspec", ["api_spec.rb"]).record(tmp_path / "run")
     assert not (tmp_path / "run/suite.jsonl").exists()
+
+
+# The few parts of RSpec that the helper uses. No gem is needed.
+RSPEC_STUB = """
+require "ostruct"
+module RSpec
+  EXAMPLES = JSON.parse(ENV.fetch("EXAMPLES")).map do |id, title|
+    OpenStruct.new(id: id, full_description: title, execution_result: OpenStruct.new(status: :passed))
+  end
+  def self.configuration = OpenStruct.new(reporter: self)
+  def self.register_listener(listener, *) = @listener = listener
+  def self.run(paths)
+    @ran = EXAMPLES.select { |example| paths.include?(example.id) }
+    @ran.each do |example|
+      @listener.example_started(OpenStruct.new(example: example))
+      @listener.example_finished(OpenStruct.new(example: example))
+    end
+    0
+  end
+  def self.world = OpenStruct.new(example_count: @ran.size, non_example_failure: false)
+  module Core
+    Runner = RSpec
+  end
+end
+"""
+
+
+@pytest.mark.skipif(not shutil.which("ruby"), reason="Needs Ruby")
+def test_an_example_that_took_the_number_of_a_picked_one_gives_no_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: An edited spec file must not turn a pick into a green run of another example."""
+    (tmp_path / "rspec").mkdir()
+    (tmp_path / "rspec/core.rb").write_text(RSPEC_STUB)
+    (tmp_path / "active_support.rb").write_text("module ActiveSupport\n  def self.on_load(*) = nil\nend\n")
+    launch = subprocess.run
+
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        return launch(["ruby", "--disable-gems", "-I", str(tmp_path), *command[5:]], env=env, check=check)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner, report = RailsTests("rspec", ["a_spec.rb"]), tmp_path / "report.xml"
+    place = "./a_spec.rb[1:2]"
+    monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets  [new]\nadd a 猫"]]))
+    for test in (f"rspec#{place} Pets [new] add a 猫", f"rspec#{place}"):
+        assert runner.run([test], report) == 0
+        assert JUnitReport(report).red([test], JUnitIds()) == set()
+        report.unlink()
+    monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets delete"]]))
+    with pytest.raises(ValueError, match="Record again if the tests changed"):
+        runner.run([f"rspec#{place} Pets [new] add a 猫"], report)
+    assert not report.exists()
+
+
+RACK_TEST = """
+require "rack/test"
+require "minitest"
+class PetsTest < Minitest::Test
+  include Rack::Test::Methods
+  def self.test_order = :alpha
+  def self.run_order = :alpha # The name in Minitest 6.
+  # The app reads the input and changes the path, as a mounted app does.
+  def app
+    lambda do |env|
+      sent = env["rack.input"]&.read.to_s
+      path = env["PATH_INFO"]
+      env["PATH_INFO"] = "/changed"
+      raise "broken" if path == "/broken"
+      throw :done, "early" if path == "/leave"
+      [path == "/none" ? 404 : 200, {"content-type" => "text/plain"}, [path + sent]]
+    end
+  end
+  def test_1get
+    get "/pets", "name" => "Tom"
+    assert_equal "/pets", last_response.body
+  end
+  def test_2add
+    post "/pets", '{"name":"Tom"}', "CONTENT_TYPE" => "application/json"
+    get "/none"
+    assert_equal 404, last_response.status
+  end
+  def test_3raise
+    assert_raises(RuntimeError) { get "/broken" }
+  end
+  def test_4leave
+    assert_equal "early", catch(:done) { get "/leave" }
+  end
+end
+"""
+
+
+def _has_rack() -> bool:
+    command = ["ruby", "-e", 'require "rack/test"; require "minitest"']
+    return shutil.which("ruby") is not None and not subprocess.run(command, capture_output=True, check=False).returncode
+
+
+def _rack_project(folder: Path, monkeypatch: pytest.MonkeyPatch, tests: str) -> RailsTests:
+    (folder / "bundle").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    (folder / "bundle").chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder), prepend=os.pathsep)
+    (folder / "pets_test.rb").write_text(tests)
+    monkeypatch.chdir(folder)
+    return RailsTests("minitest", ["pets_test.rb"], rack=True)
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_rack_calls_are_recorded_and_repaired_without_rails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST)
+    assert runner.record(tmp_path / "run") == 0
+    head, *calls = map(json.loads, (tmp_path / "run/suite.jsonl").read_text().splitlines())
+    ids = ["PetsTest#test_1get", "PetsTest#test_2add", "PetsTest#test_3raise", "PetsTest#test_4leave"]
+    assert (head["tests"], head["unanswered"]) == (ids, 2)
+    assert [(call["method"], call["target"], call["status"]) for call in calls] == [
+        ("GET", "/pets?name=Tom", 200),
+        ("POST", "/pets", 200),
+        ("GET", "/none", 404),
+        ("GET", "/broken", None),
+        ("GET", "/leave", None),
+    ]
+    assert base64.b64decode(calls[1]["request_body"]) == b'{"name":"Tom"}'
+    assert base64.b64decode(calls[1]["answer_body"]) == b'/pets{"name":"Tom"}'
+    assert runner.run(ids[1:], tmp_path / "report.xml") == 0
+
+
+@pytest.mark.parametrize(("rack", "hint"), [(False, "Add --rack"), (True, "Check the test files")])
+def test_a_run_without_requests_names_the_next_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rack: bool, hint: str
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        assert (env.get("LESSTESTS_RUBY_RACK"), env.get("RACK_ENV")) == (("1", "test") if rack else (None, None))
+        return _rails(command, env=env, check=check)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("RUN_MODE", "no_calls")
+    monkeypatch.delenv("RACK_ENV", raising=False)
+    monkeypatch.setenv("LESSTESTS_RUBY_RACK", "1")
+    with pytest.raises(ValueError, match=hint):
+        RailsTests("minitest", ["api.rb"], rack=rack).record(tmp_path / "run")
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_a_gem_that_wraps_the_run_of_a_test_does_not_count_it_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: The gem minitest-reporters replaces `run` by alias. Recording and repair still work."""
+    wrap = """
+class Minitest::Test
+  def run_with_hooks(*args) = run_without_hooks(*args)
+  alias_method :run_without_hooks, :run
+  alias_method :run, :run_with_hooks
+end
+"""
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST + wrap)
+    assert runner.record(tmp_path / "run") == 0
+    assert runner.run(["PetsTest#test_1get", "PetsTest#test_2add"], tmp_path / "report.xml") == 0
+
+
+@pytest.mark.skipif(not _has_rack(), reason="needs Ruby with rack-test and Minitest")
+def test_a_space_after_a_test_name_does_not_stop_the_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: A helper can define names such as `test_method: pets `. The id drops the last space."""
+    spaced = """
+class PetsTest
+  define_method("test_method: pets ") { get "/pets/2" }
+end
+"""
+    runner = _rack_project(tmp_path, monkeypatch, RACK_TEST + spaced)
+    assert runner.record(tmp_path / "run") == 0
+    marks = [json.loads(line)["test"] for line in (tmp_path / "run" / "marks.jsonl").read_text().splitlines()]
+    assert "PetsTest#test_method: pets" in marks
+    assert runner.run(["PetsTest#test_method: pets", "PetsTest#test_1get"], tmp_path / "report.xml") == 0

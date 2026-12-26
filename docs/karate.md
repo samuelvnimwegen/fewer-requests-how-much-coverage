@@ -1,12 +1,17 @@
 # Record Karate scenarios
 
 I used the [Karate 1.4.1 standalone jar](https://github.com/karatelabs/karate/releases/tag/v1.4.1)
-and JDK 21. Put the jar in the current folder as `karate.jar`. Use a folder
+and JDK 21. On JDK 25 this Karate version hung before its first scenario, also
+without lesstests. Karate 1.5.2 also works. The helper does not compile with Karate 2.
+Put the jar in the current folder as `karate.jar`. Use a folder
 of independent features, here called `features`. Keep the same files, input
 data and directory for every run. Only run suites you trust. Keep logs private.
 
-The helper runs one scenario at a time. Its id is the feature path, a `#`
-and the line number of the scenario or static Examples row. A Background
+The helper runs one scenario at a time. Its id is the feature path, a `#`,
+the line number of the scenario or static Examples row, its name and the
+values of its row. When an edit moves another scenario to that line, the pick
+stops. Record again after such an edit. Scenarios with the same name can still
+change places unseen. Older lists without names keep working by line. A Background
 and any feature called from the scenario stay with it. A JUnit factory
 method can produce many scenarios, so a method name alone cannot pick one.
 

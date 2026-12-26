@@ -1,3 +1,4 @@
+import gzip
 import json
 
 from lesstests.suite.items import TrafficItems
@@ -75,3 +76,14 @@ def test_invalid_query_bytes_do_not_merge_with_each_other_or_valid_text() -> Non
         assert len({item[2] for item in items if item[0] == family and item[2] != "command"}) == len(encoded)
     assert len({call.query[0][0] for call in calls}) == len(encoded)
     assert len({call.query[1][1] for call in calls}) == len(encoded)
+
+
+def test_equal_bytes_with_different_codings_do_not_share_answer_items() -> None:
+    data = gzip.compress(b'{"id":1}')
+    legacy = Call("legacy", "GET", "/x", 200, answer_body=data)
+    opaque = Call("opaque", "GET", "/x", 200, answer_body=data, codings=("", "stacked"))
+    field = ("answer", "GET /x", ".id")
+    for calls in [(legacy, opaque), (opaque, legacy)]:
+        items = TrafficItems(_recording(*calls)).per_test
+        assert field in items["legacy"].items
+        assert field not in items["opaque"].items

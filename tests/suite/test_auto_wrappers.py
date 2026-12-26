@@ -18,6 +18,8 @@ from lesstests.suite.runners import WrapperSuite, suite_for
         ("php", "php", ["tests/api suite"], ["--", "tests/api suite"], ["--", "tests/api suite"]),
         ("php", "php", ["--pest", "--", "test"], ["--pest", "--", "test"], ["--pest", "--", "test"]),
         ("rails", "ruby", ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"]),
+        ("rails", "ruby", ["--rack", "a.rb"], ["--rack", "a.rb"], ["--rack", "a.rb"]),
+        ("rails", "ruby", ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"]),
         (
             "go",
             "go",
@@ -166,7 +168,7 @@ class Configuration:
 import os, urllib.request
 from types import SimpleNamespace
 class Scenario:
-    filename, line = "features/test.feature", 11
+    filename, line, name, _row = "features/test.feature", 11, "", None
     status = SimpleNamespace(name="passed")
     def should_run(self, config):
         return True

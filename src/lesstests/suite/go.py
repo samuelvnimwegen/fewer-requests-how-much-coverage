@@ -63,11 +63,23 @@ class GoTests:
             file.write(source)
 
     @staticmethod
+    def _show(events: Iterable[str]) -> None:
+        """Print the output of a failed run.
+
+        Raises:
+            ValueError: If the installed Go is too old.
+        """
+        text = "".join(json.loads(line).get("Output", "") for line in events)
+        print(text, end="")
+        if "flag provided but not defined: -shuffle" in text:
+            raise ValueError("The installed Go is too old. Use Go 1.18 or newer. The go line in go.mod can stay.")
+
+    @staticmethod
     def _overlay(path: Path, extra: list[Path]) -> str:
         helper = Path(__file__).with_name("plugin") / "serial.go"
         files = sorted({file.absolute() for file in [*Path.cwd().glob("*_test.go"), *extra]})
         if subprocess.run(["go", "run", helper, path, *files], check=False).returncode:
-            raise ValueError("Could not build the serial Go overlay. Check --serial file names.")
+            raise ValueError("Could not build the serial Go overlay. Check --serial file names. It needs Go 1.17.")
         return f"-overlay={path}"
 
     @classmethod
@@ -93,8 +105,7 @@ class GoTests:
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
             if result.returncode or not log.exists():
-                for line in events:
-                    print(json.loads(line).get("Output", ""), end="")
+                GoTests._show(events)
                 raise ValueError("Go failed or recorded no tests. Check the test log, --run and the lessTests hook.")
             ids: list[str] = []
             marked: set[str] = set()
@@ -159,14 +170,50 @@ class GoTests:
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
             seen = pick.with_suffix(".seen")
-            if not seen.exists() or seen.read_text(encoding="utf-8").splitlines() != self.names:
-                for line in events:
-                    print(json.loads(line).get("Output", ""), end="")
+            entered = seen.read_text(encoding="utf-8").splitlines() if seen.exists() else []
+            tests = self._in_run_order(entered)
+            fixed = serial is not None or tests is not self
+            if result.returncode and 0 < len(entered) < len(tests.names) and entered == tests.names[: len(entered)]:
+                tests._stopped(events, result.returncode, entered, path, serial=fixed)
+                return result.returncode
+            if entered != tests.names:
+                GoTests._show(events)
                 raise ValueError(
-                    "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
+                    "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial. "
+                    "Go 1.17 cannot select several subtests. Use Go 1.18 or newer."
                 )
-            self.report(events, result.returncode, path, serial=serial is not None)
+            tests.report(events, result.returncode, path, serial=fixed)
             return result.returncode
+
+    def _in_run_order(self, entered: list[str]) -> "GoTests":
+        """Follow Go when only subtests changed places. A test table in a map has a new order in every run.
+
+        Returns:
+            The same tests in the order of this run, or this list if anything else differs.
+        """
+        order = list(dict.fromkeys([*entered, *self.names]))
+        moved = {name.split("/")[0] for name, old in zip(order, self.names, strict=False) if name != old}
+        groups = [[name.split("/")[0] for name in names] for names in (order, self.names)]
+        if not moved or sorted(order) != sorted(self.names) or groups[0] != groups[1]:
+            return self
+        print(f"Go ran the subtests of {', '.join(sorted(moved))} in another order, as for a test table in a map.")
+        return GoTests([f"go#{name}" for name in order])
+
+    def _stopped(self, events: Iterable[str], code: int, entered: list[str], path: Path, serial: bool = False) -> None:
+        """Report a panic, which ends the whole Go process. Repair can then look for a missing earlier test.
+
+        Raises:
+            ValueError: If the last test that started did not fail.
+        """
+        results = GoTests([f"go#{name}" for name in entered])._results(events, code, serial=serial)
+        last = entered[-1]
+        if results[last] != "fail":
+            raise ValueError("Go stopped before the end of the test list without a failed test. Check the test log.")
+        late = len(self.names) - len(entered)
+        tests = "test" if late == 1 else "tests"
+        print(f"{last} failed and Go stopped there. {late} later {tests} did not run and count as failed.")
+        outcomes = {"pass": "passed", "skip": "skipped"}
+        JUnitReport(path).write((f"go#{name}", outcomes.get(results.get(name, ""), "failed")) for name in self.names)
 
     def _results(
         self, events: Iterable[str], code: int, recording: bool = False, serial: bool = False

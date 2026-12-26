@@ -8,6 +8,7 @@ from threading import Thread
 from wsgiref.simple_server import make_server
 
 import pytest
+from request_owners import RequestOwners
 
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import Call, SuiteRecording
@@ -936,8 +937,7 @@ def test_repeated_id_owns_only_the_last_completed_attempt(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stdout + result.stderr
     join = SuiteJoin.read(tmp_path / "marks.jsonl")
     first, last = join.marks
-    assert join.owner(first.start_ns) is None
-    assert join.owner(last.start_ns) == last.test
+    assert RequestOwners.at(join, tmp_path, first.start_ns, last.start_ns) == [None, last.test]
     suite = SuiteRecording.load(tmp_path / "suite.jsonl")
     assert [(call.test, call.target) for call in suite.calls] == [(last.test, "/second")]
     assert suite.unowned == 1

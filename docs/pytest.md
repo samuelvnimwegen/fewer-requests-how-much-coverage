@@ -76,7 +76,7 @@ If a test starts another pytest process, record that child suite separately with
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.
-  A followed redirect gives another request. Websockets and calls to other network servers are outside this recording.
+  A followed redirect gives another request. A WebSocket gives one row with status 101 and its messages are not recorded. For Django Channels this needs `connect()` of a `WebsocketCommunicator`. Its other communicators and calls to other network servers are outside this recording.
 * On an aiohttp test server the owner is the test running when the server starts handling the request.
   The plugin observes uploads through the end of the handler and response chunks before transport compression.
   A file sent directly by the operating system can bypass the writer. Its status is recorded but its
@@ -174,7 +174,7 @@ lesstests join --run runs/meili
 | `suite.jsonl` | `join` | [Recording layout](any-suite.md#the-layout) |
 
 * The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
-* The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. It cannot switch protocols. A WebSocket upgrade request gets a 501 and an unexpected 101 from the service gives a 502. The error names the request.
+* The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. A WebSocket to a plain HTTP API passes through as raw bytes and leaves one row with status 101. With an HTTPS API, a TLS client or a fault it gets a 501. An unexpected 101 from the service gives a 502. The error names the request.
 * The proxy dates each request after reading its headers and before reading its body, even on a reused connection. A large upload, a stream or a slow answer stays with the test running at that time. A client timeout can end the test before the answer arrives. For older files without `sent_ns`, `join` uses `ns`. Record again to correct late answers.
 * A test runs from before its first fixture to after its last cleanup. A request just before or after that window belongs to another test if one is running. Otherwise it is unowned. The clock cannot distinguish a background poll from the current test's own request. Stop other callers or keep them off the proxy.
 * A request with no answer from the API counts once as unanswered. An owned request keeps its method, target and sent body when available. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
@@ -182,6 +182,7 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](any-suite.md#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
+* Rows of `parametrize` with the same id are told apart by their number, so record again after adding or moving one.
 * Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
 * If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
 * For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.

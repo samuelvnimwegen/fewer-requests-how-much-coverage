@@ -13,18 +13,21 @@ from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import zip_longest
+from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange, Headers, HttpRequest
+from lesstests.previous import PreviousResults
 from lesstests.privacy import message as safe_message
 from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
-from lesstests.suite.layout import SERVICE, Call, SuiteRecording
+from lesstests.suite.layout import SERVICE, Call, SuiteFile, SuiteRecording
 from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
@@ -41,6 +44,41 @@ def _empty(name: str) -> None:
     print(f"Warning: No requests recorded for service {name}. Check the test client URL.", file=sys.stderr)
 
 
+class WallClock:
+    """Notice when the system clock moves back, since the test runner reads the same clock."""
+
+    def __init__(self) -> None:
+        """Compare the system clock with one that never moves back."""
+        self._checked = time.monotonic_ns()
+        self._earliest, _ = self._offset()
+
+    @staticmethod
+    def _offset() -> tuple[int, int]:
+        """Read both clocks. The thread can pause between two readings, so keep the closest pair.
+
+        Returns:
+            The smallest and largest possible difference in nanoseconds.
+        """
+        pairs: list[tuple[int, int]] = []
+        for _ in range(3):
+            before, wall, after = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+            pairs.append((wall - after, wall - before))
+        return min(pairs, key=lambda pair: pair[1] - pair[0])
+
+    def moved_back(self) -> bool:
+        """Check the time since the last call. Some systems correct a clock slowly, by up to 0.05%.
+
+        Returns:
+            Whether the clock went back in one step.
+        """
+        checked = time.monotonic_ns()
+        slow = (checked - self._checked) // 2000
+        earliest, latest = self._offset()
+        back = latest + slow < self._earliest
+        self._checked, self._earliest = checked, earliest
+        return back
+
+
 class ArrivalLog(ExchangeLog):
     """Writes every exchange to a file when its answer is back, with the time on this machine's clock.
 
@@ -54,6 +92,7 @@ class ArrivalLog(ExchangeLog):
         """Share one file and lock across all proxy ports."""
         super().__init__()
         self._control = control
+        self._clock = None if control else WallClock()
         self._pending = pending
         self._status = status
         self._file = file
@@ -135,6 +174,11 @@ class ArrivalLog(ExchangeLog):
             row["answered"] = True
         self._line(row)
 
+    def _check_clock(self) -> None:
+        if self._clock and self._clock.moved_back():
+            error = "The system clock moved back during the run, so requests can belong to another test. Record again."
+            self._file.write(self._status.record(json.dumps({"unsupported": error}) + "\n"))
+
     def _line(self, row: dict[str, object]) -> None:
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
@@ -143,6 +187,7 @@ class ArrivalLog(ExchangeLog):
                 if pending and "error" in row:
                     self._prepare_error(pending)
                     row = pending | row
+                self._check_clock()
                 self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
 
     def finish_service(self) -> None:
@@ -154,6 +199,7 @@ class ArrivalLog(ExchangeLog):
     def close(self) -> None:
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
+            self._check_clock()
             for row in self._pending.values():
                 self._prepare_error(row)
                 line = json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n"
@@ -185,28 +231,27 @@ class Watch:
         folder.mkdir(parents=True, exist_ok=True)
         self._status = LogStatus(folder / EXCHANGES)
         self._status.start()
+
+        # The joined file describes the exchanges this run is about to replace.
+        PreviousResults(folder).keep(folder / LAYOUT)
         self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
         self._pending: Pending = {}
-        self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         self._services: list[tuple[Address, Proxy, ArrivalLog]] = []
         self.add_service(service, listen, upstream)
-        self._proxy = self._services[0][1]
+        _, self._proxy, self._log = self._services[0]
         self._workers = [self._make_proxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
 
     @staticmethod
     def _make_proxy(listen: Address, upstream: Address | HttpsUpstream | None) -> Proxy:
-        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream)
+        # The test decides how long it waits, so a long poll must not end in an error of the proxy.
+        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream, None)
 
     def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
         """Give each proxy its own label and share the log file, clock and lock."""
         proxy = self._make_proxy(listen, upstream)
-        log = (
-            ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
-            if self._services
-            else self._log
-        )
+        log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         log.service = name
         proxy.log = log
         self._services.append((listen, proxy, log))
@@ -349,6 +394,8 @@ class SuiteJoin:
             ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        self.nameless: list[tuple[int, int, str]] = []
+        self.unnamed: set[str] = set()
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
         for mark in self.marks:
@@ -365,6 +412,7 @@ class SuiteJoin:
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
+        self._incomplete_requests: Counter[str] = Counter()
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
         for mark in self.marks:
@@ -386,11 +434,15 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
+        nameless = []
         for row in LogStatus.rows(path):
             if "error" in row:
                 raise ValueError(row["error"])
             if "control_error" in row:
                 raise ValueError(row["control_error"])
+            if "nameless" in row:
+                nameless.append((int(row["start_ns"]), int(row["end_ns"]), row["nameless"]))
+                continue
             marks.append(
                 Mark(
                     row["test"],
@@ -402,7 +454,9 @@ class SuiteJoin:
                     row.get("row"),
                 )
             )
-        return cls(marks)
+        join = cls(marks)
+        join.nameless = nameless
+        return join
 
     def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.
@@ -421,15 +475,6 @@ class SuiteJoin:
     def _final(self, mark: Mark) -> bool:
         return mark.row != "retry" and self._last.get((mark.test, mark.row), mark) is mark
 
-    def owner(self, ns: int, worker: str | None = None) -> str | None:
-        """Find the final attempt running on this worker.
-
-        Returns:
-            The test id or None outside its final window.
-        """
-        mark = self._window(ns, worker)
-        return mark.test if mark and self._final(mark) else None
-
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
 
@@ -441,22 +486,32 @@ class SuiteJoin:
 
     def _recording(self, calls: list[Call]) -> SuiteRecording:
         outcomes = {mark.test: mark.outcome for mark in self.marks}
-        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned, self.unanswered)
+        incomplete = {test: n for test, n in self._incomplete_requests.items() if outcomes[test] == "passed"}
+        return SuiteRecording(
+            list(outcomes), outcomes, calls, self.unowned, self.unanswered, incomplete_requests=incomplete
+        )
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
+        self._incomplete_requests.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
+        self.unnamed.clear()
         for row in LogStatus.rows(exchanges):
             if row.get("empty_service"):
                 _empty(row["service"])
                 continue
             if "unsupported" in row:
                 raise ValueError(row["unsupported"])
-            mark = self._window(int(row.get("sent_ns", row["ns"])), row.get("worker"))
+            sent = int(row.get("sent_ns", row["ns"]))
+            mark = self._window(sent, row.get("worker"))
+            if mark is None:
+                self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
             if "error" in row:
                 if row.get("answered"):
                     continue
                 self.unanswered += 1
                 if row.get("status") or not row.get("method") or not row.get("target"):
+                    if mark and self._final(mark) and mark.outcome == "passed":
+                        self._incomplete_requests[mark.test] += 1
                     continue
                 row["status"] = None
             if mark is None or not self._final(mark):
@@ -468,6 +523,24 @@ class SuiteJoin:
                 self.incomplete += row.get("incomplete") is True
                 row["test"] = mark.test
                 yield Call.from_dict(row)
+
+    def made(self, folder: Path) -> bool:
+        """Compare `suite.jsonl` with the marks and exchanges next to it, without keeping bodies in memory.
+
+        Unanswered requests do not count, since older versions left them out.
+
+        Returns:
+            Whether both hold the same tests, outcomes and answered requests.
+        """
+        fields = attrgetter("test", "service", "method", "target", "status", "request_body", "answer_body")
+        with (folder / LAYOUT).open(encoding="utf-8") as file:
+            suite = SuiteFile(file)
+            outcomes = {mark.test: mark.outcome for mark in self.marks}
+            if (suite.head.tests, suite.head.outcomes) != (list(outcomes), outcomes):
+                return False
+            both = (suite, self._calls(folder / EXCHANGES))
+            old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
+            return all(before == after for before, after in zip_longest(old, new))
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
@@ -484,6 +557,7 @@ class SuiteJoin:
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
+            self.with_requests.update(recording.incomplete_requests)
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT

@@ -24,6 +24,9 @@ public final class SpringCalls {
     private static final Map<Object, SpringCalls> calls = new LinkedHashMap<>();
     private static final Set<Object> cancelled =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<Object> saved =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final ThreadLocal<SpringCalls> exchanging = new ThreadLocal<>();
     private static boolean unsupported;
     private final long time = SuiteMark.now();
     private String method;
@@ -34,6 +37,7 @@ public final class SpringCalls {
     private Copy stream;
     private Object exchange;
     private boolean incomplete;
+    private boolean unread;
 
     static Object get(Object instance, String name) throws ReflectiveOperationException {
         Method method = instance.getClass().getMethod(name);
@@ -78,18 +82,21 @@ public final class SpringCalls {
 
     private String unanswered(Object request) {
         try {
-            readMvc(request);
+            if (method == null) readMvc(request);
         } catch (Exception error) {
             warn(error);
         }
         String fields = method == null || target == null ? "" : ",\"method\":" + quote(method)
-                + ",\"target\":" + quote(target) + ",\"request_body\":\"" + body(upload) + "\"";
-        return "{\"ns\":" + time + ",\"error\":\"No MockMvc result\"" + fields + "}\n";
+                + ",\"target\":" + quote(target) + ",\"request_body\":\"" + body(upload) + "\""
+                + (unread ? ",\"incomplete_upload\":true" : "");
+        return "{\"ns\":" + time + ",\"error\":\"No HTTP response\"" + fields + "}\n";
     }
 
     public static synchronized void mvc(Object result) {
         try {
             Object request = get(result, "getRequest");
+            // A thread can get its answer after its test ended. The running test does not own it.
+            if (saved.contains(request) && !calls.containsKey(request)) return;
             Object response = get(result, "getResponse");
             // Async dispatch uses the same request twice. Keep its final response.
             SpringCalls call = calls.computeIfAbsent(request, key -> new SpringCalls());
@@ -103,11 +110,36 @@ public final class SpringCalls {
         }
     }
 
+    public static void startExchange() {
+        exchanging.set(new SpringCalls());
+    }
+
+    /** Keep a call even if the client throws before it has a result. */
+    public static synchronized void startWeb(Object connector, Object method, Object uri) {
+        // A client filter can send a request again, also from another thread. It stays one call.
+        SpringCalls call = exchanging.get();
+        if (call == null || saved.contains(call)) return;
+        try {
+            if (field(connector, "delegate").getClass().getSimpleName().equals("MockMvcHttpConnector")) return;
+        } catch (Exception error) {
+            warn(error);
+            return;
+        }
+        call.method = method.toString();
+        call.target = target((URI) uri);
+        // Spring shows the body only after an answer.
+        call.unread = !Set.of("GET", "HEAD").contains(call.method);
+        calls.put(call, call);
+    }
+
     public static synchronized void web(Object result) {
+        SpringCalls call = exchanging.get();
+        exchanging.remove();
         try {
             // MockMvcWebTestClient has already passed through MockMvc.
             if (get(result, "getMockServerResult") != null) return;
-            SpringCalls call = new SpringCalls();
+            if (call == null) call = new SpringCalls();
+            else if (calls.remove(call) == null && saved.contains(call)) return;
             call.method = get(result, "getMethod").toString();
             call.target = target((URI) get(result, "getUrl"));
             call.status = (int) get(get(result, "getStatus"), "value");
@@ -141,23 +173,19 @@ public final class SpringCalls {
         return (byte[]) future.join();
     }
 
-    public static synchronized void apache(Object response, Object request) {
-        boolean restAssured = StackWalker.getInstance().walk(frames ->
+    private static boolean restAssured() {
+        return StackWalker.getInstance().walk(frames ->
                 frames.anyMatch(frame -> frame.getClassName().startsWith("io.restassured.")));
-        if (!restAssured) return;
+    }
+
+    public static synchronized void startApache(Object request) {
+        if (!restAssured() || saved.contains(request)) return;
         SpringCalls call = new SpringCalls();
         try {
             Object line = get(request, "getRequestLine");
             call.method = (String) get(line, "getMethod");
             call.target = target(URI.create((String) get(line, "getUri")));
-            call.status = (int) get(get(response, "getStatusLine"), "getStatusCode");
-            calls.put(response, call);
-            Object entity = get(response, "getEntity");
-            if (entity != null) {
-                Method set = entity.getClass().getMethod("setContent", InputStream.class);
-                call.stream = new Copy((InputStream) get(entity, "getContent"), (long) get(entity, "getContentLength"));
-                set.invoke(entity, call.stream);
-            }
+            calls.put(request, call);
             Object body;
             try {
                 body = get(request, "getEntity");
@@ -169,7 +197,25 @@ public final class SpringCalls {
                     try (InputStream content = (InputStream) get(body, "getContent")) {
                         call.upload = content.readAllBytes();
                     }
-                } else call.incomplete = true;
+                } else call.incomplete = call.unread = true;
+            }
+        } catch (Exception error) {
+            call.incomplete = call.unread = true;
+            warn(error);
+        }
+    }
+
+    public static synchronized void apache(Object response, Object request) {
+        SpringCalls call = calls.remove(request);
+        if (call == null) return;
+        try {
+            call.status = (int) get(get(response, "getStatusLine"), "getStatusCode");
+            calls.put(response, call);
+            Object entity = get(response, "getEntity");
+            if (entity != null) {
+                Method set = entity.getClass().getMethod("setContent", InputStream.class);
+                call.stream = new Copy((InputStream) get(entity, "getContent"), (long) get(entity, "getContentLength"));
+                set.invoke(entity, call.stream);
             }
         } catch (Exception error) {
             call.incomplete = true;
@@ -271,6 +317,7 @@ public final class SpringCalls {
             String row = call.status > 0 ? call.row() : call.unanswered(entry.getKey());
             SuiteMark.append(Path.of(path).resolveSibling("exchanges.jsonl"), row);
         }
+        saved.addAll(calls.keySet());
         calls.clear();
     }
 }

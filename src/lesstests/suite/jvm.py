@@ -13,6 +13,7 @@ from zipfile import ZipFile
 from lesstests.privacy import private_file
 
 SUPPORT = Path(__file__).parents[1] / "support"
+SERIAL = ("-DforkCount=1", "-Djunit.jupiter.execution.parallel.enabled=false")
 
 
 class Listener:

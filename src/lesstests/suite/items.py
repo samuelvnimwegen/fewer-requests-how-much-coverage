@@ -106,6 +106,8 @@ class TrafficItems:
         self.counts = source.requests if source is not None else recording.requests
         self.unreadable: Counter[str] = Counter()
         self.incomplete_uploads: Counter[str] = Counter()
+        self.websockets: Counter[str] = Counter()
+        self.unanswered = 0
         observed = checks or {}
         found = {test: set(observed.get(test, ())) for test in self.recording.by_test}
         remaining = self.counts.copy()
@@ -116,8 +118,14 @@ class TrafficItems:
         repeated: dict[tuple[str, str, str, int | None, bytes, bytes], tuple[str, list[Item]]] = {}
         for call in calls:
             test = call.test
+            if call.status is None:
+                self.unanswered += 1
             if call.incomplete_upload and recording.passed(test):
                 self.incomplete_uploads[test] += 1
+
+            # Only a WebSocket ends with this status. Its messages are not in the recording.
+            if call.status == 101 and recording.passed(test):
+                self.websockets[test] += 1
             key = call.service, call.method, call.target, call.status, call.request_body, call.answer_body
             short = len(call.service) + len(call.target) + len(call.request_body) + len(call.answer_body) <= 1024
             short = short and not any(call.codings)

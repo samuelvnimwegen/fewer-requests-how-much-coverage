@@ -55,8 +55,9 @@ lesstests join --run run
 Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
 
 * I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
-  I also ran Jest 29.7.0, Vitest 3.2.7 and Mocha 10.8.2 on Node 22.23.5, and Mocha 11.8.2 on Node 24.19.0.
-  Older Node versions can lack the HTTP diagnostics events.
+  I also ran a small suite with Jest 27 to 30, Mocha 9 to 12 and Vitest 1 to 5 on Node 22.23.5,
+  and Mocha 11.8.2 on Node 24 and 26.
+  The recorder needs Node 22.12 or newer and refuses older versions.
 * This records HTTP/1 between a Node client and a server in the same worker, including
   random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
   `inject` uses light-my-request 6.8.4 without a socket. Its internal fields can change.
@@ -71,7 +72,10 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
 Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
 When a runner reports an ordinary exit code, the launcher cannot tell a crash inside a worker from a test failure.
 Check the runner output before joining.
-If Jest or Vitest fails outside a test, check the coverage minimum and snapshots.
+If Jest or Vitest fails outside a test, check its output and the snapshots.
+
+The helper turns off the coverage minimum in your Jest or Vitest config, because a part of the suite
+cannot reach it. Keep that check in the job that runs the full suite.
 
 ### Requests sent straight to a handler
 
@@ -106,7 +110,7 @@ complete bodies before using `looks`.
 
 ### Bun test
 
-Use Bun 1.5.0 with Node 22 as the launcher. [Wrap the handler](#requests-sent-straight-to-a-handler)
+Use Bun 1.5 or newer with Node 22 as the launcher. [Wrap the handler](#requests-sent-straight-to-a-handler)
 in your test helper. For Elysia use `app.handle`. Give the launcher the same list of
 individual test files on every run. Run in the project root with lesstests installed.
 
@@ -146,6 +150,9 @@ runs in one process by default and limits concurrent tests to one per worker. Le
 environments, including per file overrides. Leave out `--outputFile`. The helper uses
 the Jest JSON report to check that each test file produced marks.
 
+If the Jest config has several `projects` that run the same test file, record one project at a time.
+Pass `-- --selectProjects pets` to every command. The run stops when one file ran in two projects.
+
 ### Vitest
 
 For Vitest 4.1 and Supertest with an app object, run from the workspace root with the Python
@@ -184,6 +191,7 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
 
 Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
 for `afterEach` even though Mocha already reported the test result.
+Create each test when its file loads. A test that a hook adds later gets no id, so the run stops with its name.
 
 ### Node's own test runner
 
@@ -201,10 +209,11 @@ process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
 the id has an occurrence number so repeated names stay distinct. Only leaves
 get marks. Setup in a parent goes to the first child and cleanup to the last.
 Keep requests out of module loading since it shares the first test's window.
+Create tests outside hooks. Node runs a test from a hook without reporting it, so the helper stops there.
 
 ### Deno test
 
-Use Deno 2.9.10 and Node 22. In your test helper wrap the function that takes a
+Use Deno 2.4 or newer and Node 22. In your test helper wrap the function that takes a
 Request. For a Fresh app the code looks like this.
 
 ```ts
@@ -253,8 +262,8 @@ options are `--no-check`, `--no-lock` and `--node-modules-dir=none`.
 lesstests watch --listen 7700 --upstream 7701 --out run --runner playwright
 ```
 
-Use Playwright Test with `--last-failed-file` support (tested with 1.66). Set the
-`baseURL` of the `request` fixture to the proxy. The helper runs one worker and
+Use Playwright Test 1.61 or newer (tested with 1.66). Older versions can record but
+cannot rerun a list of tests. Set the `baseURL` of the `request` fixture to the proxy. The helper runs one worker and
 reads the times of the test and its hooks from that worker. It passes Playwright's
 own test ids back through a temporary list for `--last-failed`. Playwright requires
 different titles in the same suite.
@@ -279,7 +288,10 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
+* Tests with the same title are told apart by their number, so record again after adding or moving one.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
+* Use Jest 30.2 or newer for a file with both `test.concurrent` and plain tests. Jest 30.0 and 30.1 run them at the same time, so `join` refuses the recording. Jest 29.7 works.
+* A test that timed out can keep running and send more requests. They count for the test that runs at that moment. Give the slow test more time and record again.
 
 ### Other JavaScript runners
 

@@ -173,7 +173,7 @@ class MergeFolder:
         """Write the plan as JSON for the benchmark and as Markdown for a reader, with an optional note below."""
         plan.save(self.folder / "plan.json")
         markdown = plan.markdown() + (f"\n{note}\n" if note else "")
-        (self.folder / "plan.md").write_text(markdown, encoding="utf-8")
+        write_private(self.folder / "plan.md", markdown)
 
 
 class MergeStudy:

@@ -58,7 +58,7 @@ def test_keep_reserves_places_and_covers_only_the_gap(tmp_path: Path, capsys: py
     assert limits["families"]["operation"] == {"total": 3, "minimum_loss": 2, "lost": 2, "tests_for_all": 3}
 
 
-def test_keep_budget_error_preserves_previous_pick(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_keep_budget_error_still_writes_the_cover(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     args = _command(tmp_path, "one\ntwo\n")
     out = tmp_path / "picks"
     out.mkdir()
@@ -68,7 +68,7 @@ def test_keep_budget_error_preserves_previous_pick(tmp_path: Path, capsys: pytes
     assert error.value.code == 2
     message = capsys.readouterr().err
     assert "25%" in message and "1 test" in message and "--keep" in message and "2 tests" in message
-    assert (out / "cover.txt").read_text() == "previous\n"
+    assert (out / "cover.txt").read_text() == "third\ntwo\none\n"
     assert not (out / "25.txt").exists()
 
 
@@ -144,6 +144,8 @@ def test_no_keep_matches_the_old_solver_even_with_repeated_recorded_ids() -> Non
     picker = SuitePicker(recording)
     assert picker.pick(CoverBudget()).requests == 1
     assert picker.pick(Budget(1)).requests == 2
+    with pytest.raises(ValueError, match="repeats a test id"):
+        SuitePicker(recording, required_tests=frozenset({"a"}))
 
 
 def test_keep_distinguishes_ids_that_differ_only_in_outer_spaces(tmp_path: Path) -> None:

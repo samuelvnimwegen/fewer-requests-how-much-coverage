@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -71,6 +72,97 @@ def test_a_list_that_gives_no_report_stops_the_study(tmp_path: Path) -> None:
     """Requirement: Without two usable runs of the picked list nothing can be said about it."""
     with pytest.raises(RuntimeError, match="usable report"):
         AloneStudy(ORDER, ["t.py::last"], Scope(), lambda tests: None).repair(tmp_path)
+
+
+class _Crash:
+    """A runner whose process dies in `needs_setup` when `setup` did not run before it."""
+
+    def __init__(self, *, red: str = "") -> None:
+        self.red = red
+        self.runs: list[list[str]] = []
+
+    def __call__(self, tests: list[str]) -> set[str] | None:
+        self.runs.append(tests)
+        if "t.py::needs_setup" in tests and "t.py::setup" not in tests:
+            return None
+        return {self.red}.intersection(tests)
+
+
+@pytest.mark.parametrize("scope", [Scope(), Scope(re.compile("::(.)"))])
+def test_a_dropped_test_that_prevents_a_crash_comes_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], scope: Scope
+) -> None:
+    """Requirement: A list that gives no report is repaired when an earlier test gives it one."""
+    order = [f"t.py::a{i}" for i in range(6)] + ORDER
+    run = _Crash()
+    summary = AloneStudy(order, order[-2:], scope, run).repair(tmp_path)
+    assert summary["green"] and summary["no_report_without"] == ["t.py::setup"]
+    assert (summary["kept"], summary["repaired"], summary["red_alone"]) == (2, 3, [])
+    assert (tmp_path / "repaired.txt").read_text().splitlines() == [ORDER[0], *ORDER[2:]]
+    assert run.runs[2] == order
+    # The last two runs check the whole repaired list again.
+    assert run.runs[-2:] == [[ORDER[0], *ORDER[2:]]] * 2
+    assert "gave no usable report" in capsys.readouterr().err
+    assert "gave no report without `t.py::setup`" in RepairReport(summary).markdown()
+
+
+def test_a_test_that_did_not_run_never_counts_as_passed(tmp_path: Path) -> None:
+    """Requirement: A crash with no fix in the recorded list stops without a repaired list."""
+    order = [*ORDER, "t.py::crash"]
+
+    def run(tests: list[str]) -> set[str] | None:
+        return None if "t.py::crash" in tests else set()
+
+    with pytest.raises(RuntimeError, match="adding dropped tests back did not help"):
+        AloneStudy(order, order[-1:], Scope(), run).repair(tmp_path)
+    assert not (tmp_path / "repaired.txt").exists() and not (tmp_path / "repair.json").exists()
+
+
+def test_a_list_with_a_report_in_only_some_runs_is_not_searched(tmp_path: Path) -> None:
+    """Requirement: A crash that comes and goes is no proof of a missing test."""
+    results = iter([None, set()])
+    with pytest.raises(RuntimeError, match="usable report"):
+        AloneStudy(ORDER, ORDER[2:], Scope(), lambda tests: next(results)).repair(tmp_path)
+
+
+def test_a_red_test_is_still_repaired_after_a_crash(tmp_path: Path) -> None:
+    """Requirement: The search for a report accepts red kept tests, which then get their own repair."""
+    order = ["t.py::login", *ORDER]
+
+    def run(tests: list[str]) -> set[str] | None:
+        if _run(tests):
+            return None
+        return {"t.py::last"} if "t.py::login" not in tests else set()
+
+    summary = AloneStudy(order, order[-2:], Scope(), run).repair(tmp_path)
+    assert summary["green"] and summary["red_alone"] == ["t.py::last"]
+    assert summary["no_report_without"] == ["t.py::setup"]
+    assert summary["repairs"][0]["added"] == ["t.py::login"]
+
+
+def test_a_failing_dropped_test_is_not_kept_to_prevent_a_crash(tmp_path: Path) -> None:
+    """Requirement: A candidate that is red itself is dropped again."""
+    summary = AloneStudy(ORDER, ORDER[2:], Scope(), _Crash(red="t.py::other")).repair(tmp_path)
+    assert summary["green"] and summary["no_report_without"] == ["t.py::setup"]
+
+
+@pytest.mark.parametrize(("limit", "added"), [(2, None), (3, 2), (4, 1)])
+def test_the_run_limit_also_stops_the_search_for_a_report(tmp_path: Path, limit: int, added: int | None) -> None:
+    """Requirement: Out of runs, the smallest list that gave a report is saved but not called green."""
+    crash = _Crash()
+
+    def run(tests: list[str]) -> set[str] | None:
+        if len(crash.runs) == limit:
+            raise OutOfRuns
+        return crash(tests)
+
+    study = AloneStudy(ORDER, ORDER[2:], Scope(), run)
+    if added is None:
+        with pytest.raises(RuntimeError, match="usable report"):
+            study.repair(tmp_path)
+    else:
+        summary = study.repair(tmp_path)
+        assert len(summary["no_report_without"]) == added and not summary["green"]
 
 
 def test_out_of_runs_before_the_final_check_is_not_green(tmp_path: Path) -> None:
@@ -147,6 +239,7 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
         ("robot/a.robot#Seed", "robot/b.robot#Add", "robot/b.robot#Read *?"),
         ("A::Test#seed", "B::Test#setup", "B::Test#red"),
         ("rspec#./a.rb[1:1]", "rspec#./b.rb[1:1]", "rspec#./b.rb[1:2]"),
+        ("rspec#./a.rb[1:1] Adds [a]", "rspec#./b.rb[1:1] Adds [a]", "rspec#./b.rb[1:2] Reads [b]"),
         *[
             (f"{r}#a/seed@1", f"{r}#b/prepare@1", f"{r}#b/red@1")
             for r in ("jest", "mocha", "vitest", "node", "playwright")
@@ -235,3 +328,29 @@ def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Pat
     assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:1]
     other.repair(tmp_path)
     assert (tmp_path / "repaired.txt").read_text().splitlines() == ORDER[:2]
+
+
+def test_a_test_id_cannot_break_the_table_or_its_code_mark() -> None:
+    row = {"candidates": [], "added": ["a#one `two` | three"], "repaired": True, "finished": True, "runs": 1}
+    summary = {
+        "kept": 1,
+        "red_alone": ["a#1 | x"],
+        "red_in_some_runs": [],
+        "no_report_without": ["a#1 | x"],
+        "repairs": [{"test": "a#1 | x", **row}],
+        "green": True,
+        "repaired": 2,
+    }
+    lines = RepairReport(summary).markdown().splitlines()
+    assert r"| `a#1 \| x` | 0 | `` a#one `two` \| three `` | 1 | repaired |" in lines
+    assert "The list gave no report without `a#1 | x`. The repaired list has them back." in lines
+
+
+def test_repair_starts_without_the_recorder() -> None:
+    """Requirement: Repair only runs tests, so its start must not load the proxy, YAML or JaCoCo."""
+    code = (
+        "import sys, lesstests.repair.runner, lesstests.repair.study\n"
+        "print({'yaml', 'http.server', 'lesstests.record.proxy', 'lesstests.coverage.jacoco'} & sys.modules.keys())"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert run.stdout.strip() == "set()"

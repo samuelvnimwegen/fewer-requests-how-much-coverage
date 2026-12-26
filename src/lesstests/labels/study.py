@@ -104,7 +104,7 @@ class KnownBugsStudy:
         }
         out.mkdir(parents=True, exist_ok=True)
         write_private(out / "known-bugs.json", json.dumps(result, indent=1))
-        (out / "report.md").write_text(KnownBugsReport(result).markdown(), encoding="utf-8")
+        write_private(out / "report.md", KnownBugsReport(result).markdown())
         return result
 
     @classmethod

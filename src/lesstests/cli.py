@@ -421,6 +421,18 @@ class WatchCommand:
         )
 
     @classmethod
+    def _show_builds(cls, folder: Path, *agent: str) -> None:
+        """Print both builds with the command that saves their exit code."""
+        from lesstests.suite.jvm import SERIAL
+
+        result = cls._build_result(folder)
+        fork, serial = SERIAL
+        jar = f"-Dmaven.test.additionalClasspath={shlex.quote(str(folder / 'lesstests.jar'))}"
+        script = shlex.quote(str(folder / "lesstests.gradle"))
+        for build in (["mvn", "test", fork, *agent, jar, serial], ["./gradlew", "-I", script, "test", "--rerun-tasks"]):
+            print(f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} {' '.join(build)}{result}", flush=True)
+
+    @classmethod
     def _sbt(cls, folder: Path, options: str = "") -> str:
         """Run ScalaTest in JVMs of its own, one after another, so that each loads the agent.
 
@@ -486,19 +498,9 @@ class WatchCommand:
             Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
             folder = args.out.resolve()
             if args.runner == "scalatest":
-                print(self._sbt(folder, "=calls"))
+                print(self._sbt(folder, "=calls"), flush=True)
                 return
-            result = self._build_result(folder)
-            jar = folder / "lesstests.jar"
-            marks = shlex.quote(str(folder / MARKS))
-            script = shlex.quote(str(folder / "lesstests.gradle"))
-            agent = shlex.quote(f'-DargLine=-javaagent:"{jar}"')
-            print(
-                f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 {agent} "
-                f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
-                f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
-            )
-            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}")
+            self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")
@@ -584,16 +586,7 @@ class WatchCommand:
                 print(self._sbt(args.out.resolve()), flush=True)
                 return
             if args.runner in ("junit", "testng"):
-                folder = args.out.resolve()
-                result = self._build_result(folder)
-                marks = shlex.quote(str(folder / MARKS))
-                jar = shlex.quote(str(folder / "lesstests.jar"))
-                script = shlex.quote(str(folder / "lesstests.gradle"))
-                print(
-                    f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 -Dmaven.test.additionalClasspath={jar} "
-                    f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
-                )
-                print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}", flush=True)
+                self._show_builds(args.out.resolve())
                 return
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
@@ -777,6 +770,12 @@ class JoinCommand:
             print(
                 f"Warning: Older marks cannot distinguish retries from data rows for {join.ambiguous} tests. "
                 "Keeping all their requests. Record again with the new JVM listener to separate them.",
+                file=sys.stderr,
+            )
+        for engine in sorted(join.unnamed):
+            print(
+                f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "
+                "cannot keep them and a picked run leaves them out. Keep running these tests in full.",
                 file=sys.stderr,
             )
         if join.incomplete:
@@ -1194,7 +1193,7 @@ class ReduceCommand:
 
         Raises:
             SystemExit: For missing fields, an empty pool or a solver without a usable result.
-            ValueError: If a base path has no description.
+            ValueError: If a base path has no description or a budget cannot hold the required tests.
         """
         from contextlib import ExitStack
 
@@ -1248,22 +1247,25 @@ class ReduceCommand:
                 picker = pick(SuiteRecording.load(args.recording))
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        missing = (
+            picker.recording.unanswered - picker.traffic.unanswered - sum(picker.recording.incomplete_requests.values())
+        )
+        if missing > 0:
+            noun = "request belongs" if missing == 1 else "requests belong"
+            print(
+                f"{missing} unanswered {noun} to no passing test. "
+                "Join the run again if an older version wrote this recording.",
+                file=sys.stderr,
+            )
         if picker.no_requests:
-            import reprlib
-
-            from lesstests.suite.display import Display
-
-            display = picker.display or Display(picker.recording)
-            short = reprlib.Repr(maxstring=80)
-            examples = ", ".join(short.repr(display.cell(test, "Test")) for test in picker.no_requests[:3])
-            print(f"{picker.no_request_notice} {examples}", file=sys.stdout if picker.tests else sys.stderr)
+            print(picker.no_request_examples, file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
             if args.out.is_dir():
                 from lesstests.previous import exclusive_output
 
                 with exclusive_output(args.out):
-                    picker.retire(args.out, set())
+                    picker.retire(args.out)
             raise SystemExit(1)
         try:
             summary = picker.reduce(
@@ -1274,6 +1276,8 @@ class ReduceCommand:
         print(ReductionReport(summary).markdown())
         if args.report:
             print("See report.html or report.md in the output folder. Run lesstests repair to check the pick.")
+        if missing := summary.get("missing_picks"):
+            raise ValueError(" ".join(missing.values()))
 
 
 class WhyCommand:
@@ -1465,8 +1469,8 @@ class CodeCeilingCommand:
         out.mkdir(parents=True, exist_ok=True)
         report = StudyReport(result)
         write_private(out / "selection.json", json.dumps(result, indent=1))
-        (out / "report.md").write_text(report.markdown(), encoding="utf-8")
-        (out / "code-lost.md").write_text(report.code_lost(), encoding="utf-8")
+        write_private(out / "report.md", report.markdown())
+        write_private(out / "code-lost.md", report.code_lost())
         print(report.markdown())
 
 
@@ -1593,7 +1597,7 @@ class BenchCommand:
             kept = BenchCode.count(code, Benchmark.dumps(out, runs), VersionPlan.ORIGINAL)
             write_private(out / "code-coverage.json", json.dumps(kept.to_dict(), indent=1))
         report = BenchReport(plan, runs, Benchmark.repeated(out, args.rounds), kept).markdown()
-        (out / "report.md").write_text(report, encoding="utf-8")
+        write_private(out / "report.md", report)
         print(report)
 
 
@@ -1793,7 +1797,7 @@ class CasesCommand:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
         report = LostCases(original, new)
         for line in report.lines():
-            print(safe_message(line))
+            print(line)
         print(report.summary())
         if args.removal:
             self.removal(original, new, args.draws, args.seed)
@@ -1994,11 +1998,13 @@ class LooksCommand:
                     command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
                 )
                 study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
-                study.run(args.recording, args.out)
+                warning = study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from lesstests join.") from error
+        if warning:
+            raise SystemExit(warning)
 
 
 class RepairCommand:
@@ -2040,11 +2046,16 @@ class RepairCommand:
         """Write the repaired list and print what was added back.
 
         Raises:
-            SystemExit: If the scope is invalid, the pick is empty or the final checks did not all pass.
+            SystemExit: If an option is invalid, the pick is empty or the final checks did not all pass.
         """
         from lesstests.repair.runner import ID_STYLES, CommandRunner
         from lesstests.repair.study import AloneStudy, RepairReport, Scope
 
+        if args.max_runs is not None and args.max_runs < args.repeats:
+            raise SystemExit(
+                f"--max-runs {args.max_runs} is too low for the first checks. Use at least {args.repeats}, "
+                "the number of --repeats."
+            )
         try:
             scope = Scope(re.compile(args.scope) if args.scope is not None else None)
         except re.error as error:
@@ -2078,7 +2089,7 @@ class RepairCommand:
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
         print(RepairReport(summary).markdown())
-        trials = sum(repair["runs"] for repair in summary["repairs"])
+        trials = summary.get("report_runs", 0) + sum(repair["runs"] for repair in summary["repairs"])
         count = summary["repaired"]
         saving = ", no reduction after repair" if count == len(order) else ""
         print(
@@ -2148,7 +2159,7 @@ class BoundaryCommand(RecordingCommand):
         report = BoundaryReport(study, result)
         data = report.data(report.coverage(self.coverage(recording, restcov), restcov, out))
         write_private(out / "boundary.json", json.dumps(data, indent=1))
-        (out / "report.md").write_text(report.markdown(data), encoding="utf-8")
+        write_private(out / "report.md", report.markdown(data))
         print(report.markdown(data))
 
     @staticmethod

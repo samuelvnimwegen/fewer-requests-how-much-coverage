@@ -13,6 +13,10 @@ from lesstests.repair.runner import JUnitReport
 from lesstests.suite.layout import Call, SuiteRecording
 
 HOOK = Path(__file__).resolve().parents[1] / "support" / "phoenix.exs"
+NO_REQUESTS = (
+    "No Phoenix requests recorded. Make the LessTests line the last line of the quote block in ConnCase. "
+    "A later `use ..., :verified_routes` sets @endpoint again."
+)
 
 
 class PhoenixTests:
@@ -122,6 +126,8 @@ def main() -> None:
             ok = PhoenixTests.replay(args.file.read_text("utf-8").splitlines(), args.report)
         else:
             run = PhoenixTests.run(args.paths)
+            if not run.calls:
+                parser.error(NO_REQUESTS)
             run.save(args.out / "suite.jsonl")
             ok = "failed" not in run.outcomes.values()
         if not ok:

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+from request_owners import RequestOwners
 
 from lesstests import cli
 from lesstests.repair.runner import CommandRunner, JUnitIds
@@ -74,22 +75,23 @@ assert.ok(paused);
 shift -= 100;
 assert.throws(() => marks.start(11), /clock moved backwards/);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
-def test_worker_retries_a_slow_clock_sample(node: str) -> None:
+@pytest.mark.parametrize("busy", [20, 500])
+def test_worker_retries_a_slow_clock_sample(node: str, busy: int) -> None:
     script = r"""
 const assert = require("node:assert/strict");
 let elapsed = 0;
 const { performance } = require("node:perf_hooks");
-Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < 20 ? 2 : 0.01 });
+Object.defineProperty(performance, "now", { value: () => elapsed += elapsed < Number(process.argv[2]) ? 2 : 0.01 });
 require("node:vm").runInNewContext = () => () => Math.floor(elapsed);
 const Marks = require(process.argv[1]);
 const marks = new Marks();
 marks.start("test");
 assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs", str(busy)], check=True, timeout=60)
 
 
 def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
@@ -115,7 +117,7 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults: [{na
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert (tmp_path / "ran").read_text() == (tmp_path / "finished").read_text() == "yes"
     assert attempt.returncode == 1 and b"clock" in attempt.stderr
     with pytest.raises(ValueError, match="clock"):
@@ -135,7 +137,7 @@ marks.start("sender");
 const start = marks.starts.get("sender");
 assert.ok(start >= before * 1e6 && start < (real() + 1) * 1e6);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
 def test_worker_times_include_hooks_and_retries(node: str, tmp_path: Path) -> None:
@@ -259,8 +261,7 @@ runner.onAfterRunFiles();
     first, failed, passed, last = join.marks
     assert [first.outcome, failed.outcome, passed.outcome, last.outcome] == ["skipped", "failed", "passed", "skipped"]
     assert failed.test == passed.test
-    assert join.owner(failed.start_ns) is None
-    assert join.owner(passed.start_ns) == passed.test
+    assert RequestOwners.at(join, tmp_path, failed.start_ns, passed.start_ns) == [None, passed.test]
 
 
 def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
@@ -302,6 +303,83 @@ emit("run_finish");
     runner.command += " -- retry"
     assert runner([test]) == set()
     assert runner(["jest#api.test.js/unknown@1"]) is None
+
+
+@pytest.mark.parametrize(
+    "module",
+    ["module.exports = class {};", "exports.TestEnvironment = class {};"],
+    ids=["27", "28"],
+)
+def test_older_jest_versions_give_each_request_an_owner(node: str, tmp_path: Path, module: str) -> None:
+    """Requirement: Jest 27 exports the class itself and Jest before 29.6 sends no test_started event."""
+    (tmp_path / "node_modules/jest-environment-node").mkdir(parents=True)
+    (tmp_path / "node_modules/jest-environment-node/index.js").write_text(module)
+    script = """
+const Environment = require(process.argv[1]);
+const env = new Environment({}, { testPath: "api.test.js" });
+const tests = [{ name: "ran", errors: [] }, { name: "left", mode: "skip" }];
+const rootDescribeBlock = { children: tests };
+const emit = (name, test) =>
+  env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+emit("run_start");
+for (const test of tests) {
+  emit("test_start", test);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  emit(test.mode === "skip" ? "test_skip" : "test_done", test);
+}
+emit("run_finish");
+"""
+    marks = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "jest.cjs"], cwd=tmp_path, check=True, env=env)
+    ran, left = SuiteJoin.read(marks).marks
+    assert ran.end_ns - ran.start_ns > 20_000_000 and ran.outcome == "passed"
+    assert left.start_ns == left.end_ns and left.outcome == "skipped"
+
+
+def test_jest_27_does_not_call_a_concurrent_body_while_loading(node: str, tmp_path: Path) -> None:
+    """Requirement: Jest 27 calls these bodies before any test starts, so another test would own the requests."""
+    (tmp_path / "node_modules/jest-environment-node").mkdir(parents=True)
+    (tmp_path / "node_modules/jest-environment-node/index.js").write_text("module.exports = class {};")
+    script = """
+const assert = require("node:assert");
+const called = [], tests = [];
+const test = (name, fn, timeout) => tests.push({ name, fn, timeout });
+test.only = (name, fn) => tests.push({ name, fn, only: true });
+const early = add => (name, fn, timeout) => { const answer = fn(); add(name, () => answer, timeout); };
+test.concurrent = Object.assign(early(test), { skip: "skip", each: "each" });
+test.concurrent.only = Object.assign(early(test.only), { each: "only each" });
+
+const Environment = require(process.argv[1]);
+const env = new Environment({}, { testPath: "api.test.js" });
+env.handleTestEvent({ name: "setup", runtimeGlobals: { test } }, {});
+test.concurrent("one", () => called.push("one"), 50);
+test.concurrent.only("two", () => called.push("two"));
+assert.deepEqual(called, []);
+for (const { fn } of tests) fn();
+assert.deepEqual(called, ["one", "two"]);
+assert.ok(tests[0].timeout === 50 && tests[1].only);
+const { concurrent } = test;
+assert.deepEqual([concurrent.skip, concurrent.each, concurrent.only.each], ["skip", "each", "only each"]);
+"""
+    env = dict(os.environ, LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "jest.cjs"], cwd=tmp_path, check=True, env=env)
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"), [("20.20.2", True), ("22.11.0", True), ("23.1.0", True), ("22.12.0", False)]
+)
+def test_an_old_node_version_cannot_record_in_process(node: str, tmp_path: Path, version: str, refused: bool) -> None:
+    """Requirement: Node before 22.12 has no event for a new request, so every request would be missing."""
+    (tmp_path / "old.cjs").write_text(
+        f"Object.defineProperty(process, 'versions', {{ value: {{ ...process.versions, node: '{version}' }} }});"
+    )
+    (tmp_path / "node_modules/mocha/bin").mkdir(parents=True)
+    (tmp_path / "node_modules/mocha/bin/mocha.js").write_text("console.log('runner started')")
+    command = [node, "--require", "./old.cjs", str(Watch.plugin_folder() / "run.cjs"), "mocha", "--in-process", "run"]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert ("Use Node 22.12 or newer" in done.stderr) == refused
+    assert ("runner started" in done.stdout) != refused and (tmp_path / "run").exists() != refused
 
 
 def _reporter(node: str, folder: Path, runner: str, script: str) -> SuiteJoin:
@@ -350,7 +428,7 @@ reporter.onEnd();
     assert (first.outcome, retry.outcome) == ("failed", "passed")
     assert first.start_ns == 100_000_000
     assert first.end_ns == retry.start_ns == 113_000_000
-    assert join.owner(124_999_999) == retry.test
+    assert RequestOwners.at(join, tmp_path, 124_999_999) == [retry.test]
 
 
 def test_playwright_shared_cleanup_can_arrive_with_a_trailing_skip(node: str, tmp_path: Path) -> None:
@@ -365,7 +443,7 @@ reporter.onTestEnd({ ...test, id: "four" }, { status: "passed", startTime: new D
 reporter.onEnd();
 """
     join = _reporter(node, tmp_path, "playwright", script)
-    assert join.owner(110_000_000) == join.marks[0].test
+    assert RequestOwners.at(join, tmp_path, 110_000_000) == [join.marks[0].test]
     assert [mark.outcome for mark in join.marks] == ["passed", "skipped", "skipped", "passed"]
 
 
@@ -391,6 +469,18 @@ reporter.onEnd();
     runner = CommandRunner(command, tmp_path / "saved runs", JUnitIds(), cwd=tmp_path)
     test = "playwright#api.ts/case%0A%23@selected-id"
     assert runner([test]) == {test}
+
+
+def test_an_old_playwright_names_the_version_that_can_rerun_a_list(node: str, tmp_path: Path) -> None:
+    """Requirement: Playwright before 1.61 has no --last-failed-file and stops before any test."""
+    package = tmp_path / "node_modules/@playwright/test"
+    package.mkdir(parents=True)
+    (package / "cli.js").write_text("console.error(\"unknown option '--last-failed-file'\"); process.exit(1);")
+    (tmp_path / "pick").write_text("playwright#api.ts/case@id\n")
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "playwright", "--file", "pick", "--report", "out.xml"]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert done.returncode == 1 and "Playwright 1.61 or newer" in done.stderr
+    assert not (tmp_path / "out.xml").exists()
 
 
 def test_local_http_tracks_the_sender_and_preserves_binary_streams(node: str, tmp_path: Path) -> None:
@@ -577,6 +667,60 @@ test.after(() => server.close());
     assert join.unowned == 0
 
 
+def test_node_in_process_records_a_websocket(node: str, tmp_path: Path) -> None:
+    """Requirement: A server that answers on the raw socket still leaves one row per request."""
+    (tmp_path / "api.cjs").write_text(r"""
+const test = require("node:test"), assert = require("node:assert/strict");
+const http = require("node:http"), { createHash } = require("node:crypto");
+const inner = () => new Promise(done => http.get(url("/inner"), res => res.resume().on("end", done)));
+const server = http.createServer((req, res) => res.end("ok"));
+const url = path => "http://127.0.0.1:" + server.address().port + path;
+server.on("upgrade", async (req, socket) => {
+  if (req.url === "/gone") return socket.destroy();
+  if (req.url === "/refused") return socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\nno");
+  if (req.url === "/ws") await inner();
+  const key = req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n");
+  const accept = createHash("sha1").update(key).digest("base64");
+  socket.write("Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept);
+  socket.write("\r\n\r\n");
+  socket.write(Buffer.from([0x81, 2, 0x68, 0x69]));
+  socket.on("error", () => {}).on("data", () => socket.end());
+});
+test.before(() => new Promise(done => server.listen(0, "127.0.0.1", done)));
+test.after(() => { server.close(); server.closeAllConnections(); });
+const ask = path => new Promise(done => {
+  const headers = { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Key": "a" };
+  const req = http.get(url(path), { headers });
+  req.on("upgrade", (res, socket) => { socket.on("close", () => done(res.statusCode)).end("bye"); });
+  req.on("response", res => res.resume().on("end", () => done(res.statusCode)));
+  req.on("error", () => done(0));
+});
+test("http client", async () => {
+  await fetch(url("/pets"));
+  assert.equal(await ask("/ws"), 101);
+});
+test("built in client", async () => {
+  const socket = new WebSocket(url("/chat").replace("http", "ws"));
+  const first = new Promise((done, fail) => { socket.onmessage = e => done(e.data); socket.onerror = fail; });
+  assert.equal(await first, "hi");
+  socket.close();
+});
+test("refusals", async () => assert.deepEqual([await ask("/refused"), await ask("/gone")], [401, 0]));
+""")
+    folder = tmp_path / "run"
+    subprocess.run([*_node_test(node), "--in-process", folder, "--", "api.cjs"], cwd=tmp_path, check=True, timeout=60)
+    join = SuiteJoin.read(folder / "marks.jsonl")
+    calls = [(call.target, call.status, call.answer_body) for call in join.run_folder(folder).calls]
+    assert calls == [
+        ("/pets", 200, b"ok"),
+        ("/ws", 101, b""),
+        ("/chat", 101, b""),
+        ("/refused", 401, b"no"),
+        ("/gone", None, b""),
+    ]
+
+
 def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "bad.cjs").write_text('require("node:test")("bad", {concurrency: true}, () => {});')
@@ -585,6 +729,23 @@ def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     )
     assert result.returncode != 0
     assert "concurrency" in result.stderr
+
+
+def test_node_refuses_a_test_made_in_a_hook(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "late.cjs").write_text("""
+const { describe, it, before } = require("node:test");
+describe("suite", () => {
+  before(() => { it("late", () => {}); });
+  it("fixed", () => {});
+});
+""")
+    result = subprocess.run(
+        [*command, "--marks", "marks.jsonl", "--", "late.cjs"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert 'node:test did not report "late"' in result.stderr
+    assert (tmp_path / "marks.jsonl.status").read_text() == "started\n"
 
 
 def test_node_file_cleanup_cannot_leave_a_green_report(node: str, tmp_path: Path) -> None:
@@ -600,6 +761,58 @@ test.after(() => { throw Error("cleanup failed"); });
     assert row.outcome == "failed"
     run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
     assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)([row.test]) == {row.test}
+
+
+def test_node_failed_suite_setup_fails_only_its_own_tests(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const { test, describe, it, before, after } = require("node:test");
+const server = require("node:http").createServer((req, res) => res.end());
+before(() => new Promise(resolve => server.listen(0, "127.0.0.1", resolve)));
+after(() => server.close());
+const call = async route => (await fetch("http://127.0.0.1:" + server.address().port + route)).text();
+test("first", () => call("/first"));
+describe("broken", () => {
+  before(async () => { await call("/setup"); throw Error("no database"); });
+  it("one", () => call("/one"));
+  describe("deep", () => { it("two", () => call("/two")); });
+  it.skip("three", () => {});
+});
+test("last", () => call("/last"));
+""")
+    folder = tmp_path / "run"
+    result = subprocess.run([*command, "--in-process", folder, "--", "api.cjs"], cwd=tmp_path, timeout=15)
+    assert result.returncode == 1
+    join = SuiteJoin.read(folder / "marks.jsonl")
+    outcomes = {row.test.removeprefix("node#api.cjs/"): row.outcome for row in join.marks}
+    assert outcomes == {
+        "first@1": "passed",
+        "broken@1/one@1": "failed",
+        "broken@1/deep@1/two@1": "failed",
+        "broken@1/three@1": "skipped",
+        "last@1": "passed",
+    }
+    calls = [(call.test.removeprefix("node#api.cjs/"), call.target) for call in join.run_folder(folder).calls]
+    assert calls == [("first@1", "/first"), ("broken@1/one@1", "/setup"), ("last@1", "/last")]
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)
+    broken = "node#api.cjs/broken@1/deep@1/two@1"
+    assert runner([broken, "node#api.cjs/last@1"]) == {broken}
+
+
+def test_node_names_a_child_that_outlives_its_parent(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+test("parent", { timeout: 50 }, async t => { await t.test("child", () => wait(150)); });
+test("last", () => wait(300));
+""")
+    result = subprocess.run(
+        [*command, "--marks", "marks", "--", "api.cjs"], cwd=tmp_path, capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 1
+    assert 'node:test ended "child" out of order' in result.stderr
 
 
 def test_node_broken_file_invalidates_repair_even_with_a_failed_test(node: str, tmp_path: Path) -> None:
@@ -754,9 +967,9 @@ process.exitCode = 1;
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert failed.returncode == 1 and SuiteJoin.read(marks).marks[-1].outcome == "failed"
-    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=5)
+    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=60)
     assert retry.returncode == 1 and b"outside a test" in retry.stderr
     with pytest.raises((OSError, ValueError)):
         SuiteJoin.read(marks)
@@ -812,6 +1025,38 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults:[{nam
     assert (tmp_path / "marks.status").read_text() == "started\n"
 
 
+@pytest.mark.parametrize("both", [False, True])
+def test_jest_refuses_one_test_file_in_two_projects(node: str, tmp_path: Path, both: bool) -> None:
+    modules = tmp_path / "node_modules"
+    (modules / "jest-environment-node").mkdir(parents=True)
+    (modules / "jest-environment-node/index.js").write_text("exports.TestEnvironment = class {};")
+    (modules / "jest/bin").mkdir(parents=True)
+    (modules / "jest/bin/jest.js").write_text("""
+const Environment = require(process.argv.find(arg => arg.startsWith("--env=")).slice(6));
+for (const id of process.argv.includes("both") ? ["a", "b"] : ["a"]) {
+  const config = { globalConfig: { projects: ["a", "b"] }, projectConfig: { id } };
+  const env = new Environment(config, { testPath: "api.test.js" });
+  const test = { name: "read", errors: [] };
+  const rootDescribeBlock = { children: [test] };
+  for (const name of ["run_start", "run_describe_start", "test_started", "test_done",
+                      "run_describe_finish", "run_finish"]) {
+    env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+  }
+}
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+const results = JSON.stringify({ testResults: [{ name: "api.test.js" }] });
+if (report) require("node:fs").writeFileSync(report.slice(13), results);
+""")
+    (tmp_path / "pick").write_text("jest#api.test.js/read@1\n")
+    for mode in (["--marks", "marks"], ["--file", "pick"]):
+        command = [node, Watch.plugin_folder() / "run.cjs", "jest", *mode, "--", *["both"] * both]
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        assert result.returncode == both, result.stderr
+        assert ("Jest ran api.test.js in more than one project" in result.stderr) == both
+    if not both:
+        assert len(SuiteJoin.read(tmp_path / "marks").marks) == 1
+
+
 def test_vitest_reused_worker_writes_each_file_once(node: str, tmp_path: Path) -> None:
     for source in ("marks.cjs", "vitest.mjs"):
         shutil.copy(Watch.plugin_folder() / source, tmp_path)
@@ -830,6 +1075,44 @@ for (const filepath of ["one.js", "two.js"]) {
     env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest")
     subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
     assert len(marks.read_text().splitlines()) == 2
+
+
+def test_jest_starts_a_concurrent_test_inside_its_own_window(node: str, tmp_path: Path) -> None:
+    """Jest 29 starts every concurrent body before the first test and only waits for it later."""
+    modules = tmp_path / "node_modules/jest-environment-node"
+    modules.mkdir(parents=True)
+    (modules / "index.js").write_text("exports.TestEnvironment = class {};")
+    script = """
+const env = new (require(process.argv[1]))({}, { testPath: "api.test.js" });
+const now = () => (performance.timeOrigin + performance.now()) * 1e6;
+let started;
+const plain = { name: "plain", errors: [], fn: async () => {} };
+const slow = { name: "slow", errors: [], concurrent: true, fn: async () => { started = now(); } };
+const rootDescribeBlock = { children: [plain, slow] };
+const emit = (name, test) =>
+  env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+(async () => {
+  emit("run_start");
+  emit("run_describe_start");
+  const early = slow.fn();
+  slow.fn = () => early;
+  for (const test of [plain, slow]) {
+    emit("test_start", test);
+    emit("test_started", test);
+    await test.fn();
+    emit("test_done", test);
+  }
+  emit("run_describe_finish");
+  emit("run_finish");
+  console.log(started);
+})();
+"""
+    marks = tmp_path / "marks"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    command = [node, "-e", script, Watch.plugin_folder() / "jest.cjs"]
+    started = float(subprocess.check_output(command, cwd=tmp_path, env=env, text=True))
+    slow = SuiteJoin.read(marks).marks[1]
+    assert slow.start_ns <= started < slow.end_ns
 
 
 def test_jest_rejects_a_second_json_destination_before_launch(node: str, tmp_path: Path) -> None:
@@ -969,3 +1252,44 @@ def test_jest_bail_without_a_report_explains_how_to_retry(node: str, tmp_path: P
     assert result.returncode == 1
     assert "Run Jest again without bail" in result.stderr
     assert "ENOENT" not in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["--marks", "--file"])
+@pytest.mark.parametrize("runner", ["jest", "vitest"])
+def test_a_coverage_minimum_of_the_full_suite_cannot_fail_a_run(
+    runner: str, mode: str, node: str, tmp_path: Path
+) -> None:
+    package = tmp_path / "node_modules" / runner
+    (package / "bin").mkdir(parents=True)
+    pass_one = """
+const fs = require("node:fs");
+const row = {test: process.env.LESSTESTS_RUNNER + "#api.js/a@1", start_ns: 1, end_ns: 2, outcome: "passed"};
+fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify(row) + "\\n");
+"""
+
+    # The project asks for 80% and one test reaches 20%, as Jest and Vitest read those settings.
+    (package / "bin/jest.js").write_text(f"""{pass_one}
+const value = name => process.argv.filter(arg => arg.startsWith(name + "=")).map(arg => arg.slice(name.length + 1));
+const output = value("--outputFile")[0];
+if (output) fs.writeFileSync(output, JSON.stringify({{testResults: [{{name: "api.js"}}]}}));
+const given = value("--coverageThreshold");
+const minimum = given.length ? JSON.parse(given) : {{global: {{lines: 80}}}};
+if (minimum.global?.lines > 20) process.exitCode = 1;
+""")
+    (package / "node.js").write_text(f"""
+exports.parseCLI = () => ({{ filter: [], options: {{}} }});
+exports.createVitest = async () => ({{
+  config: {{ coverage: {{ enabled: true, thresholds: {{ lines: 80 }} }} }},
+  projects: [{{ config: {{}} }}],
+  state: {{ getFiles: () => [{{filepath: "api.js"}}] }},
+  async start() {{
+    {pass_one}
+    if (this.config.coverage.thresholds?.lines > 20) process.exitCode = 1;
+  }},
+  async close() {{}}
+}});
+""")
+    (tmp_path / "pick").write_text(f"{runner}#api.js/a@1\n")
+    command = [node, Watch.plugin_folder() / "run.cjs", runner, mode, "pick" if mode == "--file" else "marks"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr

@@ -29,6 +29,18 @@ def test_literal_name_and_retry_outcome(tmp_path: Path) -> None:
     assert not list(row)
 
 
+def test_folder_suites_are_selected_without_the_all_tests_of_robot_6_1() -> None:
+    """Requirement: Robot before 6.1 has no all_tests. It logs the error and runs every test."""
+    first, second = _suite("A", "B"), _suite("C")
+    second.tests[0].source = Path("tests/owners.robot")
+    folder = SimpleNamespace(tests=[], suites=[first, second], remove_empty_suites=lambda: None)
+    for suite in (first, second):
+        del suite.all_tests
+    cases = RobotCases(None, ["robot/tests/pets.robot#B", "robot/tests/owners.robot#C"])
+    cases.visit_suite(folder)
+    assert [test.name for suite in folder.suites for test in suite.tests] == ["B", "C"]
+
+
 def test_missing_repeated_or_misordered_names_never_publish_a_report(tmp_path: Path) -> None:
     ids = ["robot/tests/pets.robot#A", "robot/tests/pets.robot#B"]
     for names in [("A",), ("A", "A", "B"), ("B", "A")]:

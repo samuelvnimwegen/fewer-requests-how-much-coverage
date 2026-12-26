@@ -90,6 +90,24 @@ def test_no_proxy_traffic_explains_which_variable_to_read(
     assert not Path("my run/pick").exists()
 
 
+def test_auto_names_passing_tests_whose_request_it_never_saw(
+    project: list[str], refused_port: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("test_refused.py").write_text(
+        f"""import socket
+import pytest
+
+def test_refused():
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(("127.0.0.1", {refused_port}))
+"""
+    )
+    cli.main([*project, *PYTEST, "test counter.py", "test_refused.py"])
+    output = capsys.readouterr().out
+    assert "1 passing test with no recorded request stayed out of the pool and pick." in output
+    assert "test_refused.py::test_refused" in output
+
+
 def test_auto_handles_runner_errors_and_missing_marks(project: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         cli.main([*project, "--", sys.executable, "-c", "raise SystemExit(17)"])
@@ -274,3 +292,19 @@ def test_pytest_marker_is_not_a_module_launcher(tmp_path: Path, capsys: pytest.C
     assert suite.default_repair(tmp_path) == "pytest {tests} --junitxml={report}"
     suite.explain_missing(5)
     assert "-m pytest" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("config", "folder", "target"), [(".", "backend", "tests"), ("backend", ".", "backend/tests")])
+def test_default_repair_finds_ids_from_another_pytest_root(
+    project: list[str], monkeypatch: pytest.MonkeyPatch, config: str, folder: str, target: str
+) -> None:
+    root = Path.cwd()
+    tests = root / "backend" / "tests"
+    tests.mkdir(parents=True)
+    Path("test counter.py").rename(tests / "test_counter.py")
+    (root / config / "pytest.ini").write_text("[pytest]\n")
+    monkeypatch.chdir(root / folder)
+    cli.main([*project, "--repair", *PYTEST, target])
+    file = "backend/tests/test_counter.py" if config == "." else "tests/test_counter.py"
+    ids = Path("my run/checked/repaired.txt").read_text().splitlines()
+    assert len(ids) == 3 and {test.partition("::")[0] for test in ids} == {file}

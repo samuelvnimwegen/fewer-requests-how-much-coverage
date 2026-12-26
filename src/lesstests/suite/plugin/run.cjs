@@ -18,6 +18,14 @@ function checkFiles(files) {
   }
 }
 
+function distinct(args, kind = "test") {
+  const files = args.map(file => fs.realpathSync(file));
+  if (!files.length || new Set(files).size !== files.length || files.some(file => !fs.statSync(file).isFile())) {
+    throw Error("Pass distinct " + kind + " files after --");
+  }
+  return files;
+}
+
 function writePrivate(path, text, flag = "w") {
   const fd = fs.openSync(path, flag, 0o600);
   try {
@@ -50,6 +58,9 @@ async function run(runner, args, workers) {
     }
     case "jest": {
       const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
+
+      // A minimum for the whole suite says nothing about a part of it.
+      if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
       if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
@@ -80,6 +91,9 @@ async function run(runner, args, workers) {
           config.runner = require.resolve("./vitest.mjs");
           config.maxConcurrency = 1;
         }
+
+        // A minimum for the whole suite says nothing about a part of it.
+        if (ctx.config?.coverage && !options.coverage?.thresholds) delete ctx.config.coverage.thresholds;
         await ctx.start(filter);
         if (ctx.isCancelling) throw Error("Vitest stopped early. Record again without bail.");
         if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
@@ -90,7 +104,8 @@ async function run(runner, args, workers) {
       return process.exitCode || 0;
     }
     case "mocha":
-      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+      // Mocha 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
+      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
@@ -104,7 +119,6 @@ async function run(runner, args, workers) {
       }
       return launch("@playwright/test/cli", flags, ["test"]);
     }
-    default: throw new Error("Unknown runner " + runner);
   }
 }
 
@@ -113,6 +127,10 @@ function results(marks) {
   for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
     const row = JSON.parse(line);
     if (row.error) throw new Error(row.error);
+    if (cases.has(row.test) && cases.get(row.test).project !== row.project) {
+      const file = decodeURIComponent(row.test.split("#")[1].split("/")[0]);
+      throw Error(`Jest ran ${file} in more than one project. Choose one with --selectProjects or --projects after --.`);
+    }
     cases.set(row.test, row);
   }
   return cases;
@@ -199,15 +217,16 @@ async function main() {
   if (runner === "jest" && !file && args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
     throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
   }
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (direct && !["bun", "deno"].includes(runner) && (major < 22 || minor < { 22: 12, 23: 2 }[major])) {
+    throw Error("Use Node 22.12 or newer with --in-process. Older versions send no event for an HTTP request.");
+  }
   const empty = file && !fs.readFileSync(file, "utf8").trim();
   let inputs = args;
-  if (!empty && runner === "node") inputs = args.map(file => fs.realpathSync(file));
-  if (!empty && runner === "bun") inputs = require("./bun-run.cjs").inputs(args);
-  if (!empty && runner === "deno") inputs = require("./deno-run.cjs").inputs(args);
+  if (!empty && runner === "node") inputs = distinct(args);
+  if (!empty && runner === "bun") inputs = distinct(args, "Bun test");
+  if (!empty && runner === "deno") inputs = require("./deno-run.cjs").inputs(args, distinct);
   if (["bun", "deno"].includes(runner) && (daily || urls)) throw Error("Use " + runner + " without --daily or --urls.");
-  if (runner === "node" && !empty && (!inputs.length || new Set(inputs).size !== inputs.length)) {
-    throw Error("Pass distinct test files after --");
-  }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = "";
@@ -220,7 +239,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest", "node", "bun", "deno"].includes(runner)) throw new Error("Use mocha, jest, vitest, node, bun or deno in process");
+    if (runner === "playwright") throw new Error("Use mocha, jest, vitest, node, bun or deno in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);
@@ -244,7 +263,10 @@ async function main() {
     const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
     const cases = results(output);
     const failed = [...cases.values()].some(row => row.outcome === "failed");
-    if (status && !failed) throw new Error("The runner failed outside a test.");
+    if (status && !failed) {
+      const hint = file && runner === "playwright" ? " A rerun needs Playwright 1.61 or newer." : "";
+      throw new Error("The runner failed outside a test." + hint);
+    }
     if (file) report(cases, file, xml);
     else if (plan) dailySummary(plan, cases);
     else {

@@ -295,3 +295,85 @@ def test_display_decodes_labelled_form_before_matching_names(monkeypatch: pytest
     )
     call = Call("login", "POST", "/x", 200, b"br", codings=("br", ""))
     assert Display(SuiteRecording([], {}, [call])).cell("example+value", "Command") == "(hidden)"
+
+
+NESTED = [
+    "user[password]",
+    "user[0][token]",
+    "data[attributes][api_key]",
+    "password[]",
+    "token[value]",
+    "[secret]",
+    "user.password",
+    "Users[0].AccessToken",
+    "user name[password]",
+    "gebruiker\u00e9[password]",
+]
+
+
+def test_a_broken_byte_in_an_outer_name_does_not_show_the_credential() -> None:
+    from lesstests.suite.display import Display
+
+    call = Call("login", "POST", "/x", 200, b"id=1&us\xffer[password]=p@ss:w/rd-long", b"\xffpassword=skip")
+    assert Display(SuiteRecording([], {}, [call])).values == {"p@ss:w/rd-long"}
+
+
+@pytest.mark.parametrize("name", NESTED)
+@pytest.mark.parametrize("place", ["raw", "encoded", "answer", "query", "encoded query", "multipart", "json"])
+def test_a_credential_below_another_name_is_hidden(name: str, place: str) -> None:
+    """Rails, PHP and qs write a nested field as one name, which must hide the same value as nested JSON."""
+    from urllib.parse import quote, quote_plus
+
+    from lesstests.suite.display import Display
+
+    secret = "p@ss:w/rd-long"
+    target, body, answer = "/x", b"", b""
+    match place:
+        case "raw":
+            body = f"id=1&{name}={secret}&kind=2".encode()
+        case "encoded":
+            body = f"id=1&{quote_plus(name)}={quote_plus(secret)}&kind=2".encode()
+        case "answer":
+            answer = f"id=1&{name}={secret}".encode()
+        case "query":
+            target = f"/x?id=1&{name}={secret}"
+        case "encoded query":
+            target = f"/x?id=1&{quote(name, safe='')}={quote(secret, safe='')}"
+        case "multipart":
+            head = f'--b\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n'
+            body = f"{head}{secret}\r\n--b--\r\n".encode()
+        case _:
+            body = json.dumps({name: secret}).encode()
+    display = Display(SuiteRecording([], {}, [Call("login", "POST", target, 200, body, answer)]))
+    assert display.cell(secret, "Command") == "(hidden)"
+    assert display.cell(f"test_login[{secret}]", "Only test") == "(hidden)"
+    assert display.cell(f"GET /x/{quote(secret, safe='')}", "Operation") == "(hidden)"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"user[password_hint]=a pet name",
+        b"tokens[0]=a pet name",
+        b"user.passwords=a pet name",
+        b"mytoken.kind=a pet name",
+        b"var page; window.token = 1; title=a pet name",
+        b'<input name="user.password" value=a pet name>',
+        b"{window.token=1;title=a pet name",
+    ],
+)
+def test_other_names_and_code_do_not_hide_words(body: bytes) -> None:
+    from lesstests.suite.display import Display
+
+    display = Display(SuiteRecording([], {}, [Call("page", "GET", "/x", 200, b"", body)]))
+    assert not display.values
+
+
+@pytest.mark.parametrize(
+    "text", ["password[]=abc", "user[password][]=abc", "token[value]=abc", "user%5Btoken%5D%5B0%5D%3Dabc"]
+)
+def test_messages_hide_a_credential_with_an_index(text: str) -> None:
+    from lesstests.privacy import message
+
+    assert "abc" not in message(f"GET /x?{text}")
+    assert message("test_token[admin]: no answer") == "test_token[admin]: no answer"

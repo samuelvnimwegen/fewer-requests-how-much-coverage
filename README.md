@@ -14,7 +14,7 @@ Decide before recording. To try the tool **once**, stop after `auto`. For
 ## Try it with four tests
 
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
-Start at the root of this checkout. This builds the wheel and copies
+Clone this repository and start at its root. This builds the wheel and copies
 [the example](examples/test_counter.py) into a new temporary folder.
 The original 1.0.0 release lacks `auto`.
 
@@ -46,6 +46,9 @@ Use a fresh private folder for each run. If you have an OpenAPI file, start with
 `lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
 For FastAPI, you can save `/openapi.json` from your app first.
 
+Once the setup of your guide is done, [one `auto` command](docs/commands.md#suite-wrappers)
+can record, pick and check for most runners. The separate steps give you more control.
+
 | What do you use? | First step | Guide |
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](docs/pytest.md#local-http-server) |
@@ -65,6 +68,7 @@ For FastAPI, you can save `/openapi.json` from your app first.
 | Phoenix ConnTest with ExUnit | Add the hook to ConnCase, then run `python -m lesstests.suite.elixir --out run test/api_web` | [Phoenix](docs/phoenix.md) |
 | Rails with Minitest | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` | [Integration tests](docs/rails.md#minitest) |
 | Rails RSpec request specs through ActionDispatch | `python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb` | [Request specs and limits](docs/rails.md#rspec) |
+| Sinatra, Grape or another Rack app with Rack::Test | `python -m lesstests.suite.ruby --rack --rspec --out run spec/api/*_spec.rb` | [Rack apps](docs/rails.md#sinatra-grape-and-other-rack-apps) |
 | ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](docs/dotnet.md) |
 | ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](docs/dotnet.md#nunit-and-mstest) |
 | ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](docs/dotnet.md#nunit-and-mstest) |
@@ -88,6 +92,10 @@ A pick can miss faults that the full suite finds, including faults in response
 headers. On one project in our tests, random lists of the same size found more
 planted faults on average than the pick. Run the full suite now and then,
 for example every night or before a release.
+
+If you ask for a percentage below the size of the full `cover`, the pick leaves
+recorded items out. There is no proof that such a short list finds more faults
+than a random list of the same size. Use `cover` if you can.
 
 ## Thesis
 

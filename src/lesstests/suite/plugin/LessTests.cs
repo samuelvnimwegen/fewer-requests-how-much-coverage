@@ -95,10 +95,12 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
         }
     }
 
-    public static HttpClient Client<T>(WebApplicationFactory<T> factory) where T : class
+    // Use own handlers where a test calls CreateDefaultClient with them. The recorder sees what they send.
+    public static HttpClient Client<T>(WebApplicationFactory<T> factory, params DelegatingHandler[] own) where T : class
     {
-        if (Log.Length == 0 || Environment.GetEnvironmentVariable("LESSTESTS_DOTNET_REPAIR") == "1")
-        { return factory.CreateClient(); }
+        var record = Log.Length != 0 && Environment.GetEnvironmentVariable("LESSTESTS_DOTNET_REPAIR") != "1";
+        if (own.Length != 0) { return factory.CreateDefaultClient(record ? [.. own, new Recorder()] : own); }
+        if (!record) { return factory.CreateClient(); }
         var options = factory.ClientOptions;
         var handlers = new List<DelegatingHandler>();
         if (options.AllowAutoRedirect) { handlers.Add(new RedirectHandler(options.MaxAutomaticRedirections)); }
@@ -116,9 +118,10 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
                 if (!active) { Write(new { error = "HTTP outside a test method." }); }
                 pending++;
             }
+            byte[] upload = null!;
             try
             {
-                var upload = request.Content == null ? [] : await request.Content.ReadAsByteArrayAsync(token);
+                upload = request.Content == null ? [] : await request.Content.ReadAsByteArrayAsync(token);
                 var response = await base.SendAsync(request, token);
                 var answer = await response.Content.ReadAsByteArrayAsync(token);
                 lock (Gate) { Write(new {
@@ -129,7 +132,11 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
             }
             catch
             {
-                lock (Gate) { Write(new { error = "HTTP recording failed. Check the test log." }); }
+                // A test can expect the exception of the API or its own timeout. Keep the call without an answer.
+                lock (Gate) { Write(new {
+                    ns = Now(), method = request.Method.Method, target = request.RequestUri!.PathAndQuery,
+                    error = "No HTTP response", request_body = upload, incomplete_upload = upload == null
+                }); }
                 throw;
             }
             finally

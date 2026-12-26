@@ -1,6 +1,6 @@
 # PHPUnit with Laravel or Symfony and Pest with Laravel
 
-These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. I checked PHP 8.3 with PHPUnit 9.5 and 12.5.
+These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. After you add the listener, [one `auto` command](commands.md#suite-wrappers) can replace the steps below. I checked PHP 8.3 with PHPUnit 9.5 to 12.5 and PHP 8.5 with PHPUnit 13.5.
 
 ## Laravel feature tests
 
@@ -64,12 +64,13 @@ In `config/services_test.yaml`, under `services`, add
 ```yaml
     App\Tests\RequestListener:
         tags:
-            - { name: kernel.event_listener, event: kernel.request, method: request, priority: 4096 }
+            - { name: kernel.event_listener, event: kernel.request, method: request, priority: !php/const PHP_INT_MAX }
             - { name: kernel.event_listener, event: kernel.terminate, method: terminate }
 ```
 
 If you already listen to `kernel.terminate`, update the class and register both events.
-Start the request listener before other listeners that can throw or return a response.
+The highest priority puts the request listener before others that can throw or return a response.
+With a lower one, a request that ends in an earlier listener is not recorded.
 A main request without a matching termination at the end of the test counts as unanswered.
 This includes an exception that reaches the test after `catchExceptions(false)`.
 
@@ -84,6 +85,6 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.php --file {file} --report {report} -- tests/Feature'
 ```
 
-The recorder loads the PHPUnit hooks before the project's normal bootstrap. It writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns PHPUnit's exit code. One id is one JUnit case, for example `Tests.Feature.ApiTest#testGet with data set #0`. Named data sets keep the quoted name. Every id must be unique and fit on one line. The runner selects literal ids with a single PHPUnit filter and rejects a different list or order before publishing the XML. Avoid random order, process isolation, extra filters and options that stop the run early. Very large picks can exceed the command or regular expression size limit.
+The recorder loads the PHPUnit hooks before the project's normal bootstrap. It writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns PHPUnit's exit code. One id is one JUnit case, for example `Tests.Feature.ApiTest#testGet with data set #0`. Named data sets keep the quoted name. Data sets without a name are told apart by their number, so record again after adding or moving one. Every id must be unique and fit on one line. The runner selects literal ids with a single PHPUnit filter and rejects a different list or order before publishing the XML. Avoid random order, process isolation, extra filters and options that stop the run early. Very large picks can exceed the command or regular expression size limit.
 
 Symfony subrequests are ignored. Raw request bodies are kept when present. Form fields with no raw body are encoded as a query string without uploaded files. Streamed and file responses have an empty recorded body. The recorder never calls their callbacks. Keep the output private. URLs, bodies and data set names may contain sensitive data even though the recorder omits headers.

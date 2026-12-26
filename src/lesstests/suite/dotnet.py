@@ -34,7 +34,8 @@ class Dotnet:
         with events.open(encoding="utf-8") as file:
             for line in file:
                 row = json.loads(line)
-                if "error" in row:
+                # A call that got no answer names its method. Every other error makes the owners uncertain.
+                if "error" in row and "method" not in row:
                     raise ValueError(row["error"])
                 if row["ns"] <= last:
                     raise ValueError("Expected one serial test assembly.")
@@ -53,6 +54,23 @@ class Dotnet:
         if active or not self.windows:
             raise ValueError("Incomplete test run. Check the hook and test log.")
         self._check(trx, code)
+
+    @staticmethod
+    def needs_vstest() -> None:
+        """Look at the global.json that dotnet uses in this folder.
+
+        Raises:
+            ValueError: If it selects the newer Microsoft.Testing.Platform.
+        """
+        folder = Path.cwd()
+        file = next((path for path in (up / "global.json" for up in (folder, *folder.parents)) if path.is_file()), None)
+        # The SDK allows comments here, which the JSON module refuses.
+        text = re.sub(r"(?m)^\s*//.*|/\*.*?\*/", "", file.read_text(encoding="utf-8-sig")) if file else ""
+        if re.search(r'"runner"\s*:\s*"Microsoft\.Testing\.Platform"', text, re.IGNORECASE):
+            raise ValueError(
+                f"{file} selects Microsoft.Testing.Platform. This wrapper needs VSTest. "
+                "The .NET guide says how to switch in a copy of the project."
+            )
 
     def _check(self, trx: Path, code: int) -> None:
         """Require one completed result per method invocation.
@@ -161,6 +179,7 @@ def main() -> None:
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     try:
+        Dotnet.needs_vstest()
         if args.install:
             source = Path(__file__).with_name("plugin") / "LessTests.cs"
             with Path("LessTests.cs").open("xb") as target:
@@ -193,9 +212,14 @@ def main() -> None:
             elif args.filter:
                 command.extend(["--filter", args.filter])
             code = subprocess.run(command, env=env, check=False).returncode
-            if not events.exists():
-                parser.error("No test marks. Check LessTests.cs and the test log.")
-            run = Dotnet(events, Path(folder) / "r.trx", code, args.runner)
+            trx = Path(folder) / "r.trx"
+            if not events.exists() or not trx.exists():
+                what = "VSTest results" if events.exists() else "test marks"
+                parser.error(
+                    f"No {what}. Check LessTests.cs and the test log. "
+                    "If the log names Microsoft.Testing.Platform, see that part of the .NET guide."
+                )
+            run = Dotnet(events, trx, code, args.runner)
             if args.file:
                 run.report(ids, args.report)
             else:
