@@ -1,6 +1,6 @@
 # PHPUnit with Laravel or Symfony and Pest with Laravel
 
-These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. I checked PHP 8.3 with PHPUnit 9.5 and 12.5.
+These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. After you add the listener, [one `auto` command](commands.md#suite-wrappers) can replace the steps below. I checked PHP 8.3 with PHPUnit 9.5 and 12.5.
 
 ## Laravel feature tests
 

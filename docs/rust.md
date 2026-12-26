@@ -6,6 +6,7 @@ or Actix `test::call_service` stay inside the process and never reach the proxy.
 
 Run from the package folder. Here `tests/api.rs` reads its base URL from
 `API`. Replace `api` and `API` with the target and setting your tests use.
+If you can set that address, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 For a fixed address, start the API on 7701. For a changing port, use the
 alternative commands below.
 

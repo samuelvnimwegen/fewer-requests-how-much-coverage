@@ -15,6 +15,7 @@ Replace `factory.CreateClient()` in the tests or their shared helper with
 `LessTests.MarkAttribute.Client(factory)`. Leave the API alone.
 Use the default factory client with ordinary buffered HTTP bodies. The handler
 reads both bodies into memory. Avoid streaming and custom handler chains.
+After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 
 ```sh
 python -m lesstests.suite.dotnet --record run

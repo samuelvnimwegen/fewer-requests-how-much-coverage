@@ -164,6 +164,12 @@ there and rename that copy to `lesstests.go`. Go excludes files ending in
 `_test.go` from imports. Run the following in the package containing the tests.
 
 ```sh
+lesstests auto --runner go --out run --repair
+```
+
+This records, picks and checks in one go. You can also take the steps by hand.
+
+```sh
 python -m lesstests.suite.go --record run/suite.jsonl
 ```
 

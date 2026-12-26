@@ -14,7 +14,7 @@ Decide before recording. To try the tool **once**, stop after `auto`. For
 ## Try it with four tests
 
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
-Start at the root of this checkout. This builds the wheel and copies
+Clone this repository and start at its root. This builds the wheel and copies
 [the example](examples/test_counter.py) into a new temporary folder.
 The original 1.0.0 release lacks `auto`.
 
@@ -45,6 +45,9 @@ leave one out. Keep the run folder private. URLs and bodies can contain secrets.
 Use a fresh private folder for each run. If you have an OpenAPI file, start with
 `lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
 For FastAPI, you can save `/openapi.json` from your app first.
+
+Once the setup of your guide is done, [one `auto` command](docs/commands.md#suite-wrappers)
+can record, pick and check for most runners. The separate steps give you more control.
 
 | What do you use? | First step | Guide |
 |---|---|---|
@@ -87,6 +90,10 @@ A pick can miss faults that the full suite finds, including faults in response
 headers. On one project in our tests, random lists of the same size found more
 planted faults on average than the pick. Run the full suite now and then,
 for example every night or before a release.
+
+If you ask for a percentage below the size of the full `cover`, the pick leaves
+recorded items out. There is no proof that such a short list finds more faults
+than a random list of the same size. Use `cover` if you can.
 
 ## Thesis
 
