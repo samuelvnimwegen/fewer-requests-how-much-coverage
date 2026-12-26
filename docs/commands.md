@@ -330,6 +330,20 @@ How an item is made:
 
 With `--passing-only` no red test can be picked, so no disagreement is kept, in the budget study and in the minimum cover.
 
+## har
+
+Import a browser or proxy HTTP archive with one page per REST API test.
+
+```bash
+lesstests har --har pets.har --out run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+* Use an API capture where each page groups the requests of one test. Leave out unrelated sites and page assets. The [recording](any-suite.md) keeps the path and query without the host. Keep both files private because URLs and bodies can hold secrets.
+* Each `log.pages` entry needs a unique `id` on one line. Each request in `log.entries` needs a `pageref` naming its page. The importer refuses missing or ambiguous groups. The pick lists use the page ids in page order.
+* HAR contains no assertion results. A page counts as passed if all its requests have HTTP answers, including error statuses. Status 0 or −1 means no answer and fails the page. A page without requests is skipped.
+* Export with content to keep body fields. The importer reads text and base64 and counts bodies known to be missing. It cannot recover omitted data. A pick describes traffic coverage only. The archive has no runner for `repair`.
+
 ## reduce
 
 `reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).

@@ -517,6 +517,37 @@ class AutoCommand:
             raise SystemExit(code)
 
 
+class HarCommand:
+    """Import an HTTP archive that groups requests by API test."""
+
+    name = "har"
+    help = "record each page of a HAR file as one API test"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the capture and output folder."""
+        parser.add_argument("--har", type=Path, required=True, help="HTTP archive with one page per test")
+        parser.add_argument("--out", type=Path, required=True, help="folder for suite.jsonl")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the recording and report missing data.
+
+        Raises:
+            SystemExit: If the capture is invalid or a file cannot be read or written.
+        """
+        from lesstests.suite.har import HarImport
+
+        capture = HarImport()
+        try:
+            recording = capture.read(args.har)
+            recording.save(args.out / "suite.jsonl")
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"har: {error}") from error
+        print(
+            f"{len(recording.tests)} pages, {len(recording.calls)} answered requests, "
+            f"{capture.unanswered} unanswered, {capture.missing} known missing bodies. HAR has no test assertions."
+        )
+
+
 class JoinCommand:
     """Join the traffic of a suite run with the times of its tests."""
 
@@ -1442,6 +1473,7 @@ COMMANDS: tuple[Command, ...] = (
     CompareCommand(),
     AutoCommand(),
     WatchCommand(),
+    HarCommand(),
     JoinCommand(),
     PostmanCommand(),
     CoverageCommand(),
@@ -1475,7 +1507,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"auto", "watch", "join", "reduce", "repair", "postman"}:
+    if args.command not in {"auto", "watch", "join", "reduce", "repair", "postman", "har"}:
         command.run(args)
         return
     try:
