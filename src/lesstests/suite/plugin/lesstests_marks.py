@@ -11,12 +11,16 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import stat
+import sys
 import time
 import tomllib
+import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib import import_module
+from itertools import takewhile
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -63,6 +67,118 @@ def private_file(path: Path, *, append: bool = False) -> TextIO:
     return stream
 
 
+class HelperImports:
+    """Find the project files that only tests import, for tests that live beside application code."""
+
+    _loaders = frozenset({"import_module", "__import__", "importorskip", "pytest_plugins"})
+    # Frameworks and servers name modules in text, such as "shop.urls" or "main:app".
+    _named = rb"""["']([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+|[A-Za-z_][\w.]*(?=:\w))(?::\w+)?["']"""
+    _opaque = frozenset({"spec_from_file_location", "run_path", "run_module", "exec_module", "load_module"})
+
+    def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
+        """Index the Python files and tell helpers from application code."""
+        self.root, self.names = root, dict[str, set[Path]]()
+        self.files, self.known = set[Path](), dict[tuple[Path, bool], tuple[set[Path], bool]]()
+        for folder, folders, files in os.walk(root):
+            venv, skip = "pyvenv.cfg" in files, {"node_modules", "site-packages", "__pycache__"}
+            folders[:] = [f for f in folders if not venv and f[0] != "." and f not in skip]
+            self.files.update(p for n in files if n[-3:] == ".py" and not venv and (p := Path(folder, n)).is_file())
+        for path in self.files:
+            self.names.setdefault(self._module(path)[-1], set()).add(path)
+        names = [*patterns, "conftest.py", "test_*.py", "*_test.py", "*_tests.py", "tests.py"]
+        self.tests = {p for p in self.files if p in tests or any(p.match(n) for n in names)}
+        self.tests.update(p for p in self.files if {"test", "tests"} & set(p.relative_to(root).parts[:-1]))
+        reached = self._follow(self.tests, self.files)
+        # Only a file that names a reached module, or any neighbour in its package, needs parsing.
+        words = [rb"\b" + re.escape(self._module(p)[-1].encode()) + rb"\b" for p in reached] + [rb"from\s+\."]
+        named = re.compile(b"|".join(sorted(set(words))))
+        users = {p for p in self.files - reached if named.search(p.read_bytes())}
+        self.helpers = reached - (self._follow(users, reached - self.tests, code=True) - self.tests)
+
+    def of(self, inputs: set[Path]) -> set[Path]:
+        """List what these files import, without application code.
+
+        Returns:
+            The helpers and other test files.
+
+        Raises:
+            ValueError: If an import cannot be known without running the code.
+        """
+        packages = {init for path in inputs for init in self._packages(path)}
+        found = self._follow(inputs | (packages & self.helpers), self.helpers)
+        if any(self._imports(path, code=False)[1] for path in found):
+            raise ValueError("Expected imports with fixed names.")
+        return found - inputs
+
+    @staticmethod
+    def _module(path: Path) -> tuple[str, ...]:
+        return path.parent.parts if path.name == "__init__.py" else (*path.parent.parts, path.stem)
+
+    def _packages(self, path: Path) -> set[Path]:
+        return set(takewhile(self.files.__contains__, (folder / "__init__.py" for folder in path.parents)))
+
+    def _follow(self, start: set[Path], within: set[Path], *, code: bool = False) -> set[Path]:
+        found, pending = set(start), list(start)
+        while pending:
+            new = (self._imports(pending.pop(), code=code)[0] & within) - found
+            found.update(new)
+            pending.extend(new)
+        return found
+
+    def _find(self, path: Path, names: list[str], level: int, *, code: bool) -> set[Path]:
+        bases = [p for p in path.parents if p.is_relative_to(self.root)]
+        found: set[Path] = set()
+        for parts in ([p for p in name.split(".") if p] for name in names):
+            folders = [base.joinpath(*parts) for base in (bases[level - 1 : level] if level else bases)]
+            options = [f / "__init__.py" for f in folders] + [f.with_name(f.name + ".py") for f in folders if parts]
+            if parts[-1:] == ["*"] and not code:
+                options += [p for f in folders for p in (*f.parent.glob("*.py"), *f.parent.glob("*/__init__.py"))]
+            hits = self.files.intersection(options)
+            # An unclear name in application code must not hide a helper.
+            found.update(hits if not code or len(hits) == 1 else ())
+        if not found and not level and names[0].partition(".")[0] not in sys.stdlib_module_names:
+            for parts in (tuple(name.split(".")) for name in names):
+                hits = {p for p in self.names.get(parts[-1], ()) if self._module(p)[-len(parts) :] == parts}
+                found.update(hits if not code or (len(hits) == 1 and len(parts) > 1) else ())
+        return found.union(*(self._packages(p) for p in found))
+
+    def _imports(self, path: Path, *, code: bool) -> tuple[set[Path], bool]:
+        if (path, code) in self.known:
+            return self.known[path, code]
+        source, nodes, fixed = path.read_bytes(), list[ast.AST](), set[int]()
+        with contextlib.suppress(SyntaxError, ValueError, RecursionError):
+            nodes.append(ast.parse(source))
+        unsure = not nodes
+        named = {n.decode() for n in re.findall(self._named, source)} if code else set[str]()
+        wanted = [([name, name.rpartition(".")[0] or name], 0) for name in named]
+        # Only a loader can hide an import in an expression, and most files have none.
+        deep = any(word.encode() in source for word in {*self._loaders, *self._opaque, "exec"})
+        while nodes:
+            node = nodes.pop()
+            if deep or not isinstance(node, ast.expr):
+                nodes.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.Import):
+                wanted += [([alias.name], 0) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                wanted.append(([module, *(f"{module}.{alias.name}" for alias in node.names)], node.level))
+                unsure |= any(alias.asname and alias.name in self._loaders for alias in node.names)
+            elif isinstance(node, (ast.Call, ast.Assign)):
+                target = node.func if isinstance(node, ast.Call) else node.targets[0]
+                value = node.args[0] if isinstance(node, ast.Call) and node.args else getattr(node, "value", None)
+                if getattr(target, "attr", getattr(target, "id", "")) in self._loaders:
+                    with contextlib.suppress(ValueError, TypeError):
+                        text = ast.literal_eval(value) if value else ""
+                        names = [text] if isinstance(text, str) else list(text)
+                        fixed.update({id(target)} if all(n[:1].isidentifier() for n in names) else ())
+                        wanted += [([n], 0) for n in names if isinstance(n, str) and n]
+            elif isinstance(node, (ast.Name, ast.Attribute)) and id(node) not in fixed:
+                name = node.id if isinstance(node, ast.Name) else node.attr
+                unsure |= name in self._loaders | self._opaque or (name == "exec" and isinstance(node, ast.Name))
+        found = set[Path]().union(*(self._find(path, names, level, code=code) for names, level in wanted))
+        return self.known.setdefault((path, code), (found, unsure))
+
+
 class PytestSources:
     """Bind each test file to its fixture chain and the shared test inputs."""
 
@@ -72,6 +188,7 @@ class PytestSources:
         self.shared: dict[Path | None, tuple[Any, set[Path], set[Path]]] = {}
         self.imports: dict[Path, set[Path]] = {}
         self.patterns = plugins.getplugin("pytestconfig").getini("python_files") if plugins else self._patterns()
+        self.helpers: HelperImports | None = None
 
     def _patterns(self) -> list[str]:
         defaults = ["test_*.py", "*_test.py"]
@@ -196,7 +313,13 @@ class PytestSources:
                 if loaded:
                     digest.update(self._input(conf))
                     inputs.add(conf)
-            for imported in sorted((common | self._dependencies(inputs, candidates)) - {path}):
+            needed = common | self._dependencies(inputs, candidates)
+            if suite is None:
+                # Parsing repeats the warnings of the project's own code, which pytest can turn into errors.
+                with warnings.catch_warnings(action="ignore"):
+                    self.helpers = self.helpers or HelperImports(self.root, self.tests, self.patterns)
+                needed |= self.helpers.of(inputs)
+            for imported in sorted(needed - {path}):
                 digest.update(self._input(imported))
             digest.update(test)
             return digest.hexdigest()

@@ -452,6 +452,30 @@ def test_partial_suite_respects_custom_python_files_and_loaded_fixture_imports(
     assert "2 ran, 0 left out" in _pytest(tmp_path, *args).stdout
 
 
+def test_a_broken_helper_beside_the_tests_brings_them_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: The daily run and the offline check both see an edited helper outside a `tests` folder."""
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "e2e"
+    folder.mkdir()
+    (folder / "test_api.py").write_text(
+        "from support.client import ok\ndef test_owner(): pass\ndef test_copy(): assert ok\n"
+    )
+    helper = tmp_path / "support/client.py"
+    helper.parent.mkdir()
+    helper.write_text("ok = True")
+    (tmp_path / "app.py").write_text("import models")
+    (tmp_path / "models.py").write_text("")
+    plan = _plan(tmp_path)
+    args = ("--lesstests-daily", str(plan))
+    (tmp_path / "models.py").write_text("changed = True")
+    assert "1 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    assert not DailyPlan(plan).stale(None)
+    helper.write_text("ok = False")
+    result = _pytest(tmp_path, *args)
+    assert result.returncode == 1 and "2 ran, 0 left out" in result.stdout
+    assert DailyPlan(plan).stale(None)
+
+
 def test_pytest_plugins_string_loads_a_test_shaped_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     tests = tmp_path / "tests"

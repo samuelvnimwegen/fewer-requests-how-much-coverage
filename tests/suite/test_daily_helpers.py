@@ -1,0 +1,97 @@
+import warnings
+from pathlib import Path
+
+import pytest
+
+from lesstests.suite.plugin.lesstests_marks import PytestSources
+
+SHOP = {
+    "shop/settings.py": "ROOT_URLCONF = 'shop.urls'",
+    "shop/urls.py": "from shop.pets import views",
+    "shop/pets/__init__.py": "",
+    "shop/pets/views.py": "from .models import Pet",
+    "shop/pets/models.py": "Pet = 1",
+}
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+
+
+def _hash(root: Path, test: str) -> str | None:
+    return PytestSources(root, {root / test}).digest(root / test)
+
+
+@pytest.mark.parametrize(
+    ("test", "files", "helper"),
+    [
+        ("from helpers import call", {"e2e/helpers.py": "call = 1"}, "e2e/helpers.py"),
+        ("from support import client", {"support/client.py": ""}, "support/client.py"),
+        ("import one", {"e2e/one.py": "from support.two import x", "support/two.py": "x = 1"}, "support/two.py"),
+        ("import one", {"e2e/one.py": "import two", "e2e/two.py": "import one"}, "e2e/two.py"),
+        ("from kit import x", {"kit/__init__.py": "from .a import x", "kit/a.py": "x = 1"}, "kit/a.py"),
+        ("from kit import *", {"kit/__init__.py": "__all__ = ['a']", "kit/a.py": ""}, "kit/a.py"),
+        ("import sys\nsys.path.append('lib')\nimport client", {"lib/client.py": ""}, "lib/client.py"),
+        ("from test_base import login", {"e2e/test_base.py": "login = 1"}, "e2e/test_base.py"),
+        (
+            "",
+            {"conftest.py": "pytest_plugins = ['support.fixtures']", "support/fixtures.py": ""},
+            "support/fixtures.py",
+        ),
+        ("import client", {"e2e/client.py": "", "shop/net.py": "import client"}, "e2e/client.py"),
+        ("from importlib import import_module\nimport_module('helpers')", {"e2e/helpers.py": ""}, "e2e/helpers.py"),
+    ],
+)
+def test_a_helper_outside_a_test_folder_counts(tmp_path: Path, test: str, files: dict[str, str], helper: str) -> None:
+    """Requirement: A changed helper brings its test back, wherever the helper is and however it is imported."""
+    _write(tmp_path, SHOP | files | {"e2e/test_api.py": test})
+    before = _hash(tmp_path, "e2e/test_api.py")
+    assert before is not None
+    _write(tmp_path, {helper: "changed = True"})
+    assert _hash(tmp_path, "e2e/test_api.py") != before
+
+
+@pytest.mark.parametrize("changed", ["shop/pets/views.py", "shop/pets/models.py", "shop/urls.py"])
+def test_application_code_stays_out(tmp_path: Path, changed: str) -> None:
+    """Requirement: A file the application uses itself does not bring tests back, also when a test imports it."""
+    test = "from shop.pets.models import Pet\nfrom shop.pets.views import *\nimport shop.urls\n"
+    _write(tmp_path, SHOP | {"shop/pets/test_api.py": test})
+    before = _hash(tmp_path, "shop/pets/test_api.py")
+    _write(tmp_path, {changed: SHOP[changed] + "\nchanged = True"})
+    assert _hash(tmp_path, "shop/pets/test_api.py") == before
+
+
+def test_application_code_on_another_import_path_stays_out(tmp_path: Path) -> None:
+    files = {"config/urls.py": "from pets.api import router", "apps/pets/api.py": "", "apps/pets/kit.py": ""}
+    _write(tmp_path, files | {"apps/pets/tests.py": "from pets.api import router\nfrom pets.kit import x"})
+    before = _hash(tmp_path, "apps/pets/tests.py")
+    _write(tmp_path, {"apps/pets/api.py": "changed = True"})
+    assert _hash(tmp_path, "apps/pets/tests.py") == before
+    _write(tmp_path, {"apps/pets/kit.py": "changed = True"})
+    assert _hash(tmp_path, "apps/pets/tests.py") != before
+
+
+@pytest.mark.parametrize(
+    "test",
+    [
+        "import importlib\nname = 'helpers'\nimportlib.import_module(name)",
+        "from importlib import import_module as load\nload('helpers')",
+        "import runpy\nrunpy.run_path('e2e/helpers.py')",
+        "exec(open('e2e/helpers.py').read())",
+        "import broken",
+    ],
+)
+def test_a_test_with_an_unclear_import_always_runs(tmp_path: Path, test: str) -> None:
+    """Requirement: Without a sure list of imports the test gets no hash, so no plan can leave it out."""
+    _write(tmp_path, {"e2e/test_api.py": test, "e2e/helpers.py": "", "e2e/broken.py": "def (:"})
+    assert _hash(tmp_path, "e2e/test_api.py") is None
+
+
+def test_warnings_of_the_project_do_not_change_the_hash(tmp_path: Path) -> None:
+    """Requirement: `filterwarnings = error` in pytest gives the same hash as the offline check."""
+    _write(tmp_path, {"e2e/test_api.py": "import helpers", "e2e/helpers.py": "x = '\\d'"})
+    with warnings.catch_warnings(action="error"):
+        strict = _hash(tmp_path, "e2e/test_api.py")
+    assert strict is not None and strict == _hash(tmp_path, "e2e/test_api.py")
