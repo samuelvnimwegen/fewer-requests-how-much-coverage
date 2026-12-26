@@ -52,7 +52,7 @@ async function run(runner, args, workers) {
     }
     case "mocha":
       return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
-        process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./in-process.cjs")] : []);
+        process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
       if (process.env.LESSTESTS_FILE) {

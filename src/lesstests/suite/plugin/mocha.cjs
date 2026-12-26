@@ -1,8 +1,12 @@
 const Marks = require("./marks.cjs");
 
+// Mocha loads test modules before it constructs the reporter.
+let preloaded = process.env.LESSTESTS_EXCHANGES ? new Marks() : null;
+
 module.exports = class {
   constructor(runner) {
-    const marks = new Marks();
+    const marks = preloaded || new Marks();
+    preloaded = null;
     const failed = new Set();
     function collect(suite) {
       suite.tests = suite.tests.filter(test => marks.select(test, test.file, test.titlePath()));
