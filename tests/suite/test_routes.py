@@ -63,3 +63,44 @@ def test_a_variable_shapes_the_parents_below_it() -> None:
 def test_no_traffic_gives_no_shapes() -> None:
     """Requirement: An empty recording learns nothing and still names an operation."""
     assert RouteShapes.learn([]).operation(Call("a", "GET", "/", 200)) == "GET /"
+
+
+def test_an_encoded_slash_does_not_invent_an_extra_segment() -> None:
+    calls = [Call("a", "GET", path, 200) for path in ("/files/a%2fb", "/files/a/b", "/files/a%252Fb")]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == ["GET /files/a%2Fb", "GET /files/a/b", "GET /files/a%252Fb"]
+
+
+def test_a_seen_value_can_contain_an_encoded_slash() -> None:
+    calls = [Call("a", "GET", "/files/a%2Fb?name=a%2Fb", 200)]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /files/{name}"
+
+
+def test_empty_path_segments_stay_in_the_operation() -> None:
+    paths = ["/pets", "/pets/", "/pets//1", "//pets", "/"]
+    calls = [Call("a", "GET", path, 200) for path in paths]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == [
+        "GET /pets",
+        "GET /pets/",
+        "GET /pets//{id}",
+        "GET //pets",
+        "GET /",
+    ]
+
+
+def test_literal_markers_and_non_utf8_octets_are_distinct_values() -> None:
+    paths = ["/pets/1", "/pets/%7Bid%7D", "/pets/%FF", "/pets/%FE"]
+    calls = [Call("a", "GET", path, 200) for path in paths]
+    shapes = RouteShapes.learn(calls)
+    assert [shapes.operation(call) for call in calls] == [
+        "GET /pets/{id}",
+        "GET /pets/%7Bid%7D",
+        "GET /pets/%FF",
+        "GET /pets/%FE",
+    ]
+
+
+def test_a_name_below_different_numbered_parents_is_still_a_variable() -> None:
+    calls = [Call("a", "GET", f"/orgs/{n}/members/alice?name=alice", 200) for n in (1, 2, 3)]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /orgs/{id}/members/{name}"

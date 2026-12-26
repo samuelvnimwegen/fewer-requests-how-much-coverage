@@ -119,3 +119,10 @@ def test_the_reduce_command_takes_percentages(tmp_path: Path) -> None:
         "order.txt",
         "reduction.json",
     ]
+
+
+def test_cover_retains_each_distinct_path_with_the_same_status_and_body() -> None:
+    paths = ["/files/a%2Fb", "/files/a/b", "/files/a/b/", "/files/a//b"]
+    calls = [Call(path, "GET", path, 200) for path in paths]
+    picker = SuitePicker(SuiteRecording(paths, dict.fromkeys(paths, "passed"), calls))
+    assert picker.pick(CoverBudget()).tests == paths
