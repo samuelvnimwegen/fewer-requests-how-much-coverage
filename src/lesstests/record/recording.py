@@ -230,6 +230,18 @@ class Recording:
         """Whether a run already wrote its facts here."""
         return (self.folder / "meta.json").exists()
 
+    def check_memory(self, limits: dict[str, int]) -> None:
+        """Compare limits before replacing a recording's project.
+
+        Raises:
+            ValueError: If a limit changed, was added or was removed.
+        """
+        if self.has_meta:
+            if self.meta().get("memory_limits", {}) != limits:
+                raise ValueError(f"{self.folder} was recorded with other memory_limits. Pick a new --out")
+        elif limits and any(self.tests_folder.glob("*.json")):
+            raise ValueError(f"{self.folder} holds tests with unknown memory limits. Pick a new --out")
+
     def check_resume(self, meta: dict[str, Any], tests: list[JavaTest]) -> None:
         """Make sure a run that goes on in this folder records the same suite as before.
 
@@ -241,6 +253,8 @@ class Recording:
         if self.has_meta:
             stored = self.meta()
             facts = {key for key in meta if key not in self.RUN_FACTS | self.SWITCHES and stored.get(key) != meta[key]}
+            if stored.get("memory_limits") != meta.get("memory_limits"):
+                facts.add("memory_limits")
             switches = {key for key in self.SWITCHES if bool(stored.get(key)) != bool(meta.get(key))}
             changed = sorted(facts | switches)
             if changed:
@@ -445,11 +459,14 @@ class Recorder:
         reset: ResetPolicy | None = None,
         code: ServerCoverage | None = None,
         redo_skipped: int = 0,
+        verify: Callable[[], None] | None = None,
     ) -> None:
         """Wire the parts together. The default policy resets before every test, and the server runs without JaCoCo.
 
         A test that comes back skipped is reset and run again, at most `redo_skipped` more times.
+        `verify` checks each attempt after capture and before any retry or save.
         """
+        self._verify = verify
         self._redo_skipped = redo_skipped
         self._suite = suite
         self._runner = runner
@@ -553,4 +570,6 @@ class Recorder:
 
         # The dump comes before the record is saved, so a saved record always has its dump.
         self._code.dump(self._recording.exec_of(test))
+        if self._verify is not None:
+            self._verify()
         return RecordedTest(test, result.outcome, result.seconds, exchanges, errors)

@@ -38,8 +38,14 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--suite` | `single-agent` or `multi-agent`, `evomaster` for PetStore, VAmPI and Restful Booker, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
+| `--app-memory-mib` | Caps the application container in MiB, with no extra swap allowance |
+| `--database-memory-mib` | Caps the separate Postgres container in MiB, with no extra swap allowance |
+| `--test-heap-mib` | Sets the maximum heap of each test JVM in MiB, including JUnit discovery |
 | `--env-file` | A file of `NAME=value` lines the tests read, such as OAuth credentials |
 
+* All three limits are optional and off by default. Record saves them under `memory_limits` in `meta.json`. To add, change or remove a limit, use a new recording folder. Other commands keep their own settings.
+* Leave room for native memory outside the test heap. The flags do not limit the build or the JaCoCo helper. A conflicting JVM heap setting in the project or environment stops the run. The Fineract server already asks for a 2 GiB heap, so its container needs more than that.
+* Limits can change garbage collection, timing and test outcomes. Each limited container gets a Docker check after each attempt. A failed check or a test JVM that exits on a heap error stops the run before the attempt is saved as a test result.
 * `record` picks up where it stopped when it runs again on the same folder. It stops if the subject, suite, project, spec or image differ from the first run, or if a recorded test left the suite.
 * The project is copied without its `target/` and `.git` folders, or `build/`, `.gradle/` and `.git` for Gradle, so `--out` must be outside it.
 * TestNG tests need `@Test` on each method. A class level `@Test` stops the run.

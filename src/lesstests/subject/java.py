@@ -2,6 +2,7 @@
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -611,6 +612,7 @@ class JvmSettings:
     listeners: tuple[str, ...] = ()
     public_env: dict[str, str] = field(default_factory=dict)
     classpath: tuple[Path, ...] = ()
+    heap_mib: int | None = None
 
     def merged(self, other: "JvmSettings") -> "JvmSettings":
         """Join two settings. The other one wins where both set the same name.
@@ -625,7 +627,29 @@ class JvmSettings:
             listeners,
             {**self.public_env, **other.public_env},
             self.classpath + other.classpath,
+            other.heap_mib if other.heap_mib is not None else self.heap_mib,
         )
+
+    def heap_arguments(self, project_flags: list[str]) -> list[str]:
+        """Cap the heap without silently overriding the build or the environment.
+
+        Returns:
+            Flags for the test JVM, empty when Record sets no limit.
+
+        Raises:
+            ValueError: If the limit is invalid or another option could override it.
+        """
+        if self.heap_mib is None:
+            return []
+        if self.heap_mib <= 0:
+            raise ValueError("--test-heap-mib needs a positive number of MiB")
+        env = self.environment() or os.environ
+        flags = list(project_flags)
+        for key in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
+            flags.extend(shlex.split(env.get(key, "")))
+        if any(flag.startswith(("-Xmx", "-XX:MaxHeapSize=", "-XX:-ExitOnOutOfMemoryError", "@")) for flag in flags):
+            raise ValueError("--test-heap-mib conflicts with existing JVM options")
+        return [f"-Xmx{self.heap_mib}m", "-XX:+ExitOnOutOfMemoryError"]
 
     def java_arguments(self) -> list[str]:
         """Turn the properties into `-D` flags, which go before the main class.
@@ -1015,6 +1039,7 @@ class JvmRunner:
             The command.
         """
         flags = [*project.jvm_arguments, *settings.java_arguments()]
+        flags.extend(settings.heap_arguments(flags))
         classpath = os.pathsep.join([*map(str, settings.classpath), project.classpath])
         return [project.java, *flags, "-cp", classpath, *arguments]
 
@@ -1023,6 +1048,9 @@ class JvmRunner:
 
         Returns:
             The exit status or None after a timeout.
+
+        Raises:
+            RuntimeError: If a limited JVM dies or reports that it ran out of memory.
         """
         try:
             result = subprocess.run(
@@ -1038,6 +1066,15 @@ class JvmRunner:
             return None
         console = self._settings.hide_secrets(result.stdout + result.stderr)
         (reports / "console.log").write_text(console, encoding="utf-8")
+        if self._settings.heap_mib is not None and result.returncode:
+            # A normal TestNG failure can have the same exit status as a JVM out of memory.
+            reported = (reports / "testng-results.xml").is_file() or (reports / "results.tsv").is_file()
+            if (
+                not reported
+                or result.returncode in {-9, 137}
+                or "Terminating due to java.lang.OutOfMemoryError" in console
+            ):
+                raise RuntimeError(f"Test JVM failed with a heap limit of {self._settings.heap_mib} MiB. See {reports}")
         return result.returncode
 
     @staticmethod

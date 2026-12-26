@@ -188,6 +188,9 @@ class RecordCommand:
         parser.add_argument(
             "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
         )
+        parser.add_argument("--app-memory-mib", type=int, help="limit the application container to this many MiB")
+        parser.add_argument("--database-memory-mib", type=int, help="limit the database container to this many MiB")
+        parser.add_argument("--test-heap-mib", type=int, help="limit each test JVM heap to this many MiB")
         JaCoCoOption.add_argument(parser)
         EnvFile.add_argument(parser)
 
@@ -200,6 +203,7 @@ class RecordCommand:
         from lesstests.record.discovery import ResumeDiscovery
         from lesstests.record.recording import Recorder, Recording
         from lesstests.subject.java import JUnitSuite
+        from lesstests.subject.resources import MemoryLimits
         from lesstests.subject.subjects import Runners, SuiteCatalog
 
         subject = SuiteCatalog.subject(args.subject, args.suite)
@@ -208,9 +212,12 @@ class RecordCommand:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
+        limits = MemoryLimits(args.app_memory_mib, args.database_memory_mib, args.test_heap_mib)
+        recording.check_memory(limits.facts())
         overlays = subject.overlays(project, args.suite)
         built = subject.toolchain.project(project, recording.project_folder, overlays)
         connection = subject.connect(EnvFile.read(args.env_file), jacoco)
+        verify = limits.apply(connection)
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
         reset = subject.reset_policy
@@ -223,6 +230,8 @@ class RecordCommand:
             "restcov_base_path": subject.restcov_base_path,
             **subject.meta(),
         }
+        if limits.facts():
+            meta["memory_limits"] = limits.facts()
         pattern = re.compile(args.only) if args.only is not None else None
         if pattern is not None:
             meta["only"] = args.only
@@ -241,6 +250,8 @@ class RecordCommand:
         if not finished:
             print(f"Compiling a copy of {project} ...", flush=True)
             built.prepare()
+            if limits.test_heap is not None:
+                connection.settings.heap_arguments(built.jvm_arguments)
             runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
             runner.compact_testng = args.compact_testng
             recorder = Recorder(
@@ -252,6 +263,7 @@ class RecordCommand:
                 reset,
                 connection.code,
                 subject.redo_skipped,
+                verify,
             )
             tests = None if pattern is None else [test for test in suite.tests() if pattern.search(test.id)]
             recorder.run(meta, Progress.recorded, tests)

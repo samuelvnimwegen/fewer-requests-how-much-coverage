@@ -78,11 +78,49 @@ class HealthCheck:
         raise TimeoutError(f"{name} did not answer 200 on {url} within {self.timeout} s")
 
 
+@dataclass(frozen=True, slots=True)
+class ContainerMemory:
+    """An optional Docker memory cap, with no extra swap allowance."""
+
+    mib: int | None = None
+
+    def __post_init__(self) -> None:
+        """Check the minimum that Docker accepts.
+
+        Raises:
+            ValueError: If the limit is smaller than six MiB.
+        """
+        if self.mib is not None and self.mib < 6:
+            raise ValueError("A container memory limit needs at least 6 MiB")
+
+    def arguments(self) -> list[str]:
+        """Set the memory and combined memory and swap limits together.
+
+        Returns:
+            Docker options, empty without a limit.
+        """
+        return [] if self.mib is None else ["--memory", f"{self.mib}m", "--memory-swap", f"{self.mib}m"]
+
+    def check(self, name: str) -> None:
+        """Reject a dead container or a cap that Docker did not apply.
+
+        Raises:
+            RuntimeError: If a limited container failed the check.
+        """
+        if self.mib is None:
+            return
+        fields = "{{.State.Running}} {{.State.OOMKilled}} {{.HostConfig.Memory}}"
+        status = subprocess.check_output(["docker", "inspect", "--format", fields, name], text=True).strip()
+        if status != f"true false {self.mib * 1024 * 1024}":
+            raise RuntimeError(f"Container {name} failed its memory check (running, OOM killed, bytes): {status}")
+
+
 class DockerService:
     """A service in one Docker container. A restart resets it, which suits services that keep their data in memory."""
 
     def __init__(self, spec: ContainerSpec, host_port: int, name: str, ready_timeout: float = 120.0) -> None:
         """Set up the container without starting it."""
+        self.memory = ContainerMemory()
         self._spec = spec
         self._name = name
         self._address = Address("127.0.0.1", host_port)
@@ -97,8 +135,12 @@ class DockerService:
         """Start a fresh container, replacing any old one with the same name."""
         self._docker("rm", "-f", self._name, check=False)
         publish = f"{self._address.host}:{self._address.port}:{self._spec.port}"
-        self._docker(*self._spec.run_arguments(self._name, publish))
+        self._docker(*self._spec.run_arguments(self._name, publish, *self.memory.arguments()))
         self._wait_until_ready()
+
+    def check_memory(self) -> None:
+        """Check the app after an attempt."""
+        self.memory.check(self._name)
 
     def reset(self) -> None:
         """Restart the container, which wipes the in-memory data."""
@@ -189,6 +231,8 @@ class DatabaseService:
         db_name: str | None = None,
     ) -> None:
         """Set up both containers without starting them."""
+        self.memory = ContainerMemory()
+        self.database_memory = ContainerMemory()
         self._app = app
         self._database = database
         self._db = db_name or f"{name}-db"
@@ -209,19 +253,25 @@ class DatabaseService:
         database = self._database
         self._docker(
             "run", "-d", "--name", self._db, "--network", self._name, "--network-alias", database.HOST,
-            "-e", f"POSTGRES_USER={database.user}", "-e", f"POSTGRES_PASSWORD={database.password}", database.image,
+            *self.database_memory.arguments(), "-e", f"POSTGRES_USER={database.user}", "-e",
+            f"POSTGRES_PASSWORD={database.password}", database.image,
         )  # fmt: skip
         self._wait_for_database()
         for name in database.databases:
             self._sql(f'CREATE DATABASE "{name}"')
         publish = f"{self._address.host}:{self._address.port}:{self._app.port}"
-        self._docker(*self._app.run_arguments(self._name, publish, "--network", self._name))
+        self._docker(*self._app.run_arguments(self._name, publish, "--network", self._name, *self.memory.arguments()))
         self._ready.wait(self._name)
         self._docker("stop", "-t", "2", self._name)
         for name in database.databases:
             self._sql(f'CREATE DATABASE "{database.template(name)}" TEMPLATE "{name}"')
         self._docker("start", self._name)
         self._ready.wait(self._name)
+
+    def check_memory(self) -> None:
+        """Check each limited container after an attempt."""
+        self.memory.check(self._name)
+        self.database_memory.check(self._db)
 
     def reset(self) -> None:
         """Stop the app, put every database back from its template and start the app again."""
