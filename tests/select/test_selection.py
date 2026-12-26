@@ -184,3 +184,13 @@ def test_traffic_items_count_in_the_budget_program_and_in_its_cover() -> None:
     passing = CoverageMatrix(coverage, requests, [_test("green"), _test("other")], traffic)
     assert passing.items == plain.items
     assert CoverBudget().pick(passing, coverage, requests) == [_test("green"), _test("other")]
+
+
+def test_budget_does_not_accept_a_small_relative_error_in_the_request_count() -> None:
+    reaches = ["2", "1", "2", "023", "34", "0134", "14", "234", "1"]
+    costs = [100008, 100004, 100002, 100001, 100008, 100005, 100010, 100001, 100009]
+    matrix = _matrix({str(i): set(row) for i, row in enumerate(reaches)}, {str(i): n for i, n in enumerate(costs)})
+    chosen = CoverageSelector().select(matrix, 2)
+    assert len(chosen) == 2
+    assert set().union(*(set(reaches[int(test.method)]) for test in chosen)) == set("01234")
+    assert sum(costs[int(test.method)] for test in chosen) == 200006
