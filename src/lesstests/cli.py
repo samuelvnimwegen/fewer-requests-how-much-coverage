@@ -295,10 +295,10 @@ class JoinCommand:
         if not (args.run / MARKS).exists():
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
         join = SuiteJoin.read(args.run / MARKS)
-        recording = join.run_folder(args.run)
+        recording, owned = join.write(args.run)
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
-            f"{len(recording.tests)} tests ({passed} passed), {len(recording.calls)} requests with a test, "
+            f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
             f"{recording.unowned} outside every test, {join.unanswered} with no answer."
         )
 

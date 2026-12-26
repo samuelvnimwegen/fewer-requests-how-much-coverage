@@ -145,12 +145,16 @@ class SuiteRecording:
         """
         return self.outcomes.get(test) == PASSED
 
+    @property
+    def head(self) -> dict[str, Any]:
+        """The first line of the layout, before the calls."""
+        return {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
+
     def save(self, path: Path) -> None:
         """Write the layout as JSON lines: one head line, then one line per request."""
-        head = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as file:
-            file.write(json.dumps(head) + "\n")
+            file.write(json.dumps(self.head) + "\n")
             file.writelines(json.dumps(call.to_dict()) + "\n" for call in self.calls)
 
     @classmethod
