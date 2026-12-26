@@ -6,6 +6,7 @@ import re
 import selectors
 import socket
 import ssl
+import struct
 import threading
 import time
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
+# Linger for zero seconds, which turns a close into a reset.
+_RESET = struct.pack("ii", 1, 0)
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 
 
@@ -136,6 +139,18 @@ class _LoggingServer(ThreadingHTTPServer):
             for stream in self.streams:
                 stream.check()
 
+    def shutdown_request(self, request: socket.socket | tuple[bytes, socket.socket]) -> None:
+        """Skip the normal goodbye for a connection that a handler marked to end with a reset."""
+        # A tunnel already closed its socket.
+        with contextlib.suppress(OSError):
+            if (
+                isinstance(request, socket.socket)
+                and request.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8) == _RESET
+            ):
+                self.close_request(request)
+                return
+        super().shutdown_request(request)
+
     def stop_streams(self) -> None:
         """Give active handlers time to log the received bytes before the recording closes."""
         with self.changed:
@@ -223,6 +238,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def _forward(self) -> None:
         self._abandoned = False
         self._ending: bytes | None = None
+        self._unframed = False
         self._write_error: OSError | None = None
         fault = self._proxy.fault
         token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
@@ -263,6 +279,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             else:
                 # The client already has a status line. Close without pretending the body is complete.
                 self.close_connection = True
+                if self._unframed:
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, _RESET)
             return
         exchange = Exchange(request, response, sent_ns)
         response = self._keep(exchange)
@@ -484,6 +502,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 if key.lower() == "trailer":
                     self.send_header(key, value)
         elif answer.length is None:
+            self._unframed = True
             self.send_header("Connection", "close")
         else:
             self.send_header("Content-Length", str(answer.length + len(first)))
