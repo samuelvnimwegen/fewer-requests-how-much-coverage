@@ -108,3 +108,30 @@ def test_the_repair_command_runs_the_suites_own_runner(tmp_path: Path, capsys: p
     assert (tmp_path / "out" / "repaired.txt").read_text() == "t.py::setup\nt.py::needs_setup\nt.py::last\n"
     assert "green in every run" in capsys.readouterr().out
     assert len(list((tmp_path / "out" / "runs").iterdir())) == 6
+
+
+def test_a_partial_final_check_is_reported_as_unverified(tmp_path: Path) -> None:
+    results = iter([{"t.py::needs_setup"}, {"t.py::needs_setup"}, set(), set(), set(), None])
+    summary = AloneStudy(ORDER, ["t.py::needs_setup"], Scope(), lambda tests: next(results)).repair(tmp_path)
+    assert summary["final_runs"] == [[], None]
+    assert not summary["green"]
+    assert "unverified" in RepairReport(summary).markdown()
+
+
+def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_runs(tmp_path: Path) -> None:
+    calls = 0
+
+    def run(tests: list[str]) -> set[str]:
+        nonlocal calls
+        calls += 1
+        failed = _run(tests)
+        if calls != 1:
+            failed.add("t.py::last")
+        return failed
+
+    summary = AloneStudy(ORDER, ["t.py::needs_setup", "t.py::last"], Scope(), run).repair(tmp_path)
+    assert summary["red_in_some_runs"] == ["t.py::last"]
+    assert summary["repairs"][0]["added"] == ["t.py::setup"]
+    assert summary["final_runs"] == [["t.py::last"], ["t.py::last"]]
+    assert not summary["green"]
+    assert "still count in the final checks" in RepairReport(summary).markdown()

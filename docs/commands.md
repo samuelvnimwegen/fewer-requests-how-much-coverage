@@ -608,10 +608,10 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 
 What it does:
 
-1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that is red once is reported and left alone.
-2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test is green, it cuts the added set by halves to a smallest set that still works, and keeps that set.
+1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that fails only some initial runs does not block a repair trial. It still counts in the final checks.
+2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test passes, it tries smaller groups by halves. It only keeps a group when the target, every added test and the previously passing tests still pass. This can miss a smaller alternative.
 3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
-4. It runs the repaired list twice and says whether it is green.
+4. It runs the repaired list twice and says whether it is green. If the checks are incomplete and none showed a failure, the verdict is unverified.
 
 | File in `--out` | What it holds |
 |---|---|
@@ -623,7 +623,8 @@ What it does:
 * A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
 * The repaired list is checked in run order only. It can still fail in another order.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
-* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.
+* A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
+* If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
 
 ## boundary
 

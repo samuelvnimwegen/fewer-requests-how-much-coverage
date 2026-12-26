@@ -6,6 +6,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
@@ -178,7 +179,15 @@ class CommandRunner:
         Returns:
             The red tests or None for an unusable report.
         """
-        return JUnitReport(report).red(tests, self.ids, strict=self.strict)
+        red = JUnitReport(report).red(tests, self.ids, strict=self.strict)
+        if code and red == set():
+            print(
+                f"The command ended with code {code} although all requested tests passed. "
+                f"See {report.parent / 'output.txt'}. If a coverage limit caused this, turn it off for this command.",
+                file=sys.stderr,
+            )
+            return None
+        return red
 
     def _shell(self, command: str, log: IO[str]) -> int | None:
         """Run one shell command in its own process group and wait for it.
