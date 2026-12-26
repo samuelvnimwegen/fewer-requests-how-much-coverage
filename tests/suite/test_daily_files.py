@@ -20,6 +20,7 @@ const work = files => {
   for (const file of files) {
     if (process.env.EDIT === file) fs.appendFileSync(file, "\n");
     const marks = new Marks(), tests = [];
+    if (file === "c.test.js") require(path.resolve("helper.js"));
     for (const line of fs.readFileSync(file, "utf8").split("\n").filter(Boolean)) {
       const [title, outcome] = line.split(" ");
       const test = { title: file === process.env.RENAME ? title + "2" : title, outcome: process.env[title] || outcome };
@@ -84,6 +85,7 @@ class DailySuite:
         (package / "node.js").write_text(WORKERS + VITEST)
         (root / "b.test.js").write_text("copy passed\nown passed\n")
         (root / "c.test.js").write_text("owner passed\n")
+        (root / "helper.js").write_text("exports.checks = 2;\n")
         self.copy, own, self.owner = (
             f"{runner}#b.test.js/copy@1",
             f"{runner}#b.test.js/own@1",
@@ -137,6 +139,15 @@ def test_a_copy_runs_when_its_covering_file_does_not_run_unchanged(suite: DailyS
     else:
         env = {"NO_LIST": "1"}
     result = suite.run(*args, **env)
+    assert result.returncode == 0, result.stderr
+    assert "0 left out" in result.stdout
+
+
+@pytest.mark.xfail(strict=True, reason="The plan does not list the helpers of a JavaScript file yet")
+def test_a_copy_runs_when_a_helper_of_its_covering_file_changed(suite: DailySuite) -> None:
+    # The covering test stays green and unchanged, but it can check less than before.
+    (suite.root / "helper.js").write_text("exports.checks = 1;\n")
+    result = suite.run()
     assert result.returncode == 0, result.stderr
     assert "0 left out" in result.stdout
 
