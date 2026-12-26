@@ -449,7 +449,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 |---|---|
 | `--order` | Every test id of the suite in the order the suite runs them, one per line |
 | `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
-| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of [JVM reports](any-suite.md#recording-a-java-or-kotlin-suite) named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
 | `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |

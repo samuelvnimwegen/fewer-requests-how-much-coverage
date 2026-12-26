@@ -120,6 +120,54 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. Retries keep all their requests and the last outcome. Skipped and pending tests stay out of the pool.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows. A request outside all tests, such as a call during collection, stays unowned.
 
+## Recording a Java or Kotlin suite
+
+Use a JDK from 11 onwards and a fresh run folder. Run the suite normally once to cache its jars.
+Point the suite at the proxy port and start `watch`,
+with `testng` for TestNG 7 or `junit` for JUnit 5 and JUnit 4 through Vintage.
+
+```bash
+lesstests watch --runner junit --listen 7700 --upstream 7701 --out run
+```
+
+It compiles a listener using the Maven or Gradle cache. Give `--classpath` with the runner jars
+if needed. For JUnit include the platform launcher, engine and commons. Run **one** of the
+two commands it prints. For example, with Surefire 3.5.2 or Gradle 8.12 the commands look like this.
+
+```bash
+LESSTESTS_MARKS="$PWD/run/marks.jsonl" mvn test -DforkCount=1 \
+    -Dmaven.test.additionalClasspath="$PWD/run/lesstests.jar" -Djunit.jupiter.execution.parallel.enabled=false
+LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --rerun-tasks
+```
+
+Run one module and test task at a time. Keep tests, data rows and forks serial.
+The listener appends across forks. Never reuse the marks file. Stop `watch` and run
+`lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
+Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
+`AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
+A failed or skipped row keeps the method out of the pool. A retry gets a new window. Tests the runner omits
+entirely, such as disabled TestNG methods, leave no mark.
+
+Point the tests back at the API. Reset it before each run with [`--before`](commands.md#repair)
+if it keeps state. These Maven commands use the default report folder.
+
+```bash
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'mvn clean test -Dmaven.test.failure.ignore=true -Dtest="$(paste -sd, {file})" && cp target/surefire-reports/TEST-*.xml {reports}/'
+mvn test -Dtest="$(paste -sd, checked/repaired.txt)"
+```
+
+The Gradle script uses `Class.method` filters and writes XML with method names in place of display names.
+
+```bash
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'LESSTESTS_TESTS={file} LESSTESTS_REPORTS={reports} ./gradlew -I run/lesstests.gradle test --rerun-tasks'
+LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks
+```
+
+The runner decides the order. Use standard XML names that include the method.
+Custom display names can prevent a match. Check the report before trusting the pick.
+
 ## The items
 
 Every item starts with the name of its family.
