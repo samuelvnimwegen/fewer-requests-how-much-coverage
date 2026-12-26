@@ -2,6 +2,7 @@ package lesstests;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -64,11 +65,76 @@ final class SuiteMark {
         mark.test = id;
         mark.end = mark.start;
         mark.outcome = Outcome.omitted;
+        // JUnit discovery can write omitted rows before the plan starts.
+        if (!active) begin();
         mark.write();
         return true;
     }
 
-    static Runnable afterTest = () -> {};
+    static Runnable afterTest;
+    private static boolean broken;
+    private static boolean active;
+
+    static void begin() {
+        if (!active) update(false);
+        active = true;
+    }
+
+    static void finish() {
+        if (broken) return;
+        if (afterTest != null) afterTest.run();
+        update(true);
+        active = false;
+    }
+
+    private static void update(boolean finished) {
+        String path = System.getenv("LESSTESTS_MARKS");
+        if (path == null) return;
+        Path marks = Path.of(path);
+        try {
+            if (afterTest != null) status(marks.resolveSibling("exchanges.jsonl"), finished);
+            status(marks, finished);
+        } catch (IOException | NoSuchAlgorithmException error) {
+            broken = true;
+            throw new IllegalStateException("Cannot verify the test logs. Use a fresh run folder.", error);
+        }
+    }
+
+    private static void status(Path log, boolean finished) throws IOException, NoSuchAlgorithmException {
+        Path status = log.resolveSibling(log.getFileName() + ".status");
+        if (finished) {
+            writeStatus(status, summary(log));
+        } else {
+            // An interrupted earlier fork must not be certified by the next one.
+            if (Files.exists(status) && !Files.readString(status).equals(summary(log))) {
+                throw new IOException("Incomplete log " + log);
+            }
+            writeStatus(status, "started\n");
+        }
+    }
+
+    private static void writeStatus(Path status, String text) throws IOException {
+        try (FileChannel file = open(status)) {
+            file.truncate(0);
+            ByteBuffer bytes = StandardCharsets.UTF_8.encode(text);
+            while (bytes.hasRemaining()) file.write(bytes);
+        }
+    }
+
+    private static String summary(Path log) throws IOException, NoSuchAlgorithmException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        long count = 0;
+        if (Files.exists(log)) {
+            try (var input = Files.newInputStream(log)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = input.read(buffer)) != -1;) {
+                    digest.update(buffer, 0, n);
+                    for (int i = 0; i < n; i++) if (buffer[i] == '\n') count++;
+                }
+            }
+        }
+        return "started\ncomplete " + count + " " + String.format("%064x", new BigInteger(1, digest.digest())) + "\n";
+    }
 
     String test;
     final long start = now();
@@ -97,7 +163,7 @@ final class SuiteMark {
         String line = "{\"test\":\"" + id + "\",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);
-        afterTest.run();
+        if (afterTest != null) afterTest.run();
     }
 
     private static FileChannel open(Path path) throws IOException {
@@ -124,6 +190,7 @@ final class SuiteMark {
                 file.write(bytes);
             }
         } catch (IOException error) {
+            broken = true;
             throw new UncheckedIOException("Cannot append to " + path, error);
         }
     }

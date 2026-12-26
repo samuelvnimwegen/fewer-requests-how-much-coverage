@@ -32,6 +32,11 @@ public final class TestNGMarks implements ITestListener, IInvokedMethodListener 
         }
     }
 
+    @Override
+    public void onStart(ITestContext context) {
+        SuiteMark.begin();
+    }
+
     private SuiteMark start() {
         Thread thread = Thread.currentThread();
         SuiteMark last = pending.get(thread);
@@ -108,5 +113,6 @@ public final class TestNGMarks implements ITestListener, IInvokedMethodListener 
             }
         }
         pending.clear();
+        SuiteMark.finish();
     }
 }

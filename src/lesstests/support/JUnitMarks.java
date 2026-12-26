@@ -35,8 +35,14 @@ public final class JUnitMarks implements TestExecutionListener {
 
     @Override
     public void testPlanExecutionStarted(TestPlan plan) {
+        SuiteMark.begin();
         this.plan = plan;
         cases.clear();
+    }
+
+    @Override
+    public void testPlanExecutionFinished(TestPlan plan) {
+        if (running.isEmpty()) SuiteMark.finish();
     }
 
     private TestIdentifier method(TestIdentifier node) {

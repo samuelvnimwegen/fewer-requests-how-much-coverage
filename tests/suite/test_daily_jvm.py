@@ -22,6 +22,8 @@ def test_compiled_files_guard_both_the_test_and_its_witness(tmp_path: Path) -> N
             public static void main(String[] args) {
                 System.out.println(SuiteMark.omit("lesstests.DailyTest#copy"));
                 System.out.println(SuiteMark.omit("lesstests.DailyTest#newMethod"));
+                SuiteMark.begin();
+                SuiteMark.finish();
             }
         }
         class Witness {}
@@ -38,6 +40,8 @@ def test_compiled_files_guard_both_the_test_and_its_witness(tmp_path: Path) -> N
     cmd = ["java", "-cp", str(tmp_path), "lesstests.DailyTest"]
     assert subprocess.check_output(cmd, env=env, text=True).splitlines() == ["true", "false"]
     assert json.loads(marks.read_text())["source"] == digest
+    # Discovery in the next fork can omit a method before its plan starts.
+    assert subprocess.check_output(cmd, env=env, text=True).splitlines() == ["true", "false"]
     witness.write_bytes(b"changed")
     assert subprocess.check_output(cmd, env=env, text=True).splitlines() == ["false", "false"]
     witness.unlink()
@@ -96,6 +100,11 @@ cat results > "$LESSTESTS_MARKS"
     with pytest.raises(SystemExit) as result:
         cli.main(["daily-jvm", "--runner", runner, "--plan", "daily.json", "--", str(binary), "test"])
     assert result.value.code == status
+    if not status:
+        binary.write_text(binary.read_text() + 'echo started > "$LESSTESTS_MARKS.status"\n')
+        with pytest.raises(SystemExit) as incomplete:
+            cli.main(["daily-jvm", "--runner", runner, "--plan", "daily.json", "--", str(binary), "test"])
+        assert incomplete.value.code == 2
     assert Path("override").read_text() == ""
     stdout = capsys.readouterr().out
     assert "1 left out, 1 new or changed" in stdout

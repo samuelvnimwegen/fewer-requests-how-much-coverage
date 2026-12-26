@@ -1,6 +1,5 @@
 """Apply a daily plan at method discovery, then check the results across forks."""
 
-import json
 import os
 import subprocess
 import time
@@ -11,6 +10,7 @@ from lesstests.privacy import private_file
 from lesstests.repair.runner import CommandRunner
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.jvm import Listener
+from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 
 class DailyJvm:
@@ -69,8 +69,7 @@ class DailyJvm:
         outcomes: dict[str, set[str]] = {}
         changed = set()
         if marks.is_file():
-            for line in marks.read_text(encoding="utf-8").splitlines():
-                row = json.loads(line)
+            for row in LogStatus.rows(marks):
                 test = row["test"]
                 outcomes.setdefault(test, set()).add(row["outcome"])
                 if not row.get("source") or row["source"] != self.plan.sources.get(test):
