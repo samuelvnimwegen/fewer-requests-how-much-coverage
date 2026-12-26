@@ -228,3 +228,29 @@ def test_an_extra_with_no_carrier_answer_counts_as_missed() -> None:
     session = WireSession(WirePlan(extras=(Extra(0, "GET /pet/{petId}", (), "twin"),)), API)
     session.outgoing(_request("GET", "/v2/pet/7"))
     assert [row["tag"] for row in session.log()["missed"]] == ["twin"]
+
+
+def test_combined_changes_cannot_switch_to_another_operation(upstream: Address) -> None:
+    route = Operation("GET", "/org/{org}/pet/{petId}", frozenset())
+    other = Operation("GET", "/org/me/pet/all", frozenset())
+    api = ApiDescription([route, other], [])
+    assert api.match("GET", "/org/me/pet/7") == api.match("GET", "/org/1/pet/all") == route
+    changes = Change(Place("path", ("org",)), "me"), Change(PET_ID, "all")
+    plan = WirePlan(tuple(Edit(0, route.name, change) for change in changes), True, (Extra(0, route.name, changes),))
+    session = WireSession(plan, api)
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        proxy.wire(session)
+        _call(proxy.port, "GET", "/org/1/pet/7")
+        _call(proxy.port, "GET", "/org/1/pet/8")
+    assert Service.seen == ["GET /org/1/pet/7", "GET /org/1/pet/8"]
+    assert session.log()["changed"] == []
+    assert len(session.log()["missed"]) == 3
+
+
+@pytest.mark.parametrize("value", ["all", ".", "..", ""])
+def test_a_carried_value_cannot_switch_routes(value: str) -> None:
+    api = ApiDescription([*API.operations, Operation("GET", "/pet/all", frozenset())], ["/v2"])
+    session = WireSession(WirePlan((Edit(0, "POST /pet", Change(BODY_ID, value)),), True), api)
+    session.outgoing(_request("POST", "/v2/pet", '{"id":"7"}'))
+    assert session.outgoing(_request("GET", "/v2/pet/7")).sent.target == "/v2/pet/7"
+    assert session.log()["missed"]
