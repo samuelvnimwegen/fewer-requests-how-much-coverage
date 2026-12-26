@@ -236,7 +236,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
 
     def _read_body(self) -> bytes:
-        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+        encodings = self.headers.get_all("Transfer-Encoding")
+        if encodings:
+            if len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
+                raise ValueError("Unsupported transfer encoding")
             return self._read_chunked()
         length = self.headers.get("Content-Length", "0").strip()
         if not length.isascii() or not length.isdecimal():

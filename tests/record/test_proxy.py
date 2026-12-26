@@ -159,6 +159,12 @@ def test_answers_keep_the_upstream_headers_once_and_head_keeps_its_length(upstre
     assert head.getheader("Content-Length") == "42"
 
 
+def test_padded_chunked_header_keeps_the_body(upstream: Address) -> None:
+    raw = b"POST /save HTTP/1.1\r\nConnection: close\r\nTransfer-Encoding: Chunked \t\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        assert _raw(proxy.port, raw).endswith(b"POST /save abc")
+
+
 def test_chunk_trailers_do_not_break_the_next_request(upstream: Address) -> None:
     raw = (
         b"POST /v2/pet HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
@@ -486,6 +492,8 @@ def test_tunnel_does_not_repeat_a_post_after_the_service_accepts_it(
     "upload",
     [
         b"Content-Length: 6\r\n\r\nabc",
+        b"Transfer-Encoding: Chunked \t\r\n\r\n3\r\nab",
+        b"Transfer-Encoding: gzip, chunked\r\n\r\n3\r\nab",
         b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n",
         b"Transfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n",
     ],
