@@ -30,12 +30,15 @@ class RepairLoop:
     order and gives back its red tests, or None for a run that gave no usable result.
     """
 
-    def __init__(self, plan: list[str], scope: Mapping[str, str], kept: Iterable[str], run: Run) -> None:
+    def __init__(
+        self, plan: list[str], scope: Mapping[str, str], kept: Iterable[str], run: Run, *, file_first: bool = False
+    ) -> None:
         """Keep the plan order, the scope of each test, the kept tests and the run function."""
         self.plan = plan
         self.scope = scope
         self.kept = set(kept)
         self.run = run
+        self.file_first = file_first
         self.repairs: list[Repair] = []
         self._position = {test: number for number, test in enumerate(plan)}
         self._grown: set[str] = set()
@@ -134,9 +137,35 @@ class RepairLoop:
             parts = min(len(items), 2 * parts)
         return repair.added
 
+    @staticmethod
+    def _source(test: str) -> str:
+        """Identify a file or class without interpreting a parameter as part of its name.
+
+        Returns:
+            The shared part of a recognised id, or an empty string.
+        """
+        file, separator, _ = test.partition("::")
+        if separator and file.endswith(".py"):
+            return file
+        owner, _, name = test.partition("#")
+        if not name or owner in {"go", "postman"}:
+            return ""
+        if owner in {"jest", "vitest", "mocha", "playwright", "node"}:
+            return test.partition("/")[0]
+        if owner == "rspec":
+            return test.rpartition("[")[0]
+        return owner
+
     def _restore(self, red: str, repair: Repair) -> None:
-        """Try the full set and look for a smaller one if the target passes."""
+        """Try nearby candidates first and widen the search if they do not work."""
         added = repair.candidates
+        if self.file_first and (source := self._source(red)):
+            local = [test for test in added if self._source(test) == source]
+            # Keep the entire pick in this trial so dependencies across files still matter.
+            if local and len(local) < len(added) and self.green(red, local, repair):
+                repair.repaired, repair.added = True, local
+                self.shrink(red, local, repair)
+                return
         failed = self._trial(red, added, repair)
         if failed is None:
             return

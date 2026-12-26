@@ -33,6 +33,7 @@ class AutoRun:
     report: bool = False
     openapi: Path | None = None
     base_path: str | None = None
+    scope: Scope = Scope()
 
     def _environment(self, address: Address | None) -> dict[str, str]:
         if address is None:
@@ -102,7 +103,7 @@ class AutoRun:
         print(f"Pick saved in {kept}")
         if runner is None:
             return code
-        study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), Scope(), runner)
+        study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
         try:
             result = study.repair(checked)
         except RuntimeError as error:
