@@ -298,3 +298,20 @@ def test_show_limit_and_control_characters(tmp_path: Path, capsys: pytest.Captur
     else:
         expected = [f"GET /test/{i:02}" for i in range(40)]
         assert shown == expected + (["and 3 more, see private.json"] if size > 40 else [])
+
+
+def test_show_hides_values_but_keeps_parameter_names(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    doc = """
+openapi: 3.0.0
+paths:
+  /a:
+    get:
+      parameters: [{in: query, name: token}, {in: query, name: "password=example-value"}]
+  /token=example-value:
+    get: {}
+"""
+    path = run_gaps(tmp_path, doc, [Call("green", "GET", "/a", 200)], "--show")
+    output = capsys.readouterr().out
+    assert "GET /a  query token" in output
+    assert "example-value" not in output
+    assert "example-value" in path.read_text()

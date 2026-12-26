@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from lesstests.http.api import METHODS
+from lesstests.privacy import message
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 
@@ -153,6 +154,6 @@ class GapReport:
             f"{op}  {kind} {value}" for op, kind, value in sorted(details, key=lambda x: (x[0], x[1] == "query"))
         )
         for line in lines[:40]:
-            print("".join(c if c.isprintable() else ascii(c)[1:-1] for c in line))
+            print("".join(c if c.isprintable() else ascii(c)[1:-1] for c in message(line)))
         if len(lines) > 40:
             print(f"and {len(lines) - 40} more, see {path.name}")
