@@ -215,3 +215,11 @@ def test_failed_dotnet_suite_publishes_evidence_but_exits_red(
         assert SuiteJoin.read(Path("run/marks.jsonl")).marks[0].outcome == "failed"
     else:
         assert ET.parse("report.xml").find("testcase/failure") is not None
+
+
+def test_xunit_rejects_a_multiline_method_in_the_recording(tmp_path: Path) -> None:
+    events, trx = _events(tmp_path), _results(tmp_path)
+    events.write_text(events.read_text().replace("List", "List\\nMore"))
+    trx.write_text(trx.read_text().replace("List", "List&#10;More"))
+    with pytest.raises(ValueError, match="one line"):
+        Dotnet(events, trx, 0)

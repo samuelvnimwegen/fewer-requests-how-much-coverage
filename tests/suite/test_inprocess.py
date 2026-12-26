@@ -919,3 +919,56 @@ def test_invalid_options_preserve_the_direct_recording(tmp_path: Path, arguments
     assert result.returncode == 4, result.stdout + result.stderr
     assert path.read_text() == original
     assert not (tmp_path / "marks").exists()
+
+
+def test_repeated_id_owns_only_the_last_completed_attempt(tmp_path: Path) -> None:
+    result = _direct(
+        tmp_path,
+        'paths = iter(["/first", "/second"])\ndef test_twice(): send(next(paths))',
+        "--keep-duplicates",
+        "--lesstests-marks",
+        "marks.jsonl",
+        "test_api.py",
+        "test_api.py",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    join = SuiteJoin.read(tmp_path / "marks.jsonl")
+    first, last = join.marks
+    assert join.owner(first.start_ns) is None
+    assert join.owner(last.start_ns) == last.test
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert [(call.test, call.target) for call in suite.calls] == [(last.test, "/second")]
+    assert suite.unowned == 1
+
+
+def test_direct_recorder_refuses_a_multiline_test_id(tmp_path: Path) -> None:
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\ndisable_test_id_escaping_and_forfeit_all_rights_to_community_support = true\n"
+    )
+    result = _direct(tmp_path, '@pytest.mark.parametrize("item", ["a\\nb"])\ndef test_api(item): send("/api")')
+    assert result.returncode != 0
+    assert "one line" in result.stdout + result.stderr
+    assert (tmp_path / "suite.jsonl").read_bytes() == b""
+
+
+def test_repeated_id_does_not_keep_an_earlier_unanswered_request(tmp_path: Path) -> None:
+    result = _direct(
+        tmp_path,
+        """
+attempts = iter([1, 2])
+
+def test_twice():
+    if next(attempts) == 1:
+        with pytest.raises(LookupError):
+            send("/first", "FAIL")
+    else:
+        send("/second")
+""",
+        "--keep-duplicates",
+        "test_api.py",
+        "test_api.py",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert [call.target for call in suite.calls] == ["/second"]
+    assert suite.unanswered == 1

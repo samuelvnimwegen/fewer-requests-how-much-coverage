@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
+from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
 class Dotnet:
@@ -39,6 +40,8 @@ class Dotnet:
                 last = row["ns"]
                 if "start" in row and active is None:
                     active, start = row["start"], last
+                    if not valid_id(active):
+                        raise ValueError("Each VSTest id must fit on one line.")
                 elif "end" in row and active == row["end"]:
                     self.windows.append((row["end"], start, last))
                     active = None
@@ -98,7 +101,7 @@ class Dotnet:
         filters = []
         for test in ids:
             owner, _, name = test.partition("#")
-            if not re.fullmatch(r"[\w.]+", owner) or not name or test.splitlines() != [test] or test.strip() != test:
+            if not re.fullmatch(r"[\w.]+", owner) or not name or not valid_id(test) or test.strip() != test:
                 raise ValueError("Expected Class#Name on one line.")
             if runner == "nunit":
                 literal = re.sub(r"([\\'])", r"\\\1", name)

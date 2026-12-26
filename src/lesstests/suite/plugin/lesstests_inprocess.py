@@ -20,8 +20,9 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import TestWindow, private_file, sources
+    from .lesstests_marks import TestWindow, private_file, sources, valid_id
 else:
+    valid_id = import_module("lesstests_marks").valid_id
     sources = import_module("lesstests_marks").sources
     TestWindow = import_module("lesstests_marks").TestWindow
     private_file = import_module("lesstests_marks").private_file
@@ -91,7 +92,7 @@ class Recorder:
         self.running: dict[str, TestWindow] = {}
         self.workers: dict[str, str] = {}
         self.conflict: str | None = None
-        self.outcomes: dict[str, str | None] = {}
+        self.last: dict[str, TestWindow | None] = {}
         self.pending: set[str] = set()
         self.requests: list[Request] = []
         self._tornado_sockets: WeakSet[Any] = WeakSet()
@@ -126,11 +127,11 @@ class Recorder:
         if nodeid in self.running:
             self.conflict = nodeid
         self.running[nodeid] = TestWindow(nodeid)
-        if not self.outcomes:
+        if not self.last:
             self.recorded = self.running[nodeid].start_ns // 10**9
-        elif nodeid in self.outcomes:
+        elif nodeid in self.last:
             self.sources.pop(nodeid, None)
-        self.outcomes.setdefault(nodeid, None)
+        self.last.setdefault(nodeid, None)
         # A controller also receives every worker's start and finish events.
         if hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no":
             self.current = self.running[nodeid]
@@ -150,8 +151,7 @@ class Recorder:
         self.current = None
         window = self.running.pop(nodeid, None)
         if window is not None and window.outcome is not None:
-            window.finished = True
-            self.outcomes[nodeid] = window.outcome
+            self.last[nodeid] = window
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_configure_node(self, node: Any) -> None:
@@ -187,6 +187,10 @@ class Recorder:
                 file=sys.stderr,
             )
             return
+        if not all(map(valid_id, self.last)):
+            print("Each test id must be nonempty and fit on one line. Output left empty.", file=sys.stderr)
+            session.exitstatus = session.exitstatus or pytest.ExitCode.TESTS_FAILED
+            return
         if self.conflict is not None:
             print(f"Test {self.conflict!r} overlapped or ran on multiple workers. Output left empty.", file=sys.stderr)
             session.exitstatus = session.exitstatus or pytest.ExitCode.TESTS_FAILED
@@ -194,10 +198,10 @@ class Recorder:
         for request in self.requests:
             if request.status is None:
                 self.unanswered += 1
-                if request.owner and request.owner.finished:
+                if request.owner and self.last.get(request.owner.test) is request.owner:
                     request.answer.clear()
                     self.rows.append(request.row())
-            elif request.owner is None or not request.owner.finished:
+            elif request.owner is None or self.last.get(request.owner.test) is not request.owner:
                 self.unowned += 1
             else:
                 self.incomplete += not request.complete
@@ -211,11 +215,11 @@ class Recorder:
                 "incomplete": self.incomplete,
             }
             return
-        outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
+        outcomes = {test: window.outcome for test, window in self.last.items() if window is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
         # The xdist controller knows the collection size but has no local items.
-        missing = any(item.nodeid not in self.outcomes for item in session.items)
-        if not session.items and len(self.outcomes) < session.testscollected:
+        missing = any(item.nodeid not in self.last for item in session.items)
+        if not session.items and len(self.last) < session.testscollected:
             missing = True
         if session.exitstatus not in (0, 1, 5) or self.running or missing:
             head["complete"] = False
@@ -232,7 +236,7 @@ class Recorder:
         """Show requests that could not be recorded in full."""
         if self.pending or self.conflict is not None:
             return
-        if not self.rows and "passed" in self.outcomes.values():
+        if not self.rows and any(window and window.outcome == "passed" for window in self.last.values()):
             terminalreporter.write_line(
                 "No HTTP requests recorded for the tests. The client may be unsupported, the tests may use a "
                 "network port, or calls may have run outside tests or failed before a response. "

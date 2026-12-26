@@ -25,7 +25,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import SERVICE, Call, SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import LogStatus
+from lesstests.suite.plugin.lesstests_marks import LogStatus, valid_id
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -332,12 +332,14 @@ class SuiteJoin:
         """Keep the marks in the order the tests started.
 
         Raises:
-            ValueError: If times are invalid, tests overlap on a worker or one id occurs on different workers.
+            ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
         for mark in self.marks:
+            if not valid_id(mark.test):
+                raise ValueError("Each test id must be nonempty and fit on one line.")
             if workers.setdefault(mark.test, mark.worker) != mark.worker:
                 raise ValueError(f"Test {mark.test!r} ran on different workers. Use a unique id for each test.")
             if mark.end_ns < mark.start_ns:

@@ -333,3 +333,8 @@ def test_failed_go_replay_keeps_the_report_and_returns_failure(tmp_path: Path, m
         main()
     assert exc.value.code == 1
     assert JUnitReport(report).red(["go#TestPets"], JUnitIds()) == {"go#TestPets"}
+
+
+def test_go_rejects_a_multiline_test_name() -> None:
+    with pytest.raises(ValueError):
+        GoTests(["go#TestPets/one\ntwo"])

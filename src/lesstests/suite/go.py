@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from lesstests.privacy import private_file, write_private
+from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
 class GoTests:
@@ -23,7 +24,11 @@ class GoTests:
             ValueError: If the list is empty, ambiguous or from another runner.
         """
         self.names = [test.removeprefix("go#") for test in ids]
-        if not ids or any(not test.startswith("go#Test") for test in ids) or len(set(ids)) != len(ids):
+        if (
+            not ids
+            or any(not test.startswith("go#Test") or not valid_id(test) for test in ids)
+            or len(set(ids)) != len(ids)
+        ):
             raise ValueError("Expected a nonempty list of unique go#Test names.")
         self.parents = {prefix for name in self.names for prefix in self._prefixes(name)}
         if any("/" not in parent for parent in self.parents.intersection(self.names)):
