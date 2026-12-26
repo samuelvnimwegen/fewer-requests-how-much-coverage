@@ -512,6 +512,21 @@ any pick that small loses at least one pair. This pick lost two. A different
 pick can save a pair but may lose other items. Each row considers one kind
 of item on its own. The report lists every item the pick lost.
 
+To see which operations and statuses disappear when you keep 60 percent of the
+passing tests with requests, give the report your API description.
+
+```bash
+lesstests reduce --recording run/suite.jsonl --openapi api.yaml --out pick --budgets 60 --report
+```
+
+Open **Items missing from this pick** under **Pick at 60%** in `pick/report.html`
+or `pick/report.md`. The same list is in `pick/limits.json` under `60%`, then
+`lost_items`. Losing `GET /pets/{id}` with status 404 can still leave a test that
+gets 200 on that route. Losing the operation means no kept test calls it.
+The report uses the actual status codes from the recording, even for a
+`default` or `4XX` response. It includes guessed routes when no description
+matches. Items no passing test reached cannot appear as losses.
+
 These extra calculations can take time on large suites. They need no new test
 run. `limits.json` holds the same counts per percentage and the missing items.
 It holds an empty object when only the cover is requested.
