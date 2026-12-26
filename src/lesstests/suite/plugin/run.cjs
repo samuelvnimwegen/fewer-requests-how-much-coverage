@@ -36,6 +36,7 @@ async function run(runner, args, workers) {
     return result.status ?? 1;
   }
   switch (runner) {
+    case "bun": return require("./bun-run.cjs").run(args, results);
     case "node": {
       let status = 0;
       for (const file of args) {
@@ -192,12 +193,15 @@ async function main() {
   if ([marks, file, daily, direct].filter(Boolean).length !== 1 || (xml && !file)) {
     throw new Error("Use --in-process DIR, --marks PATH, --daily PATH or --file PATH [--report PATH]");
   }
-  if (!["mocha", "jest", "vitest", "node", "playwright"].includes(runner)) throw Error("Unknown runner " + runner);
+  if (!["mocha", "jest", "vitest", "node", "bun", "playwright"].includes(runner)) throw Error("Unknown runner " + runner);
   if (runner === "jest" && !file && args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
     throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
   }
   const empty = file && !fs.readFileSync(file, "utf8").trim();
-  const inputs = runner === "node" && !empty ? args.map(file => fs.realpathSync(file)) : args;
+  let inputs = args;
+  if (!empty && runner === "node") inputs = args.map(file => fs.realpathSync(file));
+  if (!empty && runner === "bun") inputs = require("./bun-run.cjs").inputs(args);
+  if (runner === "bun" && (daily || urls)) throw Error("Use " + runner + " without --daily or --urls.");
   if (runner === "node" && !empty && (!inputs.length || new Set(inputs).size !== inputs.length)) {
     throw Error("Pass distinct test files after --");
   }
@@ -213,7 +217,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use mocha, jest, vitest or node in process");
+    if (!["mocha", "jest", "vitest", "node", "bun"].includes(runner)) throw new Error("Use mocha, jest, vitest, node or bun in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);
