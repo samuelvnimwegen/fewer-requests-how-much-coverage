@@ -45,7 +45,12 @@ module LessTests
   module Integration
     def process(...)
       LessTests.check
-      status = super
+      begin
+        status = super
+      rescue StandardError
+        LessTests.write("exchanges", ns: LessTests.now, error: "Rails request raised")
+        raise
+      end
       # Rack::Test has already buffered the response. Leave both streams alone.
       input = request.get_header("rack.input")
       body = input.respond_to?(:string) ? input.string : request.get_header("RAW_POST_DATA")
