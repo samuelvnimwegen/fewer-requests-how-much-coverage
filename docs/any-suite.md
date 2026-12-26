@@ -130,7 +130,7 @@ can change the answers and the tests that pass.
 ## What the proxy cannot pass on
 
 A test should see the same through the proxy as without it. These cases differ.
-Each failed one has a row with an `error` in `run/exchanges.jsonl`.
+Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
 
 * **Dropped connections.** If the API hangs up before its answer or early in it, the test gets a 502
   and no broken connection. A test that expects a connection error can then fail.
@@ -140,7 +140,10 @@ Each failed one has a row with an `error` in `run/exchanges.jsonl`.
 * **Other transfer codings.** The proxy reads `Transfer-Encoding: chunked` only. Anything else gets a 400.
 * **Uploads to an HTTPS API.** The proxy sends an upload on once it is complete, and it answers
   `Expect: 100-continue` itself. The API cannot refuse the upload early.
+* **Trailers without a notice.** The proxy drops a trailer field of an upload if no `Trailer` header names it.
 * **Tests that stop waiting.** The API does not notice that the test left. Its work goes on as usual.
+* **APIs that break HTTP rules.** The proxy can repair an answer that a strict client refuses, such as a
+  `100 Continue` that nobody asked for. Such a test fails without the proxy and passes with it.
 
 Record tests about these cases without the proxy, or keep them with `--keep`.
 
