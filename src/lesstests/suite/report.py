@@ -168,9 +168,10 @@ class PickReport:
             "different things. The tool infers routes and can group different paths together."
         )
         doc.text(
-            "Counts compare each pick with the pool before any repair. Request counts are estimates because "
-            "shared setup and cleanup can move between tests. An item is one observed fact, such as a status "
-            "on a route or a field in a response."
+            "Counts compare each pick with the pool before any repair. "
+            "The first test to run a shared login gets credit for its request and items, "
+            "so the login can move to another test in a pick and cause more requests than the table shows. "
+            "An item is one observed fact, such as a status on a route or a field in a response."
             + (
                 ""
                 if self.picker.solver_seconds is not None
@@ -249,7 +250,7 @@ class PickReport:
         if 1 not in counts.values():
             doc.text("No item has just one test.")
             return
-        doc.text("A pick without the named test loses that item.")
+        doc.text("Only the named test reached that item in the recording.")
         doc.table(
             ["Only test", "Item", "Operation or collection", "Detail"],
             (
@@ -295,7 +296,11 @@ class PickReport:
         missing = sorted(self.target - self.picker.traffic.of(pick.tests).items)
         minimum = self._cover_size
         fixed = len(self.picker.required_tests)
-        needed = f"Keeping every item takes {minimum} tests." if minimum is not None else "The minimum size is unknown."
+        needed = (
+            f"In the recording, keeping every item takes {minimum} {'test' if minimum == 1 else 'tests'}."
+            if minimum is not None
+            else "The minimum size is unknown."
+        )
         doc.text(
             f"This pick keeps {size} of {len(self.picker.tests)} tests. {needed} This pick loses {len(missing)} items."
         )

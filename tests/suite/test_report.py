@@ -162,3 +162,20 @@ def test_reports_show_undecodable_query_bytes_and_keep_the_exact_items(
     assert summary["items"]["commands"] == 1
     lost = json.loads((out / "limits.json").read_text(encoding="utf-8"))["34%"]["lost_items"]
     assert lost == [["parameter", "GET /x", "\udcfe"], ["parameter", "GET /x", "\udcff"]]
+
+
+def test_a_shared_login_can_move_when_the_first_test_is_dropped(tmp_path: Path) -> None:
+    calls = [
+        Call("first", "POST", "/login", 200),
+        Call("first", "GET", "/pets", 200),
+        Call("second", "GET", "/pets?detail=1", 200, answer_body=b'{"name":"Sam","age":2}'),
+    ]
+    recording = SuiteRecording(["first", "second"], {"first": "passed", "second": "passed"}, calls)
+    summary = SuitePicker(recording).reduce([Budget(0.5)], tmp_path, report=True)
+    assert (tmp_path / "50.txt").read_text() == "second\n"
+    assert summary["picks"]["50%"]["requests"] == 1
+    for name in ("report.md", "report.html"):
+        text = (tmp_path / name).read_text()
+        assert "shared login" in text
+        assert "more requests" in text
+        assert "In the recording" in text

@@ -529,7 +529,6 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
 * By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
-* The request count of a pick is an estimate. The setup requests of a shared fixture count for the first test that used it and its cleanup requests for the last, so a pick that drops those tests and keeps another user of the fixture sends a few more.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
 | File in `--out` | What it holds |
@@ -617,6 +616,24 @@ the required tests.
 A second recording can keep different tests even when the item counts stay the same.
 For example, an optional answer field may appear in a different test. To check a pick,
 record twice from the same starting state and compare the test ids in both `cover.txt` files.
+
+## Shared login
+
+The first test to run a shared login gets credit for its request and items,
+so the login can move to another test in a pick and cause more requests than the table shows.
+
+I ran two tests against an API that refused requests without a login. The cover and the 50%
+pick each passed twice. Setup outside all tests adds to `unowned` and contributes no items.
+
+| Recording | Where the login counted | Pick passed |
+|---|---|---|
+| pytest session fixture | First test using it | Yes |
+| pytest module fixture | First test using it in the module | Yes |
+| Jest `beforeAll` | First test in the group | Yes |
+| Jest `globalSetup` | Outside all tests | Yes |
+| JUnit `@BeforeAll` | Outside all tests | Yes |
+| Control port, login before `/start` | Outside all tests | Yes |
+| Postman collection script that logs in once | First request item | Yes |
 
 ## Reading the report
 
