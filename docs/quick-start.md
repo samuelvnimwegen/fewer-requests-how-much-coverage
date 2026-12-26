@@ -50,7 +50,19 @@ A red or unverified list stops the command with exit code 1. In the original
 1.0.0 wheel, check that `green` is true in `repair.json` yourself. That version
 can return success for a red list.
 
+## Install in your project
+
+Run `uv build --wheel` in this checkout and copy the new wheel from `dist/` to
+your project root. Open a terminal there. Activate your Python test environment.
+For Node, create one with `uv venv` and activate it with `. .venv/bin/activate`.
+Run `uv pip install ./lesstests-*.whl` and check for `auto` and `daily` in
+`lesstests --help`. Continue with [your runner](../README.md#what-do-you-use).
+
 ## Use your own API
+
+If you have an OpenAPI file, start with `lesstests auto --openapi openapi.json` and add the other
+options. FastAPI normally serves it at `/openapi.json`. For an existing recording,
+run `lesstests reduce --openapi openapi.json --recording run/suite.jsonl --out pick`.
 
 Set `--upstream` to the real HTTP server. If your tests read a base URL,
 give its variable name with `--url-env BASE_URL`. Run tests one at a time.

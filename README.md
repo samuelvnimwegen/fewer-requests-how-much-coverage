@@ -14,18 +14,22 @@ Decide before recording. To try the tool **once**, stop after `auto`. For
 ## Try it with four tests
 
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
-[Build the wheel from this checkout](docs/quick-start.md#install). The original
-1.0.0 release lacks `auto`. Put only the wheel and [test_counter.py](examples/test_counter.py)
-in an empty directory. This example includes the daily run.
+Start at the root of this checkout. This builds the wheel and copies
+[the example](examples/test_counter.py) into a new temporary folder.
+The original 1.0.0 release lacks `auto`.
 
 ```bash
-uv venv
-. .venv/bin/activate
-uv pip install ./lesstests-*.whl pytest
+demo=$(mktemp -d) &&
+uv build --wheel --out-dir "$demo" &&
+cp examples/test_counter.py "$demo/" &&
+cd "$demo" &&
+uv venv &&
+. .venv/bin/activate &&
+uv pip install ./lesstests-*.whl pytest &&
 export COUNTER_PORT=$(python -c 'import socket
 s = socket.socket()
 s.bind(("127.0.0.1", 0))
-print(s.getsockname()[1])')
+print(s.getsockname()[1])') &&
 LESSTESTS_SOURCES=1 lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python -m pytest -q test_counter.py &&
 lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
 python -m pytest -q test_counter.py -p lesstests.suite.plugin --lesstests-daily daily.json
@@ -37,16 +41,18 @@ leave one out. Keep the run folder private. URLs and bodies can contain secrets.
 
 ## What do you use?
 
-Start in your test project with the wheel installed. Follow the linked guide for
-setup and replace example paths and ports. Use a fresh private folder for each run.
+[Install the wheel in your project](docs/quick-start.md#install-in-your-project).
+Use a fresh private folder for each run. If you have an OpenAPI file, start with
+`lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
+For FastAPI, you can save `/openapi.json` from your app first.
 
 | What do you use? | First step | Guide |
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](docs/pytest.md#local-http-server) |
-| FastAPI, Flask, Django or aiohttp with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
-| Tornado default client and test server with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| FastAPI, Flask, Django or aiohttp with pytest | Use `auto --in-process` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Tornado default client and test server with pytest | Use `auto --in-process` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](docs/javascript.md#jest-and-supertest-in-one-process) |
-| Vitest, Mocha or node:test with Supertest and an app object | Set `JS` and `RUNNER` in the guide, then `node "$JS" "$RUNNER" --in-process run -- test/api.js` | [Server in the test process](docs/javascript.md#a-server-in-the-test-process) |
+| Vitest, Mocha or node:test with Supertest and an app object | Use `auto --in-process` with your runner | [Vitest projects](docs/javascript.md#vitest) or [other runners](docs/javascript.md#a-server-in-the-test-process) |
 | Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](docs/javascript.md#requests-sent-straight-to-a-handler) |
 | Jest, Vitest, Mocha, node:test or Playwright | For a separate server, including Supertest with a URL, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
 | Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](docs/jvm.md#spring-boot-without-a-proxy) |
