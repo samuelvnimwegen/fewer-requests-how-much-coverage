@@ -405,6 +405,13 @@ at least 25 needed means the actual minimum could be anywhere from 25 to 33.
 If the bounds agree, the size is known but a different cover may need fewer
 requests. A timed pick can differ between machines or between runs.
 
+If a timed cover has more tests than its lower bound, `reduce` tries one
+greedy pass after the solver stops. It takes the test with the most new
+items each time, then removes redundant tests in reverse order. It uses
+this list only if it keeps every item with fewer tests and no more requests.
+The list is still marked as not proven smallest. This pass takes extra time
+outside the solver limit. A proven cover skips it.
+
 When no cover is found in time, or a percentage pick cannot be proven, the
 command stops without writing new lists. A report shows an unproven limit
 as Unknown and uses `null` in `limits.json`. Without a time limit, both
