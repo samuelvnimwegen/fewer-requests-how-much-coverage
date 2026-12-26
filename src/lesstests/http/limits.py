@@ -50,6 +50,7 @@ class Limits:
     open_high: bool = False
     multiple: Fraction | None = None
     skip: str = ""
+    calendar: str = ""
 
     @property
     def bounded(self) -> bool:
@@ -80,7 +81,11 @@ class Limits:
                 if not parts:
                     return cls(skip="missing item schema")
             return cls._intersect(parts, required)
-        except (ValueError, TypeError, ArithmeticError, RecursionError):
+        except ValueError as error:
+            if str(error) in ("unique items", "pattern", "oneOf", "anyOf"):
+                return cls(skip=str(error))
+            return cls(skip="unsupported or unresolved schema")
+        except (TypeError, ArithmeticError, RecursionError):
             return cls(skip="unsupported or unresolved schema")
 
     @classmethod
@@ -88,6 +93,7 @@ class Limits:
         types = set()
         choices: list[list[Any]] = []
         steps: list[Fraction] = []
+        calendar = ""
         for part in tuple(parts):
             kind = part.get("type")
             if isinstance(kind, list):
@@ -97,8 +103,16 @@ class Limits:
                 kind = names.pop()
             if kind is not None:
                 types.add(kind)
-            if "format" in part:
-                if part["format"] not in ("int32", "int64"):
+            fmt = part.get("format")
+            if fmt in ("float", "double"):
+                types.add("number")
+            elif fmt in ("date", "date-time"):
+                if calendar and calendar != fmt:
+                    return cls(skip="conflicting date formats")
+                calendar = fmt
+                types.add("string")
+            elif fmt is not None:
+                if fmt not in ("int32", "int64"):
                     return cls(skip="unsupported format")
                 bits = int(part["format"][3:])
                 parts.append({"minimum": -(2 ** (bits - 1)), "maximum": 2 ** (bits - 1) - 1})
@@ -139,7 +153,9 @@ class Limits:
         multiple = None
         if steps:
             multiple = Fraction(math.lcm(*(n.numerator for n in steps)), math.gcd(*(n.denominator for n in steps)))
-        return cls(kind, lowest, highest, shortest, longest, listed, required, open_low, open_high, multiple)
+        return cls(
+            kind, lowest, highest, shortest, longest, listed, required, open_low, open_high, multiple, calendar=calendar
+        )
 
     @staticmethod
     def _bound(parts: list[Schema], key: str, sign: int, kind: str) -> tuple[float | None, bool]:
@@ -217,7 +233,11 @@ class _Schemas:
                 return parts
         else:
             parts = []
-        if self.UNSUPPORTED.intersection(node) or node.get("uniqueItems") or node.get("readOnly"):
+        if node.get("uniqueItems"):
+            raise ValueError("unique items")
+        if rules := self.UNSUPPORTED.intersection(node):
+            raise ValueError(min(rules))
+        if node.get("readOnly"):
             raise ValueError
         if not self.modern and "const" in node:
             raise ValueError

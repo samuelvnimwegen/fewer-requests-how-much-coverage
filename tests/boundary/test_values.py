@@ -187,3 +187,22 @@ def test_no_guess_for_unavailable_or_impossible_edges(schema: dict[str, Any]) ->
 def test_a_documented_unconstrained_value_has_no_invalid_off_point() -> None:
     for kind in Kind:
         assert not ValueDomain(kind, Limits(kind), 0).off_points()
+
+
+@pytest.mark.parametrize("fmt", ["float", "double"])
+def test_number_formats_keep_the_numeric_limits(fmt: str) -> None:
+    domain = ValueDomain.of(5.5, Limits.of({"type": "number", "format": fmt, "minimum": 1.5, "maximum": 9}))
+    assert domain and _values(domain.edges()) == [1.5, 9]
+    assert 1.5 <= domain.random(random.Random(1)) <= 9
+
+
+@pytest.mark.parametrize(("fmt", "length"), [("date", 10), ("date-time", 20)])
+def test_date_probes_are_calendar_dates_and_respect_length(fmt: str, length: int) -> None:
+    from datetime import datetime
+
+    domain = ValueDomain.of("unused", Limits.of({"type": "string", "format": fmt}))
+    assert domain and domain.edges()
+    for value in [*_values(domain.edges()), domain.random(random.Random(1))]:
+        assert len(value) == length and datetime.fromisoformat(value)
+    short = ValueDomain.of("unused", Limits.of({"type": "string", "format": fmt, "maxLength": length - 1}))
+    assert short and not short.edges() and short.random(random.Random(7)) is None
