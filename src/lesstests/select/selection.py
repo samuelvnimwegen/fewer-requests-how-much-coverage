@@ -11,7 +11,7 @@ from typing import Any, Literal, Protocol
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
-from scipy.sparse import csr_array, eye, hstack, lil_array
+from scipy.sparse import csr_array, eye, hstack
 
 from lesstests.coverage.restcov import SuiteCoverage
 from lesstests.coverage.traffic import FAMILIES, Item
@@ -214,12 +214,12 @@ class CoverageSelector:
             The two constraint blocks.
         """
         tests, items = len(matrix.tests), len(matrix.items)
-        reach = lil_array((items, tests))
-        for test, reached in enumerate(matrix.reaches):
-            for item in reached:
-                reach[item, test] = 1
+        rows = [item for reached in matrix.reaches for item in reached]
+        columns = np.repeat(np.arange(tests), [len(reached) for reached in matrix.reaches])
+        reach = csr_array((np.ones(len(rows)), (rows, columns)), shape=(items, tests))
+        reach.data.fill(1)
         count = np.concatenate([np.ones(tests), np.zeros(items)]).reshape(1, -1)
-        return [CoverageSelector.reach_constraint(csr_array(reach)), LinearConstraint(count, size, size)]
+        return [CoverageSelector.reach_constraint(reach), LinearConstraint(count, size, size)]
 
     @staticmethod
     def reach_constraint(incidence: csr_array) -> LinearConstraint:
@@ -299,18 +299,26 @@ class SmallestCover:
         partial = 0 < required < groups.total()
         variables = len(tests) + (len(groups) if partial else 0)
         index = {item: number for number, item in enumerate(items)}
-        reach = lil_array((len(items) + len(groups), variables))
+        rows: list[int] = []
+        cols: list[int] = []
         for column, test in enumerate(tests):
             for item in candidates[test].items:
                 if item in index:
-                    reach[index[item], column] = 1
+                    rows.append(index[item])
+                    cols.append(column)
         columns = {test: i for i, test in enumerate(tests)}
         for i, group in enumerate(groups):
             for test in group:
-                reach[len(items) + i, columns[test]] = 1
-            if partial:
-                reach[len(items) + i, len(tests) + i] = -1
-        covered = csr_array(reach)
+                rows.append(len(items) + i)
+                cols.append(columns[test])
+        weights = np.ones(len(rows))
+        if partial:
+            rows.extend(range(len(items), len(items) + len(groups)))
+            cols.extend(range(len(tests), variables))
+            weights = np.r_[weights, -np.ones(len(groups))]
+        covered = csr_array((weights, (rows, cols)), shape=(len(items) + len(groups), variables))
+        # A repeated item in one test is still one witness.
+        np.minimum(covered.data, 1, out=covered.data)
         unreachable = [items[row] for row in range(len(items)) if covered.indptr[row] == covered.indptr[row + 1]]
         if unreachable:
             raise ValueError(f"No candidate reaches {len(unreachable)} target items, such as {unreachable[0]}")
