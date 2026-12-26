@@ -148,6 +148,9 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 ## auto
 
+See [REST test tools](rest-tools.md) for Tavern, Schemathesis, Hypothesis, pytest-bdd,
+PactumJS, Frisby and the control port recipes.
+
 Run an API suite once, record the traffic and pick tests. Add `--repair` to
 run the pick and check it. See the [quick start](quick-start.md).
 
