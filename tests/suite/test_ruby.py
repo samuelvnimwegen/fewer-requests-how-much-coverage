@@ -176,7 +176,7 @@ def test_an_example_that_took_the_number_of_a_picked_one_gives_no_report(
     launch = subprocess.run
 
     def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
-        return launch(["ruby", "-I", str(tmp_path), *command[5:]], env=env, check=check)
+        return launch(["ruby", "--disable-gems", "-I", str(tmp_path), *command[5:]], env=env, check=check)
 
     monkeypatch.setattr(subprocess, "run", run)
     runner, report = RailsTests("rspec", ["a_spec.rb"]), tmp_path / "report.xml"
