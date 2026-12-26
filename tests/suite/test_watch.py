@@ -191,3 +191,18 @@ def test_an_address_is_a_port_or_a_host_and_port() -> None:
     assert cli.WatchCommand.address("api.local:80") == Address("api.local", 80)
     with pytest.raises(argparse.ArgumentTypeError):
         cli.WatchCommand.address("api.local")
+
+
+def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
+    marks = [Mark("a", 0, 5, "failed"), Mark("b", 6, 8, "passed"), Mark("a", 10, 12, "passed")]
+    join = SuiteJoin(marks)
+    exchanges = tmp_path / "exchanges.jsonl"
+    exchanges.write_text(_exchange(12) + '\n{"ns":7,"error":"broken"}\n' + _exchange(0) + _exchange(9))
+    expected = join.run_folder(tmp_path)
+    layout = tmp_path / "suite.jsonl"
+    content = layout.read_bytes()
+    layout.unlink()
+    head, count = join.write(tmp_path)
+    assert layout.read_bytes() == content
+    assert head.head == expected.head
+    assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
