@@ -244,7 +244,9 @@ class MostDifferent(TrafficFill):
             set(self._tokens(self.pool.records[test])) for test in sorted(self.pool.matrix.tests, key=lambda t: t.id)
         ]
         frequency = Counter(item for row in rows for item in row)
-        columns = {item: i for i, item in enumerate(sorted(frequency))}
+        # Sum equal weights in the same order so a change of token names cannot break a tie.
+        ordered = sorted(frequency, key=lambda item: (frequency[item], item))
+        columns = {item: i for i, item in enumerate(ordered)}
         weights = [1 + math.log((1 + len(rows)) / (1 + frequency[item])) for item in columns]
         indices = [sorted(columns[item] for item in row) for row in rows]
         offsets = np.cumsum([0, *map(len, indices)])
