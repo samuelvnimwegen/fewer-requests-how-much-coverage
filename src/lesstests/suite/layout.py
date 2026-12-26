@@ -1,6 +1,7 @@
 """One layout for the recording of any REST API test suite."""
 
 import base64
+import binascii
 import hashlib
 import json
 import os
@@ -53,8 +54,9 @@ class Call:
             raise ValueError("A request without a status cannot have an answer body.")
         if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
             raise ValueError("Invalid service name.")
-        if len(self.codings) != 2 or any(
-            c not in ("", "br", "gzip", "zstd", "deflate", "stacked", "other") for c in self.codings
+        if self.codings != ("", "") and (
+            len(self.codings) != 2
+            or any(c not in ("", "br", "gzip", "zstd", "deflate", "stacked", "other") for c in self.codings)
         ):
             raise ValueError("Invalid body coding labels.")
 
@@ -160,6 +162,11 @@ class Call:
         if value is None:
             return b""
         if isinstance(value, str):
+            try:
+                return binascii.a2b_base64(value, strict_mode=True)
+            except ValueError:
+                # Only a wrapped body gets here, or a broken one that fails again.
+                pass
             try:
                 return base64.b64decode(b"".join(value.encode("ascii").split()), validate=True)
             except ValueError:
