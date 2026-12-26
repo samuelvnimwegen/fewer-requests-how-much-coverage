@@ -40,8 +40,12 @@ class ArrivalLog(ExchangeLog):
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
+        self.add_stream(exchange, time.time_ns())
+
+    def add_stream(self, exchange: Exchange, started_ns: int) -> None:
+        """Use the time the client was still reading when a stream ends after its test."""
         row = {
-            "ns": time.time_ns(),
+            "ns": started_ns,
             "method": exchange.request.method,
             "target": exchange.request.target,
             "status": exchange.response.status,

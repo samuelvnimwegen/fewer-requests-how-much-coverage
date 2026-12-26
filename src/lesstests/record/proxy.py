@@ -57,6 +57,44 @@ class Redactor:
         )
 
 
+class _Stream:
+    """Let the server interrupt a blocked response read when a client leaves or recording stops."""
+
+    def __init__(self, client: socket.socket, answer: http.client.HTTPResponse) -> None:
+        self.started_ns = time.time_ns()
+        self.deadline: float | None = None
+        self.cut = False
+        # The response may already own the only open reference to the upstream socket.
+        self.upstream = socket.fromfd(answer.fp.fileno(), client.family, socket.SOCK_STREAM)
+        self.client = socket.fromfd(client.fileno(), client.family, socket.SOCK_STREAM)
+
+    def check(self) -> None:
+        """Allow one second to finish a finite reply after the client disconnects."""
+        if self.deadline is None:
+            try:
+                if self.client.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
+                    return
+            except BlockingIOError:
+                return
+            except OSError:
+                pass
+            self.deadline = time.monotonic() + 1
+        elif time.monotonic() >= self.deadline:
+            self.stop()
+
+    def stop(self) -> None:
+        """Wake a blocked read or write without closing a descriptor in another thread."""
+        self.cut = True
+        for connection in (self.upstream, self.client):
+            with contextlib.suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
+
+    def close(self) -> None:
+        """Release both extra socket references."""
+        self.upstream.close()
+        self.client.close()
+
+
 class _LoggingServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -64,7 +102,24 @@ class _LoggingServer(ThreadingHTTPServer):
     def __init__(self, listen: Address, handler: type[BaseHTTPRequestHandler], log: "ExchangeLog") -> None:
         super().__init__((listen.host, listen.port), handler)
         self.log = log
+        self.streams: set[_Stream] = set()
+        self.changed = threading.Condition()
+        self.stopping = False
         self.fault: ProxyFault | None = None
+
+    def service_actions(self) -> None:
+        """Check for client disconnects even when an event stream is silent."""
+        with self.changed:
+            for stream in self.streams:
+                stream.check()
+
+    def stop_streams(self) -> None:
+        """Give active handlers time to log the received bytes before the recording closes."""
+        with self.changed:
+            self.stopping = True
+            for stream in self.streams:
+                stream.stop()
+            self.changed.wait_for(lambda: not self.streams, timeout=2)
 
     def response(self, exchange: Exchange) -> HttpResponse:
         """Apply the configured fault.
@@ -90,7 +145,20 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         """Keep the console quiet, the recording holds every exchange."""
 
+    def handle_one_request(self) -> None:
+        """Release a stream after its exchange has been recorded."""
+        self._stream: _Stream | None = None
+        try:
+            super().handle_one_request()
+        finally:
+            if self._stream is not None:
+                with self._proxy.changed:
+                    self._proxy.streams.remove(self._stream)
+                    self._stream.close()
+                    self._proxy.changed.notify_all()
+
     def _forward(self) -> None:
+        self._early_ns: int | None = None
         self._ending: bytes | None = None
         self._write_error: OSError | None = None
         fault = self._proxy.fault
@@ -120,6 +188,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         exchange = Exchange(request, response, sent_ns)
         response = self._keep(exchange)
+        if self._early_ns is not None:
+            self.close_connection = True
+            return
         matched = fault if fault and fault.execution and fault.hit and fault.hit.exchange is exchange else None
         try:
             if self._write_error is not None:
@@ -191,7 +262,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The response to forward after recording any edit.
         """
         response = self._proxy.response(exchange)
-        self._proxy.log.add(Exchange(exchange.request, response, exchange.sent_ns))
+        recorded = Exchange(exchange.request, response, exchange.sent_ns)
+        if self._early_ns is not None:
+            self._proxy.log.add_stream(recorded, self._early_ns)
+        else:
+            self._proxy.log.add(recorded)
         return response
 
     def _connect(self) -> http.client.HTTPConnection:
@@ -284,6 +359,11 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 if selector.select(0.02) and not answer.fp.peek(1):
                     raise http.client.IncompleteRead(first, answer.length)
 
+        with self._proxy.changed:
+            self._stream = _Stream(self.connection, answer)
+            self._proxy.streams.add(self._stream)
+            if self._proxy.stopping:
+                self._stream.stop()
         self._ending = b""
         self.send_response_only(answer.status, answer.reason)
         for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
@@ -313,8 +393,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self._write_part(f"{len(part):x}\r\n".encode() + part + b"\r\n")
                 else:
                     self._write_part(part)
-        except OSError as error:
-            raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
+        except (OSError, http.client.IncompleteRead) as error:
+            if not self._stream.cut:
+                raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
+        if self._stream.cut or self._stream.deadline is not None or self._write_error is not None:
+            self._early_ns = self._stream.started_ns
+            return bytes(data)
         if answer.length:
             raise http.client.IncompleteRead(bytes(data), answer.length)
         if answer.chunked:
@@ -505,6 +589,10 @@ class ExchangeLog:
         with self._lock:
             self._exchanges.append(exchange)
 
+    def add_stream(self, exchange: Exchange, started_ns: int) -> None:
+        """Store a stream whose client left before recording finished."""
+        self.add(exchange)
+
     def fail(self, message: str) -> None:
         """Store a request that got no full answer from the service."""
         with self._lock:
@@ -552,13 +640,16 @@ class Proxy:
         """Open the port and serve in a background thread."""
         self._server = self._make_server()
         self._server.fault = self._fault
-        self._thread = threading.Thread(target=self._server.serve_forever, name="lesstests-proxy", daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, name="lesstests-proxy", daemon=True
+        )
         self._thread.start()
 
     def stop(self) -> None:
         """Close the port and wait for the thread."""
         if self._server is not None:
             self._server.shutdown()
+            self._server.stop_streams()
             self._server.server_close()
         if self._thread is not None:
             self._thread.join()

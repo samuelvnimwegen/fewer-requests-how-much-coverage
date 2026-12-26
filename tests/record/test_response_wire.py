@@ -1,3 +1,4 @@
+import select
 import socket
 import struct
 import threading
@@ -151,3 +152,47 @@ def test_broken_stream_closes_without_a_second_status_or_a_successful_record(
     assert not exchanges
     assert len(errors) == 1
     assert errors[0].startswith("GET /stream")
+
+
+@pytest.mark.parametrize("mode", ["silent", "active", "stop"])
+def test_open_stream_is_recorded_and_released_after_disconnect_or_stop(
+    api: Address, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    finished = threading.Event()
+    release = threading.Event()
+
+    def reply(handler: _Api) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        handler.wfile.write(b"3\r\none\r\n")
+        try:
+            while not release.wait(0.03):
+                if mode == "active":
+                    handler.wfile.write(b"3\r\ntwo\r\n")
+                if select.select([handler.connection], [], [], 0)[0] and not handler.connection.recv(1):
+                    break
+        except ConnectionError:
+            pass
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    proxy = RecordingProxy(Address("127.0.0.1", 0), api)
+    with proxy, socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
+        try:
+            client.sendall(b"GET /events HTTP/1.1\r\nHost: local\r\n\r\n")
+            data = b""
+            while b"one" not in data:
+                part = client.recv(4096)
+                assert part
+                data += part
+            if mode == "stop":
+                proxy.stop()
+            else:
+                client.close()
+            assert finished.wait(3)
+            proxy.stop()
+            exchanges, _ = proxy.log.take()
+            assert len(exchanges) == 1
+            assert exchanges[0].response.body.data.startswith(b"one")
+        finally:
+            release.set()
