@@ -363,7 +363,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self._proxy.changed.notify_all()
 
     def _forward(self) -> None:
-        self._abandoned = False
+        self._abandoned = self._silent = False
         self._ending: bytes | None = None
         self._unframed = False
         self._write_error: OSError | None = None
@@ -443,7 +443,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             else:
                 self._send_response(response, matched)
         except OSError as error:
-            log.fail(f"{self._label()}: response write failed: {error}", exchange.sent_ns, answered=True)
+            # A client that went silent halfway may only have stopped sending, so this write shows that it left.
+            if not self._silent:
+                log.fail(f"{self._label()}: response write failed: {error}", exchange.sent_ns, answered=True)
             self.close_connection = True
             return
         if matched:
@@ -729,7 +731,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if self._stream.cut and answer.length:
             got = len(data)
             raise http.client.HTTPException(f"The answer stopped after {got} of {got + answer.length} bytes")
-        if self._stream.cut or self._stream.deadline is not None or self._write_error is not None:
+        self._silent = self._stream.deadline is not None
+        if self._stream.cut or self._write_error is not None:
             self._abandoned = True
             return bytes(data)
         if answer.length:

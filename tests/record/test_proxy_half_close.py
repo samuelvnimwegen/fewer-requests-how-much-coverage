@@ -49,3 +49,48 @@ def test_a_client_that_only_stops_sending_gets_the_whole_answer(path: str) -> No
     assert len(exchanges) == 1
     if path == "/slow":
         assert exchanges[0].response.body.data == b"one" * PARTS
+
+
+@pytest.mark.parametrize("leaves", [False, True])
+@pytest.mark.parametrize(
+    ("head", "first", "last"),
+    [
+        (b"Content-Length: 6", b"one", b"two"),
+        (b"Transfer-Encoding: chunked", b"3\r\none\r\n", b"3\r\ntwo\r\n0\r\n\r\n"),
+    ],
+)
+def test_a_client_that_stops_sending_halfway_gets_the_last_bytes(
+    head: bytes, first: bytes, last: bytes, leaves: bool
+) -> None:
+    """Requirement: Only the client's sending side ended, so the rest of the answer is still for it."""
+    with (
+        socket.create_server(("127.0.0.1", 0)) as api,
+        RecordingProxy(Address("127.0.0.1", 0), Address("127.0.0.1", api.getsockname()[1])) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+    ):
+        client.sendall(b"GET /report HTTP/1.1\r\nHost: x\r\n\r\n")
+        service, _ = api.accept()
+        with service:
+            service.recv(4096)
+            service.sendall(b"HTTP/1.1 200 OK\r\n" + head + b"\r\n\r\n" + first)
+            got = b""
+            while not got.endswith(first):
+                got += client.recv(4096)
+            if leaves:
+                client.close()
+            else:
+                client.shutdown(socket.SHUT_WR)
+
+            # The proxy looks for a silent client 20 times per second and gives up after one second.
+            time.sleep(0.3)
+            service.sendall(last)
+            while not leaves and (part := client.recv(4096)):
+                got += part
+            exchanges, errors = proxy.log.take()
+            limit = time.monotonic() + 5
+            while not exchanges and time.monotonic() < limit:
+                time.sleep(0.05)
+                exchanges, errors = proxy.log.take()
+    assert leaves or got.endswith(first + last)
+    assert [exchange.response.body.data for exchange in exchanges] == [b"onetwo"]
+    assert not errors
