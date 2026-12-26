@@ -42,6 +42,7 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `test` | The test that was running when the proxy received the request |
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
+| `service` | Optional name of the API in a run with several APIs |
 | `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. Invalid base64 stops the command. |
 | `codings` | Optional pair of fixed labels for the request and response. An empty label means no declared coding. |
 
@@ -194,6 +195,7 @@ The last four also appear in [select with traffic](commands.md#selecting-the-few
 
 A leaf is a scalar, including null, or an empty array or object. The root alone never counts.
 Array positions share a path. For example, `{"rows":[{"id":1},{"id":2}]}` adds only `.rows[].id`.
+JSON can be UTF-8, UTF-16 or UTF-32. `NaN` and `Infinity` are read as numbers.
 
 For XML, `reduce` counts element paths below the root and attribute names, such as `xml:/pets/pet/@id`.
 Repeated siblings share a path. Namespace URIs distinguish names even when two documents use the same prefix.
@@ -204,12 +206,14 @@ or more than 2,097,152 characters of paths in total. The separate `answers` comm
 
 A boolean qualifies as a mode at any field. All integers and strings of at most 63 characters
 also qualify for names ending in `type`, `method`, `strategy`, `strategyCode`, `rule`,
-`frequency`, `calculation` or `enabled`, ignoring case.
+`frequency`, `calculation` or `enabled`, ignoring case. A value in an array uses the name of the field that holds the array.
 
 For URL encoded requests, `reduce` decodes UTF-8 names and values, including repeated pairs and empty values.
 Values stay strings, so `type=1` follows the same mode rule as `{"type":"1"}`. A spelling like `true` stays a string.
 Names use the same path escaping as JSON. With no media header, a plain text body like `a=b` can also look like a form.
 The reader needs complete percent escapes and named pairs, with at most 4096 pairs and 8 MiB of encoded data.
+Apart from those escapes it accepts only ASCII letters, digits and the characters `+ . _ ~ * - = & [ ]`.
+Any other raw character, such as a space, a line break or the `@` in `email=a@b.com`, means the body adds no fields.
 
 For multipart forms it counts the name of each field and adds a path like `.photo[file]` for a file upload.
 File names, contents and other multipart values add no items. The recording still contains raw bytes, so keep it private.
@@ -220,6 +224,9 @@ For a readback, both statuses must be in the 200s. The POST path must not end in
 The GET path must be the collection path followed by the returned id. A successful POST, PUT,
 PATCH or DELETE on that child before the GET ends the match. Null, objects and arrays
 do not match. Integers and decimals count as different types, so `1` does not match `1.0`.
+Both bodies must be JSON. A final slash and the query do not matter here. If a test gets the same id twice
+from one collection, reads after the second POST do not match. The collection is the POST path with each number
+replaced, so `/owners/1/pets` and `/owners/2/pets` are one collection. Learned names and UUIDs stay apart.
 
 ### Operations without a description
 
@@ -243,14 +250,18 @@ word in a response. This can split one route if the tests use more paths
 for one tenant than for others.
 
 A shared lookup path alone does not turn a collection into a variable if the recording
-shows a POST that returned 201 at that collection and a direct child with a number,
-UUID or mixed token. For example, `/books/slug/abc` and `/authors/slug/xyz` can stay
+shows a POST that returned 201 at that collection and a call that ends at a direct child
+with a number, UUID or mixed token. Both need the same path, apart from ids. A call that goes deeper,
+like `/books/1/pages`, is no item call. For example, `/books/slug/abc` and `/authors/slug/xyz` can stay
 separate when both collections show creation and item calls. A name seen as a value
 can still group. This rule can split a real variable if a tenant name itself has both
 kinds of calls. It only protects the collection word, so creating issues under
 `/projects/a/issues` and `/projects/b/issues` still allows the project names to group.
 
 Version markers such as `v1`, `v2.0` and `v3beta1` and the word just before them stay fixed. This keeps `/users/v1` and `/books/v1` separate. It can split a route if the word before the version is a tenant name.
+
+Without `--openapi` the host and port of an absolute URL are ignored, so all of them count as one API.
+[Record with service names](#recording-several-apis-in-one-run) to keep two APIs apart.
 
 The tool splits the path before decoding each segment. It keeps empty segments, including a final slash, so `/files/a%2Fb`, `/files/a/b` and `/files/a/b/` stay distinct.
 
@@ -359,14 +370,15 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 | `--budgets` | `cover` (the default) to keep every item with as few tests as possible, or percentages of the pool to keep. Each budget needs a distinct label. |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
-* By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
+* By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. The number of tests is rounded to the nearest whole number, with halves up and at least one test.
+  For example, 50 percent of 5 tests keeps 3 and 25 percent of 5 keeps 1. Both use the selectors of `select`.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
 | File in `--out` | What it holds |
 |---|---|
 | `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
-| `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
+| `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps. `not_passed` counts failed and skipped tests, `no_requests` counts passing tests without requests and `unreadable` counts bodies per coding that could not be decoded. |
 
 ### Reduce parts together
 

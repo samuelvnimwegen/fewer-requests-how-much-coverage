@@ -26,7 +26,7 @@ set `LESSTESTS_SOURCES=1` on the test process, then join and reduce as usual.
 Without repair, use the pick file such as `run/pick/cover.txt` as `--kept`.
 Check that the smaller suite works on its own.
 
-Keep `reduction.json` with the pick. It saves item numbers per test, including the
+Keep `reduction.json` with the pick. For a recording made with `LESSTESTS_SOURCES=1` it saves item numbers per test, including the
 routes and observed checks used by that reduction. For a separate repair, pass
 the folder from `reduce`, for example `lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json`.
 The list must include a complete pick. Repair can add tests. If an older reduction
