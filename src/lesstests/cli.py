@@ -449,7 +449,8 @@ class WatchCommand:
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--workers", type=int, help="give each local test worker its own proxy port")
         parser.add_argument("--url-env", help="base URL variable for parallel runs (default API_URL)")
-        parser.add_argument("--in-process", action="store_true", help="prepare a Spring recording without a proxy")
+        clients = ("spring", "ktor")
+        parser.add_argument("--in-process", nargs="?", const="spring", choices=clients, help="record without a proxy")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -471,7 +472,7 @@ class WatchCommand:
             proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
             if args.runner not in ("junit", "testng") or any(value is not None for value in proxy_options):
                 raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
-            Listener(args.runner).build(args.out, args.classpath, spring=True)
+            Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
             folder = args.out.resolve()
             self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
             return

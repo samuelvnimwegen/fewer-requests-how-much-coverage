@@ -5,6 +5,7 @@ For a single pick, choose your client below. For [every push](daily.md#junit-and
 set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
 
 * For MockMvc, WebTestClient or REST Assured, start with [Spring Boot without a proxy](#spring-boot-without-a-proxy).
+* For Ktor's `testApplication`, start with [Ktor without a proxy](#ktor-without-a-proxy).
 * For RestTestClient or a client calling a separate HTTP server, see [server ports](#java-test-server-ports) and use the proxy below.
 * For [the thesis subjects](setup.md), use their separate setup.
 
@@ -156,3 +157,20 @@ reading each response in its test.
   call that cannot connect sends no request and is not recorded.
 * The agent uses internal client methods and fields. If a method it needs is missing,
   it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
+
+### Ktor without a proxy
+
+`testApplication` opens no port, so a proxy sees nothing. Run the tests once with
+`useJUnitPlatform()` in the build, then use a fresh folder and one of the two printed commands.
+
+```bash
+lesstests watch --runner junit --in-process ktor --out run
+```
+
+With a custom `--classpath` include the Kotlin compiler jar, since the agent uses its ASM.
+Continue with [join and reduce](#spring-boot-without-a-proxy) and the usual [repair command](#check-the-pick).
+
+* This works with Ktor 2 and with Ktor 3 before 3.6. Other versions, `externalServices` and a missing hook make `join` refuse the run.
+* Requests may run in parallel inside one test. Finish them before it returns, and keep the tests serial.
+* A request with a body is marked as an incomplete upload, so its test always stays in the pick.
+* A WebSocket and a request that gets no answer count as unanswered. With Ktor 2 this includes a server error that no handler catches.

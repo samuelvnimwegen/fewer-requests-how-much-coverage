@@ -358,7 +358,7 @@ class JvmSuite(Suite):
         """
         listener = Listener(self.framework)
         if in_process:
-            listener.build(folder, self.classpath, spring=True)
+            listener.build(folder, self.classpath, client="spring")
         else:
             listener.build(folder, self.classpath)
         environment["LESSTESTS_MARKS"] = str(folder / MARKS)

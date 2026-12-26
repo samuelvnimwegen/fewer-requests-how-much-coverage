@@ -292,8 +292,8 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
 
     calls = []
 
-    def compile_listener(self: Listener, folder: Path, classpath: str | None, *, spring: bool) -> None:
-        calls.append((folder, classpath, spring))
+    def compile_listener(self: Listener, folder: Path, classpath: str | None, *, client: str) -> None:
+        calls.append((folder, classpath, client))
 
     monkeypatch.setattr(Listener, "build", compile_listener)
     out = tmp_path / "space here"
@@ -303,7 +303,7 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
     suite = suite_for(args, framework, "spring.jar")
     environment = {}
     command = suite.recording(out, environment, in_process=True)
-    assert calls == [(out, "spring.jar", True)]
+    assert calls == [(out, "spring.jar", "spring")]
     assert environment == {"LESSTESTS_MARKS": str(out / "marks.jsonl")}
     replay = suite.default_repair(out)
     assert "-javaagent" not in replay
