@@ -198,3 +198,27 @@ def test_documented_calls_include_tests_outside_the_pool(tmp_path: Path) -> None
     assert summary["routes"]["openapi_calls"] == [1, 2, 3]
     assert summary["routes"]["learned_calls"] == []
     assert summary["picks"]["cover"]["tests"] == 1
+
+
+def test_common_prefix_does_not_make_each_call_scan_every_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite import openapi
+
+    paths = {f"/v1/set{i}/{{id}}": {"get": {}} for i in range(100)}
+    path = tmp_path / "api.json"
+    path.write_text(json.dumps({"openapi": "3.0.3", "paths": paths}))
+    recording = _recording("GET /v1/set%399/42", "GET /v1/unknown/42", "GET /v1/set1")
+    matches = openapi._matches
+    checks = 0
+
+    def counted(literals: tuple[str, ...], value: str) -> bool:
+        nonlocal checks
+        checks += 1
+        return matches(literals, value)
+
+    monkeypatch.setattr(openapi, "_matches", counted)
+    routes = openapi.OpenApiRoutes.load(path, recording.calls)
+    assert routes.openapi_calls == [1]
+    assert routes.operation(recording.calls[0]) == "GET /v1/set99/{id}"
+    assert checks <= 8
