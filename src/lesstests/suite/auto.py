@@ -80,6 +80,7 @@ class AutoRun:
         elif self.openapi is not None:
             spec = OpenApiRoutes.source(self.openapi, self.out / LAYOUT, self.upstream)
         code = self._record(suite, before)
+        root = suite.take_root(self.out) if isinstance(suite, PytestSuite) else None
         wrapper = isinstance(suite, WrapperSuite)
         if wrapper:
             joined = not suite.spec.join
@@ -136,7 +137,7 @@ class AutoRun:
         runner.order = recording.tests
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
-            runner.prefix = suite.prefix(recording.tests)
+            runner.prefix = suite.prefix(recording.tests, root)
         study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
         try:
             result = study.repair(checked)

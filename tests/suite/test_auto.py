@@ -294,6 +294,34 @@ def test_pytest_marker_is_not_a_module_launcher(tmp_path: Path, capsys: pytest.C
     assert "-m pytest" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("ini", [True, False])
+def test_the_check_runs_the_recorded_file_and_not_one_with_the_same_id(
+    project: list[str], monkeypatch: pytest.MonkeyPatch, ini: bool
+) -> None:
+    """Requirement: Pytest names tests from its own root, so a file in the working folder can have the same ids."""
+    pets = Path("services/pets/tests/test_counter.py")
+    pets.parent.mkdir(parents=True)
+    source = Path("test counter.py").read_text()
+    Path("test counter.py").unlink()
+    pets.write_text(source + '\n\ndef test_file():\n    open("ran", "a").write("pets ")\n')
+    twin = Path("tests/test_counter.py")
+    twin.parent.mkdir()
+    names = [line.split("(")[0].removeprefix("def ") for line in source.splitlines() if line.startswith("def test")]
+    twin.write_text('open("twin", "w").close()\n' + "".join(f"def {name}(): pass\n" for name in names))
+    if ini:
+        Path("services/pets/pytest.ini").write_text("[pytest]\n")
+        target = ["services/pets/tests"]
+    else:
+        target = ["--rootdir", "services/pets", "services/pets/tests"]
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--rootdir services/pets")
+    cli.main([*project, "--repair", *PYTEST, *target])
+    ids = Path("my run/checked/repaired.txt").read_text().splitlines()
+    assert {test.partition("::")[0] for test in ids} == {"tests/test_counter.py"}
+    assert len(ids) == 3
+    assert not Path("twin").exists()
+    assert not Path("my run/pytest.root").exists()
+
+
 @pytest.mark.parametrize(("config", "folder", "target"), [(".", "backend", "tests"), ("backend", ".", "backend/tests")])
 def test_default_repair_finds_ids_from_another_pytest_root(
     project: list[str], monkeypatch: pytest.MonkeyPatch, config: str, folder: str, target: str

@@ -577,6 +577,10 @@ def pytest_configure(config: Any) -> None:
 
     urls = config.getoption("--lesstests-urls")
     worker = getattr(config, "workerinput", {}).get("workerid")
+    if (root := os.environ.get("LESSTESTS_PYTEST_ROOT")) and (path or direct) and not worker:
+        # A test can start pytest itself. Only the first start is the suite.
+        with contextlib.suppress(OSError), open(root, "x", encoding="utf-8") as file:
+            file.write(str(config.rootpath))
     if path or daily:
         count = config.getoption("numprocesses", default=0)
         dist = config.getoption("dist", default="no")
