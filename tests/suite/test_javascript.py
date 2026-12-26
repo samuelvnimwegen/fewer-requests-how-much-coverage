@@ -843,3 +843,23 @@ exports.createVitest = async () => ({
     env = dict(os.environ, SETTING=setting)
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
     assert result.returncode and b"Select only Node test projects" in result.stderr
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_failed_js_test_keeps_output_when_the_runner_masks_failure(node: str, tmp_path: Path, replay: bool) -> None:
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text(r"""
+const row = {test:"mocha#api.js/red@1", start_ns:1, end_ns:3, outcome:"failed"};
+require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify(row) + "\n");
+""")
+    test = "mocha#api.js/red@1"
+    (tmp_path / "pick").write_text(test + "\n")
+    flags = ["--file", "pick", "--report", "report.xml"] if replay else ["--marks", "marks.jsonl"]
+    result = subprocess.run([node, Watch.plugin_folder() / "run.cjs", "mocha", *flags], cwd=tmp_path)
+    assert result.returncode == 1
+    if replay:
+        runner = CommandRunner("", tmp_path, JUnitIds())
+        assert runner.result(tmp_path / "report.xml", [test], result.returncode) == {test}
+    else:
+        assert SuiteJoin.read(tmp_path / "marks.jsonl").marks[0].outcome == "failed"
