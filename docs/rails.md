@@ -38,6 +38,12 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.ruby --rack --rspec --file {file} --report {report} spec/api/*_spec.rb'
 ```
 
+Or do all of it with one command. Leave out `--rspec` for Minitest.
+
+```sh
+lesstests auto --runner rails --out run --repair -- --rack --rspec spec/api/*_spec.rb
+```
+
 The recorder sees the calls of `get`, `post`, `request` and the other methods of Rack::Test.
 In a Rails project it records these next to the integration requests, and each request only once.
 A test that calls `app.call(env)` or `Rack::MockRequest` itself is not recorded.

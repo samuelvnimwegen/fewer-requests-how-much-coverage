@@ -277,7 +277,8 @@ These five wrappers record in process without a proxy.
 | [Phoenix](phoenix.md) | `lesstests auto --runner phoenix --out run --repair -- test/api_web` |
 
 For Pest, put `--pest` before the PHP paths. For RSpec, use `--rspec spec/requests/*_spec.rb`
-after `--`. Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
+after `--`. Add `--rack` for [Sinatra, Grape and other Rack apps](rails.md#sinatra-grape-and-other-rack-apps).
+Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
 Repair uses the exact ids in the pick.
 
 For [Rust](rust.md), [Robot Framework](robot.md) and [Behave](behave.md), start the API first.
