@@ -30,6 +30,6 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
 
 The launcher sets `RAILS_ENV=test` and `PARALLEL_WORKERS=1` for recording and repair. Keep the tests and requests on the main thread. The recorder refuses work it sees in another process or thread and rejects overlapping tests. Use one runner per suite. The repair command checks the actual list and order before writing XML. A skip or pending example counts as red in a pick.
 
-The recorder writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns the framework exit code. Only requests with responses count. Requests between tests are counted as unowned. The recorder uses the buffered request and response. Use ordinary Rack test input. It cannot safely read a custom stream. It omits headers, but URLs, bodies and test names can contain private data. Keep the recording private.
+The recorder writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns the framework exit code. If an application error escapes a request, the recorder writes an error row in `exchanges.jsonl`, raises the same error again and counts the unanswered request separately from responses. Requests between tests are counted as unowned. The recorder uses the buffered request and response. Use ordinary Rack test input. It cannot safely read a custom stream. It omits headers, but URLs, bodies and test names can contain private data. Keep the recording private.
 
 I checked Rails 7.2, Minitest 5 and rspec-rails 7.1. Controller tests, browser tests and direct Rack calls use other paths.
