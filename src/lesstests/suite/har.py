@@ -75,7 +75,7 @@ class HarImport:
             raise ValueError("Expected an absolute HTTP or HTTPS URL in the HAR")
         if not isinstance(status, int) or isinstance(status, bool):
             raise ValueError("Expected an integer HAR response status")
-        if status in {0, -1}:
+        if status in {0, -1} or (100 <= status < 200 and status != 101):
             return None
         if not 100 <= status <= 599:
             raise ValueError("Invalid HAR response status")
@@ -101,7 +101,11 @@ class HarImport:
         if not isinstance(text, str):
             raise ValueError("Expected HAR body text")
         if body.get("encoding") == "base64":
-            return base64.b64decode("".join(text.split()), validate=True)
-        if body.get("encoding"):
+            data = base64.b64decode("".join(text.split()), validate=True)
+        elif body.get("encoding"):
             raise ValueError("Expected plain text or base64 in HAR content")
-        return text.encode("utf-8")
+        else:
+            data = text.encode("utf-8")
+        if not data and body.get("size", 0) > 0:
+            self.missing += 1
+        return data
