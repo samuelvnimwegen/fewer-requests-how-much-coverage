@@ -331,7 +331,10 @@ then missing statuses and query names per operation. Leave it off in public logs
 
 Both call lists give the outcome, status and call number starting at 1 after the
 recording head. Look up the path there. The report omits recorded URLs, bodies
-and test ids. Inline path references and external parameter references first.
+and test ids. Inline path and operation definitions and external parameter
+references before running `gaps`. It never opens linked files. If a method
+points to a separate file, `reduce` can still use the method and path in the
+main file. `gaps` needs the operation itself to count its parameters and statuses.
 A gap shows missing traffic. It says nothing about what the tests assert.
 
 ## reduce

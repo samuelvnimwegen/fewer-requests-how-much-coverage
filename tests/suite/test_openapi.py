@@ -260,3 +260,13 @@ def test_multiple_candidates_for_this_method_or_other_tied_shapes_still_use_the_
     summary = _reduce(tmp_path, rec, json.dumps({"openapi": "3.1.0", "paths": paths}))
     assert summary["routes"]["openapi_calls"] == [2]
     assert summary["routes"]["learned_calls"] == [1, 3, 4]
+
+
+def test_description_made_only_of_path_references_needs_inline_definitions(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = "openapi: 3.1.0\npaths:\n  /pets:\n    $ref: definitions.yaml#/pets\n"
+    with pytest.raises(SystemExit):
+        _reduce(tmp_path, _recording("GET /pets"), doc)
+    assert "Inline referenced path" in capsys.readouterr().err
+    assert not (tmp_path / "reduction.json").exists()

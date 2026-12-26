@@ -339,3 +339,29 @@ paths:
     report = json.loads(run_gaps(tmp_path, doc, calls).read_text())
     assert report["operation"]["passed"] == report["status"]["passed"] == 2
     assert report["unmatched"] == []
+
+
+@pytest.mark.parametrize("item", ["$ref: external.yaml#/pets", "get: {$ref: external.yaml#/listPets}"])
+def test_split_description_identifies_the_missing_inline_definition(
+    tmp_path: Path, item: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    doc = f"openapi: 3.0.0\npaths:\n  /pets:\n    {item}\n"
+    with pytest.raises(SystemExit) as error:
+        run_gaps(tmp_path, doc, [Call("green", "GET", "/pets", 200)])
+    assert error.value.code == 2
+    message = capsys.readouterr().err
+    assert "Inline referenced" in message and "external.yaml" not in message
+    assert not (tmp_path / "gaps.json").exists()
+
+
+def test_reference_under_status_does_not_hide_the_declared_code(tmp_path: Path) -> None:
+    doc = """
+openapi: 3.1.0
+paths:
+  /pets:
+    get:
+      responses:
+        '200': {$ref: external.yaml#/ok}
+"""
+    result = run_gaps(tmp_path, doc, [Call("green", "GET", "/pets", 200)])
+    assert json.loads(result.read_text())["status"]["passed"] == 1
