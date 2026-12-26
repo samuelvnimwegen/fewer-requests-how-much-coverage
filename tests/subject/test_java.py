@@ -127,6 +127,22 @@ def test_discovery_ignores_comment_marks_and_brackets_inside_strings(tmp_path: P
     assert [test.method for test in JavaSuite(tmp_path, "s").tests()] == ["a", "b", "c", "d", "e", "f"]
 
 
+def test_sources_give_each_enabled_test_its_own_method_text(tmp_path: Path) -> None:
+    """Requirement: A method text runs from `@Test` to the brace that closes the method, whatever a string holds."""
+    folder = tmp_path / "src" / "test" / "java" / "s"
+    folder.mkdir(parents=True)
+    (folder / "Api.java").write_text(TRICKY)
+    sources = JavaSuite(tmp_path, "s").sources()
+    assert sorted(test.method for test in sources) == ["a", "b", "c", "d", "e", "f"]
+    texts = {test.method: text for test, text in sources.items()}
+    assert texts["a"] == '@Test public void a() { given().accept("*/*"); }'
+    assert texts["e"] == "@Test public void e() { char quote = '\"'; }"
+    assert texts["d"] == '@Test(description = "Add a pet (valid data)") public void d() { }'
+    assert texts["f"] == "@Test public/* a comment */void f() { }"
+    with pytest.raises(FileNotFoundError):
+        JavaSuite(tmp_path, "missing").sources()
+
+
 def test_class_level_test_annotation_stops_discovery(tmp_path: Path) -> None:
     folder = tmp_path / "src" / "test" / "java" / "s"
     folder.mkdir(parents=True)
