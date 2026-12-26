@@ -236,6 +236,8 @@ def test_export_and_daily_plan_are_private_and_exclusive(tmp_path: Path) -> None
         json.dumps({"test": "a", "outcome": "passed", "source": "a" * 64, "start_ns": 10, "end_ns": 20})
     )
     (tmp_path / "exchanges.jsonl").write_text(json.dumps({"ns": 11, **Call("a", "GET", "/", 200).to_dict()}))
+    main(["join", "--run", str(tmp_path)])
+    main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(tmp_path / "pick")])
     daily = DailyPick(tmp_path, ["a"])
     export = PostmanCollection(collection, None)
     for name, save in (("daily.json", daily.save), ("smaller.json", export.export)):
