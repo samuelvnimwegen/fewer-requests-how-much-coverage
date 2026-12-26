@@ -16,14 +16,25 @@ HOOK = Path(__file__).resolve().parents[1] / "support" / "phoenix.exs"
 NO_REQUESTS = (
     "No Phoenix requests recorded. Choose test files that send requests with ConnTest verbs such as get and post."
 )
+NO_OWNER = (
+    "A request came from a test without the LessTests line or from another process: {}. "
+    "Add the line to the case template of this test, or leave its file out."
+)
 
 
 class PhoenixTests:
     """Run a Phoenix test suite with process ownership and ExUnit outcomes."""
 
     @staticmethod
-    def read(path: Path, code: int) -> SuiteRecording:
+    def read(path: Path, code: int, *, strict: bool = False) -> SuiteRecording:
         """Check test ownership, completed requests and the Mix exit code.
+
+        A test without the hook may run next to the others as long as it sends no request.
+
+        Args:
+            path: The event file of the hook.
+            code: The exit code of Mix.
+            strict: Whether every test must have the hook.
 
         Returns:
             The tests and their recorded calls.
@@ -38,7 +49,11 @@ class PhoenixTests:
         pending = False
         if not events or events.pop() != "done":
             raise ValueError("Missing ExUnit suite result.")
-        for event in events:
+        for number, event in enumerate(events):
+            if event == "unknown":
+                # The hook refuses such a request, so the test that sent it is the next one to fail.
+                failed = [e[1] for e in events[number:] if isinstance(e, list) and e[0] == "failed"]
+                raise ValueError(NO_OWNER.format(failed[0] if failed else "no test failed on it"))
             if pending and isinstance(event, dict) and owners and event.get("test") == owners[-1]:
                 calls.append(Call.from_dict(event))
                 pending = False
@@ -55,8 +70,9 @@ class PhoenixTests:
                 else:
                     raise ValueError("Unexpected ExUnit result.")
             else:
-                raise ValueError("Unexpected Phoenix event or unknown test process.")
-        completed = [test for test, outcome in outcomes.items() if outcome != "skipped"]
+                raise ValueError("Unexpected Phoenix event.")
+        hooked = set(owners)
+        completed = [test for test, end in outcomes.items() if end != "skipped" and (strict or test in hooked)]
         if not outcomes or pending or owners != completed or code != (2 if "failed" in outcomes.values() else 0):
             raise ValueError("Check the ConnCase hook, test order and Mix exit code. Discard this run.")
         return SuiteRecording(list(outcomes), outcomes, calls)
@@ -77,7 +93,7 @@ class PhoenixTests:
             command = ["elixir", "-r", str(HOOK), "-S", "mix", "test", "--max-cases", "1", "--seed", "0"]
             command.extend(["--formatter", "LessTests.Formatter", "--formatter", "ExUnit.CLIFormatter"])
             result = subprocess.run(command + paths, env=env, check=False)
-            return cls.read(events, result.returncode)
+            return cls.read(events, result.returncode, strict=bool(expected))
 
     @classmethod
     def replay(cls, ids: list[str], report: Path) -> bool:
