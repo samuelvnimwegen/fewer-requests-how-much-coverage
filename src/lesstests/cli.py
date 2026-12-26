@@ -1173,7 +1173,7 @@ class ReduceCommand:
 
         Raises:
             SystemExit: For missing fields, an empty pool or a solver without a usable result.
-            ValueError: If a base path has no description.
+            ValueError: If a base path has no description or a budget cannot hold the required tests.
         """
         from contextlib import ExitStack
 
@@ -1263,6 +1263,8 @@ class ReduceCommand:
         print(ReductionReport(summary).markdown())
         if args.report:
             print("See report.html or report.md in the output folder. Run lesstests repair to check the pick.")
+        if missing := summary.get("missing_picks"):
+            raise ValueError(" ".join(missing.values()))
 
 
 class WhyCommand:

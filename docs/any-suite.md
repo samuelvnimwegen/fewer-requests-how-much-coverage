@@ -383,6 +383,10 @@ For different APIs, record every call with a service name and use the same name 
 Outside and unanswered counts add up. Older files omit unanswered counts and contribute zero.
 Observed checks (`--looks`) and daily plans need a single recording.
 
+If a percentage is too small for the tests or checks that must stay, `reduce` writes the other picks and
+exits with code 2. It names the budget and the reason, also in the reports and as `missing_picks`
+in `reduction.json`. A list of that budget from an earlier run is removed. `cover` always fits.
+
 If no passing test has a request, `reduce` exits with an error and writes no pick.
 It removes pick lists named in the previous `reduction.json`, the order, the summary
 and the tool's report. Check the proxy address and the test marks.
@@ -452,7 +456,7 @@ fills the remaining places for the most coverage. With `--looks`, a check
 covered by a listed test needs no extra place. Both break ties by the
 fewest requests. Picks stay in run order.
 
-An empty list, an unknown id or a budget smaller than the list stops the
+An empty list or an unknown id stops the
 command before it replaces any pick. An unknown id can be a typo or a renamed
 test. Failed and skipped tests lack a passing run to rely on. Tests without
 requests have no recorded REST items. The command identifies each of these

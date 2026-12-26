@@ -180,7 +180,7 @@ class PickReport:
         )
         doc.table(
             ["Pick", "Tests kept", "Requests kept", "Items kept"],
-            (
+            [
                 [
                     p.budget,
                     f"{len(p.tests)} of {pool}",
@@ -188,7 +188,8 @@ class PickReport:
                     f"{p.items.total()} of {len(self.target)}",
                 ]
                 for p in self.picks
-            ),
+            ]
+            + [[budget, "missing", "missing", "missing"] for budget in self.picker.missing],
         )
         shapes = self.picker.traffic.shapes
         if isinstance(shapes, OpenApiRoutes):
@@ -210,6 +211,8 @@ class PickReport:
             "Use lesstests why with a test id to inspect its coverage. "
             "Run lesstests repair on fresh state before relying on the pick."
         )
+        for budget, reason in self.picker.missing.items():
+            doc.text(f"No pick at {budget}. {reason}")
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}

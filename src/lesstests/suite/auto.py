@@ -126,6 +126,8 @@ class AutoRun:
         summary = picker.reduce([budget], pick, report=self.report, layout=self.out / LAYOUT)
         kept = pick / f"{budget.label.rstrip('%')}.txt"
         print(ReductionReport(summary).markdown())
+        if missing := summary.get("missing_picks"):
+            raise ValueError(f"{missing[budget.label]} Run lesstests reduce with {self.out / LAYOUT} to try again.")
         print(f"Pick saved in {kept}")
         if runner is None:
             return code

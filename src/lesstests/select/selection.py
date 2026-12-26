@@ -53,6 +53,10 @@ class Witnesses[T](Protocol):
         ...
 
 
+class BudgetTooSmallError(ValueError):
+    """The tests or items that must stay need more tests than the budget allows."""
+
+
 @dataclass(frozen=True, slots=True)
 class Budget:
     """The share of tests a smaller suite keeps, like 0.75 for 75 percent."""
@@ -237,7 +241,8 @@ class CoverageSelector:
             The picked tests, sorted.
 
         Raises:
-            ValueError: If the required items cannot fit this budget.
+            ValueError: If the pool cannot cover the required items.
+            BudgetTooSmallError: If the required items cannot fit this budget.
             RuntimeError: If the solver finds no plan.
         """
         size = min(size, len(matrix.tests))
@@ -262,7 +267,9 @@ class CoverageSelector:
         first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds, options=options)
         if not first.success:
             if required and first.status == 2:
-                raise ValueError(f"Cannot keep all required items in {size} tests. Use a larger budget or cover.")
+                raise BudgetTooSmallError(
+                    f"Cannot keep all required items in {size} tests. Use a larger budget or cover."
+                )
             if seconds is not None and getattr(first, "status", None) == 1:
                 raise RuntimeError("The solver ran out of time proving budget coverage. Allow more solver time.")
             raise RuntimeError(f"The coverage program failed: {first.message}")
