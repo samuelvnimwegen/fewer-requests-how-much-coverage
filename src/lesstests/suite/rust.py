@@ -5,11 +5,10 @@ import http.client
 import json
 import re
 import subprocess
-import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from lesstests.privacy import private_file
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.control import Control
 
 
@@ -112,7 +111,7 @@ class RustTests:
         ids = list(names) if selected is None else selected
         if not ids or len(set(ids)) != len(ids) or set(ids) - names.keys():
             raise ValueError("Expected a nonempty list of unique test ids from this Rust target.")
-        suite = ET.Element("testsuite")
+        outcomes = {}
         for test in ids:
             name = names[test]
             if port is not None:
@@ -124,13 +123,10 @@ class RustTests:
             outcome = self.outcome(name, text, result.returncode)
             if port is not None:
                 self.mark(port, outcome, test)
-            case = ET.SubElement(suite, "testcase", classname=f"rust.{self.target}", name=name)
-            if outcome != "passed":
-                ET.SubElement(case, "skipped" if outcome == "skipped" else "failure")
+            outcomes[test] = outcome
         if report is not None:
-            with private_file(report) as output:
-                ET.ElementTree(suite).write(output, encoding="unicode")
-        return suite.find("testcase/failure") is None
+            JUnitReport(report).write(outcomes.items())
+        return "failed" not in outcomes.values()
 
 
 def main() -> None:

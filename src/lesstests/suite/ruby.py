@@ -5,11 +5,11 @@ import os
 import re
 import shutil
 import subprocess
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file, write_private
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 
 
@@ -100,14 +100,7 @@ class RailsTests:
             join, code = self._results(folder)
         if [mark.test for mark in join.marks] != ids:
             raise ValueError("Rails ran a different list or order. Check files and test discovery.")
-        suite = ET.Element("testsuite")
-        for mark in join.marks:
-            owner, _, name = mark.test.partition("#")
-            case = ET.SubElement(suite, "testcase", classname=owner, name=name)
-            if mark.outcome != "passed":
-                ET.SubElement(case, "skipped" if mark.outcome == "skipped" else "failure")
-        with private_file(report) as file:
-            ET.ElementTree(suite).write(file, encoding="unicode")
+        JUnitReport(report).write((mark.test, mark.outcome) for mark in join.marks)
         return code
 
 

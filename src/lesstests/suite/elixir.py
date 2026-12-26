@@ -5,11 +5,11 @@ import json
 import os
 import re
 import subprocess
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.layout import Call, SuiteRecording
 
 HOOK = Path(__file__).resolve().parents[1] / "support" / "phoenix.exs"
@@ -92,18 +92,14 @@ class PhoenixTests:
             or any(not re.fullmatch(r"(?!-)[^#:\n]+\.exs:[1-9]\d*#.+", t) for t in ids)
         ):
             raise ValueError("Expected unique Phoenix test ids.")
-        suite = ET.Element("testsuite")
+        outcomes = {}
         for test in ids:
-            location, _, name = test.partition("#")
-            run = cls.run([location], test)
+            run = cls.run([test.partition("#")[0]], test)
             if run.tests != [test]:
                 raise ValueError("Mix did not run the exact Phoenix test.")
-            case = ET.SubElement(suite, "testcase", classname=location, name=name)
-            if not run.passed(test):
-                ET.SubElement(case, "skipped" if run.outcomes[test] == "skipped" else "failure")
-        with private_file(report) as output:
-            ET.ElementTree(suite).write(output, encoding="unicode")
-        return suite.find("testcase/failure") is None
+            outcomes[test] = run.outcomes[test]
+        JUnitReport(report).write(outcomes.items())
+        return "failed" not in outcomes.values()
 
 
 def main() -> None:
