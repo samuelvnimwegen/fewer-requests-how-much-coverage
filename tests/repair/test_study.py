@@ -1,5 +1,6 @@
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -343,3 +344,13 @@ def test_a_test_id_cannot_break_the_table_or_its_code_mark() -> None:
     lines = RepairReport(summary).markdown().splitlines()
     assert r"| `a#1 \| x` | 0 | `` a#one `two` \| three `` | 1 | repaired |" in lines
     assert "The list gave no report without `a#1 | x`. The repaired list has them back." in lines
+
+
+def test_repair_starts_without_the_recorder() -> None:
+    """Requirement: Repair only runs tests, so its start must not load the proxy, YAML or JaCoCo."""
+    code = (
+        "import sys, lesstests.repair.runner, lesstests.repair.study\n"
+        "print({'yaml', 'http.server', 'lesstests.record.proxy', 'lesstests.coverage.jacoco'} & sys.modules.keys())"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert run.stdout.strip() == "set()"

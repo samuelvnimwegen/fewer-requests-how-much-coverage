@@ -6,7 +6,6 @@ from typing import Any
 from urllib import parse
 
 from lesstests.privacy import CREDENTIAL, NESTED_CREDENTIAL, message
-from lesstests.suite.forms import PartHeader
 from lesstests.suite.layout import Call, SuiteRecording, SuiteSource
 
 
@@ -44,6 +43,9 @@ class Display:
 
     def _multipart(self, data: bytes) -> None:
         """Hide credential parts even when a missing delimiter rules out counting the form."""
+        # This module brings in the recorder, which would double the start of `repair`.
+        from lesstests.suite.forms import PartHeader
+
         for header in re.finditer(rb"(?im)^content-disposition[ \t]*:[^\n]*(?:\n[ \t][^\n]*)*", data):
             limit = header.start() + 8196
             for line in (b"\r\n", b"\n"):
