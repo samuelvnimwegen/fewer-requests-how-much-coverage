@@ -176,6 +176,51 @@ the id has an occurrence number so repeated names stay distinct. Only leaves
 get marks. Setup in a parent goes to the first child and cleanup to the last.
 Keep requests out of module loading since it shares the first test's window.
 
+### Deno test
+
+Use Deno 2.9.10 and Node 22. In your test helper wrap the function that takes a
+Request. For a Fresh app the code looks like this.
+
+```ts
+import { createRequire } from "node:module"
+
+const wrap = Deno.env.get("LESSTESTS_FETCH")
+const handle = wrap ? createRequire(import.meta.url)(wrap)(app.handler()) : app.handler()
+const response = await handle(new Request("https://localhost/"))
+```
+
+From the project root, with lesstests installed, run the following commands.
+Pass the same individual files and options after `--` every time.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+export API_TEST=api_test.ts
+node "$JS" deno --in-process run -- "$API_TEST" &&
+lesstests join --run run &&
+lesstests reduce --recording run/suite.jsonl --out pick &&
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+  --run 'node "$JS" deno --file {file} --report {report} -- "$API_TEST"' &&
+node "$JS" deno --file checked/repaired.txt -- "$API_TEST"
+```
+
+If Deno completed the suite with a failed test, continue at `lesstests join`
+to pick from the passing tests. Discard an interrupted run.
+
+Use named `Deno.test` callbacks. Deno's JUnit report lists steps separately and can
+repeat a name. The helper numbers matching parents in registration order and only
+registers selected parents for repair. Each `t.step` stays with its parent. A failed
+step fails the parent. With `@std/testing/bdd` a nested `describe` and its tests are steps
+of the outer suite. Only the last attempt owns traffic. Keep names, order and
+ignore conditions fixed. Await all requests. Leave out shared hooks, `only`, repeats,
+`Deno.test.each` and daily plans. Files run in separate processes, one at a time.
+
+The launcher grants access to the helper, the pick, `LESSTESTS_*` variables and
+the two log paths. Pass `--allow-env=NAME,OTHER` after `--` for additional variables.
+For Fresh I needed `DENO_DEPLOYMENT_ID,GITHUB_SHA,CI_COMMIT_SHA`. The other accepted
+options are `--no-check`, `--no-lock` and `--node-modules-dir=none`.
+[Keep the logs private](any-suite.md#keep-the-run-private).
+
 ### Playwright Test
 
 ```bash
