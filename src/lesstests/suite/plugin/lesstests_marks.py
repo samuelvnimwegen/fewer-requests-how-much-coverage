@@ -4,6 +4,7 @@ Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, a
 `PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -11,6 +12,25 @@ from pathlib import Path
 from typing import Any
 
 OPTION = "--lesstests-marks"
+DAILY = "--lesstests-daily"
+
+
+def sources(items: list[Any]) -> dict[str, str | None]:
+    """Hash each test file once, treating duplicate ids and missing files as unknown.
+
+    Returns:
+        The digest for each unambiguous node id.
+    """
+    files = {}
+    found = {}
+    for item in items:
+        if item.path not in files:
+            try:
+                files[item.path] = hashlib.sha256(item.path.read_bytes()).hexdigest()
+            except OSError:
+                files[item.path] = None
+        found[item.nodeid] = files[item.path] if item.nodeid not in found else None
+    return found
 
 
 class MarkWriter:
@@ -20,11 +40,18 @@ class MarkWriter:
         """Open the marks file, line buffered so a killed run still leaves the finished tests."""
         self._worker = worker
         self._file = open(path, "a" if worker else "w", buffering=1, encoding="utf-8")  # noqa: SIM115
+        self._sources: dict[str, str | None] = {}
         self._running: dict[str, dict[str, Any]] = {}
+
+    def pytest_collection_finish(self, session: Any) -> None:
+        """Capture the file contents before the first test runs."""
+        self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Note the start, before the first fixture of the test is set up."""
         self._running[nodeid] = {"test": nodeid, "start_ns": time.time_ns(), "outcome": "passed"}
+        if nodeid in self._sources:
+            self._running[nodeid]["source"] = self._sources[nodeid]
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome of setup, call and teardown."""
@@ -59,7 +86,8 @@ class MarkWriter:
 
 
 def pytest_addoption(parser: Any) -> None:
-    """Declare the option that names the marks file."""
+    """Declare the recording and daily options."""
+    parser.addoption(DAILY, help="leave out unchanged covered tests from a lesstests daily file")
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
     parser.addoption("--lesstests-urls", help="proxy URLs for the controller and each local xdist worker")
     parser.addoption("--lesstests-url-env", default="API_URL", help="variable the suite reads for its API URL")
@@ -85,25 +113,35 @@ def pytest_load_initial_conftests(early_config: Any) -> None:
 
 
 def pytest_configure(config: Any) -> None:
-    """Start writing when the option is given.
+    """Register the requested plugin.
 
     Raises:
-        UsageError: If workers lack dedicated proxies or the marks file cannot be opened.
+        UsageError: For incompatible options, distributed workers or an inaccessible file.
     """
     path = config.getoption(OPTION)
-    if path:
+    daily = config.getoption(DAILY)
+    if path or daily:
         from pytest import UsageError
 
         urls = config.getoption("--lesstests-urls")
         worker = getattr(config, "workerinput", {}).get("workerid")
         count = config.getoption("numprocesses", default=0)
         dist = config.getoption("dist", default="no")
+        if daily and (worker or count or dist != "no"):
+            raise UsageError(f"{DAILY} needs a serial run. Disable pytest-xdist with -n 0.")
         if not urls and (worker or count or dist != "no"):
             raise UsageError(f"{OPTION} needs a serial run. Disable pytest-xdist with -n 0 or use watch --workers.")
         if urls and dist == "each":
             raise UsageError("Disable xdist --dist=each. It repeats every test on every worker.")
         if urls and not worker and (not count or count != urls.count(",") or os.getenv("PYTEST_XDIST_WORKER")):
             raise UsageError("Use the xdist worker count and URLs printed by watch --workers.")
+        if daily:
+            if path:
+                raise UsageError(f"Do not combine {DAILY} with {OPTION}.")
+            from lesstests.suite.plugin.daily import Daily
+
+            config.pluginmanager.register(Daily(Path(daily)), "lesstests-daily")
+            return
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if urls and not worker:

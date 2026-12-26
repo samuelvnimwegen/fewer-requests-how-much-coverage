@@ -354,6 +354,12 @@ lesstests reduce --recording run/suite.jsonl --out pick
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
 
+## daily
+
+[Save covered tests to leave out on each push](daily.md) with
+`lesstests daily --run run --kept run/checked/repaired.txt --out daily.json`.
+Record with `LESSTESTS_SOURCES=1` first.
+
 ## known-bugs
 
 `known-bugs` counts how many hand labelled faults each saved version of a `select` run keeps. It reads the recording, the saved `selection/selection.json` and a labels file. It runs no test, makes no new pick and needs no RESTCov.

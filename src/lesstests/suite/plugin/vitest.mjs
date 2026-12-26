@@ -6,6 +6,7 @@ export default class extends TestRunner {
 
   onCollected(files) {
     for (const file of files) this.collect(file, []);
+    this.marks.applyDaily(test => { test.mode = "skip"; });
   }
 
   collect(suite, titles) {

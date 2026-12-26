@@ -241,6 +241,7 @@ class Mark:
     end_ns: int
     outcome: str
     worker: str | None = None
+    source: str | None = None
 
 
 class SuiteJoin:
@@ -284,7 +285,14 @@ class SuiteJoin:
                 if "control_error" in row:
                     raise ValueError(row["control_error"])
                 marks.append(
-                    Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("worker"))
+                    Mark(
+                        row["test"],
+                        int(row["start_ns"]),
+                        int(row["end_ns"]),
+                        row["outcome"],
+                        row.get("worker"),
+                        row.get("source"),
+                    )
                 )
         return cls(marks)
 

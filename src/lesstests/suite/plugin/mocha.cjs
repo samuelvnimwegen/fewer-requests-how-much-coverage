@@ -15,7 +15,16 @@ module.exports = class {
       if (active) marks.end(active, outcome);
       active = undefined;
     }
-    runner.on("start", () => collect(runner.suite));
+    runner.on("start", () => {
+      collect(runner.suite);
+      const omitted = new Set();
+      marks.applyDaily(test => omitted.add(test));
+      function filter(suite) {
+        suite.tests = suite.tests.filter(test => !omitted.has(test));
+        for (const child of suite.suites) filter(child);
+      }
+      if (omitted.size) filter(runner.suite);
+    });
     runner.on("suite", suite => {
       finish();
       marks.enter(suite);
