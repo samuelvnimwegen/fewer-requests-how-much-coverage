@@ -161,7 +161,9 @@ function readDaily(file) {
     throw invalid;
   }
   const { version, recorded, sources, dropped, opened = {} } = plan;
-  if (version !== 1 || !Number.isInteger(recorded) || !sources || !dropped || !opened ||
+  const workdays = "rotate" in plan;
+  if (version !== (workdays ? 2 : 1) || (workdays && !(Number.isInteger(plan.rotate) && plan.rotate > 1)) ||
+      !Number.isInteger(recorded) || !sources || !dropped || !opened ||
       typeof sources !== "object" || typeof dropped !== "object" || typeof opened !== "object" ||
       Array.isArray(sources) || Array.isArray(dropped) ||
       Object.entries(dropped).some(([test, ids]) => !Object.hasOwn(sources, test) || !Array.isArray(ids) ||
@@ -169,6 +171,24 @@ function readDaily(file) {
     throw invalid;
   }
   return plan;
+}
+
+// The same rule as rotation.py. Weekends keep the number of Friday.
+function rotate(plan) {
+  plan.day = process.env.LESSTESTS_DAY || new Date().toISOString().slice(0, 10);
+  const days = Date.parse(plan.day + "T00:00:00Z") / 864e5;
+  if (!Number.isInteger(days) || new Date(days * 864e5).toISOString().slice(0, 10) !== plan.day) {
+    throw new Error("Expected LESSTESTS_DAY as a date such as 2026-12-28.");
+  }
+  const monday = days + 719162;
+  const number = Math.floor(monday / 7) * 5 + Math.min(monday % 7, 4);
+  plan.due = {};
+  for (const [test, owners] of Object.entries(plan.dropped)) {
+    const turn = parseInt(require("node:crypto").createHash("sha256").update(test).digest("hex").slice(0, 8), 16);
+    if ((turn + number) % plan.rotate) continue;
+    plan.due[test] = owners;
+    delete plan.dropped[test];
+  }
 }
 
 function dailySummary(plan, cases) {
@@ -179,6 +199,12 @@ function dailySummary(plan, cases) {
   const hours = Math.max(0, Math.floor((Date.now() / 1000 - plan.recorded) / 3600));
   console.log(`lesstests: ${ran.length} ran, ${omitted.length} left out, ${changed.length} new or changed, ` +
     `recording ${Math.floor(hours / 24)}d ${hours % 24}h old`);
+  if (plan.rotate) {
+    const same = id => cases.has(id) && !changed.includes(cases.get(id));
+    const turns = Object.entries(plan.due).filter(([test, owners]) => [test, ...owners].every(same));
+    console.log(`${turns.length} of these ran because it was their turn. ` +
+      `Repeat this choice with LESSTESTS_DAY=${plan.day}.`);
+  }
   if (!rows.length) throw new Error("No tests reported. Check the runner configuration.");
   if (omitted.some(row => plan.dropped[row.test].some(id => cases.get(id)?.outcome !== "passed"))) {
     throw new Error("A covering test did not pass. Run the full suite without --daily.");
@@ -229,6 +255,7 @@ async function main() {
   if (["bun", "deno"].includes(runner) && (daily || urls)) throw Error("Use " + runner + " without --daily or --urls.");
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
   const plan = daily && readDaily(daily);
+  if (plan?.rotate) rotate(plan);
   process.env.LESSTESTS_DAILY = "";
   const proxies = urls ? urls.split(",") : [];
   if (urls && (!marks || proxies.length < 2 || new Set(proxies).size !== proxies.length || proxies.includes(""))) {

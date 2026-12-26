@@ -104,6 +104,21 @@ Exit 1 means at least half the planned omissions are lost or there were none.
 If the plan never saved any tests, run the full suite until it changes. Otherwise record again. Exit 0 means keep the plan. A missing or broken plan gives exit 2.
 Age alone does not trigger a new recording.
 
+## Run left out tests in turns
+
+A bug can break only a left out test whose requests look like those of a kept test. With `--rotate 7` each left out test
+still runs on one of every 7 workdays. This finds such a bug some workdays later, not on the push itself.
+It needs a daily run on each workday. A turn on a day without a run is lost until the next turn.
+
+```bash
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json --rotate 7
+```
+
+The turn follows from the test id and the date in UTC, so every machine chooses the same tests. Saturday and Sunday
+repeat the turns of Friday. Rows of a pytest function and of `test.each` take turns apart. A JUnit or TestNG method runs with all its rows.
+The run ends with `3 of these ran because it was their turn. Repeat this choice with LESSTESTS_DAY=2026-12-28.`
+Set that variable to repeat a red run on another day. An older lesstests refuses a plan with `--rotate`.
+
 ## GitHub Actions
 
 Save this as `.github/workflows/api.yml` on the default branch. The nightly job runs

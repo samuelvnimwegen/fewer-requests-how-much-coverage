@@ -1336,6 +1336,7 @@ class DailyCommand:
         parser.add_argument("--pick", type=Path, help="folder from reduce for a separately repaired list")
         parser.add_argument("--kept", type=Path, help="cover.txt or repaired.txt from this run")
         parser.add_argument("--out", type=Path, help="new JSON file for the daily run")
+        parser.add_argument("--rotate", type=int, metavar="N", help="run each left out test on one of every N workdays")
 
     def run(self, args: argparse.Namespace) -> None:
         """Export the exclusions or check whether enough remain useful.
@@ -1347,25 +1348,29 @@ class DailyCommand:
         if args.check:
             from lesstests.suite.daily_plan import DailyPlan
 
-            if args.kept or args.out or args.pick:
-                raise ValueError("--check does not take --kept, --pick or --out.")
+            if args.kept or args.out or args.pick or args.rotate is not None:
+                raise ValueError("--check does not take --kept, --pick, --out or --rotate.")
             current = set(RepairCommand.ids(args.current)) if args.current else None
             if DailyPlan(args.check).stale(current):
                 raise SystemExit(1)
             return
         if not args.kept or not args.out or args.current:
             raise ValueError("--run needs --kept and --out. Only --check takes --current.")
+        if args.rotate is not None and args.rotate < 2:
+            raise ValueError("--rotate needs at least 2 workdays. With 1 every test runs each time.")
         from lesstests.suite.daily import DailyPick
 
         pick = args.pick or args.kept.parent
         if not args.pick and args.kept.resolve() == (args.run / "checked/repaired.txt").resolve():
             pick = args.run / "pick"
         plan = DailyPick(args.run, RepairCommand.ids(args.kept), pick)
-        plan.save(args.out)
+        plan.save(args.out, args.rotate)
         if not plan.dropped:
             print("This plan leaves out no tests. Run the full suite until it changes.")
             return
         print(f"Up to {len(plan.dropped)} of {len(plan.sources)} tests can be left out. Review ids before committing.")
+        if args.rotate:
+            print(f"Each of them still runs on one of every {args.rotate} workdays.")
 
 
 class DailyJvmCommand:

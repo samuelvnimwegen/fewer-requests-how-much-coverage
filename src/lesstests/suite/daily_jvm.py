@@ -24,6 +24,7 @@ class DailyJvm:
             ValueError: If a test id cannot be passed to the JVM filter.
         """
         self.plan = DailyPlan(path)
+        self.rotation = self.plan.rotate()
         self.listener = Listener(runner)
         if any(test.count("#") != 1 or any(c in test for c in "\t\r\n/\\") for test in self.plan.sources):
             raise ValueError("Expected JVM test ids of the form Class#method.")
@@ -91,6 +92,9 @@ class DailyJvm:
             f"lesstests: {ran} ran, {len(omitted)} left out, {len(changed)} new or changed, "
             f"recording {hours // 24}d {hours % 24}h old"
         )
+        if self.rotation:
+            same = outcomes.keys() - changed
+            print(self.rotation.summary(sum(t in same and same.issuperset(o) for t, o in self.plan.due.items())))
         if not outcomes:
             print("No methods reported. Check the listener and build options.")
             return 1

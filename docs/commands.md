@@ -549,7 +549,8 @@ Matching items do not guarantee that the tests check the same things.
 `lesstests daily --run run --kept run/checked/repaired.txt --out daily.json`.
 Record with `LESSTESTS_SOURCES=1` first.
 Use [`lesstests daily --check daily.json`](daily.md#check-whether-to-record-again)
-to check a saved plan offline.
+to check a saved plan offline. Add [`--rotate 7`](daily.md#run-left-out-tests-in-turns) to run
+each left out test on one of every 7 workdays.
 
 ## daily-jvm
 
