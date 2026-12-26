@@ -159,6 +159,9 @@ class RustTests:
         print(f"Recorded {len(calls)} requests in {len(outcomes)} Rust tests in {path}.")
         if unanswered:
             print(f"{unanswered} with no answer.")
+        quiet = sum(outcomes[test] == "passed" for test in outcomes.keys() - {call.test for call in calls})
+        if quiet:
+            print(f"{quiet} passing test{'s' if quiet != 1 else ''} with no recorded request.")
         return "failed" not in outcomes.values()
 
     def run(self, port: int | None, selected: list[str] | None, report: Path | None) -> bool:

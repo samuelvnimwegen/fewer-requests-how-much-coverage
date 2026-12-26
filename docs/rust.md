@@ -98,6 +98,7 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
     --run 'python -m lesstests.suite.rust --lib --file {file} --report {report}'
 ```
 
-Only apps with the layer record requests. The layer reads both bodies into memory while
+Only apps with the layer record requests. If the last line counts passing tests with no
+recorded request, look there for an app without the layer. The layer reads both bodies into memory while
 recording, so avoid endless streams. A handler that panics leaves a request without
 an answer. Outside a recording the layer passes each request on unchanged.

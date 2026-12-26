@@ -248,3 +248,32 @@ def test_the_layer_is_copied_once(tmp_path: Path) -> None:
     assert "pub async fn record" in target.read_text()
     with pytest.raises(FileExistsError):
         RustTests.install(target)
+
+
+@pytest.mark.parametrize(
+    ("quiet", "notice"),
+    [
+        (0, ""),
+        (1, "1 passing test with no recorded request.\n"),
+        (2, "2 passing tests with no recorded request.\n"),
+    ],
+)
+def test_a_recording_counts_the_passing_tests_without_a_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], quiet: int, notice: str
+) -> None:
+    """Requirement: An app without the layer loses its requests. This count is the only sign of it."""
+    names = ["one", "two", "three"]
+    outcomes = {f"rust.api#{name}": "passed" for name in names} | {"rust.api#red": "failed", "rust.api#off": "skipped"}
+    tests = RustTests("api", Path("/api"))
+
+    def one(name: str, log: Path | None = None) -> str:
+        if log and name in names[quiet:]:
+            log.write_text("GET\t/pets\t\t0\t\n")
+        return outcomes[f"rust.api#{name}"]
+
+    monkeypatch.setattr(RustTests, "discover", lambda _: {test: test.removeprefix("rust.api#") for test in outcomes})
+    monkeypatch.setattr(RustTests, "_one", staticmethod(one))
+    tests.record(tmp_path / "suite.jsonl")
+    output = capsys.readouterr().out
+    assert output.endswith(notice)
+    assert ("no recorded request" in output) == bool(notice)
