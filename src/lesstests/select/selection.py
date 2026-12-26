@@ -113,19 +113,52 @@ class CoverBudget:
             The smallest cover, breaking ties by the fewest requests.
         """
         candidates = {test: coverage.per_test[test] for test in matrix.tests}
-        return SmallestCover().select(candidates, requests, coverage.of(matrix.tests))
+        return SmallestCover().select(candidates, requests, coverage.of(matrix.tests), matrix.traffic)
+
+
+class PoolTraffic[T](Protocol):
+    """Traffic that can be restricted to the eligible tests."""
+
+    def within(self, tests: Iterable[T]) -> Witnesses[T]:
+        """Keep only items witnessed by this pool.
+
+        Returns:
+            The items and their witnesses in the pool.
+        """
+        ...
 
 
 class CoverageMatrix[T: Ordered]:
     """Which tests reach which coverage items, plus the requests each test sends."""
 
-    def __init__(self, coverage: PerTest[T], requests: Mapping[T, int], tests: Iterable[T]) -> None:
-        """Build the matrix over the given tests. Items no test reaches are left out."""
+    def __init__(
+        self,
+        coverage: PerTest[T],
+        requests: Mapping[T, int],
+        tests: Iterable[T],
+        traffic: PoolTraffic[T] | None = None,
+    ) -> None:
+        """Build the matrix over the given tests. Items no test reaches are left out.
+
+        With `traffic`, every traffic item that one of the tests shows is one more item, after the RESTCov items.
+        """
         self.tests: list[T] = sorted(tests)
         self.requests = [requests[test] for test in self.tests]
-        self.items: list[Any] = sorted({item for test in self.tests for item in coverage.per_test[test].items})
+        reached = sorted({item for test in self.tests for item in coverage.per_test[test].items})
+        self.traffic = traffic.within(self.tests) if traffic is not None else None
+        families = self.traffic.witnesses if self.traffic is not None else {}
+        shown = sorted((name, *item) for name, items in families.items() for item in items)
+        self.items: list[Any] = [*reached, *shown]
         index = {item: number for number, item in enumerate(self.items)}
         self.reaches = [sorted(index[item] for item in coverage.per_test[test].items) for test in self.tests]
+        if not shown:
+            return
+        rows = dict(zip(self.tests, self.reaches, strict=True))
+
+        # The traffic items come in rising order, so every row stays sorted.
+        for name, *item in shown:
+            for test in families[name][tuple(item)]:
+                rows[test].append(index[name, *item])
 
 
 class RandomSelector:

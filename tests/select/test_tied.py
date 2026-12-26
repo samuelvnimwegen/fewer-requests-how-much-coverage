@@ -7,6 +7,7 @@ import pytest
 from fake_restcov import FakeRestCov
 
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
+from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select import tied
@@ -302,6 +303,17 @@ def test_tied_picks_count_parameter_values_when_selected_does(tmp_path: Path) ->
     study = SelectionStudy(
         recording, coverage, restcov, [Budget(0.5)], 8, 1, baselines=[TiedPicks()], parameter_values=True
     )
+    suites = study.run(tmp_path / "selection")
+    assert len(suites) == 9
+    assert all(_test("b") in suite.tests and suite.coverage == coverage.full for suite in suites)
+
+
+def test_tied_picks_count_traffic_when_selected_does(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    traffic = TrafficCoverage({"fields": {("GET /x", "flag"): {_test("b")}}})
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], 8, 1, baselines=[TiedPicks()], traffic=traffic)
     suites = study.run(tmp_path / "selection")
     assert len(suites) == 9
     assert all(_test("b") in suite.tests and suite.coverage == coverage.full for suite in suites)

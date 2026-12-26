@@ -33,7 +33,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
 | `coverage/values.py` | Parameter value coverage, the eighth criterion, counted by the tool |
-| `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
+| `coverage/traffic.py` | The traffic items: commands, modes, fields, readbacks and disagreements |
+| `coverage/failures.py` | Why a red test failed, read from the TestNG or JUnit XML report of its run |
 | `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
 | `suite/watch.py` | `watch` and `join`: the traffic of a whole suite run, joined with the times of its tests |
 | `suite/plugin/` | The pytest plugin that writes those times |

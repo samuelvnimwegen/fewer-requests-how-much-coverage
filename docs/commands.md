@@ -63,6 +63,7 @@ uv run lesstests join --run runs/meili
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
+| `--traffic` | With `--budgets`, the traffic families that count as items next to RESTCov, such as `disagreements`, see below |
 | `--baselines` | The suites Selected is compared with: `random`, `length-matched-random`, `greedy`, `fast++` and `tied` (default `random length-matched-random`), see below |
 | `--draws` | How many suites per budget each baseline with a seed draws (default 30) |
 | `--seed` | The seed of the draws |
@@ -140,13 +141,13 @@ One draw may take 600 seconds. If the solver has not proven the lowest weight by
 
 **The draws are not spread evenly over the tied picks.** Every tied pick can be drawn, because each one is the lightest for some weights. But a pick that is the lightest for more of the possible weights comes out more often. Tests that can stand in for each other, with the same items and the same requests, do get the same chance. So read the rows as "what other exact answers look like", not as a fair sample of all of them. Selected itself can be drawn too.
 
-In both report tables the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, and how many are Selected itself when there are any, like `Tied picks (97 different in 100 draws, 2 equal to Selected)`. When Selected is the only tied pick, every draw is Selected and the row says so. Every draw loses the same number of items among those Selected counts and sends the same number of requests. With `--parameter-values`, Selected and the tied picks count parameter values too. Otherwise the "All" column can differ between draws because it includes measured parameter values. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
+In each budget table the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, and how many are Selected itself when there are any, like `Tied picks (97 different in 100 draws, 2 equal to Selected)`. When Selected is the only tied pick, every draw is Selected and the row says so. Every draw loses the same number of items among those Selected counts and sends the same number of requests. The count includes any traffic families given with `--budgets`. With `--parameter-values`, Selected and the tied picks count parameter values too. The "All" column includes measured parameter values and excludes traffic, so it can differ between draws. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
 
 The draws use the seeds of Random, one per budget and draw number, so adding the baseline or a budget changes no other suite of the study. Draw `n` of the tied picks and draw `n` of Random read the same random numbers from that seed, as FAST++ does. The first weights of a tied draw follow the numbers that chose the tests of the Random draw, so the two picks share slightly more tests than two independent picks would. The means of both baselines are not biased by this. But the two are linked draw by draw, so do not treat tied draw `n` and Random draw `n` as independent.
 
 ### Regression and smoke suites
 
-The budget study also builds the two suites without a budget that the scope names, with the exact program of Selected. The regression suite is the fewest tests that keep every RESTCov item the pool reaches. The smoke suite is the fewest tests that keep every operation the pool reaches. The report gives their tests and requests, and the items each loses against the full suite. The exact regression suite has the same target as `--budgets cover` without `--parameter-values`.
+The budget study also builds the two suites without a budget that the scope names, with the exact program of Selected. The regression suite is the fewest tests that keep every RESTCov item the pool reaches. The smoke suite is the fewest tests that keep every operation the pool reaches. The report gives their tests and requests, and the items each loses against the full suite. The exact regression suite has the same target as `--budgets cover` without `--parameter-values` or `--traffic`.
 
 When `greedy` is one of the baselines, Greedy builds both suites too. It stops adding tests when the set is reached, so its suites can be larger than the exact ones.
 
@@ -173,8 +174,31 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `modes` | One operation sent one value of a boolean or choice field. Only fields with two through twelve observed values count. Choice names end in type, method, strategy, strategyCode, rule, frequency, calculation or enabled. |
 | `fields` | One operation sent a JSON leaf field. Array positions count as the same path. |
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
+| `disagreements` | A red test failed a check: the operation of its last request, the expected value and the found value. See below. |
 
-`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, baselines, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, baselines, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required RESTCov items, so a cover can be infeasible. A traffic item that no passing test shows is no target then, as in the budget study.
+
+### Keeping one red test per disagreement
+
+A red test says that the service and the test disagree. RESTCov sees only the traffic, so a red test that reaches the same items as a green one can go. With `--traffic disagreements`, Select reads the failed check of every red test from the report in the `testng/` folder of the recording, and keeps at least one test for each distinct item made from it. An item is coarser than a check, as the list below says.
+
+```bash
+uv run lesstests select --recording runs/petstore-single --traffic disagreements --budgets 75 50 25 cover
+uv run lesstests select --recording runs/petstore-single --objective tests --traffic disagreements
+```
+
+The first command is the budget study with one more kind of item. At a percentage, Selected keeps the most RESTCov items and disagreements together. At `cover` it keeps all of them that the pool shows. Any family can be given this way. `--objective` and `--traffic-share` still belong to the minimum cover alone. The second command is that minimum cover.
+
+How an item is made:
+
+* The report is `testng-results.xml` from TestNG, or a `TEST-*.xml` file in the JUnit XML format.
+* The expected and the found value come from the message, such as `expected [400] but found [404]`. Words in front of them are left out. A message with no such pair gives the exception and its message as the found value.
+* A failed check that prints no values of its own, such as `assertTrue`, reads `expected [true] but found [false]`. So different checks on one operation can become one item. On the VAmPI multi agent suite six red tests on `POST /users/v1/login` share the item `true`, `false`, and three of them look for three different error texts in the answer.
+* A timeout message names the test itself. That name is masked, so tests that time out on one operation share an item.
+* The operation is that of the last request the test sent, since a failed check stops the test. A red test that sent no request has no item. A teardown that sends requests after the failure moves the item to the wrong operation.
+* Ids and made up values are masked, so two tests that differ only in those share one item. A UUID, a date or time and a run of four or more digits get a fixed word. So does every value of four or more characters that the test sent in a path, a query or a JSON body. Three digits stay, so a status code keeps its meaning.
+
+With `--passing-only` no red test can be picked, so no disagreement is kept, in the budget study and in the minimum cover.
 
 ## reduce
 

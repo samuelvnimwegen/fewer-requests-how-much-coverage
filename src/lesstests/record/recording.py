@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, Self
 
+from lesstests.coverage.failures import Failure, FailureReports
 from lesstests.coverage.jacoco import NoServerCoverage, ServerCoverage
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Proxy
@@ -182,6 +183,20 @@ class Recording:
             except (KeyError, ValueError, TypeError) as error:
                 raise ValueError(f"{path}: not a test record: {error}") from error
         return sorted(records, key=lambda record: record.test)
+
+    def failures(self) -> dict[JavaTest, Failure]:
+        """Read why each red test failed from the report of its run, in the `testng` folder.
+
+        Returns:
+            The failure per red test. A red test without a readable report is left out.
+        """
+        found = {}
+        for record in self.records():
+            if record.outcome is not Outcome.PASSED:
+                failure = FailureReports.failure(self.folder / "testng" / record.test.id, record.test)
+                if failure is not None:
+                    found[record.test] = failure
+        return found
 
     def logs_of(self, test: JavaTest) -> Path:
         """Find the RESTCov log folder of one test.

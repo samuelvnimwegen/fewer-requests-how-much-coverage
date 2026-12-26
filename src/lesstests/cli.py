@@ -408,7 +408,7 @@ class CoverCommand(RecordingCommand):
         """Declare the minimum cover and its traffic constraints."""
         super().add_arguments(parser)
         parser.add_argument("--objective", choices=["tests"], help="keep the fewest tests, then the fewest requests")
-        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks")
+        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks,disagreements")
         parser.add_argument("--traffic-share", type=float, help="minimum share of enabled traffic items, default 1")
 
     @staticmethod
@@ -480,6 +480,7 @@ class SelectCommand(CoverCommand):
         Raises:
             SystemExit: If the settings conflict or requested parameter values cannot be read.
         """
+        from lesstests.coverage.traffic import TrafficCoverage
         from lesstests.record.recording import Recording
         from lesstests.select.baselines import DEFAULT_BASELINES, BaselineCatalog
         from lesstests.select.filling import FILLING_RULES
@@ -487,21 +488,32 @@ class SelectCommand(CoverCommand):
         from lesstests.select.study import CoverStudy, SelectionStudy
 
         options = self.options(args)
-        if options and any(value is not None for value in (args.budgets, args.draws, args.seed, args.baselines)):
-            raise SystemExit("Budgets, baselines, draws and seed apply only to the fixed budget study")
-        if options and args.parameter_values:
+
+        # Families next to budgets join the budget study. An objective or a share asks for the minimum cover.
+        budgeted = args.budgets is not None and args.objective is None and args.traffic_share is None
+        if (
+            options
+            and not budgeted
+            and any(value is not None for value in (args.budgets, args.draws, args.seed, args.baselines))
+        ):
+            raise SystemExit(
+                "Budgets, baselines, draws and seed apply only to the fixed budget study. "
+                "It takes --traffic, but not --objective or --traffic-share"
+            )
+        if options and not budgeted and args.parameter_values:
             raise SystemExit("Parameter values apply only to the fixed budget study")
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
-        coverage = self.coverage(recording, restcov, values=options is None)
+        coverage = self.coverage(recording, restcov, values=options is None or budgeted)
         if args.parameter_values and not coverage.has_values:
             raise SystemExit("Parameter values need the API description the recording names, and it is missing")
         out = recording.folder / "selection"
         code = JaCoCoOption.recording_code(args, recording)
-        if options is not None:
+        if options is not None and not budgeted:
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
             rule = FILLING_RULES[args.filling_rule]
+            traffic = TrafficCoverage.of(recording, coverage.full, options.families) if options else None
             try:
                 study = SelectionStudy(
                     recording,
@@ -515,6 +527,7 @@ class SelectCommand(CoverCommand):
                     baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
                     filling_rule=rule,
                     parameter_values=args.parameter_values,
+                    traffic=traffic,
                 )
             except ValueError as error:
                 raise SystemExit(str(error)) from error

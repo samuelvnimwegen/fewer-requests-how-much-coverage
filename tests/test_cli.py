@@ -873,6 +873,70 @@ def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
     assert path.read_text() == original
 
 
+def _red_recording(tmp_path: Path) -> Recording:
+    """Two red tests fail the same check, one fails another, and one green test reaches the same path."""
+    (tmp_path / "spec.json").write_text(json.dumps({"paths": {"/orders": {"get": {}}}}))
+    recording = Recording(tmp_path / "red")
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    messages = {"green": None, "first": "expected [400]", "second": "expected [400]", "third": "expected [401]"}
+    for name, message in messages.items():
+        exchange = Exchange(HttpRequest("GET", "/orders", Headers(), Body()), HttpResponse(200, "", Headers(), Body()))
+        outcome = Outcome.PASSED if message is None else Outcome.FAILED
+
+        # The second request of `second` makes `first` the cheaper witness of the check they share.
+        exchanges = [exchange] * (2 if name == "second" else 1)
+        recording.save(RecordedTest(JavaTest("suite.Api", name), outcome, 1.0, exchanges))
+        if message is not None:
+            folder = recording.folder / "testng" / f"suite.Api.{name}"
+            folder.mkdir(parents=True)
+            (folder / "testng-results.xml").write_text(
+                f'<testng-results><class name="suite.Api"><test-method name="{name}" status="FAIL">'
+                f'<exception class="java.lang.AssertionError"><message>{message} but found [200]</message>'
+                "</exception></test-method></class></testng-results>"
+            )
+    return recording
+
+
+def test_disagreements_join_the_budget_study_and_the_minimum_cover(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Select keeps one red test per distinct failed check, at a budget and in the cover."""
+    recording = _red_recording(tmp_path)
+    common = ["select", "--recording", str(recording.folder), "--restcov", "fake", "--traffic", "disagreements"]
+    saved = recording.folder / "selection" / "selection.json"
+
+    cli.main([*common, "--budgets", "cover", "25", "--draws", "2"])
+    result = json.loads(saved.read_text())
+    selected = {v["budget"]: v for v in result["versions"] if v["version"] == "selected"}
+    assert result["traffic"] == {"disagreements": 2} and result["red"] == {"tests": 3, "items": 0}
+    assert selected["cover"]["tests"] == ["suite.Api.first", "suite.Api.third"]
+    assert selected["cover"]["traffic"] == {"disagreements": 2}
+    assert selected[0.25]["kept"] == 1 and selected[0.25]["traffic"] == {"disagreements": 1}
+    assert "Disagreements lost" in (recording.folder / "selection" / "report.md").read_text()
+
+    cli.main([*common, "--objective", "tests"])
+    group = json.loads(saved.read_text())["groups"]["Select"]
+    assert group["tests"] == ["suite.Api.first", "suite.Api.third"] and group["traffic"] == {"disagreements": 2}
+
+    cli.main([*common, "--budgets", "cover", "--passing-only"])
+    passing = json.loads(saved.read_text())["versions"][0]
+    assert passing["tests"] == ["suite.Api.green"] and passing["traffic"] == {"disagreements": 0}
+
+    # No passing test shows a disagreement, so the minimum cover of the passing pool must not ask for one.
+    cli.main([*common, "--objective", "tests", "--passing-only"])
+    groups = json.loads(saved.read_text())["groups"]
+    assert groups["Select"]["tests"] == ["suite.Api.green"] and groups["Select"]["traffic"] == {"disagreements": 0}
+    assert groups["Original"]["traffic"] == {"disagreements": 2}
+
+
+@pytest.mark.parametrize("options", [["--objective", "tests"], ["--traffic-share", "0.5"], ["--draws", "2"]])
+def test_a_minimum_cover_still_refuses_the_options_of_the_budget_study(options: list[str]) -> None:
+    """Requirement: Only families next to budgets join the budget study."""
+    budgets = [] if options[0] == "--draws" else ["--budgets", "50"]
+    with pytest.raises(SystemExit, match="apply only to the fixed budget study"):
+        cli.main(["select", "--recording", "missing", "--traffic", "disagreements", *budgets, *options])
+
+
 def _labels_file(folder: Path, **tests: dict[str, Any]) -> Path:
     path = folder / "labels.json"
     path.write_text(json.dumps({"fault_labels": ["Bug"], "groupings": ["as made"], "tests": tests}))
@@ -1116,3 +1180,39 @@ assert unused.isdisjoint(sys.modules)
 """
     subprocess.run([sys.executable, "-c", script, recording, tmp_path / "out"], check=True)
     assert (tmp_path / "out" / "cover.txt").read_text() == "a\n"
+
+
+def test_budget_traffic_combines_with_parameter_values_and_baselines(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _red_recording(tmp_path)
+    cli.main(
+        [
+            "select",
+            "--recording",
+            str(recording.folder),
+            "--restcov",
+            "fake",
+            "--traffic",
+            "disagreements",
+            "--budgets",
+            "cover",
+            "--parameter-values",
+            "--baselines",
+            "greedy",
+            "tied",
+            "--draws",
+            "2",
+        ]
+    )
+    folder = recording.folder / "selection"
+    result = json.loads((folder / "selection.json").read_text())
+    assert result["parameter_values"]
+    assert result["traffic"] == {"disagreements": 2}
+    assert [v["version"] for v in result["versions"]] == ["selected", "greedy", "tied", "tied"]
+    assert all(
+        v["tests"] == ["suite.Api.first", "suite.Api.third"] for v in result["versions"] if v["version"] != "greedy"
+    )
+    report = (folder / "report.md").read_text().split("## What the red tests show")[1]
+    assert "| Greedy | 1 | 0 | 1 | 1 |" in report
+    assert "| Tied picks (" in report
