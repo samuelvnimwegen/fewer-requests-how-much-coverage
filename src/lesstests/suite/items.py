@@ -98,17 +98,26 @@ class TrafficItems:
         readbacks: dict[str, ReadbackState] = defaultdict(ReadbackState)
         families = STAND_INS | FAMILIES
         modes: dict[Item, set[str]] = defaultdict(set)
+        del families["readbacks"]
+        repeated: dict[tuple[str, str, int, bytes, bytes], tuple[str, list[Item]]] = {}
         for call in calls:
             test = call.test
-            requests = [Request(call.exchange, self.shapes.operation(call))]
-            # Only readbacks need earlier calls. A recording may interleave requests of different tests.
-            families["readbacks"] = readbacks[test]
-            for name, family in families.items():
-                for item in family.items(requests):
-                    if name == "modes":
-                        modes[name, *item].add(test)
-                    else:
-                        found[test].add((name, *item))
+            key = call.method, call.target, call.status, call.request_body, call.answer_body
+            short = len(call.target) + len(call.request_body) + len(call.answer_body) <= 1024
+            saved = repeated.get(key) if short else None
+            operation, items = saved or (self.shapes.operation(call), [])
+            requests = [Request(call.exchange, operation)]
+            if saved is None:
+                items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
+                if short and len(repeated) < 4096:
+                    repeated[key] = operation, items
+            for item in items:
+                if item[0] == "modes":
+                    modes[item].add(test)
+                else:
+                    found[test].add(item)
+            # Even identical reads can have different earlier writes.
+            found[test].update(("readbacks", *item) for item in readbacks[test].items(requests))
             remaining[test] -= 1
             if not remaining[test]:
                 del readbacks[test]

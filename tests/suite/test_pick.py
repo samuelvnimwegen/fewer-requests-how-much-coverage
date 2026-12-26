@@ -197,3 +197,102 @@ def test_reduce_refuses_a_recording_that_changes_while_reading(
         cli.main(["reduce", "--recording", str(path), "--out", str(out)])
     assert stopped.value.code == 2
     assert not out.exists()
+
+
+def test_reduce_decodes_each_line_only_once_when_the_calls_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "suite.jsonl"
+    recording = _recording()
+    recording.calls.append(Call("t::one", "POST", "/x", 201, b"y" * 8000, b'{"value":3}'))
+    recording.save(path)
+    original = Call.from_dict
+    seen = []
+
+    def decode(raw: dict[str, object]) -> Call:
+        call = original(raw)
+        seen.append(call)
+        return call
+
+    monkeypatch.setattr(Call, "from_dict", staticmethod(decode))
+    cli.main(["reduce", "--recording", str(path), "--out", str(tmp_path / "out"), "--report"])
+    assert seen == recording.calls
+
+
+def test_repeated_calls_keep_their_own_readbacks_and_modes() -> None:
+    tests = ["create", "read", "other"]
+    calls = [
+        Call("create", "POST", "/books", 201, b'{"type":"a"}', b'{"resourceId":7}'),
+        Call("read", "GET", "/books/7", 200, answer_body=b'{"type":"a"}'),
+        Call("create", "GET", "/books/7", 200, answer_body=b'{"type":"a"}'),
+        Call("other", "POST", "/books", 201, b'{"type":"b"}', b'{"resourceId":7}'),
+        Call("other", "GET", "/books/7", 200, answer_body=b'{"type":"a"}'),
+    ]
+    picker = SuitePicker(SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls))
+    assert picker.families(["create"])["readbacks"] == 1
+    assert picker.families(["read", "other"])["readbacks"] == 0
+    assert picker.families(tests)["modes"] == 2
+
+
+def test_cached_calls_restore_original_bytes_and_counts(tmp_path: Path) -> None:
+    from lesstests.suite.layout import SuiteFile
+
+    path = tmp_path / "suite.jsonl"
+    data = gzip.compress(b"text") + bytes(range(256)) * 20
+    calls = [
+        Call("t", "POST", "/books", 200, request, answer)
+        for request, answer in ((data, b""), (b"x", data), (data, data))
+    ]
+    recording = SuiteRecording(["t"], {"t": "passed"}, calls)
+    recording.save(path)
+    with path.open(encoding="utf-8") as file:
+        source = SuiteFile(file, remember=True)
+        for _ in range(3):
+            assert list(source) == calls
+            assert source.requests == recording.requests
+
+
+def test_call_cache_discards_a_partial_pass_when_the_limit_is_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import StringIO
+
+    from lesstests.suite.layout import SuiteFile
+
+    call = Call("t", "POST", "/books", 200, answer_body=b"x" * 4096)
+    count = 0
+
+    def decode(raw: dict[str, object]) -> Call:
+        nonlocal count
+        count += 1
+        return call
+
+    monkeypatch.setattr(Call, "from_dict", staticmethod(decode))
+    head = json.dumps({"tests": ["t"], "outcomes": {"t": "passed"}})
+    source = SuiteFile(StringIO(head + "\n" + "{}\n" * 4097), remember=True)
+    for index in range(1, 4):
+        assert list(source) == [call] * 4097
+        assert source.requests == {"t": 4097}
+        assert count == index * 4097
+
+
+def test_no_more_compression_after_an_incompressible_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import random
+    import zlib
+
+    from lesstests.suite.layout import SuiteFile
+
+    path = tmp_path / "suite.jsonl"
+    data = random.Random(822).randbytes(40_000)
+    calls = [Call("t", "GET", "/books", 200, answer_body=data)] * 8
+    SuiteRecording(["t"], {"t": "passed"}, calls).save(path)
+    original = zlib.compress
+    attempts = 0
+
+    def compress(body: bytes, level: int, wbits: int) -> bytes:
+        nonlocal attempts
+        attempts += 1
+        return original(body, level, wbits)
+
+    monkeypatch.setattr(zlib, "compress", compress)
+    with path.open(encoding="utf-8") as file:
+        source = SuiteFile(file, remember=True)
+        for _ in range(3):
+            assert list(source) == calls
+    assert attempts == 1
