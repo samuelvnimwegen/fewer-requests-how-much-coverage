@@ -144,7 +144,7 @@ class Commands:
         """
         for request in requests:
             query = urlsplit(request.exchange.request.target).query
-            for value in parse_qs(query).get("command", []):
+            for value in parse_qs(query, errors="surrogateescape").get("command", []):
                 yield request.operation, value
 
 
