@@ -70,6 +70,8 @@ class DailyJvm:
         changed = set()
         if marks.is_file():
             for row in LogStatus.rows(marks):
+                if "error" in row:
+                    raise ValueError(row["error"])
                 test = row["test"]
                 outcomes.setdefault(test, set()).add(row["outcome"])
                 if not row.get("source") or row["source"] != self.plan.sources.get(test):

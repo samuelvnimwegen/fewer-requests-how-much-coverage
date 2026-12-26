@@ -360,3 +360,36 @@ class Crash {
                 SuiteJoin.read(path)
             with pytest.raises(ValueError, match="interrupted"):
                 SuiteJoin([]).recording(tmp_path / "exchanges.jsonl")
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_one_fork_cannot_certify_the_log_after_another_fork_was_refused(tmp_path: Path) -> None:
+    harness = tmp_path / "Concurrent.java"
+    harness.write_text("""
+package lesstests;
+class Concurrent {
+    public static void main(String[] args) throws Exception {
+        SuiteMark.begin();
+        if (args.length == 0) {
+            var other = new ProcessBuilder("java", "-cp", ".", "lesstests.Concurrent", "second").start();
+            if (other.waitFor() == 0) throw new AssertionError("Second fork must fail");
+        }
+        SuiteMark mark = new SuiteMark();
+        mark.test = "Api#one";
+        mark.end = SuiteMark.now();
+        mark.write();
+        SuiteMark.finish();
+    }
+}
+""")
+    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    path = tmp_path / "marks.jsonl"
+    subprocess.run(
+        ["java", "-cp", ".", "lesstests.Concurrent"],
+        cwd=tmp_path,
+        env={**os.environ, "LESSTESTS_MARKS": str(path)},
+        check=True,
+        timeout=30,
+    )
+    with pytest.raises(ValueError, match="one fork"):
+        SuiteJoin.read(path)

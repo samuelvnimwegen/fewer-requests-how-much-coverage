@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -94,9 +95,20 @@ final class SuiteMark {
         String path = System.getenv("LESSTESTS_MARKS");
         if (path == null) return;
         Path marks = Path.of(path);
+        Path owner = marks.resolveSibling(marks.getFileName() + ".active");
         try {
+            if (!finished) {
+                try {
+                    Files.createFile(owner);
+                } catch (FileAlreadyExistsException overlap) {
+                    // A later successful finish cannot erase the refusal of another fork.
+                    append(marks, "{\"error\":\"Overlapping or interrupted JVM plans. Use one fork and a fresh run folder.\"}\n");
+                    throw overlap;
+                }
+            }
             if (afterTest != null) status(marks.resolveSibling("exchanges.jsonl"), finished);
             status(marks, finished);
+            if (finished) Files.delete(owner);
         } catch (IOException | NoSuchAlgorithmException error) {
             broken = true;
             throw new IllegalStateException("Cannot verify the test logs. Use a fresh run folder.", error);
