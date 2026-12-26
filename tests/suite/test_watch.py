@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -14,6 +15,7 @@ from threading import Thread
 import pytest
 
 from lesstests import cli
+from lesstests.record import proxy
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
@@ -91,6 +93,7 @@ def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path,
         urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets")
     (row,) = [json.loads(line) for line in (tmp_path / "exchanges.jsonl").read_text().splitlines()]
     assert "error" in row
+    assert 0 < row["sent_ns"] <= row["ns"]
     join = SuiteJoin([Mark("t::a", 0, row["ns"] + 1, "passed")])
     recording = join.recording(tmp_path / "exchanges.jsonl")
     assert (recording.calls, recording.unowned, join.unanswered) == ([], 0, 1)
@@ -211,3 +214,52 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert layout.read_bytes() == content
     assert head.head == expected.head
     assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
+
+
+def test_a_late_answer_belongs_to_the_test_that_sent_the_request(
+    api: Address, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    received = []
+    reply = _Api.do_POST
+
+    def after_test(handler: _Api) -> None:
+        received.append(time.time_ns())
+        reply(handler)
+
+    monkeypatch.setattr(_Api, "do_POST", after_test)
+    with (
+        Watch(Address("127.0.0.1", 0), api, tmp_path) as watch,
+        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets", data=b"") as answer,
+    ):
+        assert answer.status == 201
+    boundary = received[0]
+    join = SuiteJoin([Mark("sender", 0, boundary, "passed"), Mark("next", boundary + 1, time.time_ns(), "passed")])
+    exchanges = tmp_path / "exchanges.jsonl"
+    assert [call.test for call in join.recording(exchanges).calls] == ["sender"]
+    row = json.loads(exchanges.read_text())
+    assert 0 < row["sent_ns"] <= boundary < row["ns"]
+
+
+def test_a_late_answer_does_not_move_an_unowned_request_into_a_test(tmp_path: Path) -> None:
+    join = SuiteJoin([Mark("test", 10, 20, "passed"), Mark("later", 30, 40, "passed")])
+    rows = [dict(json.loads(_exchange(answer)), sent_ns=sent) for sent, answer in [(9, 15), (21, 35), (20, 45)]]
+    rows.append(json.loads(_exchange(32)))
+    (tmp_path / "exchanges.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    head, count = join.write(tmp_path)
+    assert (head.unowned, count, join.unanswered) == (2, 2, 0)
+    assert [c.test for c in SuiteRecording.load(tmp_path / "suite.jsonl").calls] == ["test", "later"]
+
+
+def test_a_failed_write_after_an_answer_is_not_another_request(
+    api: Address, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def disconnected(*args: object) -> None:
+        raise BrokenPipeError("client timed out")
+
+    monkeypatch.setattr(proxy._ForwardingHandler, "_send_response", disconnected)
+    with Watch(Address("127.0.0.1", 0), api, tmp_path) as watch, pytest.raises(ConnectionError):
+        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets", data=b"")
+    join = SuiteJoin([Mark("sender", 0, time.time_ns(), "passed")])
+    recording = join.run_folder(tmp_path)
+    assert (len(recording.calls), recording.unowned, join.unanswered) == (1, 0, 0)
+    assert "client timed out" in (tmp_path / "exchanges.jsonl").read_text()

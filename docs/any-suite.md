@@ -15,8 +15,8 @@ One JSON lines file. The first line is the head, and every other line is one req
 |---|---|
 | `tests` | Every test of the run, in run order, by the id the suite's own runner takes |
 | `outcomes` | `passed`, `failed` or `skipped` per test |
-| `unowned` | How many requests were answered while no test was running. They are counted and not kept. |
-| `test` | The test that was running when the request was answered |
+| `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
+| `test` | The test that was running when the proxy received the request |
 | `target` | The path and query as sent |
 | `request_body`, `answer_body` | The raw bodies in base64. A gzip body may stay compressed. |
 
@@ -41,12 +41,14 @@ lesstests join --run runs/meili
 
 | File in the run folder | Written by | What it holds |
 |---|---|---|
-| `exchanges.jsonl` | `watch` | One line per request with its answer and the time the answer came back. No headers. A request the API never answered has a line with its error, and `join` counts those. |
+| `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
 | `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
 | `suite.jsonl` | `join` | The layout above |
 
-* The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. A stream ended this way uses the time the reply began so it can still belong to the test that read it. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
-* A request belongs to the test that was running when its answer came back. A test runs from before its first fixture to after its last cleanup.
+* The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
+* The proxy dates each request after reading its headers and before reading its body, even on a reused connection. A large upload, a stream or a slow answer stays with the test running at that time. A client timeout can end the test before the answer arrives. For older files without `sent_ns`, `join` uses `ns`. Record again to correct late answers.
+* A test runs from before its first fixture to after its last cleanup. A request just before or after that window belongs to another test if one is running. Otherwise it is unowned. The clock cannot distinguish a background poll from the current test's own request. Stop other callers or keep them off the proxy.
+* A request with no answer from the API counts once as unanswered and stays out of the layout. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * The tests must run one after another. With `pytest-xdist` two tests run at the same moment, and a time can not tell them apart.
