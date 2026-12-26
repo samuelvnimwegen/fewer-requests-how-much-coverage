@@ -94,6 +94,39 @@ A test differs when its outcome differs, when its list of method, path and statu
 
 A test whose only differences sit in the bodies of answers with a 5xx status, such as a stack trace, is listed apart under `Only the body of a server error differs:`. It counts under `error_bodies` and not under `differ` or `fields`. A test whose status differs is never in this group, since its calls differ. `compare` exits with 0 whatever differs, as it did before, so a run where only error bodies differ also exits with 0.
 
+## auto
+
+Run a pytest suite once, record the traffic and pick tests. Add `--repair` to
+run the pick and check it. See the [quick start](quick-start.md).
+
+```bash
+lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -m pytest tests
+```
+
+| Option | What it does |
+|---|---|
+| `--upstream` | HTTP API port or host:port |
+| `--listen` | Proxy port or host:port, by default a free port on 127.0.0.1 |
+| `--port-env` | Variable the suite reads for the port, by default `API_PORT` |
+| `--url-env` | Instead set this variable to the base URL, such as `http://127.0.0.1:8001` |
+| `--out` | A new folder for the files of `watch` and `join`, with `pick/` for `reduce` and `checked/` for `repair` |
+| `--budget` | `cover` by default, or a percentage such as `50` |
+| `--before` | Shell command to reset the API before the original suite and each repair run |
+| `--repair` | Check with the same `pytest` or `python -m pytest` launcher, or supply a [repair command](#repair) |
+
+Put the suite command after `--` and run tests in sequence from the pytest project root.
+The command gets the proxy address and the standalone marks plugin through
+`PYTHONPATH` and `PYTEST_ADDOPTS`. Its environment only needs pytest and the
+suite's own dependencies. Repair and resets get the real API address. For a
+custom launcher or extra flags, give the repair command explicitly, for example
+`--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
+The default launcher drops all original arguments, including test paths.
+
+A failed suite keeps its exit code and makes no pick. For a test failure,
+inspect `suite.jsonl` or run [reduce](#reduce) on it separately. No requests
+in tests or a final list that did not pass every check gives exit code 1.
+Ctrl+C stops the runner and exits with 130. Use a new folder to try again.
+
 ## watch and join
 
 `watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).

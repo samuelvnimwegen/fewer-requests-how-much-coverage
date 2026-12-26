@@ -422,6 +422,51 @@ class WatchCommand:
         watch.serve(ready)
 
 
+class AutoCommand:
+    """Record a suite, pick tests and optionally check the pick."""
+
+    name = "auto"
+    help = "record and reduce a pytest suite in one command, with optional repair"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the proxy, runner and reduction options."""
+        parser.add_argument(
+            "--listen", type=WatchCommand.address, default="0", help="proxy address, default a free port"
+        )
+        parser.add_argument("--upstream", type=WatchCommand.address, required=True, help="API port or host:port")
+        parser.add_argument("--out", type=Path, required=True, help="a new run folder")
+        target = parser.add_mutually_exclusive_group()
+        target.add_argument("--port-env", default="API_PORT", help="variable for the port (default API_PORT)")
+        target.add_argument("--url-env", help="variable for the HTTP base URL instead of a port")
+        parser.add_argument(
+            "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
+        )
+        parser.add_argument("--repair", nargs="?", const="", help="check the pick with pytest or a repair command")
+        parser.add_argument("--before", help="shell command to reset the API before each run")
+        parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the suite once and check the pick on request.
+
+        Raises:
+            SystemExit: On interruption, a failed command or an unusable recording.
+        """
+        from lesstests.suite.auto import AutoRun, PytestSuite
+
+        if len(args.suite) < 2 or args.suite[0] != "--":
+            raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
+        try:
+            suite = PytestSuite(args.suite[1:])
+            run = AutoRun(args.listen, args.upstream, args.out, args.url_env or args.port_env, args.url_env is not None)
+            code = run.run(suite, args.budget, args.repair, args.before)
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from error
+        if code:
+            raise SystemExit(code)
+
+
 class JoinCommand:
     """Join the traffic of a suite run with the times of its tests."""
 
@@ -1279,6 +1324,7 @@ COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     RerunCommand(),
     CompareCommand(),
+    AutoCommand(),
     WatchCommand(),
     JoinCommand(),
     CoverageCommand(),
@@ -1312,7 +1358,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"watch", "join", "reduce", "repair"}:
+    if args.command not in {"auto", "watch", "join", "reduce", "repair"}:
         command.run(args)
         return
     try:

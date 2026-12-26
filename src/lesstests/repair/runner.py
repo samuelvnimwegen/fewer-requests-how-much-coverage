@@ -1,5 +1,6 @@
 """Run a list of tests with the suite's own runner and read the red tests from its JUnit report."""
 
+import contextlib
 import os
 import re
 import shlex
@@ -104,6 +105,7 @@ class CommandRunner:
     timeout: float | None = None
     max_runs: int | None = None
     runs: int = 0
+    environment: dict[str, str] | None = None
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -153,11 +155,37 @@ class CommandRunner:
             process lives on into the next run.
         """
         process = subprocess.Popen(
-            command, shell=True, cwd=self.cwd, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+            command,
+            shell=True,
+            cwd=self.cwd,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            env=self.environment,
         )
+        return self.wait(process, self.timeout)
+
+    @staticmethod
+    def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int | None:
+        """Wait for a command in its own session and stop the group on interruption.
+
+        Returns:
+            The exit code or None on timeout.
+
+        Raises:
+            KeyboardInterrupt: After stopping the group on Ctrl+C.
+        """
         try:
-            return process.wait(self.timeout)
+            return process.wait(timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+            CommandRunner._stop(process)
             return None
+        except KeyboardInterrupt:
+            CommandRunner._stop(process)
+            raise
+
+    @staticmethod
+    def _stop(process: subprocess.Popen[bytes]) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()

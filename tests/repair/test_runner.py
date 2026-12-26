@@ -161,3 +161,23 @@ def test_the_run_limit_stops_new_runs(tmp_path: Path) -> None:
     with pytest.raises(OutOfRuns):
         runner(["t.py::setup"])
     assert runner.runs == 1
+
+
+def test_interrupt_stops_the_repair_process_group(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wait = subprocess.Popen.wait
+    processes: list[subprocess.Popen[bytes]] = []
+
+    def interrupt(process: subprocess.Popen[bytes], timeout: float | None = None) -> int:
+        if not processes:
+            processes.append(process)
+            raise KeyboardInterrupt
+        return wait(process, timeout=timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            CommandRunner("exec sleep 30", tmp_path, PytestIds())(["test.py::one"])
+        assert processes[0].poll() is not None
+    finally:
+        processes[0].kill()
+        processes[0].wait()

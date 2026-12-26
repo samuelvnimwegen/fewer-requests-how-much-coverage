@@ -203,3 +203,11 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert layout.read_bytes() == content
     assert head.head == expected.head
     assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
+
+
+def test_a_busy_port_closes_the_new_log(api: Address, tmp_path: Path) -> None:
+    watch = Watch(api, Address("127.0.0.1", 1), tmp_path)
+    with pytest.raises(OSError), watch:
+        pytest.fail("The port is already in use")
+    watch._log.fail("late")  # noqa: SLF001
+    assert (tmp_path / "exchanges.jsonl").read_text() == ""
