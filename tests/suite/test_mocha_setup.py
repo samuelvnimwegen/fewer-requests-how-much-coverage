@@ -158,3 +158,43 @@ runner.emit("end");
         rows = [(mark.test, mark.outcome) for mark in SuiteJoin.read(tmp_path / marks).marks]
         flaky = "mocha#api.js/flaky@1"
         assert rows == [("mocha#api.js/first@1", "passed"), (flaky, "failed"), (flaky, "failed"), (flaky, last)]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+def test_mocha_records_and_picks_a_suite_added_before_it_starts(tmp_path: Path) -> None:
+    """An async describe with an await adds its suites while an earlier file runs."""
+    module = tmp_path / "node_modules/mocha/bin/mocha.js"
+    module.parent.mkdir(parents=True)
+    module.write_text(r"""
+const runner = new (require("node:events").EventEmitter)();
+const make = (file, name) => ({ file, titlePath: () => [name], fullTitle: () => name, retriedTest: () => null });
+const early = { tests: [make("a.js", "early")], suites: [] };
+const added = { tests: [make("b.js", "same"), make("b.js", "same")], suites: [] };
+const root = runner.suite = { tests: [], suites: [early] };
+const count = suite => suite.tests.length + suite.suites.reduce((sum, child) => sum + count(child), 0);
+runner.grepTotal = count;
+new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
+runner.emit("start");
+runner.emit("suite", root);
+for (const suite of [early, added]) {
+  runner.emit("suite", suite);
+  for (const test of suite.tests) {
+    if (suite === early) root.suites.push(added);
+    runner.emit("test", test);
+    runner.emit("pass", test);
+    runner.emit("test end", test);
+  }
+  runner.emit("suite end", suite);
+}
+runner.emit("suite end", root);
+runner.emit("end");
+""")
+    command = ["node", Watch.plugin_folder() / "run.cjs", "mocha"]
+    subprocess.run([*command, "--marks", "marks"], cwd=tmp_path, check=True, timeout=15)
+    early, same, last = "mocha#a.js/early@1", "mocha#b.js/same@1", "mocha#b.js/same@2"
+    assert [mark.test for mark in SuiteJoin.read(tmp_path / "marks").marks] == [early, same, last]
+    (tmp_path / "pick").write_text(f"{early}\n{last}\n")
+    subprocess.run([*command, "--file", "pick", "--report", "report.xml"], cwd=tmp_path, check=True, timeout=15)
+    report = (tmp_path / "report.xml").read_text()
+    assert last.removeprefix("mocha#") in report
+    assert same.removeprefix("mocha#") not in report

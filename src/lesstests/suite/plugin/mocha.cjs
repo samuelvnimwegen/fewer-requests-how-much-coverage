@@ -17,7 +17,7 @@ module.exports = class {
     }
     if (process.env.LESSTESTS_EXCHANGES) for (const event of ["hook", "test"]) runner.on(event, clear);
     function collect(suite) {
-      suite.tests = suite.tests.filter(test => marks.select(test, test.file, test.titlePath()));
+      suite.tests = suite.tests.filter(test => marks.ids.has(test) || marks.select(test, test.file, test.titlePath()));
       for (const child of suite.suites) collect(child);
     }
     // Mocha emits test end before afterEach. Close the window at the next boundary.
@@ -46,6 +46,10 @@ module.exports = class {
     });
     runner.on("suite", suite => {
       finish();
+
+      // After an await, an async describe adds its suites when the run has already started.
+      collect(suite);
+      expected = runner.grepTotal?.(runner.suite);
       marks.enter(suite);
     });
     runner.on("test", test => {
