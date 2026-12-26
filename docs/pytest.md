@@ -34,8 +34,7 @@ lesstests gaps --recording run/suite.jsonl --openapi run/openapi.json
 
 This needs serial pytest. The recorder calls FastAPI `openapi()`, reads APIFlask
 `spec`, uses Django Ninja `get_openapi_schema(path_prefix="")` with its own
-test client and a NinjaAPI instance, or converts Litestar `openapi_schema` with
-`to_schema()`. This option also records Litestar's own test client transport.
+test client and a NinjaAPI instance, or converts Litestar `openapi_schema` with `to_schema()`.
 The recorder keeps up to 1,000 app instances until the last test has finished.
 Only then does it read each description. If all paths and HTTP methods agree,
 it saves the first description, even if other details differ. Otherwise it
@@ -47,7 +46,8 @@ pass the description file instead. Write `--openapi ./app` for a file named
 `app`. The description can contain private examples. Keep it with the recording.
 
 If the tests call a Python app without opening a socket, record them in the pytest process.
-This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
+This works with Starlette and FastAPI `TestClient`, Litestar `TestClient` and `AsyncTestClient`,
+HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
 Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
 The same command works with Tornado's default client and a Tornado HTTP server started
