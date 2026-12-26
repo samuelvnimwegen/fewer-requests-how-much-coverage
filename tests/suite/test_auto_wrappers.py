@@ -9,7 +9,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.layout import SuiteRecording
-from lesstests.suite.runners import suite_for
+from lesstests.suite.runners import WrapperSuite, suite_for
 
 
 @pytest.mark.parametrize(
@@ -273,3 +273,19 @@ raise SystemExit(2)
     assert SuiteRecording.load(project / "run/suite.jsonl").outcomes["red"] == "failed"
     assert not (project / "run/pick").exists()
     assert not (project / "run/checked").exists()
+
+
+def test_wrapper_can_leave_an_extra_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(WrapperSuite, "_launcher", lambda self: [sys.executable, "wrapper.py"])
+    (project / "wrapper.py").write_text("""
+import sys
+from pathlib import Path
+from lesstests.suite.layout import Call, SuiteRecording
+out = Path(sys.argv[2])
+SuiteRecording(["pets"], {"pets": "passed"}, [Call("pets", "GET", "/pets", 200)]).save(out / "suite.jsonl")
+(out / "results.xml").write_text("<testsuite/>")
+""")
+    cli.main(["auto", "--runner", "php", "--out", "run", "--", "tests/Feature"])
+    assert (project / "run/recording/results.xml").read_text() == "<testsuite/>"
+    assert (project / "run/pick/cover.txt").read_text().splitlines() == ["pets"]
+    assert SuiteRecording.load(project / "run/suite.jsonl").tests == ["pets"]

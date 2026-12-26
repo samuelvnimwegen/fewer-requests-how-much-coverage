@@ -178,10 +178,13 @@ class AutoRun:
             process = subprocess.Popen(command, env=environment, start_new_session=True)
             CommandRunner.wait(process)
             if stage and target.is_dir():
-                for name in (LAYOUT, MARKS, EXCHANGES):
+                for name in (LAYOUT, MARKS, EXCHANGES, f"{MARKS}.status", f"{EXCHANGES}.status"):
                     if (target / name).is_file():
                         (target / name).replace(folder / name)
-                target.rmdir()
+                try:
+                    target.rmdir()
+                except OSError:
+                    print(f"Kept the wrapper folder at {target}.", file=sys.stderr)
             code = process.returncode if process.returncode >= 0 else 128 - process.returncode
             return code
         finally:
