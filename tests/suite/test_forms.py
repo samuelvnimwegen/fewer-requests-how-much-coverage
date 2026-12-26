@@ -90,7 +90,9 @@ def test_multipart_no_partial_items_on_a_bad_later_header() -> None:
     assert _pick(invalid).families(["0"]) == {"operation": 1, "status": 1}
 
 
-@pytest.mark.parametrize("preamble", [b"\r\n", b"Multipart upload\r\n\r\n"])
+@pytest.mark.parametrize(
+    "preamble", [b"\r\n", b"Multipart upload\r\n\r\n", b"--note\r\n", b"start\r\n--note\r\nmore\r\n"]
+)
 def test_multipart_can_start_after_a_short_preamble(preamble: bytes) -> None:
     body = preamble + _part(b"photo", b"binary", True) + b"--xyz--\r\n"
     picker = _pick(body)
@@ -101,3 +103,23 @@ def test_multipart_requires_a_boundary_line_near_the_start() -> None:
     body = _part(b"photo", b"binary", True) + b"--xyz--\r\n"
     for prefix in (b"text", b"x" * 1024 + b"\r\n"):
         assert _pick(prefix + body).families(["0"]) == {"operation": 1, "status": 1}
+
+
+def test_multipart_matches_the_whole_boundary_line() -> None:
+    body = _part(b"photo", b"one\r\n--xyzLong\r\ntwo", True) + b"--xyz--\r\n"
+    for boundary in (b"xyz", b"two words"):
+        picker = _pick(body.replace(b"--xyz", b"--" + boundary))
+        assert picker.families(["0"])["fields"] == 2
+
+
+def test_multipart_epilogue_cannot_contribute_another_form() -> None:
+    body = _part(b"photo", b"data", True) + b"--xyz--\r\n"
+    fake = (_part(b"fake", b"text") + b"--xyz--\r\n").replace(b"--xyz", b"--other")
+    assert _pick(body + fake).families(["0"]) == {"operation": 1, "status": 1}
+
+
+def test_multipart_mixed_keeps_only_the_outer_field() -> None:
+    mixed = b'--xyzInner\r\nContent-Disposition: attachment; filename="a.txt"\r\n\r\ntext\r\n--xyzInner--'
+    body = _part(b"photos", mixed).replace(b"\r\n\r\n", b"\r\nContent-Type: multipart/mixed; boundary=xyzInner\r\n\r\n")
+    picker = _pick(body + b"\r\n--xyz--\r\n")
+    assert {item[2] for item in picker.target.items if item[0] == "fields"} == {".photos"}
