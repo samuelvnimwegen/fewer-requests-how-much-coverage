@@ -1,0 +1,158 @@
+"""Record PHPUnit kernel calls or run an exact repair list with the project's PHPUnit."""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
+
+
+class PhpTests:
+    """Match PHPUnit's JUnit cases with test windows, including individual data sets."""
+
+    def __init__(self, arguments: list[str]) -> None:
+        """Keep the same PHPUnit configuration and test paths on every run."""
+        self.arguments = arguments
+
+    @staticmethod
+    def pattern(ids: list[str]) -> str:
+        """Quote literal class, method and data set names as a complete PHPUnit filter.
+
+        Returns:
+            A delimited PCRE pattern.
+
+        Raises:
+            ValueError: If the list is empty, repeated or malformed.
+        """
+        names = []
+        for test in ids:
+            owner, _, name = test.partition("#")
+            if not owner or not name or test.splitlines() != [test] or test.strip() != test:
+                raise ValueError("Expected PHPUnit Class#method ids.")
+            names.append(re.escape(owner.replace(".", "\\") + "::" + name))
+        if not ids or len(names) != len(set(names)):
+            raise ValueError("Expected a nonempty list of unique PHPUnit ids.")
+        return r"~\A(?:" + "|".join(names) + r")\z~"
+
+    @staticmethod
+    def results(report: Path, code: int) -> dict[str, str]:
+        """Read PHPUnit's own results in execution order.
+
+        Returns:
+            One outcome per reported case.
+
+        Raises:
+            ValueError: If a case is ambiguous or the process failed outside the tests.
+        """
+        outcomes: dict[str, str] = {}
+        for case in ET.parse(report).iter("testcase"):
+            owner, name = case.get("classname"), case.get("name")
+            test = f"{owner}#{name}"
+            if not owner or not name or test in outcomes or test.splitlines() != [test] or test.strip() != test:
+                raise ValueError("Expected unique PHPUnit class and method names on one line.")
+            if case.find("failure") is not None or case.find("error") is not None:
+                outcomes[test] = "failed"
+            elif case.find("skipped") is not None:
+                outcomes[test] = "skipped"
+            else:
+                outcomes[test] = "passed"
+        if not outcomes or code not in (0, 1, 2) or bool(code) != ("failed" in outcomes.values()):
+            raise ValueError("PHPUnit exit status and results disagree or no tests ran. Check the test log.")
+        return outcomes
+
+    def _run(self, folder: Path, ids: list[str] | None = None) -> tuple[Path, dict[str, str], int]:
+        report = folder / "result.xml"
+        env = os.environ.copy()
+        command = ["php"]
+        if ids is None:
+            extension = Path(__file__).with_name("plugin") / "lesstests.php"
+            command.extend(["-d", f"auto_prepend_file={extension}"])
+            env["LESSTESTS_PHP_RUN"] = str(folder)
+        command.extend(["vendor/bin/phpunit", "--log-junit", str(report)])
+        if ids is not None:
+            command.extend(["--filter", self.pattern(ids)])
+        result = subprocess.run([*command, *self.arguments], env=env, check=False)
+        return report, self.results(report, result.returncode), result.returncode
+
+    def run(self, ids: list[str], report: Path) -> int:
+        """Publish the native XML only after PHPUnit ran exactly the requested tests.
+
+        Returns:
+            The PHPUnit exit code.
+
+        Raises:
+            ValueError: If PHPUnit changed the list or order.
+        """
+        with TemporaryDirectory() as temp:
+            xml, outcomes, code = self._run(Path(temp), ids)
+            if list(outcomes) != ids:
+                raise ValueError("PHPUnit ran a different list or order. Check the test paths, data sets and ordering.")
+            report.write_bytes(xml.read_bytes())
+            return code
+
+    def record(self, output: Path) -> int:
+        """Match fixture boundaries with native results and join all recorded kernel calls.
+
+        Returns:
+            The PHPUnit exit code.
+
+        Raises:
+            ValueError: If the test windows and the XML cases differ.
+        """
+        output.mkdir(parents=True, exist_ok=False)
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            _, outcomes, code = self._run(folder)
+            windows = (folder / "windows.jsonl").read_text(encoding="utf-8").splitlines()
+            marks = []
+            for test, line in zip(outcomes, windows, strict=True):
+                row = json.loads(line)
+                owner, _, name = test.partition("#")
+                if row.pop("method") != owner.replace(".", "\\") + "::" + name.partition(" ")[0]:
+                    raise ValueError("PHPUnit test windows and JUnit results disagree.")
+                marks.append(json.dumps(dict(row, test=test, outcome=outcomes[test])) + "\n")
+            (output / MARKS).write_text("".join(marks), encoding="utf-8")
+            calls = folder / EXCHANGES
+            if not calls.exists():
+                raise ValueError("No HTTP calls recorded. Check the Laravel or Symfony kernel listener.")
+            shutil.copyfile(calls, output / EXCHANGES)
+        _, count = SuiteJoin.read(output / MARKS).write(output)
+        print(f"Recorded {count} requests in {len(outcomes)} PHPUnit tests.")
+        return code
+
+
+def main() -> int:
+    """Choose recording or exact replay and pass remaining arguments to PHPUnit.
+
+    Returns:
+        The PHPUnit exit code.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--out", type=Path, help="record into a new folder")
+    mode.add_argument("--file", type=Path, help="run these PHPUnit ids in order")
+    parser.add_argument("--report", type=Path, help="write the verified JUnit XML")
+    parser.add_argument("phpunit", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    runner = PhpTests(args.phpunit[1:] if args.phpunit[:1] == ["--"] else args.phpunit)
+    try:
+        if args.out:
+            if args.report:
+                parser.error("--report needs --file")
+            return runner.record(args.out)
+        elif args.report is None:
+            parser.error("--file needs --report")
+        else:
+            return runner.run(args.file.read_text(encoding="utf-8").splitlines(), args.report)
+    except (OSError, ValueError, ET.ParseError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
