@@ -21,6 +21,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/log.py` | The log of every exchange and what it hides |
 | `record/connection.py` | The connection to the API and how its answers are read |
 | `record/server.py` | The server under every proxy, which ends open streams |
+| `record/request.py` | Read one request of a test |
+| `record/forwarding.py` | Pass a request on to the API and its answer back to the test |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
 | `record/policies.py` | The reset policies that look at the traffic since the last reset |
