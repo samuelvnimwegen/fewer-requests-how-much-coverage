@@ -424,6 +424,8 @@ class WatchCommand:
     def _sbt(cls, folder: Path, options: str = "") -> str:
         """Run ScalaTest in JVMs of its own, one after another, so that each loads the agent.
 
+        A client of sbt 2 joins these commands into one, and its plain `test` leaves out suites that passed before.
+
         Returns:
             The recording command for sbt.
 
@@ -436,7 +438,8 @@ class WatchCommand:
         agent = shlex.quote(f"-javaagent:{folder / 'lesstests.jar'}{options}")
         return (
             f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} JAVA_TOOL_OPTIONS={agent} "
-            "sbt 'set every fork := true' 'set every testForkedParallel := false' test" + cls._build_result(folder)
+            "sbt --server 'set every fork := true' 'set every testForkedParallel := false' 'testOnly *'"
+            + cls._build_result(folder)
         )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:

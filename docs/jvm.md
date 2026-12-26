@@ -187,13 +187,16 @@ lesstests reduce --recording run/suite.jsonl --out pick
 ```
 
 For tests that call a server, give `--listen` and `--upstream` in place of `--in-process`, as with [the proxy](#use-a-proxy).
-To run one project or some suites, replace `test` in the printed command with a task such as `server/testOnly *Routes*`.
+The printed command runs all tests in one sbt in the foreground, also with sbt 2, which else leaves out suites that passed before.
+If your start script does not know `--server`, as with sbt 1.4 and older, leave that word out.
+To run one project or some suites, replace `testOnly *` in the printed command with a task such as `server/testOnly *Routes*`.
+For a cross built project use `+testOnly *`. A test then counts once and holds the requests of all Scala versions.
 Repair starts the same agent without a recording. It leaves out every test that is not in the list.
 
 ```bash
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'rm -f target/test-reports/*.xml; LESSTESTS_TESTS={file} JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
-    sbt "set every fork := true" test; cp target/test-reports/TEST-*.xml {reports}/'
+    sbt --server "set every fork := true" "testOnly *"; cp target/test-reports/TEST-*.xml {reports}/'
 ```
 
 * A test starts before its `beforeEach`. Requests in `afterEach`, `beforeAll` and `afterAll` stay outside the tests.

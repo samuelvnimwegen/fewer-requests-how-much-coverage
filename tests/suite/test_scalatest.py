@@ -169,7 +169,13 @@ def test_scalatest_command_attaches_an_agent_with_the_asm_of_the_scala_compiler(
         f"LESSTESTS_MARKS={folder / 'marks.jsonl'}",
         f"JAVA_TOOL_OPTIONS=-javaagent:{folder / 'lesstests.jar'}=calls",
     ]
-    assert words[2:6] == ["sbt", "set every fork := true", "set every testForkedParallel := false", "test"]
+    assert words[2:7] == [
+        "sbt",
+        "--server",
+        "set every fork := true",
+        "set every testForkedParallel := false",
+        "testOnly *",
+    ]
     with ZipFile(folder / "lesstests.jar") as archive:
         assert b"Premain-Class: lesstests.ScalaAgent\n" in archive.read("META-INF/MANIFEST.MF")
         assert archive.read("scala/tools/asm/ClassReader.class") == b"scala-compiler-2.13.16"
