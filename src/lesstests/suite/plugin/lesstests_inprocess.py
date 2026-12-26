@@ -83,6 +83,8 @@ class Recorder:
     def __init__(self, config: Any, path: Path) -> None:
         """Keep requests in dispatch order until the clients finish reading their streams."""
         self.config = config
+        self.capture = False
+        self.apps: dict[int, Any] = {}
         self.path = path
         self.sources: dict[str, str | None] = {}
         self.recorded = 0
@@ -210,6 +212,47 @@ class Recorder:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)
 
+        if self.capture and session.exitstatus in (0, 1):
+            try:
+                self._save_description()
+            except (pytest.UsageError, OSError) as error:
+                print(f"Cannot save --openapi app. {error}", file=sys.stderr)
+                session.exitstatus = pytest.ExitCode.USAGE_ERROR
+
+    def _save_description(self) -> None:
+        if len(self.apps) > 1:
+            raise pytest.UsageError("Several apps were observed. Record one app at a time.")
+        app = next(iter(self.apps.values()), None)
+        if app is None:
+            raise pytest.UsageError("No supported app was observed. Give an OpenAPI file instead.")
+        classes = {(c.__module__.split(".")[0], c.__name__) for c in type(app).__mro__}
+        try:
+            if ("fastapi", "FastAPI") in classes:
+                spec = app.openapi()
+            elif ("apiflask", "APIFlask") in classes:
+                spec = app.spec
+            elif ("ninja", "NinjaAPI") in classes:
+                spec = app.get_openapi_schema(path_prefix="")
+            elif ("litestar", "Litestar") in classes:
+                spec = app.openapi_schema.to_schema()
+            else:
+                raise ValueError
+            if not isinstance(spec, dict):
+                raise ValueError
+            data = json.dumps(spec).encode()
+        except Exception:
+            raise pytest.UsageError("Could not get a description. Give an OpenAPI file instead.") from None
+        if len(data) > 8 * 1024 * 1024:
+            raise pytest.UsageError("The description exceeds the 8 MiB limit.")
+        path = self.path.with_name("openapi.json")
+        file = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+        try:
+            with file:
+                file.write(data)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show requests that could not be recorded in full."""
         if self.pending or self.conflict is not None:
@@ -227,12 +270,17 @@ class Recorder:
         if self.incomplete:
             terminalreporter.write_line("For Flask clients, see docs/pytest.md#unread-flask-responses")
 
-    def start(self, method: str, target: str, body: bytes = b"") -> Request:
+    def start(
+        self, method: str, target: str, body: bytes = b"", *, client: Any = None, attribute: str = "app"
+    ) -> Request:
         """Remember the owner now, even if another test reads the response later.
 
         Returns:
             The request to fill in as the answer arrives.
         """
+        if self.capture and self.current and len(self.apps) < 2:
+            app = getattr(client, attribute, None)
+            self.apps[id(app)] = app
         request = Request(self.current, method, target, body)
         self.requests.append(request)
         return request
@@ -245,7 +293,7 @@ class Recorder:
 
         @wraps(handle_async)
         async def asgi(transport: Any, request: Any) -> Any:
-            call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            call = self.start(request.method, request.url.raw_path.decode("ascii"), client=transport)
             stream = request.stream
             sent = bytearray()
 
@@ -289,7 +337,11 @@ class Recorder:
         if httpx := getattr(module, "httpx", None):
             self._sync_transport(patch, httpx, getattr(module, "_TestClientTransport", None))
 
-    def _sync_transport(self, patch: pytest.MonkeyPatch, httpx: Any, client: Any) -> None:
+    def _litestar(self, patch: pytest.MonkeyPatch, module: Any) -> None:
+        if httpx := sys.modules.get("httpx"):
+            self._sync_transport(patch, httpx, getattr(module, "TestClientTransport", None), litestar=True)
+
+    def _sync_transport(self, patch: pytest.MonkeyPatch, httpx: Any, client: Any, *, litestar: bool = False) -> None:
         if not hasattr(client, "handle_request"):
             return
         handle = client.handle_request
@@ -298,7 +350,8 @@ class Recorder:
         def dispatch(transport: Any, request: Any) -> Any:
             if request.url.scheme in ("ws", "wss"):
                 return handle(transport, request)
-            call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            owner = transport.client if litestar else transport
+            call = self.start(request.method, request.url.raw_path.decode("ascii"), client=owner)
             response = handle(transport, request)
             call.body = getattr(request, "_content", b"")
             call.status = response.status_code
@@ -320,7 +373,7 @@ class Recorder:
 
         patch.setattr(client, "handle_request", dispatch)
 
-    def environ(self, env: Any) -> Request:
+    def environ(self, env: Any, client: Any = None, attribute: str = "app") -> Request:
         """Read a test client's prepared WSGI environment or Django ASGI scope.
 
         Returns:
@@ -353,7 +406,9 @@ class Recorder:
         elif isinstance(payload := getattr(stream, "_FakePayload__content", None), BytesIO):
             # Django's FakePayload starts at the end and rewinds on its first read.
             body = payload.getvalue()
-        return self.start(env.get("REQUEST_METHOD", env.get("method", "GET")), target, body)
+        return self.start(
+            env.get("REQUEST_METHOD", env.get("method", "GET")), target, body, client=client, attribute=attribute
+        )
 
     def webtest(self, patch: pytest.MonkeyPatch, module: Any) -> None:
         """Observe one TestApp dispatch. Following a redirect dispatches another request."""
@@ -368,7 +423,7 @@ class Recorder:
             script = env.get("SCRIPT_NAME", "")
             path = env.get("PATH_INFO", "")
             prepared = {**env, "PATH_INFO": path[len(script) :]} if script and path.startswith(script) else env
-            call = self.environ(prepared)
+            call = self.environ(prepared, instance)
             active = self._webtest.set(env)
             try:
                 response = handle(instance, req, *args, **kwargs)
@@ -413,7 +468,7 @@ class Recorder:
         def dispatch(instance: Any, environ: Any, buffered: bool = False) -> Any:
             if self._forwarded(environ):
                 return handle(instance, environ, buffered=buffered)
-            call = self.environ(environ)
+            call = self.environ(environ, instance, "application")
             source, status, headers = handle(instance, environ, buffered=buffered)
             call.status = int(status.split()[0])
             if isinstance(source, (list, tuple)):
@@ -621,7 +676,7 @@ class Recorder:
             return
         handle = client.TestClient._call
 
-        def begin(request: Any) -> Request:
+        def begin(instance: Any, request: Any) -> Request:
             target = request.path
             if not target.startswith("/"):
                 target = "/" + target
@@ -632,7 +687,13 @@ class Recorder:
                 body = request.POST.urlencode()
             if isinstance(body, str):
                 body = body.encode()
-            return self.start(request.method, target, body if isinstance(body, bytes) else b"")
+            return self.start(
+                request.method,
+                target,
+                body if isinstance(body, bytes) else b"",
+                client=instance,
+                attribute="router_or_app",
+            )
 
         def finish(call: Request, response: Any) -> Any:
             call.status = response.status_code
@@ -643,7 +704,7 @@ class Recorder:
 
         @wraps(handle)
         def dispatch(instance: Any, func: Any, request: Any, kwargs: Any) -> Any:
-            return finish(begin(request), handle(instance, func, request, kwargs))
+            return finish(begin(instance, request), handle(instance, func, request, kwargs))
 
         patch.setattr(client.TestClient, "_call", dispatch)
         if hasattr(getattr(client, "TestAsyncClient", None), "_call"):
@@ -651,7 +712,7 @@ class Recorder:
 
             @wraps(handle_async)
             async def dispatch_async(instance: Any, func: Any, request: Any, kwargs: Any) -> Any:
-                return finish(begin(request), await handle_async(instance, func, request, kwargs))
+                return finish(begin(instance, request), await handle_async(instance, func, request, kwargs))
 
             patch.setattr(client.TestAsyncClient, "_call", dispatch_async)
 
@@ -717,6 +778,9 @@ def install(config: Any, output: str) -> None:
     Raises:
         UsageError: If the output paths conflict or the suite file cannot be created.
     """
+    capture = config.getoption("--lesstests-openapi", default=False)
+    if capture and (hasattr(config, "workerinput") or config.getoption("numprocesses", default=0)):
+        raise pytest.UsageError("--openapi app requires serial pytest. Disable xdist with -n 0.")
     if config.getoption("dist", default="no") == "each":
         raise pytest.UsageError("Disable xdist --dist=each. It repeats every test on every worker.")
     path = Path(output).resolve()
@@ -736,6 +800,11 @@ def install(config: Any, output: str) -> None:
         recorder.clients.refresh()
     else:
         observe(config, path)
+    if capture:
+        recorder = config.pluginmanager.getplugin("lesstests-in-process")
+        recorder.capture = True
+        recorder.clients.clients["litestar.testing.transport"] = recorder._litestar
+        recorder.clients.refresh()
 
 
 def observe(config: Any, path: Path) -> None:

@@ -244,6 +244,7 @@ class MarkWriter:
 def pytest_addoption(parser: Any) -> None:
     """Declare the recording and daily options."""
     parser.addoption(DAILY, help="leave out unchanged covered tests from a lesstests daily file")
+    parser.addoption("--lesstests-openapi", action="store_true", help="save the observed app description")
     parser.addoption(DIRECT, help="record direct HTTP test client calls in this suite file")
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
     parser.addoption("--lesstests-urls", help="proxy URLs for the controller and each local xdist worker")

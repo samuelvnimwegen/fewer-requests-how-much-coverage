@@ -22,6 +22,23 @@ below writes only the joined file and cannot make a daily plan.
 
 ## When the client calls the app directly or uses an aiohttp test server
 
+For one app with a description, ask the recorder to save its routes before the pick.
+
+```bash
+lesstests auto --in-process --openapi app --out run -- python -m pytest tests
+lesstests gaps --recording run/suite.jsonl --openapi run/openapi.json
+```
+
+This needs serial pytest. The recorder calls FastAPI `openapi()`, reads APIFlask
+`spec`, uses Django Ninja `get_openapi_schema(path_prefix="")` with its own
+test client and a NinjaAPI instance, or converts Litestar `openapi_schema` with
+`to_schema()`. This option also records Litestar's own test client transport.
+It uses only the app objects that handled requests during tests. Multiple
+instances, no supported app or an unusable description stop the pick.
+For an app behind a wrapper, a Django Ninja router alone or a Connexion app,
+pass the description file instead. Write `--openapi ./app` for a file named
+`app`. The description can contain private examples. Keep it with the recording.
+
 If the tests call a Python app without opening a socket, record them in the pytest process.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,

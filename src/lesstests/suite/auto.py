@@ -52,6 +52,9 @@ class AutoRun:
             ValueError: For invalid settings, an existing run or unusable traffic.
             RuntimeError: When a reset or repair fails.
         """
+        joined = self.upstream is None and isinstance(suite, PytestSuite)
+        if self.openapi == "app" and not joined:
+            raise ValueError("--openapi app needs auto --in-process with pytest.")
         if self.base_path is not None and not self.openapi:
             raise ValueError("--base-path needs --openapi")
         if not self.upstream and isinstance(suite, NodeSuite) and suite.name == "playwright":
@@ -69,15 +72,20 @@ class AutoRun:
             raise ValueError(
                 f"{self.out} already exists. Choose a new --out folder to keep the previous run."
             ) from error
-        spec = (
-            OpenApiRoutes.source(self.openapi, self.out / LAYOUT, self.upstream) if self.openapi is not None else None
-        )
+        spec = None
+        if self.openapi == "app":
+            spec = self.out / "openapi.json"
+        elif self.openapi is not None:
+            spec = OpenApiRoutes.source(self.openapi, self.out / LAYOUT, self.upstream)
         code = self._record(suite, before)
-        joined = self.upstream is None and isinstance(suite, PytestSuite)
         marks = self.out / (LAYOUT if joined else MARKS)
         if code and (not suite.test_failure(code) or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code
+        if self.openapi == "app" and spec:
+            if not spec.is_file() or spec.is_symlink():
+                raise ValueError("No description saved for --openapi app. Use a description file instead.")
+            print(f"Saved OpenAPI description in {spec}")
         if joined and not marks.is_file():
             raise ValueError(f"No {LAYOUT}. {suite.hint}")
         recording = SuiteRecording.load(marks) if joined else self._join(marks, suite.hint)
@@ -147,6 +155,8 @@ class AutoRun:
             source = f"with {self.variable}={environment[self.variable]}" if proxy else "in process"
             print(f"Recording {source} into {self.out}", flush=True)
             command = suite.recording(self.out.resolve(), environment, in_process=proxy is None)
+            if self.openapi == "app":
+                environment["PYTEST_ADDOPTS"] = "--lesstests-openapi " + environment["PYTEST_ADDOPTS"]
             process = subprocess.Popen(command, env=environment, start_new_session=True)
             CommandRunner.wait(process)
             return process.returncode if process.returncode >= 0 else 128 - process.returncode

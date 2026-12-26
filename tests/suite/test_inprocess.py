@@ -864,3 +864,166 @@ def test_repair_refuses_a_pick_beside_an_interrupted_recording(
         )
     assert "recording is incomplete" in capsys.readouterr().err
     assert not (tmp_path / "checked").exists()
+
+
+@pytest.mark.parametrize("case", ["one", "two", "missing", "broken", "off"])
+def test_app_description_only_from_one_observed_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], case: str
+) -> None:
+    from lesstests import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    Path("httpx.py").write_text(HTTPX)
+    Path("test_api.py").write_text(f"""
+from pathlib import Path
+from types import SimpleNamespace
+import httpx
+
+class FastAPI:
+    __module__ = "fastapi.applications"
+
+    def openapi(self):
+        with Path("called").open("a") as out:
+            out.write("x")
+        if {case == "broken"}:
+            raise RuntimeError("private app failure")
+        return {{"openapi":"3.1.0", "paths":{{"/pets/{{name}}":{{"get":{{}}}}}}}}
+
+app = FastAPI()
+def send(name, instance):
+    transport = httpx.WSGITransport()
+    transport.app = instance
+    url = SimpleNamespace(scheme="http", raw_path=("/pets/" + name).encode())
+    transport.handle_request(SimpleNamespace(method="GET", url=url, stream=SimpleNamespace(_stream=b"")))
+
+def test_a():
+    send("one", app if {case != "missing"} else object())
+
+def test_b():
+    send("two", FastAPI() if {case == "two"} else app if {case != "missing"} else object())
+""")
+    options = [] if case == "off" else ["--openapi", "app"]
+    command = ["auto", "--in-process", "--out", "run", *options, "--", sys.executable, "-m", "pytest", "-q"]
+    path = Path("run/openapi.json")
+    if case in {"one", "off"}:
+        cli.main(command)
+        if case == "one":
+            assert Path("called").read_text() == "x"
+            assert path.stat().st_mode & 0o077 == 0
+            assert len(Path("run/pick/cover.txt").read_text().splitlines()) == 1
+            assert "run/openapi.json" in capfd.readouterr().out
+        else:
+            assert not path.exists() and not Path("called").exists()
+            assert len(Path("run/pick/cover.txt").read_text().splitlines()) == 2
+    else:
+        with pytest.raises(SystemExit):
+            cli.main(command)
+        output = capfd.readouterr()
+        assert "--openapi app" in output.err
+        assert "private app failure" not in output.out + output.err
+        assert not path.exists() and not Path("run/pick").exists()
+
+
+@pytest.mark.parametrize("args", [["--upstream", "8000"], ["--in-process", "--runner", "mocha"]])
+def test_app_option_requires_in_process_pytest(
+    tmp_path: Path, args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from lesstests import cli
+
+    with pytest.raises(SystemExit):
+        cli.main(["auto", *args, "--out", str(tmp_path / "run"), "--openapi", "app", "--", sys.executable, "-V"])
+    assert "--openapi app" in capsys.readouterr().err
+    assert not (tmp_path / "run").exists()
+
+
+def test_app_reads_litestar_transport_and_ignores_outside_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    Path("httpx.py").write_text(HTTPX)
+    Path("litestar/testing").mkdir(parents=True)
+    Path("litestar/__init__.py").touch()
+    Path("litestar/testing/transport.py").write_text("""
+import httpx
+from types import SimpleNamespace
+class TestClientTransport:
+    def __init__(self, app):
+        self.client = SimpleNamespace(app=app)
+
+    def handle_request(self, request):
+        return SimpleNamespace(status_code=200, stream=SimpleNamespace(_stream=b'{}'))
+""")
+    Path("test_api.py").write_text("""
+from types import SimpleNamespace
+from litestar.testing.transport import TestClientTransport as Transport
+
+class Litestar:
+    __module__ = "litestar.app"
+
+    def __init__(self):
+        self.openapi_schema = self
+
+    def to_schema(self):
+        return {"openapi":"3.1.0", "paths":{"/pets/{name}":{"get":{}}}}
+
+def send(app):
+    url = SimpleNamespace(scheme="http", raw_path=b"/pets/alice")
+    Transport(app).handle_request(SimpleNamespace(method="GET", url=url))
+
+send(Litestar())
+def test_pet():
+    send(Litestar())
+""")
+    cli.main(["auto", "--in-process", "--out", "run", "--openapi", "app", "--", sys.executable, "-m", "pytest", "-q"])
+    summary = json.loads(Path("run/pick/reduction.json").read_text())
+    assert summary["routes"]["openapi"] == 1
+
+
+def test_app_option_stops_before_xdist_workers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    from lesstests import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p xdist.plugin -n 2")
+    with pytest.raises(SystemExit):
+        cli.main(["auto", "--in-process", "--out", "run", "--openapi", "app", "--", sys.executable, "-m", "pytest"])
+    assert "serial pytest" in capfd.readouterr().err
+    assert not Path("run/pick").exists()
+
+
+@pytest.mark.parametrize("kind", ["flask", "ninja"])
+def test_export_public_schema_keeps_existing_files(tmp_path: Path, kind: str) -> None:
+    from lesstests.suite.plugin.lesstests_inprocess import Recorder
+
+    doc = {"openapi": "3.1.0", "paths": {"/pets/{name}": {"get": {}}}}
+
+    class APIFlask:
+        __module__ = "apiflask.app"
+        spec = doc
+
+    class NinjaAPI:
+        __module__ = "ninja.main"
+
+        def get_openapi_schema(self, *, path_prefix: str) -> dict:
+            assert path_prefix == ""
+            return doc
+
+    app = APIFlask() if kind == "flask" else NinjaAPI()
+    recorder = Recorder.__new__(Recorder)
+    recorder.path = tmp_path / "suite.jsonl"
+    recorder.apps = {id(app): app}
+    recorder._save_description()
+    snapshot = tmp_path / "openapi.json"
+    assert json.loads(snapshot.read_bytes()) == doc
+    snapshot.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        recorder._save_description()
+    assert snapshot.read_bytes() == b"existing"
