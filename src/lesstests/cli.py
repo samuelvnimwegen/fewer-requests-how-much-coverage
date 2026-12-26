@@ -653,6 +653,8 @@ class JoinCommand:
                 "to the server port. See docs/any-suite.md#java-test-server-ports.",
                 file=sys.stderr,
             )
+        if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
+            print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "

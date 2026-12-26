@@ -18,7 +18,15 @@ from lesstests.select.selection import Budget, CoverBudget
 from lesstests.subject.java import JavaTest, Outcome
 from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.pick import SuitePicker
+from lesstests.suite.plugin.lesstests_marks import LogStatus
 from lesstests.suite.watch import ArrivalLog, SuiteJoin
+
+
+def _arrival(folder: Path) -> ArrivalLog:
+    path = folder / "exchanges.jsonl"
+    status = LogStatus(path)
+    status.start()
+    return ArrivalLog(private_file(path), threading.Lock(), {}, status)
 
 
 def test_reports_hide_values_in_other_fields_but_picks_keep_exact_ids(tmp_path: Path) -> None:
@@ -72,7 +80,7 @@ def test_proxy_and_cli_hide_labelled_values(tmp_path: Path, label: str, capsys: 
         main(["reduce", "--recording", str(path), "--out", str(tmp_path)])
     log = ExchangeLog()
     log.fail(message)
-    arrival = ArrivalLog(private_file(tmp_path / "exchanges.jsonl"), threading.Lock(), {})
+    arrival = _arrival(tmp_path)
     arrival.fail(message)
     arrival.close()
     for output in (capsys.readouterr().err, log.take()[1][0], (tmp_path / "exchanges.jsonl").read_text()):
@@ -108,7 +116,7 @@ def test_private_recordings_keep_original_values_and_close_existing_permissions(
         HttpRequest("POST", "/x?token=sample", Headers((("Authorization", "example"),)), Body(b"sample")),
         HttpResponse(200, "OK", Headers((("Set-Cookie", "sample"),)), Body(b"example")),
     )
-    log = ArrivalLog(private_file(tmp_path / "exchanges.jsonl"), threading.Lock(), {})
+    log = _arrival(tmp_path)
     log.add(exchange)
     log.close()
     assert "token=sample" in json.loads((tmp_path / "exchanges.jsonl").read_text())["target"]

@@ -23,6 +23,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -39,11 +40,14 @@ class ArrivalLog(ExchangeLog):
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, file: TextIO, lock: threading.Lock, pending: Pending, control: Control | None = None) -> None:
+    def __init__(
+        self, file: TextIO, lock: threading.Lock, pending: Pending, status: LogStatus, control: Control | None = None
+    ) -> None:
         """Share one file and lock across all proxy ports."""
         super().__init__()
         self._control = control
         self._pending = pending
+        self._status = status
         self._file = file
         self._write = lock
         self._source: dict[str, object] = {}
@@ -94,16 +98,18 @@ class ArrivalLog(ExchangeLog):
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
-                self._file.write(json.dumps(row | self._source) + "\n")
+                self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
                 self._pending.pop(threading.current_thread(), None)
 
     def close(self) -> None:
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
             for row in self._pending.values():
-                self._file.write(json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n")
+                line = json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n"
+                self._file.write(self._status.record(line))
             self._pending.clear()
             self._file.close()
+            self._status.finish()
 
 
 class Watch:
@@ -124,11 +130,13 @@ class Watch:
         self._host = listen.host
         self._url_env = url_env
         folder.mkdir(parents=True, exist_ok=True)
+        self._status = LogStatus(folder / EXCHANGES)
+        self._status.start()
         self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
         self._control = Control(folder / MARKS, control) if control is not None else None
         self._pending: Pending = {}
-        self._log = ArrivalLog(self._file, self._lock, self._pending, self._control)
+        self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         self._proxy = RecordingProxy(listen, upstream)
         self._workers = [RecordingProxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
@@ -146,7 +154,7 @@ class Watch:
                 stack.callback(self._control.stop)
             self._log.listen(stack, self._proxy, "main" if self._workers else None)
             for index, proxy in enumerate(self._workers):
-                ArrivalLog(self._file, self._lock, self._pending).listen(stack, proxy, f"gw{index}")
+                ArrivalLog(self._file, self._lock, self._pending, self._status).listen(stack, proxy, f"gw{index}")
             self._stack = stack.pop_all()
         return self
 
@@ -285,20 +293,19 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
-        with path.open(encoding="utf-8") as file:
-            for row in (json.loads(line) for line in file if line.strip()):
-                if "control_error" in row:
-                    raise ValueError(row["control_error"])
-                marks.append(
-                    Mark(
-                        row["test"],
-                        int(row["start_ns"]),
-                        int(row["end_ns"]),
-                        row["outcome"],
-                        row.get("worker"),
-                        row.get("source"),
-                    )
+        for row in LogStatus.rows(path):
+            if "control_error" in row:
+                raise ValueError(row["control_error"])
+            marks.append(
+                Mark(
+                    row["test"],
+                    int(row["start_ns"]),
+                    int(row["end_ns"]),
+                    row["outcome"],
+                    row.get("worker"),
+                    row.get("source"),
                 )
+            )
         return cls(marks)
 
     def owner(self, ns: int, worker: str | None = None) -> str | None:
@@ -330,23 +337,19 @@ class SuiteJoin:
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self.unowned = self.unanswered = self.incomplete = 0
-        with exchanges.open(encoding="utf-8") as file:
-            for line in file:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                if "unsupported" in row:
-                    raise ValueError(row["unsupported"])
-                test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
-                if "error" in row:
-                    if not row.get("answered"):
-                        self.unanswered += 1
-                elif test is None:
-                    self.unowned += 1
-                else:
-                    self.incomplete += row.get("incomplete") is True
-                    row["test"] = test
-                    yield Call.from_dict(row)
+        for row in LogStatus.rows(exchanges):
+            if "unsupported" in row:
+                raise ValueError(row["unsupported"])
+            test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
+            if "error" in row:
+                if not row.get("answered"):
+                    self.unanswered += 1
+            elif test is None:
+                self.unowned += 1
+            else:
+                self.incomplete += row.get("incomplete") is True
+                row["test"] = test
+                yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.

@@ -3,13 +3,12 @@
 Start with the [quick start](quick-start.md) for a working example. This page explains the recording format and how to use your own suite. You need no API description or RESTCov.
 For PHPUnit tests that call the application directly, see [Laravel and Symfony](php.md).
 
-
 ## Keep the run private
 
 Never upload a run folder, raw recordings, runner output or machine readable evidence.
 The tool needs exact URLs, bodies and test ids for picking, replay and repair. Base64 is reversible.
 Java recordings and RESTCov logs can also contain full headers. Use a private folder even on Unix,
-where the tool requests owner access only for raw HTTP files. Files owned by others can keep wider permissions.
+where the tool asks for owner only access to raw data and test lists. Files owned by others can keep wider permissions.
 Other runners set their own permissions.
 
 Review `report.md`, `report.html` and `looks.md` before sharing. A cell marked `(hidden)` contains
@@ -106,8 +105,9 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
   The plugin observes uploads through the end of the handler and response chunks before transport compression.
   A file sent directly by the operating system can bypass the writer. Its status is recorded but its
   body can be missing. A missing body of known positive length counts as an unfinished stream.
-* Both recording modes only list tests that finished with a result. An interrupted attempt leaves
+* The direct recording only lists tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
+  When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
   Leave out `--dist=each` because it runs each test on every worker under the same name.
   If a worker crashes before sending its recording, the controller names it and leaves the file empty.
@@ -147,6 +147,7 @@ lesstests join --run runs/meili
 |---|---|---|
 | `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
 | `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
+| `*.jsonl.status` | `watch` and the pytest plugin | A start line and, after a clean stop, the line count and checksum of the log |
 | `suite.jsonl` | `join` | The layout above |
 
 * The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
@@ -158,6 +159,8 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
+* Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
+* If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
 * For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 
 ## Parallel recording
