@@ -150,12 +150,35 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 Run an API suite once, record the traffic and pick tests. Add `--repair` to
 run the pick and check it. See the [quick start](quick-start.md).
+Choose **one** example and use a fresh output folder.
+
+For pytest against a server, have the tests read the API address from `BASE_URL`.
 
 ```bash
 lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -m pytest tests
+```
+
+For a pytest client that calls the app directly, use the same test command without a proxy.
+
+```bash
 lesstests auto --in-process --out run --repair -- python -m pytest tests
+```
+
+For Mocha with a server in the test process, give the test file.
+
+```bash
 lesstests auto --in-process --out run --repair -- npx mocha test/api.js
+```
+
+For Node's own test runner, list each test file explicitly.
+
+```bash
 lesstests auto --in-process --out run --repair -- node --test test/api.test.js
+```
+
+For JUnit with a Spring client in the test process, cache the jars with `mvn test` first.
+
+```bash
 lesstests auto --in-process --out run --runner junit --repair -- mvn test
 ```
 
@@ -239,6 +262,13 @@ See [My tests have a fixed address](fixed-address.md) if you cannot change the U
 
 ```bash
 uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+```
+
+Leave `watch` running. In another terminal, point the tests at port 7700 and
+run the [suite with marks](pytest.md#when-the-client-uses-a-network-port). After the suite finishes,
+stop `watch` with Ctrl+C in the first terminal. Then join the logs.
+
+```bash
 uv run lesstests join --run runs/meili
 ```
 
