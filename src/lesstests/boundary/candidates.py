@@ -28,7 +28,8 @@ class Candidate:
     @property
     def id(self) -> str:
         """A name for reports and seeds, like `suite.Pet.getPet#0:path:petId`."""
-        return f"{self.test}#{self.position}:{self.place.location}:{'/'.join(map(str, self.place.path))}"
+        parts = (str(key).replace("~", "~0").replace("/", "~1") for key in self.place.path)
+        return f"{self.test}#{self.position}:{self.place.location}:{'/'.join(parts)}"
 
     def edit(self, value: Any) -> Edit:
         """Plan this value in place of the test's own.
