@@ -1,8 +1,10 @@
+import hashlib
 import json
 import subprocess
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
@@ -197,6 +199,9 @@ def test_identity(tmp_path: Path) -> None:
             keys.append(run.identity({}))
         rec.save(RecordedTest(JavaTest("pets", "a"), Outcome.PASSED, 1, []))
         keys.append(run.identity({}))
+        with patch("hashlib.file_digest", side_effect=lambda stream, name: hashlib.sha256(stream.read())) as digest:
+            assert run.identity({}) == keys[-1]
+            assert digest.called
         with patch("lesstests.faults.run.version", return_value="another version"):
             keys.append(run.identity({}))
         run.plan.seed += 1
@@ -215,7 +220,9 @@ def test_seeded_receivers(tmp_path: Path) -> None:
     for index in range(12):
         errors = ["proxy failure"] if index == 0 else []
         rec.save(RecordedTest(JavaTest("pets", str(index)), Outcome.PASSED, 1, [EXCHANGE], errors))
-    first = FaultPlan.build(rec, 100, 25)
+    with patch.object(Recording, "records", wraps=rec.records) as read:
+        first = FaultPlan.build(rec, 100, 25)
+        read.assert_called_once_with()
     assert first == FaultPlan.build(rec, 100, 25)
     assert first.trials != FaultPlan.build(rec, 100, 26).trials
     assert all(len(set(t.tests)) == 3 and "pets.0" not in t.tests for t in first.trials)
@@ -285,3 +292,79 @@ def test_a_fault_session_on_vampi_puts_the_testng_listener_into_the_copy(
         helpers = session.scratch / "project" / "src" / "test" / "java" / "lesstests"
         assert sorted(path.name for path in helpers.iterdir()) == ["FaultEvidence.java", "FaultListener.java"]
     service.start.assert_called_once()
+
+
+@pytest.mark.parametrize(("gate", "expected"), [(False, [25]), (True, [20, 25])])
+def test_complete_resume_publishes_only_at_the_gate_and_end(tmp_path: Path, gate: bool, expected: list[int]) -> None:
+    session = Mock(spec=FaultSession)
+    session.pair.return_value = {"verdict": "passed"}
+    run = FaultRun(_plan(tmp_path, 25), tmp_path)
+    run.run(lambda: nullcontext(session), gate, "original")
+    summary = tmp_path / "kills.json"
+    original = summary.read_bytes()
+    summary.write_text("stale")
+    published = []
+    write = FaultRun._write
+
+    def track(path: Path, data: Any) -> None:
+        write(path, data)
+        if path == summary:
+            published.append(len(json.loads(path.read_text())["families"]))
+
+    with patch.object(FaultRun, "_write", staticmethod(track)):
+        run.run(Mock(side_effect=AssertionError), gate, "original")
+    assert published == expected
+    assert summary.read_bytes() == original
+    assert session.pair.call_count == 50
+
+
+def test_resume_publishes_the_prefix_before_connecting_and_each_new_family(tmp_path: Path) -> None:
+    session = Mock(spec=FaultSession)
+    session.pair.return_value = {"verdict": "passed"}
+    run = FaultRun(_plan(tmp_path, 5), tmp_path)
+    run.run(lambda: nullcontext(session), False, "original")
+    summary = tmp_path / "kills.json"
+    original = summary.read_bytes()
+    for index in (3, 4):
+        (tmp_path / f"family-{index}.json").unlink()
+    summary.write_text("stale")
+    with pytest.raises(InterruptedError):
+        run.run(Mock(side_effect=InterruptedError), False, "original")
+    assert len(json.loads(summary.read_text())["families"]) == 2
+
+    def pair(family: FaultFamily, test: str) -> dict[str, str]:
+        assert family.command is not None
+        assert len(json.loads(summary.read_text())["families"]) == int(family.command)
+        return {"verdict": "passed"}
+
+    session.pair.side_effect = pair
+    run.run(lambda: nullcontext(session), False, "original")
+    assert session.pair.call_count == 14
+    assert summary.read_bytes() == original
+
+
+def test_corrupt_checkpoint_keeps_the_completed_prefix_and_releases_the_lock(tmp_path: Path) -> None:
+    session = Mock(spec=FaultSession)
+    session.pair.return_value = {"verdict": "passed"}
+    run = FaultRun(_plan(tmp_path, 3), tmp_path)
+    run.run(lambda: nullcontext(session), False, "original")
+    path = tmp_path / "family-2.json"
+    checkpoint = path.read_bytes()
+    path.write_text("{")
+    with pytest.raises(json.JSONDecodeError):
+        run.run(Mock(side_effect=AssertionError), False, "original")
+    assert len(json.loads((tmp_path / "kills.json").read_text())["families"]) == 1
+    path.write_bytes(checkpoint)
+    run.run(Mock(side_effect=AssertionError), False, "original")
+    assert len(json.loads((tmp_path / "kills.json").read_text())["families"]) == 3
+
+
+def test_a_stopped_gate_on_resume_keeps_existing_evidence_and_never_connects(tmp_path: Path) -> None:
+    session = Mock(spec=FaultSession)
+    session.pair.return_value = {"verdict": "client error"}
+    run = FaultRun(_plan(tmp_path, 23), tmp_path)
+    run.run(lambda: nullcontext(session), False, "original")
+    (tmp_path / "family-22.json").unlink()
+    run.run(Mock(side_effect=AssertionError), True, "original")
+    assert len(json.loads((tmp_path / "kills.json").read_text())["families"]) == 21
+    assert (tmp_path / "family-23.json").is_file()

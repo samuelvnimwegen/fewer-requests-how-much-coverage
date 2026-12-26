@@ -68,8 +68,8 @@ class FaultPlan:
         """
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        inventory = FaultInventory.build(recording, api)
         records = recording.records()
+        inventory = FaultInventory.from_records(records, api)
         passing = {r.test.id for r in records if r.outcome == Outcome.PASSED and not r.errors}
         groups: dict[str, list[FaultFamily]] = defaultdict(list)
         for family, receivers in inventory.receivers.items():
@@ -343,7 +343,8 @@ class FaultRun:
         paths.extend(recording.project_folder.rglob("*"))
         paths.extend([*SUPPORT.iterdir(), *SUPPORT.parent.rglob("*.py")])
         for path in sorted(p for p in paths if p.is_file()):
-            digest.update(os.fsencode(path) + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+            with path.open("rb") as stream:
+                digest.update(os.fsencode(path) + b"\0" + hashlib.file_digest(stream, "sha256").digest())
         return digest.hexdigest()
 
     def run(self, connect: Callable[[], AbstractContextManager[FaultSession]], gate: bool, identity: str) -> None:
@@ -367,16 +368,28 @@ class FaultRun:
             rows = []
             summary = {"planned": len(self.plan.trials), "test_limit": self.plan.test_limit, "families": rows}
             path = self.folder / "kills.json"
-            self._write(path, summary)
+            published = -1
+
+            def publish() -> None:
+                nonlocal published
+                if published != len(rows):
+                    self._write(path, summary)
+                    published = len(rows)
+
+            # Rebuild saved families together. Publish the last complete prefix even on an interrupted resume.
+            stack.callback(publish)
             for index, trial in enumerate(self.plan.trials, 1):
                 checkpoint = self.folder / f"family-{index}.json"
                 pairs = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
+                updated = False
                 for test in (t for t in trial.tests if t not in pairs):
+                    publish()
                     if stopped:
                         return
                     session = session or stack.enter_context(connect())
                     pairs[test] = session.pair(trial.family, test)
                     self._write(checkpoint, pairs)
+                    updated = True
                 caught = [t for t in trial.tests if pairs[t]["verdict"] in CATCHES]
                 verdicts = {p["verdict"] for p in pairs.values() if not p.get("excluded")}
                 fallback = "not caught by the sampled tests" if verdicts == {"passed"} else "unresolved"
@@ -386,7 +399,8 @@ class FaultRun:
                 changed = sum(bool(p.get("sent") and p.get("edits")) for p in pairs.values())
                 row = dict(family=trial.family.to_dict(), caught=caught, verdict=verdict, changed_answers=changed)
                 rows.append({**row, "pairs": checkpoint.name})
-                self._write(path, summary)
+                if updated or (gate and index == 20):
+                    publish()
                 if index <= 20:
                     print(f"Family {index}: {verdict}, {changed} changed answers", flush=True)
                 if index == 20:
