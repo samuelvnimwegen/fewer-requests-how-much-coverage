@@ -150,6 +150,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
     protocol_version = "HTTP/1.1"
+    raw_requestline: bytes
     # Headers and body are separate writes. Waiting for the header ACK stalls persistent clients.
     disable_nagle_algorithm = True
 
@@ -161,14 +162,22 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         """Keep the console quiet, the recording holds every exchange."""
 
     def parse_request(self) -> bool:
-        """Restore the leading slashes a redirecting file server would collapse.
+        """Keep the original target bytes while the standard parser checks the request.
 
         Returns:
             Whether the standard HTTP parser accepted the request.
         """
-        if not super().parse_request():
-            return False
-        self.path = self.requestline.split()[1]
+        # The parser splits decoded text on Unicode whitespace. These two bytes can occur
+        # inside UTF-8 characters, so protect them until the parser has checked the request.
+        line = self.raw_requestline
+        self.raw_requestline = line.replace(b"\x85", b"%85").replace(b"\xa0", b"%A0")
+        try:
+            if not super().parse_request():
+                return False
+        finally:
+            self.raw_requestline = line
+        self.requestline = line.rstrip(b"\r\n").decode("latin-1")
+        self.path = line.split()[1].decode("latin-1")
         return True
 
     def handle_one_request(self) -> None:

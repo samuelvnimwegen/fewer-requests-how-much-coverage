@@ -205,16 +205,23 @@ def test_open_stream_is_recorded_and_released_after_disconnect_or_stop(
         (b"http://local/pets?", b"/pets?"),
         (b"http://local?", b"/?"),
         (b"/pets/\xff?q=\x81", b"/pets/\xff?q=\x81"),
+        (b"/caf\xc3\xa0", b"/caf\xc3\xa0"),
+        (b"/caf\xc3\xa0/menu", b"/caf\xc3\xa0/menu"),
+        (b"/raw/\x85?q=\xa0", b"/raw/\x85?q=\xa0"),
     ],
 )
 def test_request_target_keeps_its_original_bytes(
     api: Address, monkeypatch: pytest.MonkeyPatch, target: bytes, expected: bytes
 ) -> None:
     def reply(handler: _Api) -> None:
-        received = handler.requestline.split(" ")[1].encode("latin-1")
+        # Read the request line directly so the test server cannot normalize the target.
+        received = handler.rfile.readline().split(b" ")[1]
+        while handler.rfile.readline().strip():
+            pass
+        handler.close_connection = True
         handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(received) + received)
 
-    monkeypatch.setattr(_Api, "do_GET", reply)
+    monkeypatch.setattr(_Api, "handle_one_request", reply)
     with (
         RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
         socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
