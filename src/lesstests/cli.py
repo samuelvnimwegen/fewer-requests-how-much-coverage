@@ -405,7 +405,8 @@ class WatchCommand:
             "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
         )
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
-        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument("--upstream", required=True, help="API port, host:port or https://host[:port][/base]")
+        parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
 
     def run(self, args: argparse.Namespace) -> None:
@@ -413,14 +414,26 @@ class WatchCommand:
 
         Raises:
             SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
+            ValueError: If the upstream address or CA option is invalid.
         """
+        from lesstests.record.proxy import Address
+        from lesstests.record.upstream import HttpsUpstream
         from lesstests.suite.watch import Watch
 
-        if not args.upstream.port:
+        if args.upstream.lower().startswith("https://"):
+            upstream = HttpsUpstream(args.upstream, args.upstream_ca)
+        else:
+            if args.upstream_ca:
+                raise ValueError("--upstream-ca requires an HTTPS upstream.")
+            try:
+                upstream = self.address(args.upstream)
+            except argparse.ArgumentTypeError as error:
+                raise ValueError(str(error)) from error
+        if not upstream.port:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
-        if args.listen == args.upstream:
+        if args.listen == Address(upstream.host, upstream.port):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
-        watch = Watch(args.listen, args.upstream, args.out, control=args.control)
+        watch = Watch(args.listen, upstream, args.out, control=args.control)
 
         def ready() -> None:
             host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
