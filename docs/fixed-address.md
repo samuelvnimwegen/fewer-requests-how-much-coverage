@@ -22,6 +22,7 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | Requests, HTTPX, urllib, Axios on Node and curl | Use the variables above. curl needs lowercase `http_proxy`. |
 | aiohttp | The same variables work only if the session trusts the environment with `trust_env=True`. |
 | Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. |
+| WebSocket in Node 22.23.5, `ws` 7 and 8, socket.io 4 | Node's own `WebSocket` needs `NODE_USE_ENV_PROXY=1`. The packages also need [a small file](#websocket-packages-on-node). |
 | Rust reqwest 0.12.23 | Use the variables above with system proxy support enabled. Clear any conflicting `HTTP_PROXY`. |
 | Java HttpClient, HttpURLConnection and OkHttp | Use `-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts=` in the test JVM. The last option clears the local bypass. |
 | Apache HttpClient 4 and 5 | The Java options worked with `HttpClients.createSystem()`. `createDefault()` ignored them. |
@@ -54,3 +55,34 @@ Go's default HTTP client bypasses the proxy for loopback even with an empty
 
 All ports count as one API. To keep two APIs separate, use one
 `--service NAME LISTEN UPSTREAM` per API with known ports.
+
+## WebSocket packages on Node
+
+The `ws` package opens its own connection and ignores `http_proxy`. The
+socket.io client uses `ws`. The tests still pass, but the proxy never sees
+their WebSockets. `lesstests join` then reports passing tests with no recorded
+request.
+
+If the server runs inside the test process, record with
+[`--in-process`](javascript.md#a-server-in-the-test-process) and skip this section. Otherwise save this as
+`ws-proxy.cjs`. It makes `ws` connect the way other Node requests do.
+
+```js
+const http = require("node:http");
+
+for (const name of ["get", "request"]) {
+  const original = http[name];
+  http[name] = (options, ...rest) =>
+    original(options?.createConnection && !options.agent ? { ...options, agent: http.globalAgent } : options, ...rest);
+}
+```
+
+Load it in the test process, next to the proxy settings from above.
+
+```sh
+export http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY=
+export NODE_USE_ENV_PROXY=1 NODE_OPTIONS="--require $PWD/ws-proxy.cjs"
+```
+
+This was tried with `ws://` addresses only, not with `wss://`. Remove the
+settings before repair.
