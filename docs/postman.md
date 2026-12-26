@@ -40,8 +40,8 @@ call in the recording.
 
 ```bash
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
-    --run 'lesstests postman --collection pets.json --kept {file} --checks run/checks.json --report {report}'
-lesstests postman --collection pets.json --kept checked/repaired.txt --export smaller.json
+    --run 'lesstests postman --collection pets.json --kept {file} --checks run/checks.json --report {report}' &&
+lesstests postman --collection pets.json --kept checked/repaired.txt --export smaller.json &&
 npx newman run smaller.json
 ```
 
@@ -57,3 +57,5 @@ Repair only tries adding earlier items. A changed jump can still need manual wor
 their original order with their enclosing folders, scripts, variables and auth.
 Use `--kept pick/cover.txt` to export the unchecked pick instead. A pick covers
 traffic items and can drop a test that checked something unique.
+
+The export is a snapshot. Record and export again when you change the collection.

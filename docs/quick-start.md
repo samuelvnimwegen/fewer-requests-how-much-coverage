@@ -7,7 +7,7 @@ One command does this in one terminal. It never edits your tests.
 ## Install
 
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
-From a checkout with the `auto` command, run `uv build --wheel`. Copy the
+In the root of this checkout, run `uv build --wheel`. Copy the
 wheel from `dist/` and [test_counter.py](../examples/test_counter.py) into an
 empty folder. Open a terminal there. The original 1.0.0 release lacks `auto`.
 
@@ -15,10 +15,16 @@ empty folder. Open a terminal there. The original 1.0.0 release lacks `auto`.
 uv venv
 . .venv/bin/activate
 uv pip install ./lesstests-*.whl pytest
-lesstests --version
+lesstests --help
 ```
 
+Look for `auto` and `daily` in the help. Both builds can print version 1.0.0.
+
 ## Run the suite and check the pick
+
+Choose before recording. To try it **once**, use the block below. To make
+a plan for **every push**, put `LESSTESTS_SOURCES=1` before `lesstests auto`
+and follow [the daily steps](daily.md) after repair.
 
 The example starts a fresh counter API for each pytest run. Choose a free port
 for it. The proxy picks its own port and gives it to the tests in `API_PORT`.
@@ -32,7 +38,7 @@ lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python 
 ```
 
 Five requests belong to four passing tests. The smallest pick that keeps every
-recorded item has two tests, `test_second_increment` and `test_reset`.
+recorded traffic item has two tests, `test_second_increment` and `test_reset`.
 Open `run/pick/report.html` or read `run/pick/report.md` to see which kept
 test still covers each operation and status code of the two dropped tests.
 
@@ -60,6 +66,8 @@ Check how the tests reach the API. FastAPI or Starlette `TestClient(app)`,
 HTTPX with `ASGITransport(app=app)`, and the Flask and Django test clients
 can call the app in process. Even a full URL can go straight to the app.
 Setting `BASE_URL` alone cannot send these calls through the proxy.
+[Record these clients in pytest](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server)
+to keep the fixtures and skip the proxy.
 
 To use the proxy, start a test server with the same data and settings.
 Give its port to `--upstream` and use `--url-env BASE_URL`. In a suite that

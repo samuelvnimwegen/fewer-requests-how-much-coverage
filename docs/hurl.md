@@ -92,7 +92,8 @@ Avoid options that skip entries, disable assertions or save state between files.
 ```sh
 export API=http://127.0.0.1:7701
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
-    --before 'curl -fsS -X POST "$API/reset"' --run 'sh pick.sh {file} {report}'
+    --before 'curl -fsS -X POST "$API/reset"' --run 'sh pick.sh {file} {report}' &&
+cat checked/repaired.txt
 ```
 
 Read `green` in `checked/repair.json` before using `checked/repaired.txt`.

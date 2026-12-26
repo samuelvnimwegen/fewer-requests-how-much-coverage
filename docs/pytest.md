@@ -1,0 +1,119 @@
+# Recording a pytest suite
+
+[Install the wheel](quick-start.md#install) in your test environment. Follow
+[these privacy rules](any-suite.md#keep-the-run-private) for all recordings.
+
+## Local HTTP server
+
+Start the API on a free port, here 8000. Make sure the tests read `API_PORT`.
+For a URL such as `http://127.0.0.1:8000`, add `--url-env BASE_URL` using the name
+your client reads. For a stateful API, add [a reset command](commands.md#auto).
+
+**Once**. Run the full suite, pick tests and check the pick.
+
+```bash
+lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests
+```
+
+**Every push**. Instead start with [the daily recipe](daily.md#make-the-plan-locally).
+It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that variable
+on pytest and pass the folder from `reduce` to `daily --pick`. The direct recording
+below writes only the joined file and cannot make a daily plan.
+
+## When the client calls the app directly or uses an aiohttp test server
+
+If the tests call a Python app without opening a socket, record them in the pytest process.
+This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
+Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
+Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
+The same command works with Tornado's default client and a Tornado HTTP server started
+in the test process. The server can choose a fresh local port for each test.
+
+The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
+`aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
+The plugin observes the server, so the client can also be a regular HTTP client.
+
+```bash
+python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+This writes the joined layout directly. You can also put the plugin folder on `PYTHONPATH` and
+use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folder together.
+Use a fresh output file and keep it private. URLs and bodies can hold secrets.
+
+* The test running when the client sends the request owns it, including setup and cleanup.
+  Concurrent requests started by one test all belong to it. Wait for background tasks and threads
+  before the test ends. A thread that starts a request during the next test gives it to that next test.
+  A followed redirect gives another request. Websockets and calls to other network servers are outside this recording.
+* On an aiohttp test server the owner is the test running when the server starts handling the request.
+  The plugin observes uploads through the end of the handler and response chunks before transport compression.
+  A file sent directly by the operating system can bypass the writer. Its status is recorded but its
+  body can be missing. A missing body of known positive length counts as an unfinished stream.
+* Tornado's `AsyncHTTPTestCase.fetch`, `http_server_client` and `jp_fetch` use the default
+  `SimpleAsyncHTTPClient`. The plugin checks the server port and records calls to `localhost`,
+  `127.0.0.1` or `::1`. It copies upload and response chunks as they pass the client, including
+  the body of each redirect before Tornado drops it. An HTTP error such as 404 has a row
+  even when `fetch` raises. A connection that fails before the response finishes counts as
+  unanswered. The curl client and servers in another process are outside this recording.
+* The direct recording only lists tests that finished with a result. An interrupted attempt leaves
+  its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
+  When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
+* With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  Leave out `--dist=each` because it runs each test on every worker under the same name.
+  If a worker crashes before sending its recording, the controller names it and leaves the file empty.
+  The test list follows the starts seen by the controller. Calls stay in order within a worker.
+  A shared fixture can run once per worker. Rerunning the pick in one process can change its requests.
+* The plugin keeps calls in memory until the session ends. It copies buffered bodies and observes
+  streams as they are read. Unread streams can leave an empty or partial body. A custom upload stream
+  that the client never buffers may also be missing. Django can lose the original path escaping.
+* WebTest records each dispatch, including each redirect you follow. The answer is the body WebTest
+  decoded. A WSGI adapter that passes the same request to Werkzeug or Django gets one row. A new
+  request to a different path gets its own row. WebTest can lose the original path escaping.
+* Django Ninja dispatches directly to the view. A path it cannot resolve never reaches a view
+  and has no row. The plugin copies JSON and raw bodies and encodes form fields as a query string.
+  Files supplied separately in `FILES` have no wire body to copy.
+* If tests passed but no requests were recorded, check that the client is supported and the tests
+  called the API. Use the proxy below for clients that connect to a network server.
+* Check the pytest summary for unfinished response streams and requests without an answer.
+  A client exception before a response is returned counts as unanswered and leaves no row.
+  If several apps share a method and path, the layout cannot tell them apart.
+
+## When the client uses a network port
+
+Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
+If the API or tests run in a container, see [Docker Compose on Linux](containers.md).
+
+```bash
+# 1. A proxy on the port the tests call. It forwards to the API and writes runs/meili/exchanges.jsonl.
+lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+
+# 2. The whole suite, once, with the marks plugin. `watch` prints this line with the right paths.
+python -m pytest -p lesstests.suite.plugin --lesstests-marks runs/meili/marks.jsonl
+
+# 3. Stop the proxy with Ctrl-C, then give every request its test.
+lesstests join --run runs/meili
+```
+
+| File in the run folder | Written by | What it holds |
+|---|---|---|
+| `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
+| `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
+| `*.jsonl.status` | `watch`, pytest, the Node helper and the JVM listeners | A start line and, after a clean stop, the line count and checksum of the log |
+| `suite.jsonl` | `join` | [Recording layout](any-suite.md#the-layout) |
+
+* The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
+* The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. It cannot switch protocols. A WebSocket upgrade request gets a 501 and an unexpected 101 from the service gives a 502. The error names the request.
+* The proxy dates each request after reading its headers and before reading its body, even on a reused connection. A large upload, a stream or a slow answer stays with the test running at that time. A client timeout can end the test before the answer arrives. For older files without `sent_ns`, `join` uses `ns`. Record again to correct late answers.
+* A test runs from before its first fixture to after its last cleanup. A request just before or after that window belongs to another test if one is running. Otherwise it is unowned. The clock cannot distinguish a background poll from the current test's own request. Stop other callers or keep them off the proxy.
+* A request with no answer from the API counts once as unanswered and stays out of the layout. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
+* If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
+* Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
+* With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](any-suite.md#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
+* A test's outcome is the worst of its setup, call and teardown.
+* Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
+* If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
+* For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
+
+After joining, [reduce the recording](any-suite.md#reduce) and
+[check the pick](commands.md#repair). Run the checks directly against the API.

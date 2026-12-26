@@ -49,8 +49,6 @@ if it keeps state. These Maven commands use the default report folder.
 ```bash
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'mvn clean test -Dmaven.test.failure.ignore=true -Dtest="$(paste -sd, {file})" && cp target/surefire-reports/TEST-*.xml {reports}/' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 mvn test -Dtest="$(paste -sd, checked/repaired.txt)"
 ```
 
@@ -59,8 +57,6 @@ The Gradle script uses `Class.method` filters and writes XML with method names i
 ```bash
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'LESSTESTS_TESTS={file} LESSTESTS_REPORTS={reports} ./gradlew -I run/lesstests.gradle test --rerun-tasks' &&
-python -c 'import json, sys
-sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
 LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks
 ```
 

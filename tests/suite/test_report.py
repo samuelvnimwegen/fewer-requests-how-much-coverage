@@ -179,3 +179,13 @@ def test_a_shared_login_can_move_when_the_first_test_is_dropped(tmp_path: Path) 
         assert "shared login" in text
         assert "more requests" in text
         assert "In the recording" in text
+
+
+def test_full_item_coverage_explains_the_limit_of_the_proxy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source, pick = tmp_path / "suite.jsonl", tmp_path / "pick"
+    _suite().save(source)
+    cli.main(["reduce", "--recording", str(source), "--out", str(pick), "--report"])
+    output = capsys.readouterr().out
+    assert "100.0%" in output
+    for report in [output, (pick / "report.md").read_text(), (pick / "report.html").read_text()]:
+        assert "recorded traffic items" in report and "assertions" in report
