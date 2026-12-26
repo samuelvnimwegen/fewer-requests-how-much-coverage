@@ -18,6 +18,7 @@ async function run(runner, args, workers) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
     if (result.error) throw result.error;
+    if (result.signal) throw new Error("Runner interrupted by " + result.signal);
     return result.status ?? 1;
   }
   switch (runner) {
@@ -121,6 +122,23 @@ function dailySummary(plan, marks) {
   }
 }
 
+function begin(log, fresh) {
+  if (fresh && fs.existsSync(log)) throw new Error("Use a fresh recording folder.");
+  const flag = fresh ? "wx" : "w";
+  writePrivate(log + ".status", "started\n", flag);
+  writePrivate(log, "", flag);
+}
+
+async function finish(log) {
+  let count = 0;
+  const hash = require("node:crypto").createHash("sha256");
+  for await (const chunk of fs.createReadStream(log)) {
+    hash.update(chunk);
+    for (let i = chunk.indexOf(10); i !== -1; i = chunk.indexOf(10, i + 1)) count++;
+  }
+  fs.appendFileSync(log + ".status", "complete " + count + " " + hash.digest("hex") + "\n");
+}
+
 async function main() {
   const { positionals: [runner, ...args], values } = parseArgs({
     allowPositionals: true, options: {
@@ -147,7 +165,7 @@ async function main() {
     if (!["mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use mocha, jest, vitest or node in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
-    writePrivate(log, "", "wx");
+    begin(log, true);
     process.env.LESSTESTS_EXCHANGES = log;
   }
   const temp = !marks && !direct && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
@@ -156,11 +174,19 @@ async function main() {
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
     process.env.LESSTESTS_RUNNER = runner;
-    writePrivate(output, "", direct ? "wx" : "w");
+    if (file || daily) writePrivate(output, "");
+    else begin(output, !!direct);
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
     const status = await run(runner, args, urls ? proxies.length - 1 : 0);
     if (file) report(output, file, xml, status);
-    if (plan) dailySummary(plan, output);
+    else if (plan) dailySummary(plan, output);
+    else {
+      if (status && !fs.readFileSync(output, "utf8").split("\n").some(line => line && JSON.parse(line).outcome === "failed")) {
+        throw new Error("The runner failed outside a test. Record again after checking its output.");
+      }
+      if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
+      await finish(output);
+    }
     process.exitCode = status;
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
