@@ -1,0 +1,152 @@
+# JavaScript and TypeScript API suites
+
+Use Node 22 and [install lesstests](quick-start.md#install). Install the runner locally.
+For a single pick, follow the recording steps below. For [every push](daily.md#other-runners-and-limits),
+set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
+
+## Jest and Supertest in one process
+
+Use this block with Jest 30, the default runner and a fresh app for every run.
+Change the test path once. Run from the project root with the Python environment active.
+For a persistent database, add [a reset command](commands.md#repair) and reset before daily too.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+export RUNNER=jest
+export API_TEST=tests/app.test.js
+LESSTESTS_SOURCES=1 node "$JS" "$RUNNER" --in-process run -- "$API_TEST" &&
+lesstests join --run run &&
+lesstests reduce --recording run/suite.jsonl --out pick &&
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'node "$JS" "$RUNNER" --file {file} --report {report} -- "$API_TEST"' &&
+python -c 'import json, sys
+sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
+lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json &&
+node "$JS" "$RUNNER" --daily daily.json -- "$API_TEST"
+```
+
+Use a new run folder and plan each time. On later pushes, set the three variables and run
+only the last line. Give it a test directory instead of one file if it should discover new files.
+Keep the same path for recording and daily. [Keep the run private](any-suite.md#keep-the-run-private).
+
+## Choose where the server runs
+
+For a separate HTTP server, start
+the proxy with the command for your runner below. Point the suite at the
+proxy and run the printed command in another terminal. It uses the project's runner
+and TypeScript setup. No extra npm package is needed.
+
+### A server in the test process
+
+For Jest, Vitest, Mocha or `node:test` use the same runner settings below and skip the proxy.
+From the test project, use a fresh folder and the Python environment with lesstests installed.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+export RUNNER=mocha
+node "$JS" "$RUNNER" --in-process run -- test/api.js
+lesstests join --run run
+```
+
+Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
+
+* I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
+  Older Node versions can lack the HTTP diagnostics events.
+* This records HTTP/1 between a Node client and a server in the same worker, including
+  random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
+  `inject` uses light-my-request 6.8.4 without a socket. Its internal fields can change.
+* The time for `join` is when the client started the request. Calls made inside a request
+  handler are excluded using its async context. A background job outside that context
+  can look like a test. Keep one API per run. Ports are omitted.
+* Bodies are copied in memory. An aborted response, a fetch upload cut short by an early
+  answer or an unread injection stream can leave an error in `exchanges.jsonl`.
+  `join` counts these as unanswered. A connection that never reaches a server leaves no row.
+  Keep the files private.
+
+Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
+When a runner reports an ordinary exit code, the launcher cannot tell a crash inside a worker from a test failure.
+Check the runner output before joining.
+If Jest or Vitest fails outside a test, check the coverage minimum and snapshots.
+
+### Jest
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
+```
+
+Use Jest 30 with its default test runner. The helper supplies a Node environment,
+runs in one process by default and limits concurrent tests to one per worker. Leave out custom test
+environments, including per file overrides.
+
+### Vitest
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
+```
+
+Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
+each worker, disables parallel files by default and limits concurrency to one per worker.
+
+### Mocha
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
+```
+
+Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
+for `afterEach` even though Mocha already reported the test result.
+
+### Node's own test runner
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner node
+```
+
+Append `-- test/api.test.js` to the printed command. For a server in the test
+process, use `node "$JS" node --in-process run -- test/api.test.js` instead.
+Pass the same list of files after `--` for repair. I used Node 22.23.5.
+
+The helper uses Node's module hooks to load one file at a time in its own
+process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
+`t.test` calls. Leave out `only`, concurrency and other loaders. Each part of
+the id has an occurrence number so repeated names stay distinct. Only leaves
+get marks. Setup in a parent goes to the first child and cleanup to the last.
+Keep requests out of module loading since it shares the first test's window.
+
+### Playwright Test
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner playwright
+```
+
+Use Playwright Test with `--last-failed-file` support (tested with 1.66). Set the
+`baseURL` of the `request` fixture to the proxy. The helper runs one worker and
+reads the times of the test and its hooks from that worker. It passes Playwright's
+own test ids back through a temporary list for `--last-failed`. Playwright requires
+different titles in the same suite.
+
+### Check the pick
+
+For a separate server, stop the proxy. Use the same folder and runner for every step. Set `JS` to the
+absolute path of `run.cjs` that `watch` printed. Set `RUNNER` to the name you used.
+Point the suite directly at the API and replace `./reset-api` with your reset command.
+
+```bash
+# For a separate server only. For an app in the test process, keep JS and RUNNER and start at reduce.
+export JS=/path/to/run.cjs RUNNER=jest
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --before './reset-api' --run 'node "$JS" "$RUNNER" --file {file} --report {report}' &&
+python -c 'import json, sys
+sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
+./reset-api &&
+node "$JS" "$RUNNER" --file checked/repaired.txt
+```
+
+* To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Use one project per run and keep the order fixed. Avoid shuffle, watch mode and options that override the helper.
+* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
+* Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. Retries keep all their requests and the last outcome. Skipped and pending tests stay out of the pool.
+* Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.

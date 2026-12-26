@@ -685,7 +685,7 @@ class JoinCommand:
         ):
             print(
                 "No HTTP requests recorded. With a proxy, point the test client at --listen and set --upstream "
-                "to the server port. See docs/any-suite.md#java-test-server-ports.",
+                "to the server port. See docs/jvm.md#java-test-server-ports.",
                 file=sys.stderr,
             )
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():

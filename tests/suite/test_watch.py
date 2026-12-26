@@ -221,7 +221,9 @@ def test_join_explains_empty_jvm_traffic(
     cli.main(["join", "--run", str(tmp_path)])
     output = capsys.readouterr()
     assert "0 requests with a test" in output.out
-    assert ("--listen" in output.err and "--upstream" in output.err and "java-test-server-ports" in output.err) is hint
+    assert (
+        "--listen" in output.err and "--upstream" in output.err and "docs/jvm.md#java-test-server-ports" in output.err
+    ) is hint
     assert SuiteRecording.load(tmp_path / "suite.jsonl").tests == ["Api#one"]
 
 

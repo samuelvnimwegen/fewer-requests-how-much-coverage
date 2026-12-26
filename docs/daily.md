@@ -206,7 +206,7 @@ uses the selected run id and read access to Actions.
 
 ## Other runners and limits
 
-For Mocha, Jest and Vitest, use the [JavaScript helper](any-suite.md#javascript-and-typescript-api-suites).
+For Mocha, Jest and Vitest, use the [JavaScript helper](javascript.md).
 Set `LESSTESTS_SOURCES=1` on the Node recording command. After export run
 `node "$JS" "$RUNNER" --daily daily.json` with the same runner arguments.
 Only tests collected together can cover one another. With Jest and Vitest
@@ -216,7 +216,7 @@ while still discovering new ones.
 
 ### JUnit and TestNG
 
-Follow the [Java recording steps](any-suite.md#recording-a-java-or-kotlin-suite).
+Follow the [Java recording steps](jvm.md).
 Set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle command. Join, reduce
 and export with `daily` as above. Point tests directly at a clean API. Use
 one module and test task at a time. For example, choose one of these commands.
