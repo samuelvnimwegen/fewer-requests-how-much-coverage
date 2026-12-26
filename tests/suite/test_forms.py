@@ -52,7 +52,7 @@ def test_form_strings_are_not_coerced_to_json_numbers_or_booleans() -> None:
 
 def test_multipart_files_only_contribute_a_field_and_file_presence() -> None:
     a = _part(b"type", b"alpha") + b"--xyz--\r\n"
-    b = _part(b"type", b"beta") + _part(b"type", b"private\x00content", True) + b"--xyz--\r\n"
+    b = _part(b"type", b"") + _part(b"type", b"private\x00content", True) + b"--xyz--\r\n"
     picker = _pick(a, b)
     assert picker.pick(CoverBudget()).tests == ["1"]
     assert {item[2:] for item in picker.target.items if item[0] in {"fields", "modes"}} == {
@@ -73,6 +73,10 @@ def test_multipart_files_only_contribute_a_field_and_file_presence() -> None:
         b'{"field": "a=b"} broken',
         _part(b"type", b"abc"),
         _part(b"type", b"abc") + b"--wrong--\r\n",
+        b"=value&name=x",
+        _part(b"", b"abc") + b"--xyz--\r\n",
+        _part(b"type", b"abc").replace(b'name="type"', b"name*") + b"--xyz--\r\n",
+        (_part(b"type", b"abc") + b"--xyz--\r\n").replace(b"xyz", b"x;z"),
         pytest.param(_part(b"type", b"abc") * 1025 + b"--xyz--\r\n", id="more than 1024 parts"),
         pytest.param(b"q=" + b"x" * (8 * 1024 * 1024 - 1), id="over 8 MiB"),
     ],

@@ -182,6 +182,7 @@ def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp
     assert skipped.returncode == 1
     assert "covering test did not run" in skipped.stdout
     assert "0 ran, 1 left out, 0 new or changed" in skipped.stdout
+    assert "1 skipped, 1 deselected" in skipped.stdout
     conflict = _pytest(tmp_path, *args, "--lesstests-marks", "marks.jsonl")
     assert conflict.returncode == pytest.ExitCode.USAGE_ERROR
     assert not (tmp_path / "marks.jsonl").exists()
