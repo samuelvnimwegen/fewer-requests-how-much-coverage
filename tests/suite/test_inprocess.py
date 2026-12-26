@@ -467,3 +467,13 @@ def test_stop_after_failure_retains_the_completed_failed_test(tmp_path: Path) ->
     suite = SuiteRecording.load(tmp_path / "suite.jsonl")
     assert suite.outcomes == {"test_api.py::test_red": "failed"}
     assert [call.target for call in suite.calls] == ["/red"]
+
+
+def test_xdist_each_cannot_combine_a_pass_and_a_failure_into_one_test(tmp_path: Path) -> None:
+    (tmp_path / "test_api.py").write_text("def test_api(worker_id): assert worker_id == 'gw0'\n")
+    output = tmp_path / "suite.jsonl"
+    output.write_text("before")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process=suite.jsonl", "-n2", "--dist=each")
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR
+    assert "--dist=each" in result.stderr
+    assert output.read_text() == "before"

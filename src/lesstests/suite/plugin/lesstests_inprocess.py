@@ -498,6 +498,8 @@ def install(config: Any, output: str) -> None:
     Raises:
         UsageError: If the output paths conflict or the suite file cannot be created.
     """
+    if config.getoption("dist", default="no") == "each":
+        raise pytest.UsageError("Disable xdist --dist=each. It repeats every test on every worker.")
     path = Path(output).resolve()
     marks = config.getoption("--lesstests-marks")
     if marks and Path(marks).resolve() == path:
