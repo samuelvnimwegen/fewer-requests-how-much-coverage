@@ -139,7 +139,7 @@ class PickReport:
         requests = sum(self.picker.requests.values())
         doc.text("REST API test reduction", 1)
         doc.text(
-            f"{len(recording.tests)} recorded tests account for {len(recording.calls)} requests. "
+            f"{len(recording.tests)} recorded tests account for {self.picker.traffic.counts.total()} requests. "
             f"The proxy counted {recording.unowned} outside all tests. "
             f"Only passing tests with requests enter the pool ({pool} tests, {requests} requests)."
         )
@@ -201,7 +201,7 @@ class PickReport:
             return
         self.document.table(
             ["Test", "Outcome", "Requests"],
-            ([test, recording.outcomes.get(test, "unknown"), len(recording.by_test[test])] for test in excluded),
+            ([test, recording.outcomes.get(test, "unknown"), self.picker.traffic.counts[test]] for test in excluded),
         )
 
     @staticmethod

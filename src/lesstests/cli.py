@@ -1003,24 +1003,33 @@ class ReduceCommand:
             ValueError: If a base path has no description.
         """
         from lesstests.select.selection import CoverBudget
-        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.layout import SuiteFile, SuiteRecording
         from lesstests.suite.openapi import OpenApiRoutes
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
-        try:
-            recording = SuiteRecording.load(args.recording)
-        except (KeyError, TypeError) as error:
-            raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         required_tests = self._keep(args.keep, args.out) if args.keep else frozenset()
-        checks = None
-        if args.looks:
-            from lesstests.suite.checks import CheckedAnswers
-
-            checks = CheckedAnswers.read(args.looks, args.recording, recording)
         if args.base_path is not None and not args.openapi:
             raise ValueError("--base-path needs --openapi")
-        routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path) if args.openapi else None
-        picker = SuitePicker(recording, checks, routes, required_tests=required_tests)
+
+        def pick(recording: SuiteRecording, source: SuiteFile | None = None) -> SuitePicker:
+            calls = source if source is not None else recording.calls
+            checks = None
+            if args.looks:
+                from lesstests.suite.checks import CheckedAnswers
+
+                checks = CheckedAnswers.read(args.looks, args.recording, recording, source)
+            routes = OpenApiRoutes.load(args.openapi, calls, args.base_path) if args.openapi else None
+            return SuitePicker(recording, source, checks=checks, openapi=routes, required_tests=required_tests)
+
+        try:
+            if args.recording.is_file():
+                with args.recording.open(encoding="utf-8") as file:
+                    source = SuiteFile(file)
+                    picker = pick(source.head, source)
+            else:
+                picker = pick(SuiteRecording.load(args.recording))
+        except (KeyError, TypeError) as error:
+            raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)

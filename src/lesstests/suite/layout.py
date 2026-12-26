@@ -3,11 +3,14 @@
 import base64
 import gzip
 import json
+import os
 import zlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from io import UnsupportedOperation
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
@@ -190,25 +193,66 @@ class SuiteRecording:
 
         Returns:
             The recording.
-
-        Raises:
-            ValueError: If the file is empty, the test ids cannot form a list, a request names an unknown
-                test or a body is not base64.
         """
         with path.open(encoding="utf-8") as file:
-            lines = [line for line in file if line.strip()]
-        if not lines:
-            raise ValueError(f"{path} holds no head line")
-        head = json.loads(lines[0])
-        tests = head["tests"]
+            source = SuiteFile(file)
+            return cls(source.head.tests, source.head.outcomes, list(source), source.head.unowned)
+
+
+class SuiteFile:
+    """A recording whose calls can be read again without holding their bodies in memory."""
+
+    def __init__(self, file: TextIO) -> None:
+        """Read the head and remember where the requests start.
+
+        Raises:
+            ValueError: If the file has no head or has invalid or duplicate test ids.
+        """
+        self.file = file
+        self._initial = self._version()
+        line = next((line for line in iter(file.readline, "") if line.strip()), None)
+        if line is None:
+            raise ValueError(f"{file.name} holds no head line")
+        raw = json.loads(line)
+        tests = raw["tests"]
         if not isinstance(tests, list) or any(
             not isinstance(test, str) or not test.strip() or test.splitlines() != [test] for test in tests
         ):
-            raise ValueError(f"{path} needs a list of test ids, each on one line")
+            raise ValueError(f"{file.name} needs a list of test ids, each on one line")
         if len(set(tests)) != len(tests):
-            raise ValueError(f"{path} has duplicate test ids in the head")
-        calls = [Call.from_dict(json.loads(line)) for line in lines[1:]]
-        unknown = {call.test for call in calls}.difference(tests)
+            raise ValueError(f"{file.name} has duplicate test ids in the head")
+        self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], int(raw.get("unowned", 0)))
+        self.start = file.tell() if file.seekable() else None
+        self.requests: Counter[str] = Counter()
+
+    def _version(self) -> tuple[int, int, int] | None:
+        if not self.file.seekable():
+            return None
+        try:
+            info = os.fstat(self.file.fileno())
+        except UnsupportedOperation:
+            return None
+        return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    def __iter__(self) -> Iterator[Call]:
+        """Read and count requests in file order.
+
+        Yields:
+            One call at a time.
+
+        Raises:
+            ValueError: If the file changed during reading or a request names an unknown test.
+        """
+        if self.start is not None:
+            self.file.seek(self.start)
+        self.requests.clear()
+        for line in self.file:
+            if line.strip():
+                call = Call.from_dict(json.loads(line))
+                self.requests[call.test] += 1
+                yield call
+        if self._version() != self._initial:
+            raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
+        unknown = self.requests.keys() - self.head.by_test.keys()
         if unknown:
-            raise ValueError(f"{path} has requests of tests the head does not list, such as {sorted(unknown)[0]}")
-        return cls(tests, dict(head["outcomes"]), calls, int(head.get("unowned", 0)))
+            raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")

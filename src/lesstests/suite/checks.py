@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Self
 
 from lesstests.coverage.traffic import Item
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.replay import Probe
 from lesstests.suite.routes import RouteShapes
 
@@ -19,7 +20,7 @@ class CheckedAnswers:
     per_test: dict[str, frozenset[Item]]
 
     @classmethod
-    def read(cls, path: Path, source: Path, recording: SuiteRecording) -> Self:
+    def read(cls, path: Path, source: Path, recording: SuiteRecording, stream: SuiteFile | None = None) -> Self:
         """Check that the file belongs to this recording and names possible edits.
 
         Returns:
@@ -29,44 +30,46 @@ class CheckedAnswers:
             ValueError: If the file is invalid or belongs to another recording.
         """
         data = json.loads(path.read_text(encoding="utf-8"))
-        with source.open("rb") as stream:
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        with source.open("rb") as contents:
+            digest = hashlib.file_digest(contents, "sha256").hexdigest()
         if not isinstance(data, dict) or data.get("recording_sha256") != digest:
             raise ValueError("Use --looks with the exact recording that produced looks.json.")
         rows = data.get("tests")
         if not isinstance(rows, dict) or set(rows) != set(recording.tests):
             raise ValueError("The tests in --looks do not match the recording.")
-        shapes = RouteShapes.learn(recording.calls)
-        items = {}
-        for test, calls in recording.by_test.items():
-            row = rows[test]
+        calls = stream if stream is not None else recording.calls
+        shapes = RouteShapes.learn(calls)
+        pending: dict[tuple[str, int], set[Item]] = defaultdict(set)
+        for test, row in rows.items():
             if not isinstance(row, dict) or not isinstance(row.get("checks"), list):
                 raise ValueError("Expected checks for every test in --looks.")
             if not row["checks"]:
                 continue
-            if row.get("reason") != "" or not calls or not recording.passed(test):
+            if row.get("reason") != "" or not recording.passed(test):
                 raise ValueError("The --looks file includes a check for an excluded test.")
-            possible = {}
-            found = set()
             for check in row["checks"]:
                 if not isinstance(check, dict) or type(check.get("answer")) is not int:
                     raise ValueError("Expected an answer number for every check in --looks.")
-                index = check["answer"] - 1
-                if not 0 <= index < len(calls):
-                    raise ValueError("An answer in --looks is outside its test.")
-                if index not in possible:
-                    call = calls[index]
-                    possible[index] = {
-                        cls._item(change.to_dict())
-                        for group in Probe.groups(index, shapes.operation(call), call)
-                        for change in group.changes
-                    }
-                item = cls._item(check)
-                if item not in possible[index]:
+                pending[test, check["answer"]].add(cls._item(check))
+
+        # Number answers within each test even when the file interleaves several workers.
+        counts: Counter[str] = Counter()
+        found: dict[str, set[Item]] = defaultdict(set)
+        for call in calls:
+            counts[call.test] += 1
+            number = counts[call.test]
+            if checks := pending.pop((call.test, number), None):
+                possible = {
+                    cls._item(change.to_dict())
+                    for group in Probe.groups(number - 1, shapes.operation(call), call)
+                    for change in group.changes
+                }
+                if not checks <= possible:
                     raise ValueError("A change in --looks does not match the recorded answer.")
-                found.add(item)
-            items[test] = frozenset(found)
-        return cls(items)
+                found[call.test].update(checks)
+        if pending:
+            raise ValueError("An answer in --looks is outside its test.")
+        return cls({test: frozenset(items) for test, items in found.items()})
 
     @staticmethod
     def _item(row: dict[str, Any]) -> Item:

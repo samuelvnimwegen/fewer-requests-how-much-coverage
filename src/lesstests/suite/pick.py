@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 
 if TYPE_CHECKING:
@@ -78,9 +78,10 @@ class SuitePicker:
     def __init__(
         self,
         recording: SuiteRecording,
+        source: SuiteFile | None = None,
+        *,
         checks: "CheckedAnswers | None" = None,
         openapi: OpenApiRoutes | None = None,
-        *,
         required_tests: frozenset[str] = frozenset(),
     ) -> None:
         """Read the items and build the pool.
@@ -89,9 +90,9 @@ class SuitePicker:
             ValueError: If a listed test is outside the pool or the pool has ambiguous ids with a keep list.
         """
         self.recording = recording
-        self.traffic = TrafficItems(recording, checks.per_test if checks else None, openapi)
+        self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
-        counts = recording.requests
+        counts = self.traffic.counts
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
         self.requests = {test: counts[test] for test in self.tests}
@@ -199,7 +200,7 @@ class SuitePicker:
             "tests": len(recorded),
             "pool": len(self.tests),
             "not_passed": sum(not self.recording.passed(test) for test in recorded),
-            "requests": len(self.recording.calls),
+            "requests": self.traffic.counts.total(),
             "pool_requests": sum(self.requests.values()),
             "unowned": self.recording.unowned,
             "items": dict(sorted(self.families(self.tests).items())),

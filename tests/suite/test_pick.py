@@ -1,4 +1,6 @@
+import gzip
 import json
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -146,3 +148,79 @@ def test_shared_lookups_do_not_let_one_collection_cover_anothers_conflict() -> N
     tests = ["setup", "books", "authors"]
     recording = SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls)
     assert SuitePicker(recording).pick(CoverBudget()).tests == tests
+
+
+def test_reduce_releases_large_answers_even_with_one_owner(tmp_path: Path) -> None:
+    path = tmp_path / "large.jsonl"
+    calls = [
+        Call(
+            "t", "GET", "/things", 200, answer_body=gzip.compress(json.dumps({"text": str(i) + "x" * 100_000}).encode())
+        )
+        for i in range(100)
+    ]
+    SuiteRecording(["t"], {"t": "passed"}, calls).save(path)
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    start, _ = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
+    try:
+        cli.main(["reduce", "--recording", str(path), "--out", str(tmp_path / "out")])
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert peak - start < 5_000_000
+
+
+def test_streamed_reports_match_grouped_calls_when_owners_alternate(tmp_path: Path) -> None:
+    recording = _recording()
+    recording.calls.extend(
+        [
+            Call("t::one", "POST", "/books", 201, b'{"type":"a"}', b'{"resourceId":7}'),
+            Call("t::two", "POST", "/books", 201, b'{"type":"b"}', b'{"resourceId":7}'),
+            Call("t::red", "GET", "/books", 500, answer_body=b'{"name":"books"}'),
+            Call("t::one", "GET", "/books/7", 200, answer_body=b'{"type":"a"}'),
+            Call("t::two", "GET", "/books/7", 200, answer_body=b'{"type":"b"}'),
+        ]
+    )
+    path = tmp_path / "suite.jsonl"
+    recording.save(path)
+    expected, actual = tmp_path / "expected", tmp_path / "actual"
+    picker = SuitePicker(SuiteRecording.load(path))
+    assert picker.families(["t::one"])["readbacks"] == picker.families(["t::two"])["readbacks"] == 1
+    picker.reduce([CoverBudget(), Budget(0.5)], expected, report=True)
+    cli.main(["reduce", "--recording", str(path), "--out", str(actual), "--report", "--budgets", "cover", "50"])
+    assert {file.name: file.read_bytes() for file in actual.iterdir()} == {
+        file.name: file.read_bytes() for file in expected.iterdir()
+    }
+
+
+@pytest.mark.parametrize("change", ["truncate", "outcome", "during"])
+def test_reduce_refuses_a_recording_that_changes_while_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    from lesstests.suite.layout import SuiteFile
+
+    path, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    _recording().save(path)
+    original = SuiteFile.__iter__
+    passes = 0
+
+    def changed(source: SuiteFile):
+        nonlocal passes
+        passes += 1
+        if passes == 3 and change == "truncate":
+            path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:2]))
+        if passes == 2 and change == "outcome":
+            path.write_bytes(path.read_bytes().replace(b'"t::wide": "passed"', b'"t::wide": "failed"'))
+        for index, call in enumerate(original(source)):
+            if change == "during" and passes == 1 and index == 0:
+                path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:2]))
+            yield call
+
+    monkeypatch.setattr(SuiteFile, "__iter__", changed)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(path), "--out", str(out)])
+    assert stopped.value.code == 2
+    assert not out.exists()

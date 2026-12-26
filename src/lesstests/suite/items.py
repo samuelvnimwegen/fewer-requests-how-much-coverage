@@ -3,11 +3,10 @@
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import cached_property
 from urllib.parse import parse_qsl, urlsplit
 
-from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, Request
-from lesstests.suite.layout import SuiteRecording
+from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, ReadbackState, Request
+from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
 
@@ -94,32 +93,39 @@ class TrafficItems:
     def __init__(
         self,
         recording: SuiteRecording,
+        source: SuiteFile | None = None,
         checks: dict[str, frozenset[Item]] | None = None,
         openapi: OpenApiRoutes | None = None,
     ) -> None:
         """Learn the route shapes from the whole recording."""
         self.recording = recording
-        self.checks = checks or {}
-        self.shapes = openapi or RouteShapes.learn(recording.calls)
-
-    @cached_property
-    def per_test(self) -> dict[str, ItemSet]:
-        """The items of every test. The limit of `modes` counts values over the whole suite."""
-        found: dict[str, set[Item]] = {}
+        calls = source if source is not None else recording.calls
+        self.shapes = openapi or RouteShapes.learn(calls)
+        self.counts = source.requests if source is not None else recording.requests
+        observed = checks or {}
+        found = {test: set(observed.get(test, ())) for test in self.recording.by_test}
+        remaining = self.counts.copy()
+        readbacks: dict[str, ReadbackState] = defaultdict(ReadbackState)
+        families = STAND_INS | FAMILIES
         modes: dict[Item, set[str]] = defaultdict(set)
-        for test, calls in self.recording.by_test.items():
-            requests = [Request(call.exchange, self.shapes.operation(call)) for call in calls]
-            found[test] = set(self.checks.get(test, ()))
-            for name, family in (STAND_INS | FAMILIES).items():
+        for call in calls:
+            test = call.test
+            requests = [Request(call.exchange, self.shapes.operation(call))]
+            # Only readbacks need earlier calls. A recording may interleave requests of different tests.
+            families["readbacks"] = readbacks[test]
+            for name, family in families.items():
                 for item in family.items(requests):
                     if name == "modes":
                         modes[name, *item].add(test)
                     else:
                         found[test].add((name, *item))
+            remaining[test] -= 1
+            if not remaining[test]:
+                del readbacks[test]
         for item in Modes.bounded(modes):
             for test in modes[item]:
                 found[test].add(item)
-        return {test: ItemSet(frozenset(items)) for test, items in found.items()}
+        self.per_test = {test: ItemSet(frozenset(items)) for test, items in found.items()}
 
     def of(self, tests: list[str]) -> ItemSet:
         """Join the items of some tests.
