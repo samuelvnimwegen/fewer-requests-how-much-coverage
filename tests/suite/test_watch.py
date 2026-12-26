@@ -182,6 +182,14 @@ def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
         cli.main(["join", "--run", str(tmp_path)])
 
 
+def test_watch_parses_bracketed_ipv6() -> None:
+    assert cli.WatchCommand.address("[::1]:8080") == Address("::1", 8080)
+    assert cli.WatchCommand.address("[0:0:0:0:0:0:0:1]:0") == Address("::1", 0)
+    for invalid in ("[invalid]:8080", "::1:8080", "[::1]:65536"):
+        with pytest.raises(argparse.ArgumentTypeError):
+            cli.WatchCommand.address(invalid)
+
+
 def test_an_address_is_a_port_or_a_host_and_port() -> None:
     """Requirement: A bare port means this machine, and anything else without a port is refused."""
     assert cli.WatchCommand.address("8081") == Address("127.0.0.1", 8081)

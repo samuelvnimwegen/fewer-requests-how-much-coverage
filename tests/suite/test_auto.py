@@ -153,3 +153,12 @@ def test_auto_preserves_recorded_failures_when_launcher_returns_zero(project: li
     assert Path("my run/pick/cover.txt").read_text() == "test counter.py::test_reset\n"
     if repair:
         assert json.loads(Path("my run/checked/repair.json").read_text())["green"]
+
+
+def test_auto_brackets_ipv6_in_proxy_and_direct_urls(tmp_path: Path) -> None:
+    from lesstests.record.proxy import Address
+    from lesstests.suite.auto import AutoRun
+
+    run = AutoRun(Address("::1", 0), Address("2001:db8::1", 8070), tmp_path, "API_URL", True)
+    assert run._environment(Address(run.listen.host, 8071))["API_URL"] == "http://[::1]:8071"
+    assert run._environment(run.upstream)["API_URL"] == "http://[2001:db8::1]:8070"

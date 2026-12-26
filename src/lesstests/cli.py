@@ -383,10 +383,19 @@ class WatchCommand:
         Raises:
             argparse.ArgumentTypeError: If the address lacks a valid port.
         """
+        from ipaddress import IPv6Address
+
         from lesstests.record.proxy import Address
 
         host, _, port = text.rpartition(":")
-        if not port.isdecimal() or int(port) > 65535 or "/" in host or ":" in host:
+        if host.startswith("[") and host.endswith("]"):
+            try:
+                host = str(IPv6Address(host[1:-1]))
+            except ValueError as error:
+                raise argparse.ArgumentTypeError(f"Invalid IPv6 address in {text!r}") from error
+        elif ":" in host:
+            raise argparse.ArgumentTypeError(f"Use brackets for IPv6, for example [::1]:8080, got {text!r}")
+        if not port.isdecimal() or int(port) > 65535 or "/" in host:
             raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
         return Address(host or "127.0.0.1", int(port))
 
@@ -424,7 +433,8 @@ class WatchCommand:
         watch = Watch(args.listen, args.upstream, args.out)
 
         def ready() -> None:
-            print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
+            print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
             if args.runner in ("junit", "testng"):
                 folder = args.out.resolve()
                 marks = shlex.quote(str(folder / MARKS))

@@ -98,6 +98,8 @@ class _LoggingServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, listen: Address, handler: type[BaseHTTPRequestHandler], log: "ExchangeLog") -> None:
+        if ":" in listen.host:
+            self.address_family = socket.AF_INET6
         super().__init__((listen.host, listen.port), handler)
         self.log = log
         self.streams: set[_Stream] = set()
@@ -543,7 +545,8 @@ class _TunnelHandler(_ForwardingHandler):
 
     @property
     def _authority(self) -> str:
-        return self._host if self._port == 443 else f"{self._host}:{self._port}"
+        host = f"[{self._host}]" if ":" in self._host else self._host
+        return host if self._port == 443 else f"{host}:{self._port}"
 
     def _label(self) -> str:
         return f"{self.command} https://{self._authority}{self._origin_form(self.path)}"

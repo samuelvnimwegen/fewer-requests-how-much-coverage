@@ -30,7 +30,8 @@ class AutoRun:
     report: bool = False
 
     def _environment(self, address: Address) -> dict[str, str]:
-        value = f"http://{address.host}:{address.port}" if self.url else str(address.port)
+        host = f"[{address.host}]" if ":" in address.host else address.host
+        value = f"http://{host}:{address.port}" if self.url else str(address.port)
         return {**os.environ, self.variable: value}
 
     def run(self, suite: Suite, budget: Budget | CoverBudget, repair: str | None, before: str | None) -> int:

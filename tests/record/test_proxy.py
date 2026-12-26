@@ -85,6 +85,31 @@ def _raw(port: int, data: bytes) -> bytes:
     return answer
 
 
+def test_ipv6_listener_and_upstream_use_the_same_address_family() -> None:
+    class Ipv6Api(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = Ipv6Api(("::1", 0), EchoHandler)
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable")
+    with server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            with RecordingProxy(Address("::1", 0), Address("::1", server.server_port)) as proxy:
+                connection = http.client.HTTPConnection("::1", proxy.port, timeout=3)
+                try:
+                    connection.request("GET", "/ipv6")
+                    assert connection.getresponse().read() == b"GET /ipv6 "
+                finally:
+                    connection.close()
+                assert proxy.log.take()[0][0].request.headers.get("Host") == f"[::1]:{proxy.port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def test_proxy_passes_requests_on_and_records_them(upstream: Address) -> None:
     before = time.time_ns()
     with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
