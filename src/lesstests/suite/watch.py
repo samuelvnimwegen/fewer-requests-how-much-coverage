@@ -146,6 +146,7 @@ class Watch:
         service: str = "",
     ) -> None:
         """Use a fixed upstream or, with None, a proxy restricted to loopback addresses."""
+        self._control = Control(folder / MARKS, control) if control is not None else None
         self.folder = folder
         self._host = listen.host
         self._url_env = url_env
@@ -154,7 +155,6 @@ class Watch:
         self._status.start()
         self._file = private_file(folder / EXCHANGES, buffering=1)
         self._lock = threading.Lock()
-        self._control = Control(folder / MARKS, control) if control is not None else None
         self._pending: Pending = {}
         self._log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
         self._services: list[tuple[Address, Proxy, ArrivalLog]] = []

@@ -274,14 +274,11 @@ def pytest_configure(config: Any) -> None:
     path = config.getoption(OPTION)
     daily = config.getoption(DAILY)
     direct = config.getoption(DIRECT)
-    if direct:
-        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
-        import_module(name, __package__).install(config, direct)
-    if path or daily:
-        from pytest import UsageError
+    from pytest import UsageError
 
-        urls = config.getoption("--lesstests-urls")
-        worker = getattr(config, "workerinput", {}).get("workerid")
+    urls = config.getoption("--lesstests-urls")
+    worker = getattr(config, "workerinput", {}).get("workerid")
+    if path or daily:
         count = config.getoption("numprocesses", default=0)
         dist = config.getoption("dist", default="no")
         if daily and (worker or count or dist != "no"):
@@ -298,7 +295,14 @@ def pytest_configure(config: Any) -> None:
             from lesstests.suite.plugin.daily import Daily
 
             config.pluginmanager.register(Daily(Path(daily)), "lesstests-daily")
-            return
+            if direct and Path(direct).resolve() == Path(daily).resolve():
+                raise UsageError(f"Choose different files for {DAILY} and {DIRECT}.")
+        if path and direct and Path(direct).resolve() == LogStatus(Path(path)).path.resolve():
+            raise UsageError(f"Choose different files for the {OPTION} status and {DIRECT}.")
+    if direct:
+        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
+        import_module(name, __package__).install(config, direct)
+    if path:
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if urls and not worker:

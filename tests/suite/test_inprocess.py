@@ -801,3 +801,23 @@ def pytest_sessionstart(session):
     plan = out / "plan.json"
     cli.main(["daily", "--run", str(out), "--kept", str(out / "checked/repaired.txt"), "--out", str(plan)])
     assert all(json.loads(plan.read_text())["sources"].values())
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--lesstests-marks", "marks", "--lesstests-daily", "missing.json"],
+        ["--lesstests-marks", "marks", "--lesstests-urls", "http://localhost"],
+        ["--lesstests-daily", "missing.json"],
+        ["--lesstests-marks", "marks"],
+        ["--lesstests-daily", "marks.status"],
+    ],
+)
+def test_invalid_options_preserve_the_direct_recording(tmp_path: Path, arguments: list[str]) -> None:
+    path = tmp_path / "marks.status"
+    original = json.dumps({"version": 1, "recorded": 1, "sources": {"a": None}, "dropped": {}})
+    path.write_text(original)
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", str(path), *arguments)
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert path.read_text() == original
+    assert not (tmp_path / "marks").exists()

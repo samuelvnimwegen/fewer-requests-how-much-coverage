@@ -15,13 +15,8 @@ class Control:
     """Collect complete, unique test windows on the proxy's clock."""
 
     def __init__(self, path: Path, port: int) -> None:
-        """Reserve a marks path and a loopback port for this run.
-
-        Raises:
-            ValueError: If the port is out of range.
-        """
-        if not 0 <= port <= 65535:
-            raise ValueError("Use a port from 0 to 65535 for --control.")
+        """Reserve a marks path and a loopback port for this run."""
+        self.validate_port(port)
         self.path = path
         self.port = port
         self._active: tuple[str, int] | None = None
@@ -30,6 +25,16 @@ class Control:
         self._lock = threading.Lock()
         self._offset = time.time_ns() - time.monotonic_ns()
         self._last = 0
+
+    @staticmethod
+    def validate_port(port: int) -> None:
+        """Check the port before building listeners or opening logs.
+
+        Raises:
+            ValueError: If the port is out of range.
+        """
+        if not 0 <= port <= 65535:
+            raise ValueError("Use a port from 0 to 65535 for --control.")
 
     def now(self) -> int:
         """Order requests and marks even if the system clock changes or two readings tie.

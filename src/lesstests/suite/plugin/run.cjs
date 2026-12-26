@@ -37,10 +37,8 @@ async function run(runner, args, workers) {
   }
   switch (runner) {
     case "node": {
-      const files = args.map(file => fs.realpathSync(file));
-      if (!files.length || new Set(files).size !== files.length) throw Error("Pass distinct test files after --");
       let status = 0;
-      for (const file of files) {
+      for (const file of args) {
         const child = spawnSync(process.execPath, [require.resolve("./node-test.cjs"), file], { stdio: "inherit" });
         if (child.error) throw child.error;
         if (child.status === null || child.status > 1) throw Error("Node test worker failed");
@@ -51,9 +49,6 @@ async function run(runner, args, workers) {
     case "jest": {
       const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
       if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
-      if (args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
-        throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
-      }
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
         const output = path.join(dir, "results.json");
@@ -196,6 +191,15 @@ async function main() {
   if ([marks, file, daily, direct].filter(Boolean).length !== 1 || (xml && !file)) {
     throw new Error("Use --in-process DIR, --marks PATH, --daily PATH or --file PATH [--report PATH]");
   }
+  if (!["mocha", "jest", "vitest", "node", "playwright"].includes(runner)) throw Error("Unknown runner " + runner);
+  if (runner === "jest" && !file && args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
+    throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
+  }
+  const empty = file && !fs.readFileSync(file, "utf8").trim();
+  const inputs = runner === "node" && !empty ? args.map(file => fs.realpathSync(file)) : args;
+  if (runner === "node" && !empty && (!inputs.length || new Set(inputs).size !== inputs.length)) {
+    throw Error("Pass distinct test files after --");
+  }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = daily ? path.resolve(daily) : "";
@@ -223,8 +227,8 @@ async function main() {
     process.env.LESSTESTS_RUNNER = runner;
     if (file || daily) writePrivate(output, "");
     else begin(output, !!direct);
-    if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
-    const status = await run(runner, args, urls ? proxies.length - 1 : 0);
+    if (empty) return report(output, file, xml, 0);
+    const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
     if (file) report(output, file, xml, status);
     else if (plan) dailySummary(plan, output);
     else {
