@@ -250,7 +250,8 @@ def test_stop_counts_a_request_still_waiting_for_headers(
     assert client.getresponse().status == 204
     client.close()
     join = SuiteJoin.read(tmp_path / MARKS)
-    assert not join.run_folder(tmp_path).calls
+    (call,) = join.run_folder(tmp_path).calls
+    assert (call.test, call.method, call.target, call.status) == ("a", "GET", "/slow", None)
     assert join.unanswered == 1
 
 

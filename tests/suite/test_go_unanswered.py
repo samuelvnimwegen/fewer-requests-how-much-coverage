@@ -7,7 +7,7 @@ from typing import TextIO
 import pytest
 
 from lesstests.suite.go import GoTests
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import Call, SuiteRecording
 from tests.suite.test_go import _events
 
 
@@ -41,6 +41,7 @@ def test_unanswered_handler_still_needs_a_mark(
     GoTests.record(path, ".")
     suite = SuiteRecording.load(path)
     assert suite.outcomes == {"go#TestPanic": "passed"}
+    assert suite.calls == [Call("go#TestPanic", "POST", "/pets", None)]
     assert suite.unanswered == 1
     assert "1 with no answer" in capsys.readouterr().out
 
@@ -74,3 +75,4 @@ func TestAnswered(t *testing.T) {
     assert suite.unanswered == 1
     assert suite.outcomes == {"go#TestPanic": "passed", "go#TestAnswered": "passed"}
     assert [call.status for call in suite.by_test["go#TestAnswered"]] == [404]
+    assert suite.by_test["go#TestPanic"] == [Call("go#TestPanic", "POST", "/pets?id=7", None, b"sent")]

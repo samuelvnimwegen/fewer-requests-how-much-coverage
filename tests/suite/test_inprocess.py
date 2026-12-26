@@ -102,7 +102,10 @@ def test_direct_transport_keeps_test_owners_and_raw_chunks(tmp_path: Path, worke
         (first, ["/setup", "/%2F?a=b%20c", "/cleanup"] if workers else ["/setup", "/%2F?a=b%20c"]),
         (last, ["/setup", "/b", "/cleanup"] if workers else ["/b", "/cleanup"]),
     ):
-        assert suite.by_test[test] == [Call(test, "POST", path, 201, b"onetwo", b"got onetwo") for path in targets]
+        expected = [Call(test, "POST", path, 201, b"onetwo", b"got onetwo") for path in targets]
+        if test == first:
+            expected.insert(2, Call(test, "FAIL", "/fail", None))
+        assert suite.by_test[test] == expected
 
 
 def test_starlette_streams_and_websockets_are_left_to_the_client(tmp_path: Path) -> None:
@@ -612,6 +615,7 @@ def test_post():
     test = "test_app.py::test_post"
     assert suite.calls == [
         Call(test, "POST", "/start", 302, b"posted", b"redirect"),
+        Call(test, "GET", "/error", None),
         Call(test, "GET", "/api/end?key=a%20b", 200, b"", b"done"),
         Call(test, "GET", "/api/other?key=a%20b", 200, b"", b"answer"),
         Call(test, "GET", "/api/end?key=a%20b", 200, b"", b"answer"),

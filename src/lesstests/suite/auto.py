@@ -171,7 +171,7 @@ class AutoRun:
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
         if not self.upstream and join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
-        if self.upstream and not recording.calls:
+        if self.upstream and not any(call.status is not None for call in recording.calls):
             if join.unanswered:
                 message = "No test received an answer through the proxy. Check --upstream and the API server."
             else:

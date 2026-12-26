@@ -36,6 +36,8 @@ One JSON lines file. The first line is the head, and every other line is one req
 | `tests` | Every test in run order, once per id. The id must fit on one line. |
 | `outcomes` | `passed`, `failed` or `skipped` per test |
 | `unowned` | How many answered requests arrived outside all tests. They are counted and not kept. |
+| `unanswered` | How many requests had no answer, including ones without a known owner or target. Older files may omit this count. |
+| `status` | The HTTP status or `null` if no answer came back. A null status has an empty answer body. |
 | `test` | The test that was running when the proxy received the request |
 | `request_count` | The number of request rows that follow. A mismatch stops the reader. Older files without this field still work. |
 | `target` | The path and query as sent |
@@ -157,13 +159,22 @@ Every item starts with the name of its family.
 | Family | One item means |
 |---|---|
 | `operation` | A test called one operation, like `GET /pets/{id}` |
-| `status` | An operation answered with one status code |
+| `status` | One HTTP status or `no answer` per operation |
 | `parameter` | One query name per operation, even for a missing or empty value, counted once across repeats. |
 | `answer` | One JSON leaf or XML path per operation in the answer body. |
 | `commands` | Each distinct nonempty value of the exact query name `command` on an operation, including repeated parameters. |
 | `modes` | Each qualifying request value at a JSON path or URL encoded field on an operation with 2 to 12 distinct qualifying values at that path across the recording. |
 | `fields` | One JSON leaf, XML path or form field name per operation in the request body. |
 | `readbacks` | One field per collection when a successful POST returns an integer `resourceId` and a later successful GET of that child in the same test returns the same top level field as the POST request, with the same type and value. |
+
+When a test owns a request with a known method and target, a missing answer
+still counts for the operation, query and recorded request fields. A full cover
+keeps at least one passing test for each such operation with `no answer`.
+A 502 from the API is an answer. A 502 that the proxy sends because it could
+not reach the API is not. Old recordings keep their original picks. Record
+again if the file has only a count and no request rows for these calls.
+`gaps` gives no credit for a response, even a default one.
+`looks` cannot replay a recording with a request that has no answer.
 
 The first four stand in for what RESTCov reads from an API description.
 The last four also appear in [select with traffic](commands.md#selecting-the-fewest-tests).

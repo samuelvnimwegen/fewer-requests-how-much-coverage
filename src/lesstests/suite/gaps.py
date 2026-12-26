@@ -48,6 +48,8 @@ class GapReport:
             for name, _ in call.query:
                 if ("query", operation, name) in items:
                     reached["query", operation, name].add(outcome)
+            if call.status is None:
+                continue
             for code in (str(call.status), f"{call.status // 100}XX", "default"):
                 if ("status", operation, code) in items:
                     reached["status", operation, code].add(outcome)

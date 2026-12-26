@@ -402,7 +402,8 @@ class PickExplanation:
         else:
             print("Kept" if kept else "Dropped", self._cell(test))
         for index, call in enumerate((c for c in calls if c.test == test), 1):
-            print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), call.status)
+            status = call.status if call.status is not None else "no answer"
+            print(f"{index}.", self._cell(self.picker.traffic.shapes.operation(call), "Operation"), status)
         if test not in self.picker.per_test:
             return
         print("Recorded items can overlap even when assertions differ.")

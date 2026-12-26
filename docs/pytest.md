@@ -86,7 +86,7 @@ If a test starts another pytest process, record that child suite separately with
 * If tests passed but no requests were recorded, check that the client is supported and the tests
   called the API. Use the proxy below for clients that connect to a network server.
 * Check the pytest summary for unfinished response streams and requests without an answer.
-  A client exception before a response is returned counts as unanswered and leaves no row.
+  A client exception before a response is returned counts as unanswered and keeps the request with a null status.
   If several apps share a method and path, the layout cannot tell them apart.
 
 ### Unread Flask responses
@@ -151,7 +151,7 @@ lesstests join --run runs/meili
 * The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. It cannot switch protocols. A WebSocket upgrade request gets a 501 and an unexpected 101 from the service gives a 502. The error names the request.
 * The proxy dates each request after reading its headers and before reading its body, even on a reused connection. A large upload, a stream or a slow answer stays with the test running at that time. A client timeout can end the test before the answer arrives. For older files without `sent_ns`, `join` uses `ns`. Record again to correct late answers.
 * A test runs from before its first fixture to after its last cleanup. A request just before or after that window belongs to another test if one is running. Otherwise it is unowned. The clock cannot distinguish a background poll from the current test's own request. Stop other callers or keep them off the proxy.
-* A request with no answer from the API counts once as unanswered and stays out of the layout. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
+* A request with no answer from the API counts once as unanswered. An owned request keeps its method, target and sent body when available. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](any-suite.md#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.

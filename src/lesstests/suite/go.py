@@ -113,8 +113,8 @@ class GoTests:
                     owners.add(row["test"])
                     if "error" in row:
                         unanswered += 1
-                    else:
-                        calls.append(Call.from_dict(row))
+                        row["status"] = None
+                    calls.append(Call.from_dict(row))
             if not owners or not owners.issubset(marked):
                 raise ValueError(
                     "Expected handler calls owned by marked tests. Check lessTests and lessTestsServeHTTP."

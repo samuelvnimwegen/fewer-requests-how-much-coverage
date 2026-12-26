@@ -19,12 +19,12 @@ from lesstests.privacy import private_file
 
 PASSED = "passed"
 SERVICE = re.compile(r"[A-Za-z0-9_-]+")
-type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str]
+type _PackedCall = tuple[tuple[str, str, str, int | None], int, bytes, str]
 
 
 @dataclass(frozen=True, slots=True)
 class Call:
-    """One request with the test that sent it and the answer it got.
+    """One request and its owner. A missing answer has a null status.
 
     The layout omits headers. Targets, bodies and test ids can contain secrets.
     """
@@ -32,7 +32,7 @@ class Call:
     test: str
     method: str
     target: str
-    status: int
+    status: int | None
     request_body: bytes = b""
     answer_body: bytes = b""
     service: str = ""
@@ -41,8 +41,10 @@ class Call:
         """Check the service label before using it in an operation name.
 
         Raises:
-            ValueError: If the label contains a separator or unexpected character.
+            ValueError: If the label is invalid or an answer body has no status.
         """
+        if self.status is None and self.answer_body:
+            raise ValueError("A request without a status cannot have an answer body.")
         if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
             raise ValueError("Invalid service name.")
 
@@ -102,7 +104,8 @@ class Call:
     def exchange(self) -> Exchange:
         """The call as an exchange with plain bodies and no headers, which the traffic families read."""
         request = HttpRequest(self.method, self.target, Headers(), Body(self.plain(self.request_body)))
-        return Exchange(request, HttpResponse(self.status, "", Headers(), Body(self.plain(self.answer_body))))
+        # The traffic families need an exchange. Zero cannot count as a successful read or write.
+        return Exchange(request, HttpResponse(self.status or 0, "", Headers(), Body(self.plain(self.answer_body))))
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the call into one JSON line of the layout.
@@ -151,7 +154,7 @@ class Call:
             raw["test"],
             raw["method"],
             raw["target"],
-            int(raw["status"]),
+            None if raw["status"] is None else int(raw["status"]),
             cls._body(raw, "request_body"),
             cls._body(raw, "answer_body"),
             raw.get("service", ""),

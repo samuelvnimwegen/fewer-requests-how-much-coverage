@@ -73,5 +73,6 @@ Recorder::end('Api::testOther');
     assert (missing["method"], missing["target"]) == ("POST", "/throws?count=1")
     assert base64.b64decode(missing["request_body"]) == b"sent"
     join = SuiteJoin.read(marks)
-    assert [(call.target, call.status) for call in join.run_folder(tmp_path).calls] == [("/handled", 500)]
+    calls = join.run_folder(tmp_path).calls
+    assert [(call.target, call.status) for call in calls] == [("/handled", 500), ("/throws?count=1", None)]
     assert join.unanswered == 1

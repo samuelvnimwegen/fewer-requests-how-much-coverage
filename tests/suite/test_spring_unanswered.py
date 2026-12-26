@@ -58,5 +58,7 @@ public class Dispatch {
         assert set(row) == {"ns", "error", "method", "target", "request_body"}
         assert (row["method"], row["target"], row["request_body"]) == ("POST", "/pets", "AQI=")
     join = SuiteJoin.read(marks)
-    assert [call.target for call in join.run_folder(tmp_path).calls] == ["/pets"]
+    calls = join.run_folder(tmp_path).calls
+    assert [call.target for call in calls] == ["/pets"] * 3
+    assert [call.status for call in calls] == [None, 201, None]
     assert join.unanswered == 2

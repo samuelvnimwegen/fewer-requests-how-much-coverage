@@ -19,7 +19,7 @@ import pytest
 from lesstests import cli
 from lesstests.record import proxy
 from lesstests.record.proxy import Address
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 SUITE = """
@@ -114,16 +114,18 @@ def test_plain_connect_refuses_tls_and_the_next_tunnel_joins_normally(api: Addre
 
 
 def test_a_request_the_api_never_answered_is_written_and_counted(tmp_path: Path, refused_port: int) -> None:
-    """Requirement: A request with no answer leaves a line, and the join counts it and keeps it out of the layout."""
+    """Requirement: Join counts an unanswered request and retains its sent fields."""
     dead = Address("127.0.0.1", refused_port)
-    with Watch(Address("127.0.0.1", 0), dead, tmp_path) as watch, pytest.raises(urllib.error.HTTPError):
-        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets")
+    with Watch(Address("127.0.0.1", 0), dead, tmp_path) as watch, pytest.raises(urllib.error.HTTPError) as error:
+        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets?q=2", data=b'{"value":7}')
+    assert error.value.code == 502
     (row,) = [json.loads(line) for line in (tmp_path / "exchanges.jsonl").read_text().splitlines()]
     assert "error" in row
     assert 0 < row["sent_ns"] <= row["ns"]
     join = SuiteJoin([Mark("t::a", 0, row["ns"] + 1, "passed")])
     recording = join.recording(tmp_path / "exchanges.jsonl")
-    assert (recording.calls, recording.unowned, join.unanswered) == ([], 0, 1)
+    assert (recording.unowned, join.unanswered) == (0, 1)
+    assert recording.calls == [Call("t::a", "POST", "/pets?q=2", None, b'{"value":7}')]
 
 
 def test_an_exchange_that_comes_back_after_the_stop_is_dropped_quietly(api: Address, tmp_path: Path) -> None:

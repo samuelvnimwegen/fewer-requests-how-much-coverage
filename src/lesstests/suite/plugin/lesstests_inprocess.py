@@ -194,6 +194,9 @@ class Recorder:
         for request in self.requests:
             if request.status is None:
                 self.unanswered += 1
+                if request.owner and request.owner.finished:
+                    request.answer.clear()
+                    self.rows.append(request.row())
             elif request.owner is None or not request.owner.finished:
                 self.unowned += 1
             else:
@@ -276,7 +279,7 @@ class Recorder:
                 response = await handle_async(transport, request)
             finally:
                 request.stream = stream
-            call.body = getattr(request, "_content", bytes(sent))
+                call.body = getattr(request, "_content", bytes(sent))
             call.status = response.status_code
             # This transport has already buffered the response. Leave HTTPX's stream flags untouched.
             source = response.stream
@@ -314,8 +317,10 @@ class Recorder:
             if request.url.scheme in ("ws", "wss"):
                 return handle(transport, request)
             call = self.start(request.method, request.url.raw_path.decode("ascii"))
-            response = handle(transport, request)
-            call.body = getattr(request, "_content", b"")
+            try:
+                response = handle(transport, request)
+            finally:
+                call.body = getattr(request, "_content", b"")
             call.status = response.status_code
             stream = response.stream
             if isinstance(data := getattr(stream, "_stream", None), bytes):

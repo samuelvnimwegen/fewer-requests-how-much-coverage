@@ -68,6 +68,7 @@ def test_calls():
         Call(test, "POST", "/add?x=1&x=2", 201, '{"name":"café"}'.encode(), b"result"),
         Call(test, "PUT", "/edit?x=%2f", 201, b"raw", b"result"),
         Call(test, "PATCH", "/edit", 201, b"x=1&x=2", b"result"),
+        Call(test, "PATCH", "/edit", None, b"x=1&x=2"),
     ]
     assert "1 unanswered" in summary
 
