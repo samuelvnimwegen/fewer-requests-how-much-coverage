@@ -324,3 +324,18 @@ paths:
     assert "GET /a  query token" in output
     assert "example-value" not in output
     assert "example-value" in path.read_text()
+
+
+def test_aliases_with_distinct_methods_credit_the_original_operations(tmp_path: Path) -> None:
+    doc = """
+openapi: 3.1.0
+paths:
+  /deployments/{idOrUrl}:
+    get: {responses: {200: {}}}
+  /deployments/{id}:
+    delete: {responses: {204: {}}}
+"""
+    calls = [Call("green", "GET", "/deployments/blue", 200), Call("green", "DELETE", "/deployments/42", 204)]
+    report = json.loads(run_gaps(tmp_path, doc, calls).read_text())
+    assert report["operation"]["passed"] == report["status"]["passed"] == 2
+    assert report["unmatched"] == []

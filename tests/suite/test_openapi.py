@@ -222,3 +222,41 @@ def test_common_prefix_does_not_make_each_call_scan_every_collection(
     assert routes.openapi_calls == [1]
     assert routes.operation(recording.calls[0]) == "GET /v1/set99/{id}"
     assert checks <= 8
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_template_with_distinct_methods_uses_the_matching_declaration(tmp_path: Path, reverse: bool) -> None:
+    from lesstests.suite.openapi import OpenApiRoutes
+
+    paths = {
+        "/deployments/{idOrUrl}": {"get": {}},
+        "/deployments/{id}": {"delete": {}},
+        "/deployments/{name}": {"patch": {}},
+        "/deployments/search": {"post": {}},
+    }
+    doc = {"openapi": "3.1.0", "paths": dict(reversed(paths.items())) if reverse else paths}
+    path = tmp_path / "api.json"
+    path.write_text(json.dumps(doc))
+    rec = _recording("GET /deployments/a", "DELETE /deployments/b", "PATCH /deployments/c", "GET /deployments/search")
+    for sources in (False, True):
+        routes = OpenApiRoutes.load(path, rec.calls, with_sources=sources)
+        assert routes.openapi_calls == [1, 2, 3]
+        assert routes.learned_calls == [4]
+        names = ["GET /deployments/{idOrUrl}", "DELETE /deployments/{id}", "PATCH /deployments/{name}"]
+        assert [routes.operation(c) for c in rec.calls[:3]] == names
+        if sources:
+            assert list(routes.matched.values()) == names
+
+
+def test_multiple_candidates_for_this_method_or_other_tied_shapes_still_use_the_guess(tmp_path: Path) -> None:
+    paths = {
+        "/pets/{id}": {"get": {}},
+        "/pets/{number}": {"delete": {}},
+        "/pets/{name}": {"get": {}},
+        "/bin/{path}": {"get": {}},
+        "/{kind}/bin": {"delete": {}},
+    }
+    rec = _recording("GET /pets/alpha", "DELETE /pets/alpha", "GET /bin/bin", "PATCH /pets/alpha")
+    summary = _reduce(tmp_path, rec, json.dumps({"openapi": "3.1.0", "paths": paths}))
+    assert summary["routes"]["openapi_calls"] == [2]
+    assert summary["routes"]["learned_calls"] == [1, 3, 4]
