@@ -211,3 +211,68 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert layout.read_bytes() == content
     assert head.head == expected.head
     assert (count, head.calls, head.unowned, join.unanswered) == (2, [], 1, 1)
+
+
+def test_watch_requires_a_clean_end_even_when_reusing_an_old_folder(tmp_path: Path) -> None:
+    address = Address("127.0.0.1", 0)
+    exchanges = tmp_path / "exchanges.jsonl"
+    join = SuiteJoin([])
+    for _ in range(2):
+        with Watch(address, address, tmp_path) as watch:
+            watch._log.fail("first")  # noqa: SLF001
+            with pytest.raises(ValueError, match="interrupted|disk"):
+                join.write(tmp_path)
+            watch._log.fail("second")  # noqa: SLF001
+        join.write(tmp_path)
+        assert join.unanswered == 2
+    exchanges.write_bytes(exchanges.read_bytes().splitlines(keepends=True)[0])
+    with pytest.raises(ValueError, match="exchanges.jsonl"):
+        join.write(tmp_path)
+    (tmp_path / "exchanges.jsonl.status").unlink()
+    join.write(tmp_path)
+    assert join.unanswered == 1
+
+
+def test_a_failed_start_does_not_truncate_the_exchange_log(tmp_path: Path) -> None:
+    address = Address("127.0.0.1", 0)
+    exchanges = tmp_path / "exchanges.jsonl"
+    exchanges.write_text("keep this")
+    (tmp_path / "exchanges.jsonl.status").mkdir()
+    with pytest.raises(OSError), Watch(address, address, tmp_path):
+        pass
+    assert exchanges.read_text() == "keep this"
+
+
+def test_pytest_marks_need_a_clean_finish_and_matching_rows(tmp_path: Path) -> None:
+    path = tmp_path / "marks.jsonl"
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "lesstests.suite.plugin", "--lesstests-marks", path]
+    suite = tmp_path / "test_api.py"
+    suite.write_text("def test_one(): pass\ndef test_two(): assert False\n")
+    assert subprocess.run(command, cwd=tmp_path, check=False).returncode == 1
+    assert len(SuiteJoin.read(path).marks) == 2
+    original = path.read_bytes()
+    for changed in (original.splitlines(keepends=True)[0], original.replace(b"test_one", b"test_new")):
+        path.write_bytes(changed)
+        with pytest.raises(ValueError, match="marks.jsonl"):
+            SuiteJoin.read(path)
+    suite.write_text("import os\ndef test_one(): pass\ndef test_two(): os._exit(7)\n")
+    assert subprocess.run(command, cwd=tmp_path, check=False).returncode == 7
+    assert len(path.read_text().splitlines()) == 1
+    with pytest.raises(ValueError, match="interrupted|disk"):
+        SuiteJoin.read(path)
+
+
+def test_join_warns_if_a_finished_watch_has_no_matching_requests(
+    tmp_path: Path, api: Address, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _marks(tmp_path / "marks.jsonl", Mark("early", 0, 1, "passed"))
+    with (
+        Watch(Address("127.0.0.1", 0), api, tmp_path) as watch,
+        urllib.request.urlopen(f"http://127.0.0.1:{watch.port}/pets", data=b"") as answer,
+    ):
+        assert answer.status == 201
+    cli.main(["join", "--run", str(tmp_path)])
+    assert "same run" in capsys.readouterr().err
+    (tmp_path / "exchanges.jsonl.status").unlink()
+    cli.main(["join", "--run", str(tmp_path)])
+    assert capsys.readouterr().err == ""

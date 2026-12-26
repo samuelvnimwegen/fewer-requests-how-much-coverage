@@ -43,6 +43,7 @@ lesstests join --run runs/meili
 |---|---|---|
 | `exchanges.jsonl` | `watch` | One line per request with its answer and the time the answer came back. No headers. A request the API never answered has a line with its error, and `join` counts those. |
 | `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
+| `*.jsonl.status` | `watch` and the pytest plugin | A start line and, after a clean stop, the line count and checksum of the log |
 | `suite.jsonl` | `join` | The layout above |
 
 * The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. A stream ended this way uses the time the reply began so it can still belong to the test that read it. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
@@ -52,6 +53,8 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * The tests must run one after another. With `pytest-xdist` two tests run at the same moment, and a time can not tell them apart.
 * A test's outcome is the worst of its setup, call and teardown.
+* Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
+* If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
 * For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 
 ## The items

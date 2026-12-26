@@ -19,6 +19,7 @@ from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -37,6 +38,8 @@ class ArrivalLog(ExchangeLog):
         super().__init__()
         self._control = control
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._status = LogStatus(path)
+        self._status.start()
         self._file = path.open("w", buffering=1, encoding="utf-8")
         self._write = threading.Lock()
         self._pending: dict[threading.Thread, int] = {}
@@ -76,16 +79,18 @@ class ArrivalLog(ExchangeLog):
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
-                self._file.write(json.dumps(row) + "\n")
+                self._file.write(self._status.record(json.dumps(row) + "\n"))
                 self._pending.pop(threading.current_thread(), None)
 
     def close(self) -> None:
         """Count requests still waiting for an answer when the recording stops."""
         with self._write:
             for started in self._pending.values():
-                self._file.write(json.dumps({"ns": started, "error": "Recording stopped before the answer"}) + "\n")
+                row = {"ns": started, "error": "Recording stopped before the answer"}
+                self._file.write(self._status.record(json.dumps(row) + "\n"))
             self._pending.clear()
             self._file.close()
+            self._status.finish()
 
 
 class Watch:
@@ -209,11 +214,10 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
-        with path.open(encoding="utf-8") as file:
-            for row in (json.loads(line) for line in file if line.strip()):
-                if "control_error" in row:
-                    raise ValueError(row["control_error"])
-                marks.append(Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]))
+        for row in LogStatus.rows(path):
+            if "control_error" in row:
+                raise ValueError(row["control_error"])
+            marks.append(Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]))
         return cls(marks)
 
     def owner(self, ns: int) -> str | None:
@@ -242,19 +246,15 @@ class SuiteJoin:
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self.unowned = self.unanswered = 0
-        with exchanges.open(encoding="utf-8") as file:
-            for line in file:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                test = self.owner(int(row["ns"]))
-                if "error" in row:
-                    self.unanswered += 1
-                elif test is None:
-                    self.unowned += 1
-                else:
-                    row["test"] = test
-                    yield Call.from_dict(row)
+        for row in LogStatus.rows(exchanges):
+            test = self.owner(int(row["ns"]))
+            if "error" in row:
+                self.unanswered += 1
+            elif test is None:
+                self.unowned += 1
+            else:
+                row["test"] = test
+                yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
