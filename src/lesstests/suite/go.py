@@ -92,15 +92,24 @@ class GoTests:
                     print(json.loads(line).get("Output", ""), end="")
                 raise ValueError("Go failed or recorded no tests. Check the test log, --run and the lessTests hook.")
             ids: list[str] = []
+            marked: set[str] = set()
             calls: list[Call] = []
             with log.open(encoding="utf-8") as stream:
                 for line in stream:
                     row = json.loads(line)
                     if "start" in row:
-                        ids.append(row["start"])
+                        test = row["start"]
+                        if test in marked:
+                            raise ValueError(
+                                f"Go test {test!r} was marked more than once. "
+                                "Use defer lessTests(t)() once at the start of each leaf test. "
+                                "Keep only lessTestsServeHTTP in a shared request helper."
+                            )
+                        marked.add(test)
+                        ids.append(test)
                     else:
                         calls.append(Call.from_dict(row))
-            if not calls or not {call.test for call in calls}.issubset(ids):
+            if not calls or not {call.test for call in calls}.issubset(marked):
                 raise ValueError(
                     "Expected handler calls owned by marked tests. Check lessTests and lessTestsServeHTTP."
                 )

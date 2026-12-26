@@ -7,15 +7,20 @@ an export keeps the original auth and variables.
 
 ## Record and pick
 
+Install Newman in your project.
+
 ```bash
 npm install --save-dev newman@6
+```
+
+If you use an environment, globals, data rows or several iterations, see
+[which options to repeat](#use-an-environment-file) before recording.
+For a collection that needs none of these, run the following commands.
+
+```bash
 lesstests postman --collection pets.json --out run
 lesstests reduce --recording run/suite.jsonl --out pick
 ```
-
-Add `--environment local.json`, `--globals globals.json`, `--data rows.csv` or
-`--iterations 3` as needed. Newman also reads JSON data rows. Use the same options
-inside the repair command below.
 
 One test is one request item with its scripts, including inherited scripts. Its
 id uses the original folder and item positions and names, so equal names work.
@@ -59,3 +64,29 @@ Use `--kept pick/cover.txt` to export the unchecked pick instead. A pick covers
 traffic items and can drop a test that checked something unique.
 
 The export is a snapshot. Record and export again when you change the collection.
+
+## Use an environment file
+
+The export keeps the collection variables. It does not include values from
+`local.json`. Without that file, Newman can call a different URL even after
+repair passed. Check the target before running the collection.
+
+Use the same file when recording, inside `--run` and on the final Newman command.
+This example assumes the API needs no reset between runs.
+
+```bash
+lesstests postman --collection pets.json --environment local.json --out run &&
+lesstests reduce --recording run/suite.jsonl --out pick &&
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'lesstests postman --collection pets.json --environment local.json --kept {file} --checks run/checks.json --report {report}' &&
+lesstests postman --collection pets.json --kept checked/repaired.txt --export smaller.json &&
+npx newman run smaller.json --environment local.json
+```
+
+Repeat any other inputs in the same three places. Newman also accepts JSON data rows.
+
+| Record and check with `lesstests postman` | Run the export with `npx newman run` |
+|---|---|
+| `--globals globals.json` | `--globals globals.json` |
+| `--data rows.csv` | `--iteration-data rows.csv` |
+| `--iterations 3` | `--iteration-count 3` |

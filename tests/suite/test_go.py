@@ -204,8 +204,11 @@ def test_direct_go_refuses_partial_or_ambiguous_evidence(
 
     monkeypatch.setattr(subprocess, "run", run)
     path = tmp_path / "suite.jsonl"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         GoTests.record(path, ".")
+    if problem == "duplicate":
+        assert "TestA" in str(error.value)
+        assert "defer lessTests(t)() once" in str(error.value)
     assert not path.exists()
 
 
