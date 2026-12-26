@@ -443,7 +443,10 @@ class Recorder:
                 continue
             if not isinstance(address, tuple) or address[1] != port:
                 continue
-            if parts.hostname == "localhost" or address[0] in (parts.hostname, "0.0.0.0", "::"):
+            # A different service can use the same port on another local address.
+            ipv4 = parts.hostname != "::1" and address[0] in ("127.0.0.1", "0.0.0.0")
+            ipv6 = parts.hostname != "127.0.0.1" and address[0] in ("::1", "::")
+            if ipv4 or ipv6:
                 return (parts.path or "/") + ("?" + parts.query if parts.query else "")
         return None
 

@@ -64,7 +64,9 @@ def request(path, status=200, method="GET", body=None, host="127.0.0.1:8765"):
 @pytest.fixture
 def server():
     app = HTTPServer()
-    app.add_sockets(iter([Socket()]))
+    other = Socket()
+    other.getsockname = lambda: ("127.0.0.2", 8767)
+    app.add_sockets(iter([Socket(), other]))
     asyncio.run(_HTTPConnection(request("/setup")).run())
     yield app
     asyncio.run(_HTTPConnection(request("/cleanup")).run())
@@ -92,6 +94,7 @@ def test_client(server):
     asyncio.run(_HTTPConnection(request("/external", host="other.example:8765")).run())
     asyncio.run(_HTTPConnection(request("/other", host="localhost:8766")).run())
     asyncio.run(_HTTPConnection(request("/other", host="[::1]:8765")).run())
+    asyncio.run(_HTTPConnection(request("/different-server", host="localhost:8767")).run())
     asyncio.run(_HTTPConnection(request("/websocket"), client=None).run())
     req = SimpleNamespace(method="GET", url=SimpleNamespace(scheme="http", raw_path=b"/wsgi"),
                           stream=SimpleNamespace(_stream=b"ok"))
