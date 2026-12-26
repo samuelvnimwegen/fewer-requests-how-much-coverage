@@ -506,6 +506,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         except (OSError, http.client.IncompleteRead) as error:
             if not self._stream.cut:
                 raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
+        # A length shows that a part is missing. An open stream has no such end, so its row stays normal.
+        if self._stream.cut and answer.length:
+            got = len(data)
+            raise http.client.HTTPException(f"The answer stopped after {got} of {got + answer.length} bytes")
         if self._stream.cut or self._stream.deadline is not None or self._write_error is not None:
             self._abandoned = True
             return bytes(data)
