@@ -63,12 +63,6 @@ def upstream() -> Iterator[Address]:
     server.server_close()
 
 
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _call(port: int, method: str, target: str, body: bytes | None = None, chunked: bool = False) -> tuple[int, bytes]:
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
@@ -138,8 +132,8 @@ def test_take_empties_the_log(upstream: Address) -> None:
         assert proxy.log.take() == ([], [])
 
 
-def test_unreachable_service_gives_502_and_an_error_not_an_exchange() -> None:
-    with RecordingProxy(Address("127.0.0.1", 0), Address("127.0.0.1", _free_port())) as proxy:
+def test_unreachable_service_gives_502_and_an_error_not_an_exchange(refused_port: int) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), Address("127.0.0.1", refused_port)) as proxy:
         status, _ = _call(proxy.port, "GET", "/v2/pet/1")
         exchanges, errors = proxy.log.take()
     assert status == 502
@@ -369,8 +363,16 @@ def test_a_request_without_host_gets_the_tunnel_host_in_the_log(
 
 
 def test_a_client_that_does_not_trust_the_proxy_ca_leaves_an_error(
-    intercepting: InterceptingProxy, api_port: int
+    intercepting: InterceptingProxy, api_port: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    recorded = threading.Event()
+    fail = intercepting.log.fail
+
+    def record(message: str) -> None:
+        fail(message)
+        recorded.set()
+
+    monkeypatch.setattr(intercepting.log, "fail", record)
     connection = http.client.HTTPSConnection(
         "127.0.0.1", intercepting.port, timeout=5, context=ssl.create_default_context()
     )
@@ -378,11 +380,8 @@ def test_a_client_that_does_not_trust_the_proxy_ca_leaves_an_error(
     with pytest.raises(ssl.SSLError):
         connection.request("GET", "/about")
     connection.close()
-    deadline = time.monotonic() + 3
-    errors: list[str] = []
-    while not errors and time.monotonic() < deadline:
-        errors = intercepting.log.take()[1]
-        time.sleep(0.05)
+    assert recorded.wait(3)
+    errors = intercepting.log.take()[1]
     assert len(errors) == 1
     assert "TLS handshake failed" in errors[0]
 
@@ -416,7 +415,18 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     authorities: tuple[CertificateAuthority, CertificateAuthority],
     api_port: int,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    server = intercepting._server
+    assert server is not None
+    finished = threading.Event()
+    handle = server.process_request_thread
+
+    def serve(request: socket.socket, address: tuple[str, int]) -> None:
+        handle(request, address)
+        finished.set()
+
+    monkeypatch.setattr(server, "process_request_thread", serve)
     raw = socket.create_connection(("127.0.0.1", intercepting.port), timeout=5)
     raw.sendall(f"CONNECT localhost:{api_port} HTTP/1.1\r\n\r\n".encode())
     assert raw.recv(4096).startswith(b"HTTP/1.1 200")
@@ -425,7 +435,7 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     # A zero linger close sends a reset, the way an exiting JVM drops its connections.
     tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     tls.close()
-    time.sleep(0.3)
+    assert finished.wait(5)
     assert "Traceback" not in capsys.readouterr().err
 
 
