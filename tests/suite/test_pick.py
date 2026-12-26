@@ -119,3 +119,22 @@ def test_the_reduce_command_takes_percentages(tmp_path: Path) -> None:
         "order.txt",
         "reduction.json",
     ]
+
+
+@pytest.mark.parametrize(("count", "note"), [(0, ""), (1, "1 request belongs"), (2, "2 requests belong")])
+def test_reduce_only_mentions_requests_outside_tests_when_recorded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], count: int, note: str
+) -> None:
+    recording = _recording()
+    recording.unowned = count
+    recording.save(tmp_path / "suite.jsonl")
+    cli.main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(tmp_path / "pick")])
+    output = capsys.readouterr().out
+    extra = f"{note} to no test. Requests from suite setup run again with every pick.\n" if count else ""
+    assert output == (
+        "5 recorded tests, 3 in the pool with 5 requests and 4 items.\n"
+        f"{extra}\n"
+        "| Budget | Tests | Requests | Items |\n"
+        "|---|---|---|---|\n"
+        "| cover | 1 of 3 (33.3%) | 3 of 5 (60.0%) | 4 of 4 (100.0%) |\n\n"
+    )

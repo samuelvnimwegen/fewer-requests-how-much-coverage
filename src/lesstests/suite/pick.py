@@ -153,6 +153,9 @@ class ReductionReport:
             "| Budget | Tests | Requests | Items |",
             "|---|---|---|---|",
         ]
+        if unowned := self.summary.get("unowned"):
+            subject = "request belongs" if unowned == 1 else "requests belong"
+            lines.insert(1, f"{unowned} {subject} to no test. Requests from suite setup run again with every pick.")
         for budget, pick in self.summary["picks"].items():
             kept = sum(pick["items"].values())
             lines.append(
