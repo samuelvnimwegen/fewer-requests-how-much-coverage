@@ -205,7 +205,7 @@ def test_links_and_writable_files_owned_by_another_user(
             writer = MarkWriter(str(path))
             writer.pytest_runtest_logstart("one")
             writer.pytest_runtest_logreport(
-                SimpleNamespace(nodeid="one", failed=False, skipped=False, when="call", passed=True)
+                SimpleNamespace(nodeid="one", outcome="passed", failed=False, skipped=False, when="call", passed=True)
             )
             writer.pytest_runtest_logfinish("one")
             writer.pytest_unconfigure()

@@ -65,7 +65,9 @@ class TestWindow:
 
     def report(self, report: Any) -> None:
         """Only a successful call can establish a pass. Worse outcomes take precedence."""
-        if report.failed:
+        if report.outcome == "rerun":
+            self.outcome = None
+        elif report.failed:
             self.outcome = "failed"
         elif report.skipped and self.outcome != "failed":
             self.outcome = "skipped"
@@ -137,6 +139,7 @@ class WorkerLog:
         self.status = LogStatus(path)
         self.status.start()
         self.completed = 0
+        self.retrying: set[str] = set()
         self.lost = False
         private_file(path).close()
 
@@ -145,13 +148,23 @@ class WorkerLog:
         if error is not None:
             self.lost = True
 
-    def pytest_runtest_logfinish(self) -> None:
-        """Count the completed tests reported to the controller."""
-        self.completed += 1
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        """A new attempt replaces the one that asked for a retry."""
+        self.retrying.discard(nodeid)
+
+    def pytest_runtest_logreport(self, report: Any) -> None:
+        """Ignore attempts that pytest will run again."""
+        if report.outcome == "rerun":
+            self.retrying.add(report.nodeid)
+
+    def pytest_runtest_logfinish(self, nodeid: str) -> None:
+        """Count only attempts that wrote a final result."""
+        if nodeid not in self.retrying:
+            self.completed += 1
 
     def pytest_sessionfinish(self, exitstatus: int) -> None:
         """Check that all reported tests left a mark before publishing a finish."""
-        if self.lost or exitstatus not in (0, 1, 5):
+        if self.lost or self.retrying or exitstatus not in (0, 1, 5):
             return
         with self.path.open(encoding="utf-8") as file:
             for line in file:

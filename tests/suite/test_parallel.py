@@ -9,12 +9,14 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 
 from lesstests import cli
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import MarkWriter, WorkerLog
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 
@@ -327,3 +329,28 @@ def test_xdist_distinguishes_a_lost_worker_from_a_failing_test(tmp_path: Path) -
             marks.write_bytes(marks.read_bytes().splitlines(keepends=True)[0])
             with pytest.raises(ValueError, match="marks.jsonl"):
                 SuiteJoin.read(marks)
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_worker_and_controller_ignore_the_attempt_pytest_retries(tmp_path: Path, phase: str) -> None:
+    marks = tmp_path / "marks.jsonl"
+    controller = WorkerLog(marks)
+    worker = MarkWriter(str(marks), "gw0")
+    name = "test_one"
+    for retry in (True, False):
+        controller.pytest_runtest_logstart(name)
+        worker.pytest_runtest_logstart(name)
+        for when in ("setup", "call", "teardown"):
+            outcome = "rerun" if retry and when == phase else "passed"
+            report = SimpleNamespace(
+                nodeid=name, outcome=outcome, when=when, failed=False, skipped=False, passed=outcome == "passed"
+            )
+            controller.pytest_runtest_logreport(report)
+            worker.pytest_runtest_logreport(report)
+            if outcome == "rerun":
+                break
+        worker.pytest_runtest_logfinish(name)
+        controller.pytest_runtest_logfinish(name)
+    worker.pytest_unconfigure()
+    controller.pytest_sessionfinish(0)
+    assert [(mark.test, mark.outcome) for mark in SuiteJoin.read(marks).marks] == [(name, "passed")]
