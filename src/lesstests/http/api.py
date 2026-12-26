@@ -13,7 +13,7 @@ import yaml
 
 from lesstests.http.exchange import Exchange
 
-_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
+METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,13 +116,13 @@ class ApiDescription:
         Returns:
             The description.
         """
-        document = cls._document(path)
+        document = cls.document(path)
         reader = _DocumentReader(document)
         prefixes = [*reader.server_paths(), *([base_path] if base_path else [])]
         return cls(reader.operations(), prefixes)
 
     @staticmethod
-    def _document(path: Path) -> dict[str, Any]:
+    def document(path: Path) -> dict[str, Any]:
         """Read JSON or YAML.
 
         Returns:
@@ -138,7 +138,7 @@ class ApiDescription:
         Returns:
             The Swagger base path or first server path, empty for a root server.
         """
-        document = cls._document(path)
+        document = cls.document(path)
         server = next(iter(document.get("servers") or []), {})
         return document.get("basePath") or urlsplit(server.get("url", "")).path
 
@@ -226,7 +226,7 @@ class _DocumentReader:
                 continue
             shared = self._parameters(item.get("parameters"))
             for method, operation in item.items():
-                if method.lower() in _METHODS and isinstance(operation, dict):
+                if method.lower() in METHODS and isinstance(operation, dict):
                     own = self._parameters(operation.get("parameters"))
                     found.append(Operation(method.upper(), path, frozenset(shared | own)))
         return found
