@@ -178,3 +178,15 @@ class TestSuiteCoverageMeasure:
         assert coverage.per_test == expected
         assert coverage.full == CoverageSet.union(expected.values())
         assert recording.logs_of(self.empty_test) not in restcov.measured
+
+
+def test_coverage_json_preserves_an_undecodable_query_byte(tmp_path: Path) -> None:
+    test = JavaTest("a.B", "c")
+    key = "GET /a " + b"\xff".decode("utf-8", errors="surrogateescape")
+    items = CoverageSet([CoverageItem(Criterion.PARAMETER, key)])
+    path = tmp_path / "coverage.json"
+    SuiteCoverage({test: items}, items, {"parameter": 1}).save(path)
+    assert r"\udcff" in path.read_text(encoding="utf-8")
+    loaded = SuiteCoverage.load(path)
+    assert loaded.full == items
+    assert loaded.per_test == {test: items}

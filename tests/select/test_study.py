@@ -451,3 +451,23 @@ def test_a_report_of_a_suite_without_red_only_items_has_no_red_table() -> None:
         "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
     }
     assert "red tests" not in StudyReport(result).markdown()
+
+
+def test_select_can_report_counts_for_undecodable_commands(tmp_path: Path) -> None:
+    recording = Recording(tmp_path / "rec")
+    witnesses: dict[tuple[str, ...], set[JavaTest]] = {}
+    for value in (b"\xff", b"\xfe"):
+        test = JavaTest("suite.Api", value.hex())
+        request = HttpRequest("GET", f"/x?command=%{value.hex()}", Headers(), Body())
+        exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+        recording.save(RecordedTest(test, Outcome.PASSED, 1.0, [exchange]))
+        witnesses["GET /x", value.decode(errors="surrogateescape")] = {test}
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    traffic = TrafficCoverage({"commands": witnesses})
+    out = tmp_path / "selection"
+    SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=1, seed=1, traffic=traffic).run(out)
+    summary = json.loads((out / "selection.json").read_text(encoding="utf-8"))
+    assert summary["traffic"] == {"commands": 2}
+    assert summary["versions"][0]["traffic"] == {"commands": 1}
+    assert "Commands kept" in (out / "report.md").read_text(encoding="utf-8")
