@@ -6,7 +6,6 @@ rescue LoadError
   # A Rack app such as Sinatra does not need it.
 end
 require "json"
-require "base64"
 
 module LessTests
   PID = Process.pid
@@ -32,6 +31,11 @@ module LessTests
 
   def self.write(file, **row)
     File.open(File.join(DIR, "#{file}.jsonl"), "a") { |f| f.puts(JSON.generate(row)) }
+  end
+
+  # Since Ruby 3.4 the base64 library is a gem, and many bundles do not have it.
+  def self.encode(bytes)
+    [bytes].pack("m0")
   end
 
   def self.start(id)
@@ -69,7 +73,7 @@ module LessTests
       input = env["rack.input"]
       LessTests.streaming if input && !input.respond_to?(:string)
       row = {method: env["REQUEST_METHOD"].to_s, target: Rack::Request.new(env).fullpath,
-             request_body: Base64.strict_encode64(input ? input.string : "")}
+             request_body: LessTests.encode(input ? input.string : "")}
       begin
         result = super
       ensure # As in Rails, a throw ends a request too.
@@ -78,7 +82,7 @@ module LessTests
         end
       end
       LessTests.write("exchanges", ns: LessTests.now, **row, status: last_response.status,
-                      answer_body: Base64.strict_encode64(last_response.body))
+                      answer_body: LessTests.encode(last_response.body))
       result
     end
   end
@@ -103,7 +107,7 @@ module LessTests
         end
       end
       LessTests.write("exchanges", **less_tests_fields(request), status: response.status,
-                      answer_body: Base64.strict_encode64(response.body))
+                      answer_body: LessTests.encode(response.body))
       status
     end
 
@@ -121,7 +125,7 @@ module LessTests
       body = input.respond_to?(:string) ? input.string : request.get_header("RAW_POST_DATA")
       LessTests.streaming if !body && request.content_length.to_i > 0
       {ns: LessTests.now, method: request.method, target: request.original_fullpath,
-       request_body: Base64.strict_encode64(body.to_s)}
+       request_body: LessTests.encode(body.to_s)}
     end
   end
 
