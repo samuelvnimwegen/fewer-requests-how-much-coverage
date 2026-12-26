@@ -30,7 +30,8 @@ One JSON lines file. The first line is the head, and every other line is one req
 
 If the tests call a Python app without opening a socket, record them in the pytest process.
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
-Flask and Werkzeug test clients, Django `Client` and `AsyncClient`, and Django REST framework `APIClient`.
+Flask and Werkzeug test clients, Django `Client` and `AsyncClient`, Django REST framework `APIClient`,
+and Django Ninja `TestClient` and `TestAsyncClient`.
 
 ```bash
 python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
@@ -54,6 +55,11 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * The plugin keeps calls in memory until the session ends. It copies buffered bodies and observes
   streams as they are read. Unread streams can leave an empty or partial body. A custom upload stream
   that the client never buffers may also be missing. Django can lose the original path escaping.
+* Django Ninja dispatches directly to the view. A path it cannot resolve never reaches a view
+  and has no row. The plugin copies JSON and raw bodies and encodes form fields as a query string.
+  Files supplied separately in `FILES` have no wire body to copy.
+* If tests passed but no requests were recorded, check that the client is supported and the tests
+  called the API. Use the proxy below for clients that connect to a network server.
 * Check the pytest summary for unfinished response streams and requests without an answer.
   A client exception before a response is returned counts as unanswered and leaves no row.
   If several apps share a method and path, the layout cannot tell them apart.

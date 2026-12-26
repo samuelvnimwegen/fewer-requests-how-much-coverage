@@ -5,10 +5,11 @@ import contextlib
 import json
 import os
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import import_module
+from importlib.machinery import PathFinder, SourceFileLoader
 from io import BufferedRandom, BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -159,6 +160,12 @@ class Recorder:
         """Show requests that could not be recorded in full."""
         if self.pending:
             return
+        if not self.rows and "passed" in self.outcomes.values():
+            terminalreporter.write_line(
+                "No HTTP requests recorded for the tests. The client may be unsupported, the tests may use a "
+                "network port, or calls may have run outside tests or failed before a response. "
+                "Check the client and the counts below. For a network API use lesstests watch and join."
+            )
         terminalreporter.write_line(
             f"lesstests: {len(self.rows)} requests, {self.unowned} outside tests, {self.unanswered} unanswered, "
             f"{self.incomplete} streams not read to the end. See {self.path}"
@@ -344,6 +351,80 @@ class Recorder:
 
             patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
 
+    def ninja(self, patch: pytest.MonkeyPatch, client: Any) -> None:
+        """Observe Django Ninja after routing, when the client has built the request."""
+        if not hasattr(getattr(client, "TestClient", None), "_call"):
+            return
+        handle = client.TestClient._call
+
+        def begin(request: Any) -> Request:
+            target = request.path
+            if not target.startswith("/"):
+                target = "/" + target
+            if "?" not in target and request.GET and hasattr(request.GET, "urlencode"):
+                target += "?" + request.GET.urlencode()
+            body = request.body
+            if not body and request.POST and hasattr(request.POST, "urlencode"):
+                body = request.POST.urlencode()
+            if isinstance(body, str):
+                body = body.encode()
+            return self.start(request.method, target, body if isinstance(body, bytes) else b"")
+
+        def finish(call: Request, response: Any) -> Any:
+            call.status = response.status_code
+            # NinjaResponse already consumed any stream, including async response chunks.
+            call.answer.extend(response.content)
+            call.complete = True
+            return response
+
+        @wraps(handle)
+        def dispatch(instance: Any, func: Any, request: Any, kwargs: Any) -> Any:
+            return finish(begin(request), handle(instance, func, request, kwargs))
+
+        patch.setattr(client.TestClient, "_call", dispatch)
+        if hasattr(getattr(client, "TestAsyncClient", None), "_call"):
+            handle_async = client.TestAsyncClient._call
+
+            @wraps(handle_async)
+            async def dispatch_async(instance: Any, func: Any, request: Any, kwargs: Any) -> Any:
+                return finish(begin(request), await handle_async(instance, func, request, kwargs))
+
+            patch.setattr(client.TestAsyncClient, "_call", dispatch_async)
+
+
+class ClientImport:
+    """Wait for a client that reads project settings at import time."""
+
+    def __init__(self, config: Any, patch: pytest.MonkeyPatch, name: str, install: Callable[..., None]) -> None:
+        """Watch only the named module and leave other import hooks in place."""
+        self.name = name
+        self.patch = patch
+        self.install = install
+        if module := sys.modules.get(name):
+            install(patch, module)
+        elif PathFinder in sys.meta_path:
+            sys.meta_path.insert(sys.meta_path.index(PathFinder), self)
+            config.add_cleanup(lambda: sys.meta_path.remove(self))
+
+    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
+        """Attach the recorder after Python executes the client module.
+
+        Returns:
+            The original module spec, or None to continue normal lookup.
+        """
+        if fullname != self.name:
+            return None
+        spec = PathFinder.find_spec(fullname, path, target)
+        if spec is not None and isinstance(spec.loader, SourceFileLoader):
+            execute = spec.loader.exec_module
+
+            def load(module: Any) -> None:
+                execute(module)
+                self.install(self.patch, module)
+
+            self.patch.setattr(spec.loader, "exec_module", load)
+        return spec
+
 
 def _optional(name: str) -> Any:
     try:
@@ -378,4 +459,5 @@ def install(config: Any, output: str) -> None:
         recorder.werkzeug(patch, werkzeug.Client)
     if django := _optional("django.test.client"):
         recorder.django(patch, django)
+    ClientImport(config, patch, "ninja.testing.client", recorder.ninja)
     config.pluginmanager.register(recorder, "lesstests-in-process")
