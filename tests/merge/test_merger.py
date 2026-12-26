@@ -176,7 +176,14 @@ class FakeRunner:
         self.breaks = breaks
         self.rounds: list[list[str]] = []
 
-    def record(self, merged: list[MergedTest], edited: dict[Path, str], folder: Path) -> dict[JavaTest, RecordedTest]:
+    def record(
+        self,
+        merged: list[MergedTest],
+        edited: dict[Path, str],
+        folder: Path,
+        *,
+        solo_folders: list[Path] | None = None,
+    ) -> dict[JavaTest, RecordedTest]:
         self.rounds.append([merge.test.method for merge in merged])
         found = {}
         for merge in merged:
@@ -235,7 +242,14 @@ class ShapedRunner:
     def __init__(self, targets: list[tuple[str, str, int]] | None) -> None:
         self.targets = targets
 
-    def record(self, merged: list[MergedTest], edited: dict[Path, str], folder: Path) -> dict[JavaTest, RecordedTest]:
+    def record(
+        self,
+        merged: list[MergedTest],
+        edited: dict[Path, str],
+        folder: Path,
+        *,
+        solo_folders: list[Path] | None = None,
+    ) -> dict[JavaTest, RecordedTest]:
         if self.targets is None:
             return {}
         found = {}
@@ -283,10 +297,17 @@ def _coverage_with(operations: dict[str, str]) -> SuiteCoverage:
 class CompileRunner(FakeRunner):
     """Fails to compile every round that holds a merge with the donor `bad`."""
 
-    def record(self, merged: list[MergedTest], edited: dict[Path, str], folder: Path) -> dict[JavaTest, RecordedTest]:
+    def record(
+        self,
+        merged: list[MergedTest],
+        edited: dict[Path, str],
+        folder: Path,
+        *,
+        solo_folders: list[Path] | None = None,
+    ) -> dict[JavaTest, RecordedTest]:
         if any(donor.method == "bad" for merge in merged for donor in merge.donors):
             raise CompileError(f"Maven failed in {folder}")
-        return super().record(merged, edited, folder)
+        return super().record(merged, edited, folder, solo_folders=solo_folders)
 
 
 def test_a_copy_that_does_not_compile_only_drops_itself(tmp_path: Path) -> None:
