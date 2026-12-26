@@ -88,17 +88,28 @@ class _Stream:
         self.upstream = socket.fromfd(answer.fp.fileno(), client.family, socket.SOCK_STREAM)
         self.client = socket.fromfd(client.fileno(), client.family, socket.SOCK_STREAM)
 
+        # A client may stop sending right after its request and still read. Only a failed write shows that it left.
+        self.failed = False
+        self._half_closed = self._silent()
+
+    def _silent(self) -> bool:
+        """Look for the end of what the client sends.
+
+        Returns:
+            True if nothing more can arrive from the client.
+        """
+        try:
+            return not self.client.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+        except BlockingIOError:
+            return False
+        except OSError:
+            return True
+
     def check(self) -> None:
         """Allow one second to finish a finite reply after the client disconnects."""
         if self.deadline is None:
-            try:
-                if self.client.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT):
-                    return
-            except BlockingIOError:
-                return
-            except OSError:
-                pass
-            self.deadline = time.monotonic() + 1
+            if self.failed or (not self._half_closed and self._silent()):
+                self.deadline = time.monotonic() + 1
         elif time.monotonic() >= self.deadline:
             self.stop()
 
@@ -522,6 +533,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
             except OSError as error:
                 self._write_error = error
+                if self._stream is not None:
+                    self._stream.failed = True
 
     def _read_body(self) -> bytes:
         encodings = self.headers.get_all("Transfer-Encoding")
