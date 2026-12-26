@@ -16,7 +16,7 @@ Changes exit 1 even with gaps. A complete match exits 0. Bad input exits 2. A cr
 Both formats name each unjudged and extra exchange. Omitted tests are counted separately. Use independent references.
 
 Literal matching keeps method, normalized route, command, caller role and request inputs. IDs issued earlier in a test
-can replace literal values. The first visible credential identifies the main caller. Shape mode drops input values.
+can replace literal values. The first visible credential in each test names its main caller. Shape mode drops input values.
 Random inputs can prevent literal matches. Repeats pair by occurrence from zero. Reordering can mispair shape matches.
 
 Only keys common to every reference are expected. A missing key in a test that ran counts once. JSON gives the case,
