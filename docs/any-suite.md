@@ -197,7 +197,7 @@ and TypeScript setup. No extra npm package is needed.
 
 ### A server in the test process
 
-For Jest, Vitest or Mocha use the same runner settings below and skip the proxy.
+For Jest, Vitest, Mocha or `node:test` use the same runner settings below and skip the proxy.
 From the test project, use a fresh folder and the Python environment with lesstests installed.
 
 ```bash
@@ -250,6 +250,23 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
 
 Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
 for `afterEach` even though Mocha already reported the test result.
+
+### Node's own test runner
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner node
+```
+
+Append `-- test/api.test.js` to the printed command. For a server in the test
+process, use `node "$JS" node --in-process run -- test/api.test.js` instead.
+Pass the same list of files after `--` for repair. I used Node 22.23.5.
+
+The helper uses Node's module hooks to load one file at a time in its own
+process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
+`t.test` calls. Leave out `only`, concurrency and other loaders. Each part of
+the id has an occurrence number so repeated names stay distinct. Only leaves
+get marks. Setup in a parent goes to the first child and cleanup to the last.
+Keep requests out of module loading since it shares the first test's window.
 
 ### Playwright Test
 

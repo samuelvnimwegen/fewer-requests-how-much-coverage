@@ -21,6 +21,18 @@ async function run(runner, args, workers) {
     return result.status ?? 1;
   }
   switch (runner) {
+    case "node": {
+      const files = args.map(file => fs.realpathSync(file));
+      if (!files.length || new Set(files).size !== files.length) throw Error("Pass distinct test files after --");
+      let status = 0;
+      for (const file of files) {
+        const child = spawnSync(process.execPath, [require.resolve("./node-test.cjs"), file], { stdio: "inherit" });
+        if (child.error) throw child.error;
+        if (child.status === null || child.status > 1) throw Error("Node test worker failed");
+        status ||= child.status;
+      }
+      return status;
+    }
     case "jest":
       return launch("jest/bin/jest", [
         workers ? "--maxWorkers=" + workers : "--runInBand",
@@ -132,7 +144,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest"].includes(runner)) throw new Error("Use mocha, jest or vitest in process");
+    if (!["mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use mocha, jest, vitest or node in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     writePrivate(log, "", "wx");
