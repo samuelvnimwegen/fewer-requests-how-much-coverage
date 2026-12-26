@@ -93,7 +93,11 @@ class Marks {
 
   write() {
     // Some runners never start the children of a skipped suite.
-    const seen = new Set(this.rows.map(row => row.test));
+    const seen = new Set();
+    for (const row of this.rows) {
+      if (seen.has(row.test)) this.sources.delete(row.test);
+      seen.add(row.test);
+    }
     for (const [test, id] of this.ids) {
       if (!seen.has(id)) this.end(test, "skipped");
     }

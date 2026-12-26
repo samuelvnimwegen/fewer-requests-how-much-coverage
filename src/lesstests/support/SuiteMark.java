@@ -20,6 +20,7 @@ final class SuiteMark {
     enum Outcome { passed, skipped, failed, omitted }
 
     private static final Map<String, String[]> rules = rules();
+    private static final java.util.Set<String> unsuccessful = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static Map<String, String[]> rules() {
         Map<String, String[]> result = new HashMap<>();
@@ -88,7 +89,9 @@ final class SuiteMark {
             return;
         }
         String id = test.replace("\\", "\\\\").replace("\"", "\\\"");
-        String digest = "1".equals(System.getenv("LESSTESTS_SOURCES")) ? source(test) : "";
+        boolean capture = "1".equals(System.getenv("LESSTESTS_SOURCES"));
+        if (capture && (outcome == Outcome.failed || outcome == Outcome.skipped)) unsuccessful.add(test);
+        String digest = capture && !unsuccessful.contains(test) ? source(test) : "";
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"";
         String line = "{\"test\":\"" + id + "\",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
