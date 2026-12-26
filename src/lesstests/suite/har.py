@@ -75,7 +75,7 @@ class HarImport:
             raise ValueError("Expected an absolute HTTP or HTTPS URL in the HAR")
         if not isinstance(status, int) or isinstance(status, bool):
             raise ValueError("Expected an integer HAR response status")
-        if status in {0, -1}:
+        if status in {0, -1} or (100 <= status < 200 and status != 101):
             return None
         if not 100 <= status <= 599:
             raise ValueError("Invalid HAR response status")

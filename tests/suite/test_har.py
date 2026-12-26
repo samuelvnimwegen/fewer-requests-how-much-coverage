@@ -101,3 +101,12 @@ def test_corrupt_content_is_refused(tmp_path: Path, encoding: str) -> None:
     entry["response"]["content"] = {"encoding": encoding, "text": "%%"}
     with pytest.raises(ValueError):
         HarImport().read(_write(tmp_path, ["a"], [entry]))
+
+
+def test_an_interim_status_cannot_make_a_page_pass(tmp_path: Path) -> None:
+    capture = HarImport()
+    entries = [_entry("a", 100), _entry("b", 103), _entry("b", 200)]
+    recording = capture.read(_write(tmp_path, ["a", "b"], entries))
+    assert recording.outcomes == {"a": "failed", "b": "failed"}
+    assert capture.unanswered == 2
+    assert [call.status for call in recording.calls] == [200]
