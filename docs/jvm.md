@@ -38,6 +38,9 @@ Keep it with `lesstests.jar`. A stop between plans can leave valid logs. With th
 accepts 0 or 1 and refuses other codes. If the file is missing, check that the whole build finished.
 The listener appends across forks. Never reuse the marks file. Stop `watch` and run
 `lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
+Disable Surefire `skipAfterFailureCount` when recording. JUnit Platform 6 can
+report tests left after cancellation as skipped. If the skip reason is exactly
+`Execution cancelled`, join refuses the run. Other skip reasons still count as skips.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
 `AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
 A failed or skipped row keeps the method out of the pool. Only the last attempt of each retried row owns requests.

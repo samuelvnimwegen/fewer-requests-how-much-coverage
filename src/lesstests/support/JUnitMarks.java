@@ -1,5 +1,6 @@
 package lesstests;
 
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import lesstests.SuiteMark.Outcome;
@@ -18,6 +19,7 @@ public final class JUnitMarks implements TestExecutionListener {
     private final Map<TestIdentifier, SuiteMark> running = new HashMap<>();
     private final Map<String, Map<String, Outcome>> cases = new HashMap<>();
     private TestPlan plan;
+    private boolean cancelled;
 
     /** Filter leaf tests only. A container can generate new children at execution time. */
     public static final class Daily implements PostDiscoveryFilter {
@@ -38,10 +40,16 @@ public final class JUnitMarks implements TestExecutionListener {
         SuiteMark.begin();
         this.plan = plan;
         cases.clear();
+        cancelled = false;
     }
 
     @Override
     public void testPlanExecutionFinished(TestPlan plan) {
+        String path = System.getenv("LESSTESTS_MARKS");
+        if (cancelled && path != null) {
+            SuiteMark.append(Path.of(path), "{\"error\":\"JUnit cancelled the run. "
+                    + "Disable skipAfterFailureCount and record the full suite again.\"}\n");
+        }
         if (running.isEmpty()) SuiteMark.finish();
     }
 
@@ -67,6 +75,8 @@ public final class JUnitMarks implements TestExecutionListener {
 
     @Override
     public synchronized void executionSkipped(TestIdentifier node, String reason) {
+        // JUnit Platform 6 reports tests left after cancellation as skipped.
+        if ("Execution cancelled".equals(reason)) cancelled = true;
         executionStarted(node);
         finish(node, Outcome.skipped);
     }
