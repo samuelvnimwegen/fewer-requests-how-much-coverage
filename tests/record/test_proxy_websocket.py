@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.record.proxy import Address, LoopbackProxy, RecordingProxy
+from lesstests.record.proxy import Address, LoopbackProxy, RecordingProxy, _ForwardingHandler
 from lesstests.suite.watch import Watch
 
 ASK = (
@@ -222,3 +222,57 @@ def test_stopping_watch_ends_an_open_websocket(tmp_path: Path) -> None:
             assert time.monotonic() - started < 2
         rows = [json.loads(line) for line in (tmp_path / "exchanges.jsonl").read_text().splitlines()]
     assert [(row["method"], row["target"], row["status"]) for row in rows] == [("GET", "/chat?room=1", 101)]
+
+
+def test_a_client_that_leaves_before_the_switch_is_recorded_and_frees_the_api(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Requirement: A lost 101 ends like any other lost answer, and the API hears that the client left."""
+    gone = threading.Event()
+    ended = threading.Event()
+
+    def broken(*_: object) -> None:
+        raise ConnectionResetError("client left")
+
+    def serve(connection: socket.socket) -> None:
+        _head(connection)
+        assert gone.wait(5)
+        connection.sendall(SWITCH)
+        with contextlib.suppress(ConnectionResetError):
+            assert connection.recv(1) == b""
+        ended.set()
+
+    with _api(serve) as api, RecordingProxy(Address("127.0.0.1", 0), api) as proxy:
+        monkeypatch.setattr(_ForwardingHandler, "_send_response", broken)
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client:
+            client.sendall(ASK)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        gone.set()
+        assert ended.wait(5)
+        exchanges, errors = proxy.log.take()
+    assert [entry.response.status for entry in exchanges] == [101]
+    assert len(errors) == 1
+    assert "response write failed: client left" in errors[0]
+
+
+@pytest.mark.parametrize("option", ["Upgrade", "Upgrade, close"])
+def test_an_accepted_websocket_never_says_close(option: str) -> None:
+    """Requirement: The close header of a normal answer would end the WebSocket at once."""
+
+    def serve(connection: socket.socket) -> None:
+        _head(connection)
+        connection.sendall(SWITCH)
+        assert _exactly(connection, 4) == b"ping"
+        connection.sendall(b"pong")
+
+    with (
+        _api(serve) as api,
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+    ):
+        client.sendall(ASK.replace(b"Connection: keep-alive, upgrade", b"Connection: " + option.encode()))
+        head = _head(client).lower()
+        assert head.count(b"connection:") == 1
+        assert b"close" not in head
+        client.sendall(b"ping")
+        assert _exactly(client, 4) == b"pong"
