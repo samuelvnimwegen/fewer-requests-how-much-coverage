@@ -200,7 +200,7 @@ Only the original run records HTTP calls. Playwright needs a proxy.
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
+| `--runner` | Choose a [suite wrapper](#suite-wrappers) or override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
 | `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 | `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
@@ -260,6 +260,38 @@ Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in
 the group. A second Ctrl+C skips the wait. The command exits with 130.
 Use a new folder to try again.
+
+### Suite wrappers
+
+Set up the hooks in the project first. Give the wrapper name to `--runner`
+and put its test options and paths after `--`. Choose a new output folder each time.
+These five wrappers record in process without a proxy.
+
+| Setup | Example |
+|---|---|
+| [PHPUnit or Pest](php.md) | `lesstests auto --runner php --out run --repair -- tests/Feature` |
+| [Rails](rails.md) | `lesstests auto --runner rails --out run --repair -- test/integration/*_test.rb` |
+| [Go handlers](control.md#go-handlers-without-a-network-server) | `lesstests auto --runner go --out run --repair -- --run '^TestPets'` |
+| [ASP.NET Core](dotnet.md) | `lesstests auto --runner dotnet --out run --repair -- --runner nunit --filter Pets` |
+| [Phoenix](phoenix.md) | `lesstests auto --runner phoenix --out run --repair -- test/api_web` |
+
+For Pest, put `--pest` before the PHP paths. For RSpec, use `--rspec spec/requests/*_spec.rb`
+after `--`. Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
+Repair uses the exact ids in the pick.
+
+For [Rust](rust.md), [Robot Framework](robot.md) and [Behave](behave.md), start the API first.
+The tests must read the address from the variable you name. For Robot, `auto`
+also sets the Robot variable of the same name.
+
+```sh
+lesstests auto --runner rust --upstream 7701 --url-env API --out run --repair -- --test api
+lesstests auto --runner robot --upstream 7701 --url-env API_URL --out run --repair -- tests
+lesstests auto --runner behave --upstream 7701 --url-env API_URL --out run --repair -- features
+```
+
+These wrappers stop on a nonzero recording exit code and return it without a pick.
+On success, `auto` joins the files when needed, writes the pick under `run/pick`
+and uses the same wrapper for each requested check under `run/checked`.
 
 ## watch and join
 

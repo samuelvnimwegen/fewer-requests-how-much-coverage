@@ -17,7 +17,6 @@ from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
 BUILDS = {"mvn": "maven", "mvnw": "maven", "gradle": "gradle", "gradlew": "gradle"}
-RUNNERS = ("pytest", "node", *NODE, *Listener.SERVICES, "maven", "gradle")
 
 
 def _literal(arguments: list[str]) -> str:
@@ -83,6 +82,123 @@ class Suite(ABC):
             True for exit code one.
         """
         return code == 1
+
+
+@dataclass(frozen=True)
+class Wrapper:
+    """The recording switch, replay policy and output of a standalone helper."""
+
+    module: str
+    record: str
+    replay: str
+    join: bool
+    hint: str
+    options: tuple[str, ...] | None = None
+    fresh: bool = False
+
+    @property
+    def control(self) -> bool:
+        """Whether the helper sends marks to a local control port."""
+        return self.record == "--control"
+
+
+WRAPPERS = {
+    "php": Wrapper(
+        "php",
+        "--out",
+        "keep",
+        False,
+        "Check the LessTests Recorder listener on the Laravel or Symfony kernel.",
+        fresh=True,
+    ),
+    "rails": Wrapper(
+        "ruby",
+        "--out",
+        "keep",
+        False,
+        "Use ActionDispatch integration requests or RSpec request specs.",
+        ("--rspec",),
+        fresh=True,
+    ),
+    "go": Wrapper(
+        "go",
+        "--record",
+        "--run",
+        False,
+        "Check defer lessTests(t)() and lessTestsServeHTTP in the Go tests.",
+        ("--serial", "--run"),
+    ),
+    "dotnet": Wrapper(
+        "dotnet",
+        "--record",
+        "--filter",
+        True,
+        "Check LessTests.cs and LessTests.MarkAttribute.Client.",
+        ("--runner", "--filter"),
+        fresh=True,
+    ),
+    "phoenix": Wrapper("elixir", "--out", "drop", False, "Check LessTests.install in the shared Phoenix ConnCase.", ()),
+    "rust": Wrapper(
+        "rust", "--control", "keep", True, "Point the Cargo test target at the API address from auto.", ("--test",)
+    ),
+    "robot": Wrapper("robot", "--control", "keep", True, "Check the Robot listener and the API variable in the suite."),
+    "behave": Wrapper("behave", "--control", "keep", True, "Check the Behave scenario hooks and the API address."),
+}
+
+
+@dataclass(frozen=True)
+class WrapperSuite(Suite):
+    """Call the installed helper for recording and for each exact replay."""
+
+    spec: Wrapper
+    variable: str = ""
+    direct: str = ""
+
+    def _launcher(self) -> list[str]:
+        return [sys.executable, "-m", "lesstests.suite." + self.spec.module]
+
+    def _args(self, address: str, *, replay: bool = False) -> list[str]:
+        args = self.command.copy()
+        if self.spec.module == "php":
+            options = [args.pop(0)] if args[:1] == ["--pest"] else []
+            return [*options, "--", *(args[1:] if args[:1] == ["--"] else args)]
+        if self.spec.module in ("robot", "behave"):
+            variable = ["--variable", f"{self.variable}:{address}"] if self.spec.module == "robot" else []
+            return ["--", *variable, *args]
+        if replay and self.spec.replay == "drop":
+            return []
+        if replay and self.spec.replay.startswith("--"):
+            for i, arg in enumerate(args):
+                if arg.partition("=")[0] == self.spec.replay:
+                    del args[i : i + (1 if "=" in arg else 2)]
+                    break
+        return args
+
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
+        """Pass the fresh recording path or control port to the installed wrapper.
+
+        Returns:
+            The full wrapper command.
+        """
+        target = str(folder / LAYOUT if self.spec.module == "go" else folder)
+        if self.spec.control:
+            target = environment["LESSTESTS_CONTROL_PORT"]
+        return [*self._launcher(), self.spec.record, target, *self._args(environment.get(self.variable, ""))]
+
+    def default_repair(self, out: Path) -> str:
+        """Ask the wrapper to verify the selected ids.
+
+        Returns:
+            The quoted command with only the two repair placeholders.
+        """
+        return (
+            _literal(self._launcher())
+            + " --file {file} --report {report} "
+            + _literal(self._args(self.direct, replay=True))
+        )
+
+
+RUNNERS = ("pytest", "node", *NODE, *Listener.SERVICES, "maven", "gradle", *WRAPPERS)
 
 
 class PytestSuite(Suite):
@@ -350,6 +466,17 @@ def suite_for(command: list[str], runner: str | None = None, classpath: str | No
     Raises:
         ValueError: If the command or JVM framework is unclear.
     """
+    if runner is not None and runner in WRAPPERS:
+        if classpath:
+            raise ValueError("--classpath needs a Maven or Gradle command.")
+        spec = WRAPPERS[runner]
+        if spec.options is not None:
+            for arg in command:
+                if arg.startswith("-") and arg.partition("=")[0] not in spec.options:
+                    raise ValueError(f"Unexpected {runner} option {arg}. Auto supplies recording and repair arguments.")
+            if spec.replay.startswith("--") and sum(a.partition("=")[0] == spec.replay for a in command) > 1:
+                raise ValueError(f"Give {spec.replay} only once.")
+        return WrapperSuite(command, spec)
     name = Path(command[0]).name
     build = runner if runner in ("maven", "gradle") else BUILDS.get(name)
     if runner in Listener.SERVICES or (build and runner in (None, "maven", "gradle")):
