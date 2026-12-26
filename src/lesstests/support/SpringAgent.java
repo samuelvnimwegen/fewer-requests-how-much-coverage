@@ -16,6 +16,7 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
             "org/springframework/test/web/servlet/MockMvc", "applyDefaultResultActions",
             "org/springframework/test/web/reactive/server/WiretapConnector", "getExchangeResult",
             "org/springframework/test/web/reactive/server/WiretapConnector$WiretapRecorder", "<init>",
+            "org/springframework/test/web/reactive/server/DefaultWebTestClient$DefaultRequestBodyUriSpec", "exchange",
             "org/apache/http/protocol/HttpRequestExecutor", "execute");
 
     public static void premain(String args, Instrumentation instrumentation) {
@@ -74,6 +75,17 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
                         }
                     };
                 }
+                if (target.equals("getExchangeResult") && method.equals("connect")) {
+                    return new MethodVisitor(ASM9, original) {
+                        @Override
+                        public void visitCode() {
+                            super.visitCode();
+                            for (int argument = 0; argument < 3; argument++) visitVarInsn(ALOAD, argument);
+                            visitMethodInsn(INVOKESTATIC, "lesstests/SpringCalls", "startWeb",
+                                    "(Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V", false);
+                        }
+                    };
+                }
                 if (!target.equals(method) || (flags & ACC_STATIC) != 0) return original;
                 if (method.equals("execute") && (!descriptor.startsWith("(Lorg/apache/http/HttpRequest;")
                         || !descriptor.endsWith(")Lorg/apache/http/HttpResponse;"))) return original;
@@ -88,7 +100,10 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
                         if (target.equals("applyDefaultResultActions")) {
                             visitVarInsn(ALOAD, 1);
                             hook("mvc", "(Ljava/lang/Object;)V");
-                        }
+                        } else if (target.equals("execute")) {
+                            visitVarInsn(ALOAD, 1);
+                            hook("startApache", "(Ljava/lang/Object;)V");
+                        } else if (target.equals("exchange")) hook("startExchange", "()V");
                     }
 
                     @Override
@@ -103,7 +118,7 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
 
                     @Override
                     public void visitInsn(int opcode) {
-                        if (opcode == ARETURN) {
+                        if (opcode == ARETURN && !target.equals("exchange")) {
                             super.visitInsn(DUP);
                             if (target.equals("execute")) {
                                 visitVarInsn(ALOAD, 1);

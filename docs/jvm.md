@@ -150,6 +150,9 @@ reading each response in its test.
 * A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
   upload or a request that cannot be read twice. The recorder warns about known gaps
   and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
-  the bytes available. WebTestClient and REST Assured can miss calls that fail before a result exists.
+  the bytes available.
+* A WebTestClient or REST Assured call that fails, such as a timeout or a closed connection,
+  counts as unanswered. So does an answer that comes after its test ended. A REST Assured
+  call that cannot connect sends no request and is not recorded.
 * The agent uses internal client methods and fields. If a method it needs is missing,
   it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
