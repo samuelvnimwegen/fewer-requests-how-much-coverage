@@ -197,6 +197,12 @@ For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
 and test paths. For a custom launcher use `--runner pytest` and give the repair
 command, for example `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
 
+If the first default pytest check gives no usable report, look for a setup option
+the check lost. For example, move `-m http_api` from the pytest command to
+`PYTEST_ADDOPTS='-m http_api'` before `lesstests auto` if the project skips API tests by default.
+Keep plugins that are only for recording on the original command. Pytest code 4 means
+a usage error. Code 5 means no tests were collected or selected.
+
 For [Node suites](javascript.md), install the
 runner locally. Give the runner name directly or through `npx`, `npm exec --`,
 `pnpm exec` or `yarn`. The Node helper runs the local package with the same

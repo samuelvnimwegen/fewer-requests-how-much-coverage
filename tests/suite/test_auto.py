@@ -198,3 +198,69 @@ def test_auto_in_process_stops_on_zero_calls(project: list[str], capsys: pytest.
     assert "No HTTP requests recorded" in capsys.readouterr().err
     assert not Path("run/pick").exists()
     assert not Path("run/checked").exists()
+
+
+def test_auto_explains_deselection_during_default_repair(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("pytest.ini").write_text("[pytest]\naddopts = -m 'not http_api'\nmarkers = http_api\n")
+    Path("conftest.py").write_text(
+        "import pytest\ndef pytest_collection_modifyitems(items):\n"
+        "    for item in items: item.add_marker(pytest.mark.http_api)\n"
+    )
+    with pytest.raises(SystemExit, match="usable report"):
+        cli.main([*project, "--repair", *PYTEST, "-m", "http_api", "test counter.py::test_reset"])
+    error = capsys.readouterr().err
+    assert "no tests collected" in error
+    assert error.count("PYTEST_ADDOPTS='-m http_api'") == 1
+
+
+def test_auto_explains_usage_error_during_default_repair(
+    project: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    Path("pytest.ini").write_text("[pytest]\naddopts = --unknown-option\n")
+    Path("api.ini").write_text("[pytest]\n")
+    with pytest.raises(SystemExit):
+        cli.main([*project, "--repair", *PYTEST, "-c", "api.ini", "test counter.py::test_reset"])
+    error = capsys.readouterr().err
+    assert "usage error" in error
+    assert "PYTEST_ADDOPTS='-c api.ini'" in error
+
+
+def test_repair_hint_quotes_only_setup_options(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite.runners import PytestSuite
+
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    setup = ["-m", "api and not slow", "--ds=app.test", "--rootdir", "my dir", "-pno:randomly", "-o", "cache_dir=a b"]
+    command = ["uv", "run", "python", "-m", "pytest", "-k", "something", "dir", *setup, "--", "-m", "unused"]
+    PytestSuite(command).explain_missing(2)
+    hint = capsys.readouterr().err.splitlines()[-1]
+    assert shlex.split(shlex.split(hint)[0].removeprefix("PYTEST_ADDOPTS=")) == setup
+
+
+def test_repair_hint_hides_private_values(capsys: pytest.CaptureFixture[str]) -> None:
+    from lesstests.suite.runners import PytestSuite
+
+    PytestSuite(["pytest", "-o", "api_token=private_value"]).explain_missing(4)
+    error = capsys.readouterr().err
+    assert "private_value" not in error
+    assert "usage error" in error
+
+
+def test_custom_repair_does_not_suggest_options(project: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit, match="usable report"):
+        cli.main(
+            [*project, "--repair", "exit 5 # {tests} {report}", *PYTEST, "-p", "no:cacheprovider", "test counter.py"]
+        )
+    assert "PYTEST_ADDOPTS" not in capsys.readouterr().err
+
+
+def test_pytest_marker_is_not_a_module_launcher(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    from lesstests.suite.runners import PytestSuite
+
+    suite = PytestSuite(["pytest", "-m", "pytest", "tests"])
+    assert suite.default_repair(tmp_path) == "pytest {tests} --junitxml={report}"
+    suite.explain_missing(5)
+    assert "-m pytest" in capsys.readouterr().err
