@@ -282,3 +282,46 @@ def test_a_truncated_phpunit_report_explains_how_to_retry(tmp_path: Path) -> Non
     report.write_text("<testsuite><testcase")
     with pytest.raises(ValueError, match="Run PHPUnit again"):
         PhpTests.results(report, 1)
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="needs the PHP CLI")
+def test_symfony_records_only_main_requests_on_both_event_apis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.suite import php
+
+    monkeypatch.setenv("LESSTESTS_PHP_RUN", str(tmp_path))
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor/autoload.php").touch()
+    helper = Path(php.__file__).parent / "plugin/lesstests.php"
+    script = r"""
+namespace PHPUnit\Runner;
+interface BeforeTestHook {}
+interface AfterTestHook {}
+require $argv[1];
+class Event {
+    public $main;
+    function __construct($main) { $this->main = $main; }
+    function getRequest() { return $this; }
+    function getResponse() { return $this; }
+    function getRealMethod() { return 'GET'; }
+    function getRequestUri() { return '/' . get_class($this); }
+    function getStatusCode() { return 200; }
+    function getContent() { return '{}'; }
+}
+class Legacy extends Event {
+    function isMasterRequest() { return $this->main; }
+}
+class Current extends Event {
+    function isMainRequest() { return $this->main; }
+}
+\LessTests\Recorder::begin();
+foreach ([false, true] as $main) {
+    foreach ([new Legacy($main), new Current($main)] as $event) {
+        \LessTests\Recorder::request($event);
+        \LessTests\Recorder::terminate($event);
+    }
+}
+\LessTests\Recorder::end('example');
+"""
+    subprocess.run(["php", "-r", script, str(helper)], cwd=tmp_path, check=True)
+    calls = (tmp_path / "exchanges.jsonl").read_text().splitlines()
+    assert [json.loads(row)["target"] for row in calls] == [r"/PHPUnit\Runner\Legacy", r"/PHPUnit\Runner\Current"]

@@ -56,9 +56,14 @@ final class Recorder
         });
     }
 
+    private static function isMainRequest($event): bool
+    {
+        return method_exists($event, 'isMainRequest') ? $event->isMainRequest() : $event->isMasterRequest();
+    }
+
     public static function request($event): void
     {
-        if ($event->isMainRequest()) {
+        if (self::isMainRequest($event)) {
             $request = $event->getRequest();
             self::$pending[spl_object_id($request)] = [$request, hrtime(true), 'No kernel.terminate event'];
         }
@@ -66,7 +71,7 @@ final class Recorder
 
     public static function terminate($event): void
     {
-        if ($event->isMainRequest()) {
+        if (self::isMainRequest($event)) {
             $request = $event->getRequest();
             unset(self::$pending[spl_object_id($request)]);
             self::exchange($request, $event->getResponse());
