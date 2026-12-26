@@ -10,6 +10,7 @@ from lesstests.privacy import private_file
 from lesstests.repair.runner import CommandRunner
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.jvm import SERIAL, Listener
+from lesstests.suite.jvm_files import JvmFiles
 from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 
@@ -48,6 +49,9 @@ class DailyJvm:
                     raise ValueError("Use mvn, mvnw, gradle or gradlew.")
             self.listener.build(folder, classpath, daily=True)
             with private_file(rules) as file:
+                # The listener reads the files that are no test from a line without a test.
+                if self.plan.opened:
+                    print("", *(part for item in self.plan.opened.items() for part in item), sep="\t", file=file)
                 for test, owners in self.plan.dropped.items():
                     fields = [f"{name}\t{self.plan.sources[name]}" for name in [test, *owners]]
                     print("\t".join(fields), file=file)
@@ -64,14 +68,21 @@ class DailyJvm:
     def _check(self, marks: Path) -> int:
         outcomes: dict[str, set[str]] = {}
         changed = set()
+        edited = None
         if marks.is_file():
             for row in LogStatus.rows(marks):
                 if "error" in row:
                     raise ValueError(row["error"])
+                if "changed" in row:
+                    edited = row["changed"].removeprefix(JvmFiles.PREFIX)
+                    continue
                 test = row["test"]
                 outcomes.setdefault(test, set()).add(row["outcome"])
                 if not row.get("source") or row["source"] != self.plan.sources.get(test):
                     changed.add(test)
+        if edited:
+            print(f"All tests run, since {edited} changed.")
+            changed.update(outcomes)
         # JUnit can discover the same test several times before execution.
         omitted = {test for test, results in outcomes.items() if results == {"omitted"}}
         ran = sum(bool({"passed", "failed"} & results) for results in outcomes.values())
