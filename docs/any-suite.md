@@ -42,8 +42,13 @@ use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folde
 Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 
 * The test running when the client sends the request owns it, including setup and cleanup.
+  Concurrent requests started by one test all belong to it. Wait for background tasks and threads
+  before the test ends. A thread that starts a request during the next test gives it to that next test.
   A followed redirect gives another request. Network clients and websockets are outside this recording.
+* Both recording modes only list tests that finished with a result. An interrupted attempt leaves
+  its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  If a worker crashes before sending its recording, the controller names it and leaves the file empty.
   The test list follows the starts seen by the controller. Calls stay in order within a worker.
   A shared fixture can run once per worker. Rerunning the pick in one process can change its requests.
 * The plugin keeps calls in memory until the session ends. It copies buffered bodies and observes

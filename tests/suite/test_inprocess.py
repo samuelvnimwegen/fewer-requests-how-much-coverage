@@ -339,3 +339,131 @@ def test_output_conflict_is_a_usage_error_before_truncation(tmp_path: Path) -> N
     )
     assert result.returncode == 4 and "different files" in result.stderr
     assert path.read_text() == "existing"
+
+
+def _direct(folder: Path, source: str, *args: str) -> subprocess.CompletedProcess[str]:
+    (folder / "httpx.py").write_text(HTTPX)
+    (folder / "test_api.py").write_text(SUITE.partition("send('/unowned')")[0] + source)
+    return _pytest(folder, "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl", *args)
+
+
+def test_lost_worker_invalidates_the_whole_recording(tmp_path: Path) -> None:
+    result = _direct(
+        tmp_path,
+        """
+import os
+def test_passes(): send("/first")
+def test_crashes(): os._exit(17)
+""",
+        "-n",
+        "1",
+        "--max-worker-restart=0",
+    )
+    assert result.returncode != 0
+    assert "1 passed" in result.stdout
+    assert "no recording" in result.stdout + result.stderr and "gw0" in result.stdout + result.stderr
+    with pytest.raises(ValueError, match="no head"):
+        SuiteRecording.load(tmp_path / "suite.jsonl")
+
+
+def test_interruption_matches_finished_marks_only(tmp_path: Path) -> None:
+    result = _direct(
+        tmp_path,
+        """
+def test_passes(): send("/first")
+def test_interrupted():
+    send("/interrupted")
+    raise KeyboardInterrupt
+""",
+        "--lesstests-marks",
+        "marks.jsonl",
+    )
+    assert result.returncode == 2, result.stdout + result.stderr
+    marks = SuiteJoin.read(tmp_path / "marks.jsonl").marks
+    assert [mark.test for mark in marks] == ["test_api.py::test_passes"]
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert suite.outcomes == {mark.test: mark.outcome for mark in marks}
+    assert [call.target for call in suite.calls] == ["/first"]
+    assert suite.unowned == 1
+
+
+def test_overlapping_calls_and_a_thread_that_outlives_its_test(tmp_path: Path) -> None:
+    result = _direct(
+        tmp_path,
+        """
+from threading import Barrier, Event, Thread
+from concurrent.futures import ThreadPoolExecutor
+barrier = Barrier(2, timeout=10)
+resume = Event()
+class Concurrent(Chunks):
+    async def __aiter__(self):
+        barrier.wait()
+        async for part in super().__aiter__():
+            yield part
+def call(path):
+    stream = Concurrent()
+    req = SimpleNamespace(method="POST",url=SimpleNamespace(raw_path=path),stream=stream)
+    asyncio.run(httpx.ASGITransport().handle_async_request(req))
+def late():
+    if resume.wait(10):
+        send("/late")
+thread = Thread(target=late)
+def test_a():
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(call, [b"/left", b"/right"]))
+    thread.start()
+def test_b():
+    resume.set()
+    thread.join(10)
+    assert not thread.is_alive()
+""",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert sorted(call.target for call in suite.by_test["test_api.py::test_a"]) == ["/left", "/right"]
+    assert [call.target for call in suite.by_test["test_api.py::test_b"]] == ["/late"]
+
+
+def test_plain_pytest_does_not_import_or_patch_clients(tmp_path: Path) -> None:
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_plain.py").write_text("""
+import sys
+def test_untouched():
+    assert "lesstests_inprocess" not in sys.modules
+    assert "httpx" not in sys.modules
+    import httpx
+    assert not hasattr(httpx.ASGITransport.handle_async_request, "__wrapped__")
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not list(tmp_path.glob("*.jsonl"))
+
+
+def test_a_protocol_without_a_result_never_passes(tmp_path: Path) -> None:
+    (tmp_path / "conftest.py").write_text("""
+def pytest_runtest_protocol(item):
+    hooks = item.ihook
+    hooks.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    hooks.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
+""")
+    result = _direct(tmp_path, "def test_skipped_by_runner(): pass", "--lesstests-marks", "marks.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not SuiteJoin.read(tmp_path / "marks.jsonl").marks
+    assert not SuiteRecording.load(tmp_path / "suite.jsonl").outcomes
+
+
+def test_abrupt_exit_cannot_leave_an_old_recording(tmp_path: Path) -> None:
+    recording = tmp_path / "suite.jsonl"
+    recording.write_text('{"tests": [], "outcomes": {}}\n')
+    result = _direct(tmp_path, "import os\ndef test_exit(): os._exit(17)")
+    assert result.returncode == 17
+    assert not recording.read_bytes()
+
+
+def test_stop_after_failure_retains_the_completed_failed_test(tmp_path: Path) -> None:
+    result = _direct(tmp_path, 'def test_red():\n    send("/red")\n    assert False\ndef test_after(): pass', "-x")
+    assert result.returncode == 1
+    suite = SuiteRecording.load(tmp_path / "suite.jsonl")
+    assert suite.outcomes == {"test_api.py::test_red": "failed"}
+    assert [call.target for call in suite.calls] == ["/red"]

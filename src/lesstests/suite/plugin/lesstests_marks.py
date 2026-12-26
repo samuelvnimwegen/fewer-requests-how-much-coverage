@@ -7,6 +7,7 @@ or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 
 import json
 import time
+from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from typing import Any
@@ -15,33 +16,48 @@ OPTION = "--lesstests-marks"
 DIRECT = "--lesstests-in-process"
 
 
+@dataclass
+class TestWindow:
+    """Track one attempt from fixture setup through cleanup."""
+
+    test: str
+    start_ns: int = field(default_factory=time.time_ns)
+    outcome: "str | None" = None
+    finished: bool = False
+
+    def report(self, report: Any) -> None:
+        """Only a successful call can establish a pass. Worse outcomes take precedence."""
+        if report.failed:
+            self.outcome = "failed"
+        elif report.skipped and self.outcome != "failed":
+            self.outcome = "skipped"
+        elif self.outcome is None and report.when == "call" and report.passed:
+            self.outcome = "passed"
+
+
 class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
     def __init__(self, path: str) -> None:
         """Open the marks file, line buffered so a killed run still leaves the finished tests."""
         self._file = open(path, "w", buffering=1, encoding="utf-8")  # noqa: SIM115
-        self._running: dict[str, dict[str, Any]] = {}
+        self._running: dict[str, TestWindow] = {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Note the start, before the first fixture of the test is set up."""
-        self._running[nodeid] = {"test": nodeid, "start_ns": time.time_ns(), "outcome": "passed"}
+        self._running[nodeid] = TestWindow(nodeid)
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome of setup, call and teardown."""
-        mark = self._running.get(report.nodeid)
-        if mark is None:
-            return
-        if report.failed:
-            mark["outcome"] = "failed"
-        elif report.skipped and mark["outcome"] != "failed":
-            mark["outcome"] = "skipped"
+        if mark := self._running.get(report.nodeid):
+            mark.report(report)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
         mark = self._running.pop(nodeid, None)
-        if mark is not None:
-            self._file.write(json.dumps({**mark, "end_ns": time.time_ns()}) + "\n")
+        if mark is not None and mark.outcome is not None:
+            row = {"test": nodeid, "start_ns": mark.start_ns, "outcome": mark.outcome, "end_ns": time.time_ns()}
+            self._file.write(json.dumps(row) + "\n")
 
     def pytest_unconfigure(self) -> None:
         """Close the file."""

@@ -4,23 +4,29 @@ import base64
 import contextlib
 import json
 import os
+import sys
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import import_module
 from io import BufferedRandom, BytesIO
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_from_bytes, urlsplit
 
 import pytest
+
+if TYPE_CHECKING or __package__:
+    from .lesstests_marks import TestWindow
+else:
+    TestWindow = import_module("lesstests_marks").TestWindow
 
 
 @dataclass
 class Request:
     """A request in dispatch order, including only bytes already available to the client."""
 
-    owner: str | None
+    owner: TestWindow | None
     method: str
     target: str
     body: bytes = b""
@@ -35,7 +41,7 @@ class Request:
             The call as a JSON object.
         """
         return {
-            "test": self.owner,
+            "test": self.owner.test if self.owner else None,
             "method": self.method,
             "target": self.target,
             "status": self.status,
@@ -73,36 +79,45 @@ class Recorder:
         """Keep requests in dispatch order until the clients finish reading their streams."""
         self.config = config
         self.path = path
-        self.current: str | None = None
-        self.outcomes: dict[str, str] = {}
+        self.current: TestWindow | None = None
+        self.running: dict[str, TestWindow] = {}
+        self.outcomes: dict[str, str | None] = {}
+        self.pending: set[str] = set()
         self.requests: list[Request] = []
         self.rows: list[dict[str, Any]] = []
         self.unowned = self.unanswered = self.incomplete = 0
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
+        self.running[nodeid] = TestWindow(nodeid)
+        self.outcomes.setdefault(nodeid, None)
         # A controller also receives every worker's start and finish events.
         if hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no":
-            self.current = nodeid
-        self.outcomes[nodeid] = "passed"
+            self.current = self.running[nodeid]
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome across all phases."""
-        if report.nodeid not in self.outcomes:
-            return
-        if report.failed:
-            self.outcomes[report.nodeid] = "failed"
-        elif report.skipped and self.outcomes.get(report.nodeid) == "passed":
-            self.outcomes[report.nodeid] = "skipped"
+        if window := self.running.get(report.nodeid):
+            window.report(report)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
-        """End ownership after teardown."""
+        """Only count attempts that finished and reported a result."""
         self.current = None
+        window = self.running.pop(nodeid, None)
+        if window is not None and window.outcome is not None:
+            window.finished = True
+            self.outcomes[nodeid] = window.outcome
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: Any) -> None:
+        """Expect one recording even from workers that are later replaced."""
+        self.pending.add(node.gateway.id)
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node: Any) -> None:
         """Collect the rows sent by a finished xdist worker."""
-        if data := getattr(node, "workeroutput", {}).get("lesstests"):
+        if data := (getattr(node, "workeroutput", None) or {}).get("lesstests"):
+            self.pending.discard(node.gateway.id)
             self.rows.extend(data["rows"])
             self.unowned += data["unowned"]
             self.unanswered += data["unanswered"]
@@ -110,11 +125,18 @@ class Recorder:
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self) -> None:
-        """Send worker rows or write the single recording."""
+        """Send worker rows or write the single recording only when every worker reported."""
+        if self.pending:
+            workers = ", ".join(sorted(self.pending))
+            print(
+                f"lesstests received no recording from worker {workers}. Output left empty. Rerun pytest.",
+                file=sys.stderr,
+            )
+            return
         for request in self.requests:
             if request.status is None:
                 self.unanswered += 1
-            elif request.owner is None:
+            elif request.owner is None or not request.owner.finished:
                 self.unowned += 1
             else:
                 self.incomplete += not request.complete
@@ -127,13 +149,16 @@ class Recorder:
                 "incomplete": self.incomplete,
             }
             return
-        head = {"tests": list(self.outcomes), "outcomes": self.outcomes, "unowned": self.unowned}
+        outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
+        head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned}
         with self.path.open("w", encoding="utf-8") as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show requests that could not be recorded in full."""
+        if self.pending:
+            return
         terminalreporter.write_line(
             f"lesstests: {len(self.rows)} requests, {self.unowned} outside tests, {self.unanswered} unanswered, "
             f"{self.incomplete} streams not read to the end. See {self.path}"
