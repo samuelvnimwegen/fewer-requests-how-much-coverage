@@ -54,7 +54,7 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
-* For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
+* For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 
 ## Parallel recording
 

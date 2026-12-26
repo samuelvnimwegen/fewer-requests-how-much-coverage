@@ -404,6 +404,7 @@ class WatchCommand:
         parser.add_argument(
             "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
         )
+        parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
@@ -428,6 +429,8 @@ class WatchCommand:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
+        if args.control is not None and args.workers is not None:
+            raise SystemExit("Use --control for a serial run without --workers.")
         if args.workers is not None and args.runner not in ("pytest", "jest", "vitest"):
             raise SystemExit("Use --workers only with pytest, jest or vitest.")
         if args.workers is not None and not 1 <= args.workers < 65535:
@@ -438,11 +441,19 @@ class WatchCommand:
             from lesstests.suite.jvm import Listener
 
             Listener(args.runner).build(args.out, args.classpath)
-        watch = Watch(args.listen, args.upstream, args.out, args.workers or 0, args.url_env or "API_URL")
+        watch = Watch(
+            args.listen, args.upstream, args.out, args.workers or 0, args.url_env or "API_URL", control=args.control
+        )
 
         def ready() -> None:
             host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
             print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if watch.control_port:
+                print(
+                    f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
+                    flush=True,
+                )
+                return
             if args.runner in ("junit", "testng"):
                 folder = args.out.resolve()
                 marks = shlex.quote(str(folder / MARKS))

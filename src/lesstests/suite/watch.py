@@ -18,6 +18,7 @@ from typing import Self, TextIO
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
+from lesstests.suite.control import Control
 from lesstests.suite.layout import Call, SuiteRecording
 
 EXCHANGES = "exchanges.jsonl"
@@ -32,9 +33,10 @@ class ArrivalLog(ExchangeLog):
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, file: TextIO, lock: threading.Lock) -> None:
+    def __init__(self, file: TextIO, lock: threading.Lock, control: Control | None = None) -> None:
         """Share one file and lock across all proxy ports."""
         super().__init__()
+        self._control = control
         self._file = file
         self._write = lock
         self._source: dict[str, object] = {}
@@ -47,10 +49,18 @@ class ArrivalLog(ExchangeLog):
             if worker is not None:
                 self._source = {"worker": worker, "port": proxy.port}
 
+    def request_time(self) -> int:
+        """Use the same clock for incoming requests and control calls.
+
+        Returns:
+            The request time in nanoseconds.
+        """
+        return self._control.now() if self._control else super().request_time()
+
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
         row = {
-            "ns": time.time_ns(),
+            "ns": exchange.sent_ns if self._control else time.time_ns(),
             "method": exchange.request.method,
             "target": exchange.request.target,
             "status": exchange.response.status,
@@ -86,7 +96,14 @@ class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
     def __init__(
-        self, listen: Address, upstream: Address, folder: Path, workers: int = 0, url_env: str = "API_URL"
+        self,
+        listen: Address,
+        upstream: Address,
+        folder: Path,
+        workers: int = 0,
+        url_env: str = "API_URL",
+        *,
+        control: int | None = None,
     ) -> None:
         """Set up the proxy without opening the port yet."""
         self.folder = folder
@@ -95,7 +112,8 @@ class Watch:
         folder.mkdir(parents=True, exist_ok=True)
         self._file = (folder / EXCHANGES).open("w", buffering=1, encoding="utf-8")
         self._lock = threading.Lock()
-        self._log = ArrivalLog(self._file, self._lock)
+        self._control = Control(folder / MARKS, control) if control is not None else None
+        self._log = ArrivalLog(self._file, self._lock, self._control)
         self._proxy = RecordingProxy(listen, upstream)
         self._workers = [RecordingProxy(Address(listen.host, 0), upstream) for _ in range(workers)]
         self._stack = ExitStack()
@@ -108,6 +126,9 @@ class Watch:
         """
         with ExitStack() as stack:
             stack.callback(self._log.close)
+            if self._control:
+                self._control.start()
+                stack.callback(self._control.stop)
             self._log.listen(stack, self._proxy, "main" if self._workers else None)
             for index, proxy in enumerate(self._workers):
                 ArrivalLog(self._file, self._lock).listen(stack, proxy, f"gw{index}")
@@ -117,6 +138,11 @@ class Watch:
     def __exit__(self, *error: object) -> None:
         """Close the port and the file."""
         self._stack.close()
+
+    @property
+    def control_port(self) -> int | None:
+        """The local control port when requested."""
+        return self._control.port if self._control else None
 
     @property
     def port(self) -> int:
@@ -235,15 +261,19 @@ class SuiteJoin:
 
         Returns:
             The join.
+
+        Raises:
+            ValueError: If the control run is incomplete or invalid.
         """
+        marks = []
         with path.open(encoding="utf-8") as file:
-            rows = (json.loads(line) for line in file if line.strip())
-            return cls(
-                [
+            for row in (json.loads(line) for line in file if line.strip()):
+                if "control_error" in row:
+                    raise ValueError(row["control_error"])
+                marks.append(
                     Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("worker"))
-                    for row in rows
-                ]
-            )
+                )
+        return cls(marks)
 
     def owner(self, ns: int, worker: str | None = None) -> str | None:
         """Find the test running on this worker at a time.
