@@ -48,6 +48,8 @@ class RailsTests:
         if not (folder / "complete").exists():
             raise ValueError("Rails stopped before the end of the run.")
         join = SuiteJoin.read(folder / MARKS)
+        if self.framework == "rspec" and (folder / "complete").read_text() != str(len(join.marks)):
+            raise ValueError("RSpec stopped early. Record the full suite again without fail_fast.")
         self._tests([mark.test for mark in join.marks])
         end = -1
         for mark in join.marks:

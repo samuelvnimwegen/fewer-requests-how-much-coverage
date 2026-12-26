@@ -23,7 +23,9 @@ def _rails(command: list[str], *, env: dict[str, str], check: bool) -> subproces
     if mode == "parallel":
         (folder / "invalid").touch()
     if mode != "partial":
-        (folder / "complete").touch()
+        (folder / "complete").write_text(str(len(ids)))
+    if mode == "fail_fast":
+        ids = ids[:2]
     if mode == "duplicate":
         ids = ids[:1] * 3
     with (folder / "marks.jsonl").open("w") as stream:
@@ -115,3 +117,13 @@ def test_rails_reports_unanswered_requests_without_inventing_a_response(
     assert "1 with no answer" in capsys.readouterr().out
     assert len((output / "suite.jsonl").read_text().splitlines()) == 1
     assert json.loads((output / "exchanges.jsonl").read_text())["error"] == "Rails request raised"
+
+
+def test_rspec_fail_fast_can_finish_without_running_every_selected_example(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subprocess, "run", _rails)
+    monkeypatch.setenv("RUN_MODE", "fail_fast")
+    with pytest.raises(ValueError, match="RSpec stopped early"):
+        RailsTests("rspec", ["api_spec.rb"]).record(tmp_path / "run")
+    assert not (tmp_path / "run/suite.jsonl").exists()
