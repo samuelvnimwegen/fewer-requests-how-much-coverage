@@ -38,11 +38,19 @@ Add a listener in the test namespace. Register it in the test container so it al
 <?php
 namespace App\Tests;
 
+use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\TerminateEvent;
 
 final class RequestListener
 {
-    public function __invoke(TerminateEvent $event): void
+    public function request(RequestEvent $event): void
+    {
+        if (class_exists(\LessTests\Recorder::class, false)) {
+            \LessTests\Recorder::request($event);
+        }
+    }
+
+    public function terminate(TerminateEvent $event): void
     {
         if (class_exists(\LessTests\Recorder::class, false)) {
             \LessTests\Recorder::terminate($event);
@@ -56,8 +64,14 @@ In `config/services_test.yaml`, under `services`, add
 ```yaml
     App\Tests\RequestListener:
         tags:
-            - { name: kernel.event_listener, event: kernel.terminate }
+            - { name: kernel.event_listener, event: kernel.request, method: request, priority: 4096 }
+            - { name: kernel.event_listener, event: kernel.terminate, method: terminate }
 ```
+
+If you already listen to `kernel.terminate`, update the class and register both events.
+Start the request listener before other listeners that can throw or return a response.
+A main request without a matching termination at the end of the test counts as unanswered.
+This includes an exception that reaches the test after `catchExceptions(false)`.
 
 ## Record and check a PHPUnit pick
 
@@ -72,4 +86,4 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
 
 The recorder loads the PHPUnit hooks before the project's normal bootstrap. It writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns PHPUnit's exit code. One id is one JUnit case, for example `Tests.Feature.ApiTest#testGet with data set #0`. Named data sets keep the quoted name. Every id must be unique and fit on one line. The runner selects literal ids with a single PHPUnit filter and rejects a different list or order before publishing the XML. Avoid random order, process isolation, extra filters and options that stop the run early. Very large picks can exceed the command or regular expression size limit.
 
-Only completed requests reaching the listener appear. Symfony subrequests are ignored. Raw request bodies are kept when present. Form fields with no raw body are encoded as a query string without uploaded files. Streamed and file responses have an empty recorded body. The recorder never calls their callbacks. Keep the output private. URLs, bodies and data set names may contain sensitive data even though the recorder omits headers.
+Symfony subrequests are ignored. Raw request bodies are kept when present. Form fields with no raw body are encoded as a query string without uploaded files. Streamed and file responses have an empty recorded body. The recorder never calls their callbacks. Keep the output private. URLs, bodies and data set names may contain sensitive data even though the recorder omits headers.
