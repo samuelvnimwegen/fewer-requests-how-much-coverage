@@ -82,6 +82,8 @@ class Recorder:
         self.path = path
         self.current: TestWindow | None = None
         self.running: dict[str, TestWindow] = {}
+        self.workers: dict[str, str] = {}
+        self.conflict: str | None = None
         self.outcomes: dict[str, str | None] = {}
         self.pending: set[str] = set()
         self.requests: list[Request] = []
@@ -90,6 +92,8 @@ class Recorder:
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
+        if nodeid in self.running:
+            self.conflict = nodeid
         self.running[nodeid] = TestWindow(nodeid)
         self.outcomes.setdefault(nodeid, None)
         # A controller also receives every worker's start and finish events.
@@ -98,6 +102,9 @@ class Recorder:
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome across all phases."""
+        worker = getattr(report, "worker_id", "")
+        if worker and self.workers.setdefault(report.nodeid, worker) != worker:
+            self.conflict = report.nodeid
         if window := self.running.get(report.nodeid):
             window.report(report)
 
@@ -125,7 +132,7 @@ class Recorder:
             self.incomplete += data["incomplete"]
 
     @pytest.hookimpl(trylast=True)
-    def pytest_sessionfinish(self) -> None:
+    def pytest_sessionfinish(self, session: Any) -> None:
         """Send worker rows or write the single recording only when every worker reported."""
         if self.pending:
             workers = ", ".join(sorted(self.pending))
@@ -133,6 +140,10 @@ class Recorder:
                 f"lesstests received no recording from worker {workers}. Output left empty. Rerun pytest.",
                 file=sys.stderr,
             )
+            return
+        if self.conflict is not None:
+            print(f"Test {self.conflict!r} overlapped or ran on multiple workers. Output left empty.", file=sys.stderr)
+            session.exitstatus = session.exitstatus or pytest.ExitCode.TESTS_FAILED
             return
         for request in self.requests:
             if request.status is None:
@@ -158,7 +169,7 @@ class Recorder:
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show requests that could not be recorded in full."""
-        if self.pending:
+        if self.pending or self.conflict is not None:
             return
         if not self.rows and "passed" in self.outcomes.values():
             terminalreporter.write_line(
