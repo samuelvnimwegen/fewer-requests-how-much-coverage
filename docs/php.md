@@ -12,6 +12,7 @@ if (class_exists(\LessTests\Recorder::class, false)) {
 }
 ```
 
+A Laravel `Routing` event without a matching `RequestHandled` event by the end of the test counts as unanswered, including exceptions that escape through `withoutExceptionHandling()`.
 The listener uses `RequestHandled`. Keep it enabled if you fake other events. If a test replaces the application, register it on the new application too.
 
 ## Symfony WebTestCase

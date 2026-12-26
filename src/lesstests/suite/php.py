@@ -125,8 +125,11 @@ class PhpTests:
                 raise ValueError("No HTTP calls recorded. Check the Laravel or Symfony kernel listener.")
             with calls.open("rb") as source, private_file(output / EXCHANGES) as target:
                 shutil.copyfileobj(source, target.buffer)
-        _, count = SuiteJoin.read(output / MARKS).write(output)
+        join = SuiteJoin.read(output / MARKS)
+        _, count = join.write(output)
         print(f"Recorded {count} requests in {len(outcomes)} PHPUnit tests.")
+        if join.unanswered:
+            print(f"{join.unanswered} with no answer. See {EXCHANGES}.")
         return code
 
 
