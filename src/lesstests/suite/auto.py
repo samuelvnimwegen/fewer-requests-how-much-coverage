@@ -94,7 +94,7 @@ class AutoRun:
         checked = self.out / "checked"
         runner = suite.runner(repair, checked / "runs", direct, before) if repair is not None else None
         try:
-            self.out.mkdir(parents=True)
+            self.out.mkdir(mode=0o700, parents=True)
         except FileExistsError as error:
             raise ValueError(
                 f"{self.out} already exists. Choose a new --out folder to keep the previous run."

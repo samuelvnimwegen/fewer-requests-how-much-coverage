@@ -15,12 +15,11 @@ from lesstests.cases.case import Case, Inputs, Json, SentRequest
 from lesstests.cases.origins import RunIds
 from lesstests.cases.run import RecordingCases
 from lesstests.http.exchange import Body, HttpResponse
+from lesstests.privacy import CREDENTIAL
 from lesstests.record.recording import RecordedTest, Recording
 
 type LeafPath = tuple[str, ...]
 type Bags = dict[LeafPath, Counter[str]]
-
-CREDENTIALS = {"token", "accesstoken", "refreshtoken", "clientsecret", "password", "apikey", "authorization", "cookie"}
 
 
 class AnswerInputError(ValueError):
@@ -123,7 +122,7 @@ class ValueFilter:
         Returns:
             Whether to hide values under this key.
         """
-        return key.lower().replace("_", "").replace("-", "") in CREDENTIALS
+        return bool(CREDENTIAL.fullmatch(key))
 
     def path(self, parts: LeafPath) -> str:
         """Show a column without revealing protected object keys.

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lesstests.privacy import write_private
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteRecording
@@ -87,9 +88,9 @@ class SuitePicker:
         out.mkdir(parents=True, exist_ok=True)
         picks = [self.pick(budget) for budget in budgets]
         for pick in picks:
-            (out / f"{pick.budget.rstrip('%')}.txt").write_text("".join(f"{test}\n" for test in pick.tests), "utf-8")
+            write_private(out / f"{pick.budget.rstrip('%')}.txt", "".join(f"{test}\n" for test in pick.tests))
         recorded = self.recording.tests
-        (out / "order.txt").write_text("".join(f"{test}\n" for test in recorded), "utf-8")
+        write_private(out / "order.txt", "".join(f"{test}\n" for test in recorded))
         summary = {
             "tests": len(recorded),
             "pool": len(self.tests),

@@ -11,7 +11,9 @@ import sys
 import traceback
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Never, Protocol
+
+from lesstests.privacy import message as safe_message
 
 if TYPE_CHECKING:
     from lesstests.bench.benchmark import BenchRun
@@ -155,7 +157,10 @@ class Progress:
     @staticmethod
     def recorded(number: int, total: int, record: RecordedTest) -> None:
         """Print one recorded test."""
-        print(f"[{number}/{total}] {record.outcome.value:7} {record.requests:3} requests  {record.test.id}", flush=True)
+        print(
+            f"[{number}/{total}] {record.outcome.value:7} {record.requests:3} requests  {safe_message(record.test.id)}",
+            flush=True,
+        )
 
     @staticmethod
     def benched(run: BenchRun) -> None:
@@ -269,7 +274,12 @@ class RecordCommand:
             recorder.run(meta, Progress.recorded, tests)
         skipped = recording.skipped()
         if skipped:
-            print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)
+            print(
+                f"{len(skipped)} tests are still skipped:",
+                *(safe_message(test.id) for test in skipped),
+                sep="\n  ",
+                flush=True,
+            )
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)
@@ -357,11 +367,11 @@ class CompareCommand:
         comparison = RunComparison.of(Recording(args.base), Recording(args.other), noise)
         print(json.dumps(comparison.counts()), flush=True)
         for difference in comparison.differences:
-            print(f"  {difference.test}", flush=True)
+            print(f"  {safe_message(difference.test)}", flush=True)
         if comparison.error_bodies:
             print("Only the body of a server error differs:", flush=True)
         for difference in comparison.error_bodies:
-            print(f"  {difference.test}", flush=True)
+            print(f"  {safe_message(difference.test)}", flush=True)
         if args.out is not None:
             args.out.parent.mkdir(parents=True, exist_ok=True)
             args.out.write_text(json.dumps(comparison.to_dict(), indent=1), encoding="utf-8")
@@ -1164,7 +1174,7 @@ class CasesCommand:
                 print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
         report = LostCases(original, new)
         for line in report.lines():
-            print(line)
+            print(safe_message(line))
         print(report.summary())
         if args.removal:
             self.removal(original, new, args.draws, args.seed)
@@ -1297,12 +1307,12 @@ class AnswersCommand:
 
         try:
             report = AnswerReport.compare(args.reference, args.run, args.match)
-            print(json.dumps(report.json()) if args.format == "json" else "\n".join(report.lines()))
+            print(json.dumps(report.json()) if args.format == "json" else "\n".join(map(safe_message, report.lines())))
         except AnswerInputError as error:
-            print(f"Cannot compare recordings: {error}", file=sys.stderr)
+            print(f"Cannot compare recordings: {safe_message(str(error))}", file=sys.stderr)
             raise SystemExit(2) from error
         except Exception as error:
-            traceback.print_exc()
+            print(safe_message(traceback.format_exc()), file=sys.stderr, end="")
             raise SystemExit(4) from error
         if report.changes:
             raise SystemExit(1)
@@ -1444,9 +1454,31 @@ COMMANDS: tuple[Command, ...] = (
 )
 
 
+class Parser(argparse.ArgumentParser):
+    """Keep labelled values out of argument errors, including those from subcommands."""
+
+    def error(self, message: str) -> Never:
+        """Show a safe diagnostic and exit."""
+        super().error(safe_message(message))
+
+
 def main(argv: list[str] | None = None) -> None:
+    """Run the command without echoing credentials from errors.
+
+    Raises:
+        SystemExit: When the parser or command requests an exit.
+    """
+    try:
+        _main(argv)
+    except SystemExit as error:
+        if isinstance(error.code, str):
+            raise SystemExit(safe_message(error.code)) from None
+        raise
+
+
+def _main(argv: list[str] | None) -> None:
     """Parse the command line and run the chosen command."""
-    parser = argparse.ArgumentParser(prog="lesstests", description="Record REST API test suites and cut them down.")
+    parser = Parser(prog="lesstests", description="Record REST API test suites and cut them down.")
     parser.add_argument("--version", action="version", version=f"%(prog)s {version('lesstests')}")
     commands = parser.add_subparsers(dest="command", required=True)
     arguments = sys.argv[1:] if argv is None else argv

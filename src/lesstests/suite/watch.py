@@ -16,6 +16,8 @@ from tempfile import TemporaryFile
 from typing import Self
 
 from lesstests.http.exchange import Exchange
+from lesstests.privacy import message as safe_message
+from lesstests.privacy import private_file
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.layout import Call, SuiteRecording
@@ -28,7 +30,7 @@ LAYOUT = "suite.jsonl"
 class ArrivalLog(ExchangeLog):
     """Writes every exchange to a file when its answer is back, with the time on this machine's clock.
 
-    No header is written, so no token or authorization value reaches the file. A request that got no full
+    Headers are omitted. The target and bodies can hold secrets. A request that got no full
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
@@ -36,7 +38,7 @@ class ArrivalLog(ExchangeLog):
         """Start a new file."""
         super().__init__()
         path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = path.open("w", buffering=1, encoding="utf-8")
+        self._file = private_file(path, buffering=1)
         self._write = threading.Lock()
 
     def add(self, exchange: Exchange) -> None:
@@ -53,7 +55,7 @@ class ArrivalLog(ExchangeLog):
 
     def fail(self, message: str) -> None:
         """Write one line for a request that got no full answer."""
-        self._line({"ns": time.time_ns(), "error": message})
+        self._line({"ns": time.time_ns(), "error": safe_message(message)})
 
     def _line(self, row: dict[str, object]) -> None:
         with self._write:
@@ -241,7 +243,7 @@ class SuiteJoin:
                 count += 1
             recording = self._recording([])
             calls.seek(0)
-            with (folder / LAYOUT).open("w", encoding="utf-8") as file:
+            with private_file(folder / LAYOUT) as file:
                 file.write(json.dumps(recording.head) + "\n")
                 shutil.copyfileobj(calls, file)
         return recording, count
