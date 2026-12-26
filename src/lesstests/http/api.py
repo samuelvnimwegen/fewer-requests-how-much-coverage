@@ -4,7 +4,7 @@ import json
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import cache
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Self
 from urllib.parse import parse_qsl, urlsplit
@@ -51,12 +51,12 @@ class Operation:
         return method.upper() == self.method and self._pattern(self.path).match(path) is not None
 
     @staticmethod
-    @cache
+    @lru_cache(maxsize=4096)
     def _pattern(template: str) -> re.Pattern[str]:
-        """Compile RESTCov's pattern once per template. Matching a large recording would compile it per request.
+        """Compile a documented path once for all requests to it.
 
         Returns:
-            The pattern.
+            The same anchored pattern RESTCov uses.
         """
         return re.compile("^" + re.sub(r"\{[^/]+\}", "[^/]+", template) + "$")
 

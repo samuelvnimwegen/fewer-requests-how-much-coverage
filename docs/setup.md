@@ -1,4 +1,34 @@
-# Setup
+# Java suites and thesis subjects
+
+Use this page for the Java projects run by `lesstests record`. For your own REST API suite, follow the [quick start](quick-start.md). It only needs Python.
+
+See [the full run](commands.md#a-full-run) for the commands after setup.
+
+## Workflow
+
+This workflow runs on the PetStore, VAmPI, Restful Booker and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract.
+
+```mermaid
+flowchart LR
+    suite[Test suite] --> record[Record]
+    record --> coverage[Coverage]
+    coverage --> select[Select]
+    coverage --> merge[Merge]
+    coverage --> plan[Plan]
+    merge --> bench[Bench]
+    plan --> bench
+```
+
+| Step | Command | What it does | Code |
+|---|---|---|---|
+| Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
+| Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
+| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random suites and, on request, Greedy and FAST++. | `select/` |
+| Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
+| Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
+| Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
+
+`record --code-coverage` adds server code coverage with JaCoCo to every step after it.
 
 ## What to install
 
