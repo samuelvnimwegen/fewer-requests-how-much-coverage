@@ -1253,7 +1253,7 @@ class RepairCommand:
         """Write the repaired list and print what was added back.
 
         Raises:
-            SystemExit: If the scope is invalid, the pick is empty or the runner could not check it.
+            SystemExit: If the scope is invalid, the pick is empty or the final checks did not all pass.
         """
         from lesstests.repair.runner import ID_STYLES, CommandRunner
         from lesstests.repair.study import AloneStudy, RepairReport, Scope
@@ -1266,13 +1266,30 @@ class RepairCommand:
         if not kept:
             raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")
         runner = CommandRunner(
-            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+            args.run,
+            args.out / "runs",
+            ID_STYLES[args.ids],
+            args.before,
+            args.cwd,
+            args.timeout,
+            args.max_runs,
+            explain_missing=True,
         )
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:
-            print(RepairReport(study.repair(args.out)).markdown())
+            summary = study.repair(args.out)
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
+        print(RepairReport(summary).markdown())
+        trials = sum(repair["runs"] for repair in summary["repairs"])
+        count = summary["repaired"]
+        saving = ", no reduction after repair" if count == len(order) else ""
+        print(
+            f"{runner.runs} start{'s' if runner.runs != 1 else ''}, {trials} trial run{'s' if trials != 1 else ''}, "
+            f"{count} of {len(order)} tests kept{saving}."
+        )
+        if not summary["green"]:
+            raise SystemExit(1)
 
 
 COMMANDS: tuple[Command, ...] = (

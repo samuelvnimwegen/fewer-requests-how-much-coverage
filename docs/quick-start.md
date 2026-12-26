@@ -40,8 +40,8 @@ lesstests join --run run
 lesstests reduce --recording run/suite.jsonl --out pick
 cat pick/cover.txt
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
-    --run 'python -m pytest {tests} --junitxml={report}'
-cat checked/repaired.txt
+    --run 'python -m pytest {tests} --junitxml={report}' &&
+    cat checked/repaired.txt
 ```
 
 `join` matches five requests to four tests. `reduce` picks the fewest passing tests
@@ -51,7 +51,8 @@ that cover all the items seen in passing tests with requests. Here it keeps
 A kept test can need a dropped one. Without `test_increment`, the second increment
 gets 1 instead of 2. `repair` runs the pick twice, tries earlier tests and checks
 the result twice. Here it restores `test_increment` and all three tests pass.
-Read `checked/repair.json` for the outcome of each check.
+Read `checked/repair.json` for the outcome of each check. With the original 1.0.0 wheel,
+check that `green` is true yourself. That release can exit successfully even for a red list.
 
 ## Use your own API
 
