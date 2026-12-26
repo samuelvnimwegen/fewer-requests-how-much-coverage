@@ -58,9 +58,9 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
 * The time for `join` is when the client started the request. Calls made inside a request
   handler are excluded using its async context. A background job outside that context
   can look like a test. Keep one API per run. Ports are omitted.
-* Bodies are copied in memory. An aborted response, a fetch upload cut short by an early
-  answer or an unread injection stream can leave an error in `exchanges.jsonl`.
-  `join` counts these as unanswered. A connection that never reaches a server leaves no row.
+* Bodies are copied in memory. If the socket closes after the client finishes sending,
+  `join` keeps the sent body with no answer. An incomplete upload or an unread injection
+  stream stops `join`. A connection that never reaches a server leaves no row.
   Keep the files private.
 
 Keep the `.status` files with the logs. Join checks for an interrupted launcher, a runner killed by a signal or a changed log.
@@ -88,9 +88,10 @@ This only covers direct calls through that wrapper. The application needs no cha
 I ran Hono 4.13.28, Elysia 1.4.34 and a direct Next.js 16.5.3 route on Node 22.23.5.
 
 The wrapper reads clones and returns the original response. Use finite bodies that
-fit in memory. Cloning can buffer streams and affect backpressure. A handler that
-throws, a body that cannot be cloned or a copy still open when the runner stops
-counts as unanswered. The wrapper is active only during recording.
+fit in memory. Cloning can buffer streams and affect backpressure. If the handler
+throws or rejects, the caller gets the same error. The recorder allows up to 250 ms
+for the cloned upload to finish. A locked, used or unfinished upload stops `join`.
+Use a fresh Request for each call. The wrapper is active only during recording.
 
 ### Jest
 
