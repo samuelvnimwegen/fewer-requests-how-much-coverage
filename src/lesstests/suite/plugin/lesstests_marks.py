@@ -352,6 +352,7 @@ class OpenedFiles:
     """Note the project's Python files that the suite reads as data and the test folders it lists."""
 
     _events = frozenset({"open", "os.listdir", "os.scandir"})
+    _skipped = re.compile(r"\..*|node_modules|dist|build|coverage")
     _library = Path(os.__file__).parent.as_posix()
     # An import is no data. Python reads through updatecache to show the source of code that it already loaded.
     _code = frozenset({"get_code", "_fill_cache", "updatecache"})
@@ -382,8 +383,8 @@ class OpenedFiles:
         opened = config.pluginmanager.getplugin("lesstests-opened")
         return opened.found if opened else {}
 
-    @staticmethod
-    def digest(root: str | Path, name: str) -> str:
+    @classmethod
+    def digest(cls, root: str | Path, name: str) -> str:
         """Hash a file, or the names of the Python files in a folder.
 
         Returns:
@@ -391,14 +392,34 @@ class OpenedFiles:
         """
         path = os.path.realpath(os.path.join(root, name))
         data = b"missing"
-        with contextlib.suppress(OSError):
+        if name.endswith("/**"):
+            return hashlib.sha256("\0".join(sorted(cls._data(Path(root), name[:-3]))).encode()).hexdigest()
+        with contextlib.suppress(OSError, ValueError):
             if not path.startswith(os.path.join(os.path.realpath(root), "")):
                 pass
             elif name.endswith("/"):
                 data = "\0".join(sorted(n for n in os.listdir(path) if n.endswith(".py"))).encode()
             else:
-                data = b"file\0" + Path(path).read_bytes()
+                file, _, part = path.partition("package.json#")
+                if part and (value := json.loads(Path(file, "package.json").read_bytes()).get(part)) not in (None, ""):
+                    data = b"part\0" + json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+                else:
+                    data = b"file\0" + Path(path).read_bytes()
         return hashlib.sha256(data).hexdigest()
+
+    @classmethod
+    def _data(cls, root: Path, folder: str) -> Iterator[str]:
+        """List what helpers.cjs lists below a JavaScript test folder.
+
+        Yields:
+            The names of its data files and its mocks.
+        """
+        for place, folders, files in os.walk(root / folder):
+            folders[:] = [name for name in folders if not cls._skipped.fullmatch(name)]
+            for name in files:
+                path = Path(place, name).relative_to(root).as_posix()
+                if path.endswith((".json", ".yaml", ".yml", ".csv")) or "__mocks__/" in path:
+                    yield path
 
     @staticmethod
     def merge(found: dict[str, str], other: dict[str, str]) -> None:

@@ -160,9 +160,9 @@ function readDaily(file) {
       require("node:crypto").createHash("sha256").update(text.replace(checksum, "")).digest("hex") !== checksum) {
     throw invalid;
   }
-  const { version, recorded, sources, dropped } = plan;
-  if (version !== 1 || !Number.isInteger(recorded) || !sources || !dropped ||
-      typeof sources !== "object" || typeof dropped !== "object" ||
+  const { version, recorded, sources, dropped, opened = {} } = plan;
+  if (version !== 1 || !Number.isInteger(recorded) || !sources || !dropped || !opened ||
+      typeof sources !== "object" || typeof dropped !== "object" || typeof opened !== "object" ||
       Array.isArray(sources) || Array.isArray(dropped) ||
       Object.entries(dropped).some(([test, ids]) => !Object.hasOwn(sources, test) || !Array.isArray(ids) ||
         !ids.length || ids.some(id => typeof id !== "string" || id in dropped || !Object.hasOwn(sources, id)))) {
@@ -250,6 +250,13 @@ async function main() {
   try {
     const output = marks ? path.resolve(marks) : path.resolve(direct || temp, "marks.jsonl");
     if (plan) {
+      const changed = require("./helpers.cjs").edited(process.cwd(), plan.opened || {});
+      if (changed) {
+        console.log(`All tests run, since ${changed} changed or cannot be followed.`);
+        plan.sources = {};
+        plan.dropped = {};
+      }
+
       // Workers must use the exact plan we checked, even if the original file changes.
       process.env.LESSTESTS_DAILY = path.join(temp, "daily.json");
       writePrivate(process.env.LESSTESTS_DAILY, JSON.stringify(plan));
@@ -260,6 +267,8 @@ async function main() {
     if (file || daily) writePrivate(output, "");
     else begin(output, !!direct);
     if (empty) return report(new Map(), file, xml);
+    const helpers = !file && !daily && process.env.LESSTESTS_SOURCES === "1" && ["mocha", "jest", "vitest"].includes(runner) &&
+      new (require("./helpers.cjs").Helpers)(runner, args);
     const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
     const cases = results(output);
     const failed = [...cases.values()].some(row => row.outcome === "failed");
@@ -271,6 +280,7 @@ async function main() {
     else if (plan) dailySummary(plan, cases);
     else {
       if (!fs.statSync(output).size) throw Error("No test marks. Check the runner setup and test paths.");
+      if (helpers) writePrivate(output, helpers.add(output));
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
     }
