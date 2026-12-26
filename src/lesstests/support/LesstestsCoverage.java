@@ -44,9 +44,15 @@ public final class LesstestsCoverage {
 
     private final Map<String, byte[]> classes = new TreeMap<>();
     private final Map<Path, Map<Long, Probes>> files = new HashMap<>();
+    private final Map<Path, Integer> remaining = new HashMap<>();
     private final Map<String, Long> ids = new HashMap<>();
 
-    private LesstestsCoverage() {
+    private LesstestsCoverage(List<Group> groups) {
+        for (Group group : groups) {
+            for (Path file : group.files) {
+                remaining.merge(file, 1, Integer::sum);
+            }
+        }
     }
 
     public static void main(String[] args) throws IOException {
@@ -54,7 +60,7 @@ public final class LesstestsCoverage {
             throw new IllegalArgumentException("Usage: count JOB OUT");
         }
         Job job = Job.read(Path.of(args[1]));
-        LesstestsCoverage coverage = new LesstestsCoverage();
+        LesstestsCoverage coverage = new LesstestsCoverage(job.groups);
         for (Path location : job.locations) {
             coverage.addClasses(location, job.prefix);
         }
@@ -153,7 +159,7 @@ public final class LesstestsCoverage {
         Map<Long, Probes> hit = new HashMap<>();
         for (ExecutionData data : loader.getExecutionDataStore().getContents()) {
             if (data.hasHits()) {
-                hit.put(data.getId(), new Probes(data.getName(), data.getProbes().clone()));
+                hit.put(data.getId(), new Probes(data.getName(), data.getProbes()));
             }
         }
         files.put(file, hit);
@@ -164,7 +170,12 @@ public final class LesstestsCoverage {
         Map<Long, Probes> joined = new HashMap<>();
         for (Path file : group) {
             for (Map.Entry<Long, Probes> entry : load(file).entrySet()) {
-                joined.merge(entry.getKey(), entry.getValue(), Probes::or);
+                Probes probes = entry.getValue();
+                // Only the group's own copy can change. Later groups and the idle mask may share the input.
+                joined.compute(entry.getKey(), (id, current) -> current == null ? probes.copy() : current.or(probes));
+            }
+            if (remaining.merge(file, -1, Integer::sum) == 0) {
+                files.remove(file);
             }
         }
         return joined;
@@ -251,13 +262,16 @@ public final class LesstestsCoverage {
     /** The probes of one class. */
     private record Probes(String name, boolean[] hits) {
 
+        Probes copy() {
+            return new Probes(name, hits.clone());
+        }
+
         Probes or(Probes other) {
             check(other);
-            boolean[] joined = hits.clone();
-            for (int index = 0; index < joined.length; index++) {
-                joined[index] |= other.hits[index];
+            for (int index = 0; index < hits.length; index++) {
+                hits[index] |= other.hits[index];
             }
-            return new Probes(name, joined);
+            return this;
         }
 
         Probes without(Probes other) {
