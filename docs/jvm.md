@@ -29,6 +29,7 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 ```
 
 Run one module and test task at a time. Keep tests, data rows and forks serial.
+The Gradle script turns off failFast while recording so that a failure cannot hide later tests.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
 Each serial fork checks the earlier logs and reads them again at the end.
 Use the full command from `watch`, including the part that saves the exit code in `build.status`.

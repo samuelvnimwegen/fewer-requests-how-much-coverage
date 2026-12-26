@@ -52,6 +52,8 @@ def test_listener_uses_the_cache_and_packages_just_its_own_classes(
     assert f"-Dmaven.test.additionalClasspath={folder / 'lesstests.jar'}" in maven
     assert str(folder / "lesstests.gradle") in gradle
     assert (folder / "lesstests.gradle").is_file()
+    recording = (folder / "lesstests.gradle").read_text().split("if (marks) {", 1)[1].split("if (tests) {", 1)[0]
+    assert "task.doFirst { task.failFast = false }" in recording
     with ZipFile(folder / "lesstests.jar") as archive:
         assert archive.read(f"META-INF/services/{service}") == f"lesstests.{name}\n".encode()
         assert archive.namelist() == [f"lesstests/{name}.class", f"META-INF/services/{service}"]
