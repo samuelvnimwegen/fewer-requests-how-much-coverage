@@ -46,9 +46,21 @@ class Request:
         try:
             if "gzip" in (headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return json.loads(data)
+            return json.loads(data) if data else None
         except (ValueError, OSError, EOFError, zlib.error, RecursionError):
             return None
+
+    @cached_property
+    def request_json(self) -> Any:
+        """The request value shared by field and readback coverage."""
+        request = self.exchange.request
+        return self.body(request.body, request.headers)
+
+    @cached_property
+    def answer_json(self) -> Any:
+        """The answer value shared by field and readback coverage."""
+        response = self.exchange.response
+        return self.body(response.body, response.headers)
 
     @cached_property
     def fields(self) -> list[tuple[str, Any]]:
@@ -57,8 +69,16 @@ class Request:
         Returns:
             The field paths and their values.
         """
-        request = self.exchange.request
-        return list(self._leaves(self.body(request.body, request.headers), ""))
+        return list(self._leaves(self.request_json, ""))
+
+    @cached_property
+    def answer_fields(self) -> list[tuple[str, Any]]:
+        """Read the leaf values of the answer the same way.
+
+        Returns:
+            The field paths and their values.
+        """
+        return list(self._leaves(self.answer_json, ""))
 
     @cached_property
     def sent(self) -> set[str]:
@@ -200,11 +220,11 @@ class Readbacks:
             if req.method in {"PUT", "PATCH", "DELETE"} or (req.method == "POST" and tail.isdigit()):
                 pending.pop(location, None)
             if req.method == "POST" and not tail.isdigit():
-                created = Request.body(res.body, res.headers)
+                created = request.answer_json
                 resource = created.get("resourceId") if isinstance(created, dict) else None
                 if type(resource) is int:
                     target = (url.scheme, host, f"{path}/{resource}")
-                    written = Request.body(req.body, req.headers)
+                    written = request.request_json
 
                     # Repeated create identifiers make the source of a later value ambiguous.
                     if target not in seen and isinstance(written, dict):
@@ -213,7 +233,7 @@ class Readbacks:
                         pending.pop(target, None)
                     seen.add(target)
             if req.method == "GET" and location in pending:
-                returned = Request.body(res.body, res.headers)
+                returned = request.answer_json
                 if isinstance(returned, dict):
                     collection = "/".join("{}" if part.isdigit() else part for part in parent.split("/"))
                     for key, value in pending[location].items():
@@ -234,6 +254,8 @@ class Disagreements:
         Yields:
             An operation, the expected value and the found value.
         """
+        if not any(request.failure is not None for request in requests):
+            return
         mask = Mask(value for request in requests for value in request.sent)
         for request in requests:
             if request.failure is not None:

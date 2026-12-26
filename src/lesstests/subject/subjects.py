@@ -1,15 +1,19 @@
-"""PetStore, Google Drive and Fineract: where their suites live and how a run reaches each API."""
+"""The APIs of the study: where their suites live and how a run reaches each one."""
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.cases.origins import Origins, RunIds
 from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
 from lesstests.record.proxy import Address, InterceptingProxy, Proxy, RecordingProxy
 from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
+from lesstests.subject.fineract_cases import FineractOrigins
 from lesstests.subject.java import (
     BuiltProject,
+    ClassNameFromFile,
     GradleProject,
     JavaSuite,
     JUnitLauncher,
@@ -18,10 +22,13 @@ from lesstests.subject.java import (
     JvmSettings,
     Launcher,
     MavenProject,
+    MissingImports,
     Overlay,
+    SourceFix,
     SuiteFinder,
     TestNgLauncher,
 )
+from lesstests.subject.lane import Lane
 from lesstests.subject.service import (
     ContainerSpec,
     DatabaseService,
@@ -32,29 +39,8 @@ from lesstests.subject.service import (
 )
 
 
-@dataclass(frozen=True, slots=True)
-class SuiteSource:
-    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
-
-    Example: the single agent Google Drive suite sits in `single-agent/fixed-tests` but declares `package generations`.
-    """
-
-    package: str
-    folder: str | None = None
-
-    def overlays(self, project: Path) -> tuple[Overlay, ...]:
-        """Put the suite's files where Maven compiles them.
-
-        Returns:
-            One overlay when the suite lives outside its package folder, otherwise none.
-        """
-        if self.folder is None:
-            return ()
-        return (Overlay(project / self.folder, str(Path("src", "test", "java", *self.package.split(".")))),)
-
-
 class Toolchain(Protocol):
-    """How a subject's suite gets built, found and run: Maven with TestNG, or Gradle with JUnit 5."""
+    """How a subject's suite gets built, found and run: Maven with TestNG, or JUnit 5 under Gradle or Maven."""
 
     @property
     def mergeable(self) -> bool:
@@ -120,26 +106,15 @@ class MavenTestNg:
         return TestNgLauncher()
 
 
-@dataclass(frozen=True, slots=True)
-class GradleJUnit:
-    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+class JUnitToolchain:
+    """The JUnit 5 side that every JUnit toolchain shares: `LesstestsJUnit` finds and runs the tests."""
 
-    module: str
-    env: dict[str, str] = field(default_factory=dict)
+    __slots__ = ()
 
     @property
     def mergeable(self) -> bool:
         """Merge can't rewrite these tests, since it reads the `Map.of` calls of TestNG sources."""
         return False
-
-    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
-        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
-
-        Returns:
-            The project.
-        """
-        helpers = (JUnitLauncher.SOURCE, JUnitLauncher.SOURCE.with_name("FaultEvidence.java"))
-        return GradleProject(source, workdir, self.module, overlays, self.env, helpers)
 
     def suite(self, project: BuiltProject, package: str, settings: JvmSettings) -> SuiteFinder:
         """Ask JUnit for the tests.
@@ -156,6 +131,62 @@ class GradleJUnit:
             The launcher.
         """
         return JUnitLauncher()
+
+
+@dataclass(frozen=True, slots=True)
+class GradleJUnit(JUnitToolchain):
+    """Gradle builds one module of the copy, and JUnit 5 finds and runs its tests. `env` goes to Gradle only."""
+
+    module: str
+    env: dict[str, str] = field(default_factory=dict)
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Gradle copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return GradleProject(source, workdir, self.module, overlays, self.env, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class MavenJUnit(JUnitToolchain):
+    """Maven builds the copy, and JUnit 5 finds and runs its tests.
+
+    The project needs `junit-platform-launcher` on its test classpath, since `LesstestsJUnit` compiles against it.
+    """
+
+    def project(self, source: Path, workdir: Path, overlays: tuple[Overlay, ...]) -> BuiltProject:
+        """Set up a Maven copy that also compiles `LesstestsJUnit`.
+
+        Returns:
+            The project.
+        """
+        return MavenProject(source, workdir, overlays, JUnitLauncher.HELPERS)
+
+
+@dataclass(frozen=True, slots=True)
+class SuiteSource:
+    """Where a suite lives. `folder` is a project folder whose files take the place of the package folder.
+
+    `fixes` mend files of `folder` that do not compile as shipped. A `toolchain` replaces the subject's own.
+    """
+
+    package: str
+    folder: str | None = None
+    fixes: tuple[SourceFix, ...] = ()
+    toolchain: Toolchain | None = None
+
+    def overlays(self, project: Path) -> tuple[Overlay, ...]:
+        """Put the suite's files where Maven compiles them.
+
+        Returns:
+            One overlay when the suite lives outside its package folder, otherwise none.
+        """
+        if self.folder is None:
+            return ()
+        target = str(Path("src", "test", "java", *self.package.split(".")))
+        return (Overlay(project / self.folder, target, self.fixes),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +247,16 @@ class Subject(Protocol):
         ...
 
     @property
+    def redo_skipped(self) -> int:
+        """How often Record resets and runs a skipped test again. Zero, unless a setup fails by chance."""
+        ...
+
+    @property
+    def case_origins(self) -> Callable[[], Origins]:
+        """Makes the class that says where the values of a request came from, for `cases`."""
+        ...
+
+    @property
     def server_code(self) -> ServerCode | None:
         """What JaCoCo measures of the server, or None when the tool can't run the server, like a live API."""
         ...
@@ -267,11 +308,41 @@ class Runners:
         """
         timeouts = subject.timeouts
         launcher = subject.toolchain.launcher()
+        if isinstance(subject, LocalSubject) and isinstance(project, MavenProject) and Lane.current().number:
+            # A fault run writes its flags into this properties dict for every trial, so the dict must stay shared.
+            settings = replace(settings, classpath=(*settings.classpath, project.compile_listener(output)))
         return JvmRunner(project, output, timeouts.test, settings, launcher, timeouts.suite)
 
 
 class SuiteCatalog:
     """Looks up a suite of a subject."""
+
+    @classmethod
+    def subject(cls, name: str, suite: str | None) -> Subject:
+        """Find a subject by name, with the toolchain of one of its suites in place of its own.
+
+        Returns:
+            The subject as that suite runs. Without a suite it is the subject as it is.
+
+        Raises:
+            TypeError: If a suite needs its own toolchain on a subject that is no dataclass.
+        """
+        subject = SUBJECTS[name]
+        toolchain = None if suite is None else cls.source(subject, suite).toolchain
+        if toolchain is None:
+            return subject
+        if not is_dataclass(subject) or isinstance(subject, type):
+            raise TypeError(f"{name} can't take the toolchain of its suite {suite!r}")
+        return replace(subject, toolchain=toolchain)
+
+    @classmethod
+    def recorded(cls, meta: dict[str, Any]) -> Subject:
+        """Find the subject a recording ran on, as its suite runs. Code that reads a recording uses this.
+
+        Returns:
+            The subject.
+        """
+        return cls.subject(meta["subject"], meta.get("suite"))
 
     @staticmethod
     def source(subject: Subject, suite: str) -> SuiteSource:
@@ -307,7 +378,8 @@ class ServerAgent:
             return container, NoServerCoverage()
         code = subject.server_code
         if code is None:
-            raise ValueError(f"{subject.name} has no server the tool runs, so it has no code coverage")
+            raise ValueError(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
+        code = replace(code, port=Lane.current().port(code.port))
         return code.container(container, jacoco), code.agent(jacoco, container.image)
 
 
@@ -326,6 +398,8 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the source project.
@@ -348,11 +422,26 @@ class LocalSubject:
 
         Returns:
             The connection.
+
+        Raises:
+            ValueError: If a Maven JUnit suite would need the TestNG proxy listener.
         """
+        lane = Lane.current()
+        if lane.number and isinstance(self.toolchain, MavenJUnit):
+            raise ValueError("Maven JUnit suites need LESSTESTS_LANE=0 because their proxy port is fixed")
         container, code = ServerAgent.attach(self, self.container, jacoco)
-        service = DockerService(container, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        return Connection(service, proxy, JvmSettings(env=dict(env)), code)
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        service = DockerService(container, lane.port(self.service_port), lane.name(f"lesstests-{self.name}"))
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
+        settings = JvmSettings(env=dict(env))
+        if lane.number:
+            settings = settings.merged(
+                JvmSettings(
+                    properties={"lesstests.proxy.host": listen.host, "lesstests.proxy.port": str(listen.port)},
+                    listeners=(MavenProject.LISTENER,),
+                )
+            )
+        return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:
         """The image the container runs.
@@ -382,6 +471,8 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    case_origins: Callable[[], Origins] = RunIds
+    redo_skipped: int = 0
 
     TRUSTSTORE_PASSWORD = "lesstests"
 
@@ -422,9 +513,12 @@ class LiveSubject:
         missing = [name for name in self.required_env if not env.get(name)]
         if missing:
             raise ValueError(f"{self.name} needs {', '.join(missing)}. Pass them with --env-file")
-        authority = CertificateAuthority.load_or_create(self.ca_folder)
-        truststore = authority.java_truststore(self.ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
-        proxy = InterceptingProxy(self.listen, authority, self.passthrough)
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        ca_folder = self.ca_folder.with_name(lane.name(self.ca_folder.name))
+        authority = CertificateAuthority.load_or_create(ca_folder)
+        truststore = authority.java_truststore(ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
+        proxy = InterceptingProxy(listen, authority, self.passthrough)
         settings = proxy.jvm_settings(truststore, self.TRUSTSTORE_PASSWORD).merged(JvmSettings(env=dict(env)))
         return Connection(RemoteService(self.host), proxy, settings)
 
@@ -476,6 +570,8 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
+    redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
         """The description sits in the built copy.
@@ -498,11 +594,25 @@ class ServerSubject:
 
         Returns:
             The connection.
+
+        Raises:
+            ValueError: If a lane above zero is set and `env` points the tests at another address.
         """
         app, code = ServerAgent.attach(self, self.app, jacoco)
-        service = DatabaseService(app, self.database, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        settings = JvmSettings(env=dict(env), public_env={**self.address.env(self.listen), **self.test_env})
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        address = self.address.env(listen)
+
+        # The secret env wins over the public one in the test JVM, so a stale port there would reach another lane.
+        clash = sorted(key for key in address if lane.number and env.get(key, address[key]) != address[key])
+        if clash:
+            raise ValueError(f"LESSTESTS_LANE={lane.number} sets {', '.join(clash)}, so the env file must not")
+        name = f"lesstests-{self.name}"
+        service = DatabaseService(
+            app, self.database, lane.port(self.service_port), lane.name(name), db_name=lane.name(f"{name}-db")
+        )
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
+        settings = JvmSettings(env=dict(env), public_env={**address, **self.test_env})
         return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:
@@ -528,9 +638,57 @@ PETSTORE = LocalSubject(
     suites={
         "single-agent": SuiteSource("generations.single_agent"),
         "multi-agent": SuiteSource("generations.multi_agent_chain"),
+        "evomaster": SuiteSource("evomaster.petstore", toolchain=MavenJUnit()),
     },
     # The swagger libraries in WEB-INF/lib share `io.swagger`, so only the sample's own package counts.
     server_code=ServerCode("io.swagger.sample", ("/petstore/webapp/WEB-INF/classes",), port=8083),
+)
+
+VAMPI = LocalSubject(
+    name="vampi",
+    container=ContainerSpec(
+        image="erev0s/vampi@sha256:0a5a224b6e14ae7da6a6ea265178ff71286ff903aec74adee98f660bb0e4ca12",
+        port=5000,
+        health_path="/",
+        # VAmPI keeps its SQLite file on the container's disk, which a restart keeps. In tmpfs a restart wipes it,
+        # and every test class of Besjes et al. fills the database again through `/createdb`.
+        docker_args=("--tmpfs", "/vampi/database"),
+    ),
+    listen=Address("127.0.0.1", 5001),
+    service_port=5002,
+    spec_file="specification.json",
+    suites={
+        # Six files of the shipped folder use `Map` and `HashMap` without importing them.
+        "single-agent": SuiteSource(
+            "generations", "single_agent", (MissingImports(("java.util.HashMap", "java.util.Map")),)
+        ),
+        "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.vampi", toolchain=MavenJUnit()),
+    },
+    # `/createdb` gives its seeded books random titles below 100, and two can be equal. Then it answers 500, the
+    # `@BeforeClass` fails and TestNG skips the test. That hit 8 of 193 tests, so 3 redos leave next to none.
+    redo_skipped=3,
+)
+
+RESTFUL_BOOKER = LocalSubject(
+    name="restful-booker",
+    # Docker Hub has no `mwinteringham/restful-booker`, the name in the compose file of Besjes et al.
+    container=ContainerSpec(
+        image="mwinteringham/restfulbooker@sha256:a87ae093264caf64cad2557256921cbdb1fec466d6356b5e140e3f060b904f04",
+        port=3001,
+        # `/ping` answers 201, and the health check waits for a 200.
+        health_path="/booking",
+    ),
+    listen=Address("127.0.0.1", 3001),
+    service_port=3002,
+    spec_file="specification.json",
+    suites={
+        # The shipped classes are `AuthTest`, `PingTest` and twice `BookingTest`. Besjes et al. report them as
+        # `Auth`, `Ping`, `Booking` and `Bookingid`, the names of their files.
+        "single-agent": SuiteSource("generations", "single-agent", (ClassNameFromFile(),)),
+        "multi-agent": SuiteSource("generations"),
+        "evomaster": SuiteSource("evomaster.restfulbooker", toolchain=MavenJUnit()),
+    },
 )
 
 GOOGLE_DRIVE = LiveSubject(
@@ -623,6 +781,9 @@ FINERACT = ServerSubject(
     server_code=ServerCode(
         "org.apache.fineract", ("/app/classes", "/app/libs/fineract-*.jar"), port=8093, idle_seconds=16 * 60.0
     ),
+    case_origins=FineractOrigins,
 )
 
-SUBJECTS: dict[str, Subject] = {subject.name: subject for subject in (PETSTORE, GOOGLE_DRIVE, FINERACT)}
+SUBJECTS: dict[str, Subject] = {
+    subject.name: subject for subject in (PETSTORE, VAMPI, RESTFUL_BOOKER, GOOGLE_DRIVE, FINERACT)
+}

@@ -235,3 +235,20 @@ def test_tests_that_time_out_on_one_operation_share_one_disagreement() -> None:
     traffic = TrafficCoverage.collect(records, ApiDescription([], ["/api"]), full, ("disagreements",), failures)
     found = f"{kind}: Method <test>() didn't finish within the time-out <number>"
     assert traffic.witnesses["disagreements"] == {("GET /orders/{id}", "", found): {r.test for r in records}}
+
+
+def test_fields_and_readbacks_share_decoded_bodies_within_one_exchange(monkeypatch: pytest.MonkeyPatch) -> None:
+    create = _exchange("POST", "/orders", {"x": 1}, {"resourceId": 2})
+    read = _exchange("GET", "/orders/2", result={"x": 1, "id": 2})
+    decoded: list[bytes] = []
+    loads = json.loads
+
+    def counted(data: bytes) -> object:
+        decoded.append(data)
+        return loads(data)
+
+    monkeypatch.setattr(json, "loads", counted)
+    result = _traffic([_record("a", create, read)], "fields", "readbacks")
+    assert set(result.witnesses["readbacks"]) == {("/orders", "x")}
+    assert decoded.count(create.request.body.data) == 1
+    assert decoded.count(read.response.body.data) == 1

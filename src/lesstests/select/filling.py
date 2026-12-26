@@ -23,7 +23,7 @@ from lesstests.subject.java import JavaTest
 class FillPool:
     """The eligible tests and the data available before measuring any server code."""
 
-    matrix: CoverageMatrix
+    matrix: CoverageMatrix[JavaTest]
     coverage: SuiteCoverage
     requests: dict[JavaTest, int]
     records: dict[JavaTest, RecordedTest]
