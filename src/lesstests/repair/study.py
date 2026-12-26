@@ -4,8 +4,10 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
+from lesstests.previous import PreviousResults
 from lesstests.repair.loop import OutOfRuns, RepairLoop, Run
 
 
@@ -74,6 +76,15 @@ class AloneStudy:
         Raises:
             RuntimeError: If a run of the picked list gave no usable report.
         """
+        previous = PreviousResults(out)
+        if (out / "repair.json").is_file():
+            previous.keep(out / "repair.json")
+            previous.keep(out / "repaired.txt")
+        runs = out / "runs"
+        if not runs.is_symlink():
+            for run in runs.glob("run-*"):
+                if re.fullmatch(r"run-[0-9]{3,}", run.name) and (run / "tests.txt").is_file():
+                    previous.keep(run)
         first = [red for red in self._alone(self.kept) if red is not None]
         if len(first) < self.repeats:
             raise RuntimeError(f"The picked list did not run alone {self.repeats} times with a usable report")
@@ -92,8 +103,12 @@ class AloneStudy:
             "green": len(final) == self.repeats and all(result == set() for result in final),
         }
         out.mkdir(parents=True, exist_ok=True)
-        (out / "repaired.txt").write_text("".join(f"{test}\n" for test in repaired), encoding="utf-8")
-        (out / "repair.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        with TemporaryDirectory(dir=out) as temporary:
+            staged = Path(temporary)
+            (staged / "repaired.txt").write_text("".join(f"{test}\n" for test in repaired), encoding="utf-8")
+            (staged / "repair.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+            for name in ("repair.json", "repaired.txt"):
+                (staged / name).replace(out / name)
         return summary
 
 

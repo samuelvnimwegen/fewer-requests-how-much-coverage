@@ -96,6 +96,9 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 ## watch and join
 
+When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
+Only a complete new recording appears at the original path.
+
 `watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
 
 ```bash
@@ -436,6 +439,9 @@ It prints the requests per place, the share that hooks around a test sent and on
 [Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
 
 ## repair
+
+When you repeat a repair in the same folder, the earlier result and numbered run folders move
+into a new `previous-*` folder. This keeps the old evidence separate even if the new runner fails.
 
 A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
 
