@@ -599,8 +599,11 @@ class JoinCommand:
         Raises:
             SystemExit: If the suite left no marks file or a required field is invalid.
         """
-        from lesstests.suite.watch import MARKS, SuiteJoin
+        from lesstests.previous import PreviousResults
+        from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
+        if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
+            PreviousResults(args.run).keep(args.run / LAYOUT)
         if not (args.run / MARKS).exists():
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
         try:

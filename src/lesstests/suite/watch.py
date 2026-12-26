@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange
@@ -354,9 +354,12 @@ class SuiteJoin:
                 count += 1
             recording = self._recording([])
             calls.seek(0)
-            with (folder / LAYOUT).open("w", encoding="utf-8") as file:
-                file.write(json.dumps(recording.head) + "\n")
-                shutil.copyfileobj(calls, file)
+            with TemporaryDirectory(dir=folder) as temporary:
+                layout = Path(temporary) / LAYOUT
+                with layout.open("w", encoding="utf-8") as file:
+                    file.write(json.dumps(recording.head) + "\n")
+                    shutil.copyfileobj(calls, file)
+                layout.replace(folder / LAYOUT)
         return recording, count
 
     def run_folder(self, folder: Path) -> SuiteRecording:
