@@ -455,6 +455,8 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.retried:
+            print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "

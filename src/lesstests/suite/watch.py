@@ -168,6 +168,8 @@ class SuiteJoin:
                 raise ValueError(f"Tests {first.test!r} and {second.test!r} overlap. Run the suite serially.")
         self.unowned = self.unanswered = 0
         self._starts = [mark.start_ns for mark in self.marks]
+        self._last = {mark.test: mark for mark in self.marks}
+        self.retried = 0
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -180,16 +182,25 @@ class SuiteJoin:
             rows = (json.loads(line) for line in file if line.strip())
             return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
 
+    def _window(self, ns: int) -> Mark | None:
+        """Find the window, including earlier attempts.
+
+        Returns:
+            The mark covering the request time, or None outside all windows.
+        """
+        number = bisect.bisect_right(self._starts, ns) - 1
+        if number < 0 or ns > self.marks[number].end_ns:
+            return None
+        return self.marks[number]
+
     def owner(self, ns: int) -> str | None:
         """Find the test that was running at a time.
 
         Returns:
             The test, or None between two tests and outside the run.
         """
-        number = bisect.bisect_right(self._starts, ns) - 1
-        if number < 0 or ns > self.marks[number].end_ns:
-            return None
-        return self.marks[number].test
+        mark = self._window(ns)
+        return mark.test if mark and self._last[mark.test] is mark else None
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -205,7 +216,7 @@ class SuiteJoin:
         return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
-        self.unowned = self.unanswered = 0
+        self.unowned = self.unanswered = self.retried = 0
         with exchanges.open(encoding="utf-8") as file:
             for line in file:
                 if not line.strip():
@@ -216,6 +227,8 @@ class SuiteJoin:
                     self.unanswered += 1
                 elif test is None:
                     self.unowned += 1
+                    if self._window(int(row["ns"])) is not None:
+                        self.retried += 1
                 else:
                     row["test"] = test
                     yield Call.from_dict(row)

@@ -41,6 +41,14 @@ export default class extends TestRunner {
     else this.marks.end(test, "skipped");
   }
 
+  onBeforeTryTask(test, attempt) {
+    if (attempt.retry) {
+      this.marks.end(test, "failed");
+      this.marks.start(test);
+    }
+    return super.onBeforeTryTask(test, attempt);
+  }
+
   onAfterRunTask(test) {
     super.onAfterRunTask(test);
     const state = test.result.state;
