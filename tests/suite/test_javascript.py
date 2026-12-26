@@ -843,3 +843,49 @@ exports.createVitest = async () => ({
     env = dict(os.environ, SETTING=setting)
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
     assert result.returncode and b"Select only Node test projects" in result.stderr
+
+
+@pytest.mark.parametrize("runner", ["mocha", "vitest"])
+def test_bail_after_a_failure_does_not_seal_partial_marks(runner: str, node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules" / runner
+    if runner == "mocha":
+        (package / "bin").mkdir(parents=True)
+        (package / "bin/mocha.js").write_text("""
+const runner = new (require("node:events").EventEmitter)();
+const suite = runner.suite = { tests: [], suites: [], bail: () => true };
+const test = { file: "api.js", parent: suite, titlePath: () => ["one"],
+               retriedTest: () => null, fullTitle: () => "one" };
+suite.tests.push(test, { ...test, titlePath: () => ["two"] });
+runner.grepTotal = () => suite.tests.length;
+new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+runner.emit("test", test);
+runner.emit("fail", test, Error("stop"));
+runner.emit("test end", test);
+runner.emit("suite end", suite);
+runner.emit("end");
+process.exitCode = 1;
+""")
+    else:
+        package.mkdir(parents=True)
+        (package / "node.js").write_text(r"""
+exports.parseCLI = () => ({ filter: [], options: { bail: 1 } });
+exports.createVitest = async () => ({
+  projects: [{ config: {} }],
+  state: { getFiles: () => [{filepath: "test"}] },
+  async start() {
+    const row = {test: "vitest#test/a@1", start_ns: 1, outcome: "failed"};
+    require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify(row) + "\n");
+    this.isCancelling = true;
+    process.exitCode = 1;
+  },
+  async close() {}
+});
+""")
+    marks = tmp_path / "marks"
+    command = [node, Watch.plugin_folder() / "run.cjs", runner, "--marks", marks, "--", "--bail"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert (tmp_path / "marks.status").read_text() == "started\n"
+    assert "stopped early" in result.stderr

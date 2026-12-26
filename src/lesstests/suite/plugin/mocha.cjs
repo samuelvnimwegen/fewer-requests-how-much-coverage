@@ -19,6 +19,8 @@ module.exports = class {
       if (active) marks.end(active, outcome);
       active = undefined;
     }
+    let expected, bailed = false, finished = 0;
+    runner.on("test end", () => { finished++; });
     runner.on("start", () => {
       collect(runner.suite);
       const omitted = new Set();
@@ -28,6 +30,7 @@ module.exports = class {
         for (const child of suite.suites) filter(child);
       }
       if (omitted.size) filter(runner.suite);
+      expected = runner.grepTotal?.(runner.suite);
     });
     runner.on("suite", suite => {
       finish();
@@ -49,6 +52,7 @@ module.exports = class {
     });
     runner.on("fail", (test, error) => {
       outcome = "failed";
+      if (test.parent?.bail?.()) bailed = true;
       if (!active && test.type === "hook") failed.add(test.parent);
       console.error(test.fullTitle(), error);
     });
@@ -56,6 +60,11 @@ module.exports = class {
       finish();
       marks.leave(suite, failed.has(suite));
     });
-    runner.on("end", () => marks.write());
+    runner.on("end", () => {
+      if ((bailed || runner._abort) && finished < expected) {
+        const error = "Mocha stopped early. Record again without bail.";
+        require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n");
+      } else marks.write();
+    });
   }
 };

@@ -83,6 +83,7 @@ async function run(runner, args, workers) {
           config.maxConcurrency = 1;
         }
         await ctx.start(filter);
+        if (ctx.isCancelling) throw Error("Vitest stopped early. Record again without bail.");
         if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
           throw new Error("Vitest failed outside a test. Check its output and record again.");
         }
