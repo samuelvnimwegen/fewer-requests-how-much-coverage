@@ -108,3 +108,21 @@ def test_phpunit_publishes_only_exact_ordered_results(
         with pytest.raises(ValueError, match="order"):
             runner.run(ids, path)
         assert not path.exists()
+
+
+def test_phpunit_reports_unanswered_calls_separately_from_responses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        result = _phpunit(command, env=env, check=check)
+        path = Path(env["LESSTESTS_PHP_RUN"]) / "exchanges.jsonl"
+        with path.open("a") as stream:
+            stream.write(json.dumps({"ns": 21, "error": "No RequestHandled event"}) + "\n")
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    output = tmp_path / "run"
+    assert PhpTests(["tests/Feature"]).record(output) == 1
+    assert "1 with no answer" in capsys.readouterr().out
+    assert len((output / "suite.jsonl").read_text().splitlines()) == 3
+    assert len((output / "exchanges.jsonl").read_text().splitlines()) == 4
