@@ -387,9 +387,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
             connection.putheader(key, value)
         data = request.body.data
-        if self._trailers.pairs:
+
+        # Some APIs refuse chunks or need a length, so the body goes on framed the way the test sent it.
+        if request.headers.get("Transfer-Encoding") is not None:
             connection.putheader("Transfer-Encoding", "chunked")
-            connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
+            if self._trailers.pairs:
+                connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
             connection.endheaders()
             if data:
                 connection.send(f"{len(data):x}\r\n".encode())
@@ -400,7 +403,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 connection.send(f"{name}: {value}\r\n".encode("latin-1"))
             connection.send(b"\r\n")
         else:
-            if data or request.method in ("POST", "PUT", "PATCH"):
+            if data or request.headers.get("Content-Length") is not None:
                 connection.putheader("Content-Length", str(len(data)))
             connection.endheaders(data or None)
         forward = self._send_response
@@ -529,8 +532,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if len(encodings) != 1 or encodings[0].strip().lower() != "chunked":
                 raise ValueError("Unsupported transfer encoding")
             return self._read_chunked()
-        length = self.headers.get("Content-Length", "0").strip()
-        if not length.isascii() or not length.isdecimal():
+        values = ",".join(self.headers.get_all("Content-Length", ["0"])).split(",")
+        lengths = {value.strip() for value in values}
+        length = lengths.pop()
+        if lengths or not length.isascii() or not length.isdecimal():
             raise ValueError("Invalid content length")
         return self._read_exact(int(length))
 
