@@ -11,11 +11,11 @@ from typing import ClassVar
 
 from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
 from lesstests.suite.jvm import Listener
-from lesstests.suite.watch import MARKS, SuiteJoin, Watch
+from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
 BUILDS = {"mvn": "maven", "mvnw": "maven", "gradle": "gradle", "gradlew": "gradle"}
-RUNNERS = ("pytest", *NODE, *Listener.SERVICES, "maven", "gradle")
+RUNNERS = ("pytest", "node", *NODE, *Listener.SERVICES, "maven", "gradle")
 
 
 def _literal(arguments: list[str]) -> str:
@@ -42,7 +42,7 @@ class Suite(ABC):
     hint = "Check that the runner uses the marks helper and runs the tests."
 
     @abstractmethod
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Prepare the command and its private environment for recording.
 
         Returns:
@@ -89,7 +89,7 @@ class PytestSuite(Suite):
     ids = PytestIds()
     hint = "Check that the command runs pytest and inherits PYTHONPATH and PYTEST_ADDOPTS."
 
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Load the plugin through pytest options.
 
         Returns:
@@ -98,7 +98,11 @@ class PytestSuite(Suite):
         path = environment.get("PYTHONPATH")
         plugin = str(Watch.plugin_folder().resolve())
         environment["PYTHONPATH"] = plugin + os.pathsep + path if path else plugin
-        options = Watch.plugin_arguments(folder)
+        options = (
+            shlex.join(["-p", "lesstests_marks", f"--lesstests-in-process={folder / LAYOUT}"])
+            if in_process
+            else Watch.plugin_arguments(folder)
+        )
         environment["PYTEST_ADDOPTS"] = f"{options} {environment.get('PYTEST_ADDOPTS', '')}"
         return self.command
 
@@ -130,13 +134,14 @@ class NodeSuite(Suite):
     def _launcher(self) -> list[str]:
         return ["node", str(Watch.plugin_folder().resolve() / "run.cjs"), self.name]
 
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Enable the reporter.
 
         Returns:
             The helper command with the original runner arguments.
         """
-        return [*self._launcher(), "--marks", str(folder / MARKS), "--", *self.command]
+        mode = ["--in-process", str(folder)] if in_process else ["--marks", str(folder / MARKS)]
+        return [*self._launcher(), *mode, "--", *self.command]
 
     def default_repair(self, out: Path) -> str:
         """Keep the original files and options for collection.
@@ -191,15 +196,28 @@ class JvmSuite(Suite):
             The build command with the listener enabled.
         """
 
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Compile and enable the chosen listener.
 
         Returns:
             The instrumented build command.
         """
-        Listener(self.framework).build(folder, self.classpath)
+        listener = Listener(self.framework)
+        if in_process:
+            listener.build(folder, self.classpath, spring=True)
+        else:
+            listener.build(folder, self.classpath)
         environment["LESSTESTS_MARKS"] = str(folder / MARKS)
-        return self.launch(folder)
+        command = self.launch(folder)
+        if in_process and isinstance(self, MavenSuite):
+            agent = f'-javaagent:"{folder / "lesstests.jar"}"'
+            for i, arg in enumerate(command):
+                if arg.startswith("-DargLine="):
+                    command[i] = f"{arg} {agent}"
+                    break
+            else:
+                command.append(f"-DargLine={agent}")
+        return command
 
     def runner(self, template: str, out: Path, environment: dict[str, str], before: str | None) -> CommandRunner:
         """Use listener results unless the user supplies a report command.
@@ -257,7 +275,7 @@ class GradleSuite(JvmSuite):
             The filtered Gradle command.
         """
         jar = _literal([str(out / "lesstests.jar")])
-        return f"LESSTESTS_JAR={jar} LESSTESTS_TESTS={{file}} " + _literal(self.launch(out))
+        return f"LESSTESTS_JAR={jar} LESSTESTS_TESTS={{file}} " + _literal([*self.launch(out), "-PlesstestsReplay"])
 
 
 def _framework(build: str) -> str:
@@ -319,6 +337,10 @@ def suite_for(command: list[str], runner: str | None = None, classpath: str | No
             args = args[1:]
     if args:
         name = runner or Path(args[0]).name
+        if name == "node":
+            if args[1:2] != ["--test"] or len(args) < 3 or any(arg.startswith("-") for arg in args[2:]):
+                raise ValueError("Give explicit test files after node --test without extra Node options.")
+            return NodeSuite(args[2:], "node")
         if name in NODE:
             args = args[1:]
             if (name, args[:1]) in (("vitest", ["run"]), ("playwright", ["test"])):

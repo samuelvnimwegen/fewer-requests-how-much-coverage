@@ -153,7 +153,16 @@ run the pick and check it. See the [quick start](quick-start.md).
 
 ```bash
 lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -m pytest tests
+lesstests auto --in-process --out run --repair -- python -m pytest tests
+lesstests auto --in-process --out run --repair -- npx mocha test/api.js
+lesstests auto --in-process --out run --repair -- node --test test/api.test.js
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
 ```
+
+Use `--in-process` instead of proxy options for [pytest clients](any-suite.md),
+[Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files,
+and [Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle.
+Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
 |---|---|
@@ -165,12 +174,12 @@ lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--runner` | Override detection with `pytest`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
+| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
 | `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 
 Put the suite command after `--` and run tests in sequence from the project root.
-The original suite gets the proxy address. Repair and resets get the real API address.
+With a proxy, the original suite gets the proxy address. Repair and resets get the real API address.
 If the API keeps state, add `--before ./reset-api` to reset it before every run.
 
 | Suite | Example after `--` |

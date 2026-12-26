@@ -750,3 +750,52 @@ def pytest_runtest_makereport(item, call):
     if os.name == "posix":
         for path in (layout, run / "plan.json"):
             assert path.stat().st_mode & 0o077 == 0
+
+
+def test_auto_uses_the_pytest_recording_once_and_checks_the_pick_without_the_plugin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests import cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-q")
+    monkeypatch.setenv("API_PORT", "untouched")
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    monkeypatch.setattr(Watch, "__init__", lambda *args: pytest.fail("opened a proxy"))
+    Path("httpx.py").write_text(HTTPX)
+    Path("test_api.py").write_text(SUITE)
+    Path("conftest.py").write_text("""
+import os
+def pytest_sessionstart(session):
+    with open("launches", "a") as f:
+        print(os.environ["API_PORT"], "--lesstests-in-process" in os.environ["PYTEST_ADDOPTS"], file=f)
+""")
+    out = Path("my ' run")
+    cli.main(
+        [
+            "auto",
+            "--in-process",
+            "--out",
+            str(out),
+            "--report",
+            "--before",
+            'echo "$API_PORT" >> resets',
+            "--repair",
+            "--",
+            sys.executable,
+            "-m",
+            "pytest",
+            "test_api.py",
+        ]
+    )
+    assert not (out / "marks.jsonl").exists()
+    assert len(SuiteRecording.load(out / "suite.jsonl").calls) == 4
+    assert (out / "pick/report.md").is_file()
+    assert (out / "checked/repaired.txt").read_bytes() == (out / "pick/cover.txt").read_bytes()
+    assert json.loads((out / "checked/repair.json").read_text())["final_runs"] == [[], []]
+    assert Path("launches").read_text().splitlines() == ["untouched True", "untouched False", "untouched False"]
+    assert Path("resets").read_text().splitlines() == ["untouched"] * 3
+    plan = out / "plan.json"
+    cli.main(["daily", "--run", str(out), "--kept", str(out / "checked/repaired.txt"), "--out", str(plan)])
+    assert all(json.loads(plan.read_text())["sources"].values())

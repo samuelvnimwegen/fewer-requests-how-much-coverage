@@ -246,3 +246,70 @@ raise SystemExit(1)
         cli.main(["auto", "--upstream", upstream, "--out", "run", "--", sys.executable, "-c", script])
     assert stopped.value.code == 1
     assert not Path("run/pick").exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [("npx jest", "jest"), ("vitest run", "vitest"), ("mocha", "mocha"), ("node --test", "node")],
+)
+def test_in_process_node_uses_the_same_files_but_no_recorder_for_repair(
+    tmp_path: Path, command: str, name: str
+) -> None:
+    from lesstests.suite.runners import suite_for
+
+    suite = suite_for([*command.split(), "test/a b.js"])
+    args = suite.recording(tmp_path, {}, in_process=True)
+    assert args[2:] == [name, "--in-process", str(tmp_path), "--", "test/a b.js"]
+    assert shlex.split(suite.default_repair(tmp_path)) == [
+        *args[:3],
+        "--file",
+        "{file}",
+        "--report",
+        "{report}",
+        "--",
+        "test/a b.js",
+    ]
+
+
+@pytest.mark.parametrize("command", ["node --test", "node --test --watch x.js", "playwright test x.js"])
+def test_in_process_rejects_unsupported_node_commands_before_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", "--in-process", "--out", "run", "--before", "touch reset", "--", *command.split()])
+    assert stopped.value.code == 2
+    assert not Path("reset").exists()
+    assert not Path("run").exists()
+
+
+@pytest.mark.parametrize("framework", ["junit", "testng"])
+@pytest.mark.parametrize("build", ["mvn", "./gradlew"])
+def test_spring_agent_is_only_enabled_for_the_full_suite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, framework: str, build: str
+) -> None:
+    from lesstests.suite.runners import suite_for
+
+    calls = []
+
+    def compile_listener(self: Listener, folder: Path, classpath: str | None, *, spring: bool) -> None:
+        calls.append((folder, classpath, spring))
+
+    monkeypatch.setattr(Listener, "build", compile_listener)
+    out = tmp_path / "space here"
+    args = [build, "test"]
+    if build == "mvn":
+        args.append("-DargLine=-Xmx128m")
+    suite = suite_for(args, framework, "spring.jar")
+    environment = {}
+    command = suite.recording(out, environment, in_process=True)
+    assert calls == [(out, "spring.jar", True)]
+    assert environment == {"LESSTESTS_MARKS": str(out / "marks.jsonl")}
+    replay = suite.default_repair(out)
+    assert "-javaagent" not in replay
+    if build == "mvn":
+        assert f'-DargLine=-Xmx128m -javaagent:"{out / "lesstests.jar"}"' in command
+        assert "-DargLine=-Xmx128m" in replay
+    else:
+        assert str(out / "lesstests.gradle") in command
+        assert "-PlesstestsReplay" not in command and "-PlesstestsReplay" in replay

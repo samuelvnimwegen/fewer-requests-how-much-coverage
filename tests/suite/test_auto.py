@@ -170,3 +170,31 @@ def test_auto_uses_the_description_and_base_path_override(project: list[str]) ->
     Path("api.json").write_text(json.dumps(spec))
     cli.main([*project, "--openapi", "api.json", "--base-path", "/", "--report", *PYTEST, "test counter.py"])
     assert "2 calls from OpenAPI" in Path("my run/pick/report.md").read_text()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        [],
+        ["--upstream", "1000", "--in-process"],
+        ["--in-process", "--listen", "1000"],
+        ["--in-process", "--port-env", "API_PORT"],
+        ["--in-process", "--url-env", "BASE_URL"],
+    ],
+)
+def test_auto_chooses_one_recording_mode_before_reset(project: list[str], options: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", *options, "--out", "run", "--before", "touch reset", *PYTEST, "test counter.py"])
+    assert stopped.value.code == 2
+    assert not Path("reset").exists()
+    assert not Path("run").exists()
+
+
+def test_auto_in_process_stops_on_zero_calls(project: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    Path("test_quiet.py").write_text("def test_quiet(): pass")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", "--in-process", "--out", "run", "--repair", *PYTEST, "test_quiet.py"])
+    assert stopped.value.code == 1
+    assert "No HTTP requests recorded" in capsys.readouterr().err
+    assert not Path("run/pick").exists()
+    assert not Path("run/checked").exists()
