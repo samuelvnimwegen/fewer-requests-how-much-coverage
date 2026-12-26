@@ -46,16 +46,20 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | FastAPI, Flask, Django or aiohttp with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Tornado default client and test server with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](docs/javascript.md#jest-and-supertest-in-one-process) |
+| Vitest, Mocha or node:test with Supertest and an app object | Set `JS` and `RUNNER` in the guide, then `node "$JS" "$RUNNER" --in-process run -- test/api.js` | [Server in the test process](docs/javascript.md#a-server-in-the-test-process) |
 | Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](docs/javascript.md#requests-sent-straight-to-a-handler) |
-| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
+| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, including Supertest with a URL, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
 | Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](docs/jvm.md#spring-boot-without-a-proxy) |
 | JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](docs/jvm.md) |
 | Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](docs/postman.md) |
 | PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](docs/php.md) |
 | Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](docs/php.md#pest-with-laravel) |
 | Phoenix ConnTest with ExUnit | Add the hook to ConnCase, then run `python -m lesstests.suite.elixir --out run test/api_web` | [Phoenix](docs/phoenix.md) |
-| Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](docs/rails.md) |
-| ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit, NUnit and MSTest](docs/dotnet.md) |
+| Rails with Minitest | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` | [Integration tests](docs/rails.md#minitest) |
+| Rails RSpec request specs through ActionDispatch | `python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb` | [Request specs and limits](docs/rails.md#rspec) |
+| ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](docs/dotnet.md) |
+| ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](docs/dotnet.md#nunit-and-mstest) |
+| ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](docs/dotnet.md#nunit-and-mstest) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](docs/control.md#go-run-with-go-12612) |
 | Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](docs/rust.md) |
 | Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](docs/any-suite.md#recording-several-apis-in-one-run) |
@@ -67,6 +71,13 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 For [commands and output](docs/README.md), use the docs in this checkout.
 [Release 1.0.0](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/releases/tag/lesstests-v1.0.0)
 has its own [quick start](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/docs/quick-start.md).
+
+## What the tool does not see
+
+A pick can miss faults that the full suite finds, including faults in response
+headers. On one project in our tests, random lists of the same size found more
+planted faults on average than the pick. Run the full suite now and then,
+for example every night or before a release.
 
 ## Thesis
 
