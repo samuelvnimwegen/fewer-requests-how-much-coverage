@@ -161,3 +161,59 @@ def test_multipart_credentials_are_hidden_even_in_partial_forms(
         main(["why", "case-", *args])
     error = capsys.readouterr().err
     assert "hiddenvalue" not in error and "case-visible" in error
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"form-data; name*=%61ccess%2Dtoken",
+        b"form-data; name*=UTF-8''access%2Dtoken",
+        b"form-data; name*=iso-8859-1'en'access%2Dtoken",
+        b'form-data; name*0="access-"; name*1="token"',
+        b"form-data; name*1*=%2Dtoken; name*0*=utf-8'en'access",
+        b'form-data; name="access\\-token"',
+        b"FORM-DATA; NAME*=Utf-8''ACCESS%2dTOKEN",
+        b"form-data; name*=utf-8''access%2Dtoken; filename*=utf-8''a%20b.txt",
+        b"form-data;\r\n name*=utf-8''access%2Dtoken",
+        # A server may read one of these names, although they do not follow the standard.
+        b'form-data; name="note"; name="access-token"',
+        b"form-data; name=\"note\"; name*=utf-8''access%2Dtoken",
+        b'form-data; name*0="access-"; name*2="token"',
+        b'form-data; name="access\\-token',
+        b"form-data; name*=utf-8'access%2Dtoken",
+        b'form-data name="access-token"',
+        b'name="access-token"',
+    ],
+)
+def test_every_spelling_of_a_multipart_credential_name_is_hidden(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], header: bytes
+) -> None:
+    parts = [
+        b'form-data; name="note"\r\n\r\nvisiblevalue',
+        header + b"\r\n\r\nfirstvalue",
+        header + b"\r\n\r\nlastvalue",
+    ]
+    body = b"".join(b"--part\r\nContent-Disposition: " + part + b"\r\n" for part in parts) + b"--part--\r\n"
+    tests = ["case-firstvalue", "case-lastvalue", "case-visiblevalue"]
+    source = tmp_path / "suite.jsonl"
+    calls = [Call(test, "POST", f"/{test}", 200, body) for test in tests]
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(source)
+    args = ["--recording", str(source)]
+    main(["reduce", *args, "--out", str(tmp_path), "--report"])
+    shown = [(tmp_path / name).read_text() for name in ("report.md", "report.html")]
+    capsys.readouterr()
+    for test in tests:
+        main(["why", test, *args, "--pick", str(tmp_path)])
+    shown.append(capsys.readouterr().out)
+    for text in shown:
+        assert "firstvalue" not in text and "lastvalue" not in text and "case-visiblevalue" in text
+
+
+def test_a_part_with_bare_line_feeds_is_hidden(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    body = b'--part\nContent-Disposition : form-data; name="access-token"\n\nhiddenvalue\n--part--\n'
+    source = tmp_path / "suite.jsonl"
+    SuiteRecording(
+        ["a-hiddenvalue"], {"a-hiddenvalue": "passed"}, [Call("a-hiddenvalue", "POST", "/", 200, body)]
+    ).save(source)
+    main(["reduce", "--recording", str(source), "--out", str(tmp_path), "--report"])
+    assert "hiddenvalue" not in (tmp_path / "report.md").read_text()
