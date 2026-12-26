@@ -41,6 +41,13 @@ public class Dispatch {
         mark.end = SuiteMark.now();
         mark.write();
         SpringCalls.flush();
+
+        // A thread of the first test gets its answer while the next test runs.
+        SuiteMark next = new SuiteMark();
+        next.test = "Api#next";
+        SpringCalls.mvc(redispatched);
+        next.end = SuiteMark.now();
+        next.write();
     }
 }
 """)
@@ -59,6 +66,6 @@ public class Dispatch {
         assert (row["method"], row["target"], row["request_body"]) == ("POST", "/pets", "AQI=")
     join = SuiteJoin.read(marks)
     calls = join.run_folder(tmp_path).calls
-    assert [call.target for call in calls] == ["/pets"] * 3
+    assert [(call.test, call.target) for call in calls] == [("Api#test", "/pets")] * 3
     assert [call.status for call in calls] == [None, 201, None]
     assert join.unanswered == 2
