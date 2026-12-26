@@ -14,6 +14,7 @@ from typing import Any
 
 OPTION = "--lesstests-marks"
 DIRECT = "--lesstests-in-process"
+CLIENTS = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
 
 
 @dataclass
@@ -70,6 +71,12 @@ def pytest_addoption(parser: Any) -> None:
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
 
 
+def pytest_load_initial_conftests(early_config: Any) -> None:
+    """Observe direct calls made while importing the first conftest."""
+    if direct := early_config.known_args_namespace.lesstests_in_process:
+        import_module(CLIENTS, __package__).observe(early_config, Path(direct))
+
+
 def pytest_configure(config: Any) -> None:
     """Start writing when the option is given.
 
@@ -79,8 +86,7 @@ def pytest_configure(config: Any) -> None:
     path = config.getoption(OPTION)
     direct = config.getoption(DIRECT)
     if direct:
-        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
-        import_module(name, __package__).install(config, direct)
+        import_module(CLIENTS, __package__).install(config, direct)
     if path:
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)

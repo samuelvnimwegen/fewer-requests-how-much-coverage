@@ -44,6 +44,8 @@ This writes the joined layout directly. You can also put the plugin folder on `P
 use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folder together.
 Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 
+* With `-p`, requests sent while importing `conftest.py` count outside all tests. They add no items
+  to any test. With pytest-xdist, the controller and each worker can import the file.
 * The test running when the client sends the request owns it, including setup and cleanup.
   Concurrent requests started by one test all belong to it. Wait for background tasks and threads
   before the test ends. A thread that starts a request during the next test gives it to that next test.

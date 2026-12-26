@@ -599,13 +599,23 @@ def install(config: Any, output: str) -> None:
     marks = config.getoption("--lesstests-marks")
     if marks and Path(marks).resolve() == path:
         raise pytest.UsageError("Choose different files for --lesstests-marks and --lesstests-in-process.")
-    recorder = Recorder(config, path)
+    # Only at configuration time does xdist identify the workers that must not open the output.
     if not hasattr(config, "workerinput"):
         try:
-            recorder.path.parent.mkdir(parents=True, exist_ok=True)
-            recorder.path.write_bytes(b"")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
         except OSError as error:
             raise pytest.UsageError(f"Cannot write --lesstests-in-process file: {error}") from error
+    if recorder := config.pluginmanager.getplugin("lesstests-in-process"):
+        # The initial conftest may have changed the working directory.
+        recorder.path = path
+    else:
+        observe(config, path)
+
+
+def observe(config: Any, path: Path) -> None:
+    """Attach the client hooks without opening the shared output file."""
+    recorder = Recorder(config, path)
     patch = pytest.MonkeyPatch()
     config.add_cleanup(patch.undo)
     for name in ("httpx", "httpx2"):
