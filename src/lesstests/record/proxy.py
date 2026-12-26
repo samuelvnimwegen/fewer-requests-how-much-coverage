@@ -25,7 +25,16 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
-HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
+HOP_BY_HOP = (
+    "connection",
+    "http2-settings",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -206,6 +215,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             self.raw_requestline = line
         self.requestline = line.rstrip(b"\r\n").decode("latin-1")
         self.path = line.split()[1].decode("latin-1")
+
+        # The standard parser misses close in a list such as "close, TE".
+        options = ",".join(self.headers.get_all("Connection", [])).lower().split(",")
+        self.close_connection = self.close_connection or "close" in map(str.strip, options)
         return True
 
     def handle_one_request(self) -> None:
@@ -287,10 +300,17 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def _wired(self) -> WireSession | None:
         return self._proxy.wire
 
+    def _send_status(self, status: int, reason: str, headers: Headers) -> None:
+        """Start an answer. Only a 426 keeps Upgrade, since it names the protocol the API requires."""
+        self.send_response_only(status, reason)
+        if status == 426 and (upgrade := headers.get("Upgrade")):
+            self.send_header("Upgrade", upgrade)
+            self.send_header("Connection", "Upgrade")
+
     def _send_response(self, response: HttpResponse, matched: ProxyFault | None) -> None:
 
         # The plain send_response adds its own Server and Date, which would double the upstream ones.
-        self.send_response_only(response.status, response.reason)
+        self._send_status(response.status, response.reason, response.headers)
         if matched:
             self.send_header("X-Lesstests-Execution", matched.receipt)
         if self.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
@@ -386,6 +406,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         connection.putrequest(request.method, request.target, skip_host=True, skip_accept_encoding=True)
         for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
             connection.putheader(key, value)
+        if "trailers" in (request.headers.get("TE") or "").lower():
+            connection.putheader("TE", "trailers")
+            connection.putheader("Connection", "TE")
         data = request.body.data
         if self._trailers.pairs:
             connection.putheader("Transfer-Encoding", "chunked")
@@ -475,7 +498,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if self._proxy.stopping:
                 self._stream.stop()
         self._ending = b""
-        self.send_response_only(answer.status, answer.reason)
+        self._send_status(answer.status, answer.reason, headers)
         for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
             self.send_header(key, value)
         if answer.chunked:
