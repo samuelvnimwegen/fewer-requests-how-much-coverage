@@ -74,12 +74,28 @@ class WireSession:
             if self.plan.translate_back:
                 # Only swaps of earlier requests count here. The edits of this request have just been applied.
                 sent, carried = self._swaps.forward(RequestValues(sent, values.operation, values.label), edited)
+            if self._changes_route(values, sent):
+                # Two safe edits together can hit a fixed route. Discard their swaps too.
+                for row in edits + carried:
+                    self._missed.append(
+                        {"position": position, "operation": values.label, **row, "found": "would change the route"}
+                    )
+                return Passage(position, values, request)
+            if self.plan.translate_back:
                 for swap in swaps:
                     self._swaps.add(swap)
             passage = Passage(position, values, sent)
             if edits or carried:
                 passage.entry = self._entry(passage, edits, carried)
             return passage
+
+    def _changes_route(self, values: RequestValues, sent: HttpRequest) -> bool:
+        path = sent.target.partition("?")[0]
+        if path == values.request.target.partition("?")[0]:
+            return False
+        return any(part in (".", "..") for part in path.split("/")) or (
+            self._api.match(sent.method, sent.target) != values.operation
+        )
 
     def incoming(self, passage: Passage, response: HttpResponse) -> HttpResponse:
         """Take the answer of the service and give the test its own values again where the plan asks for it.
@@ -109,6 +125,10 @@ class WireSession:
                 found = "the request has no such value" if extra.operation == label else label
                 with self._lock:
                     self._missed.append({**extra.to_dict(), "found": found})
+                continue
+            if self._changes_route(passage.values, request):
+                with self._lock:
+                    self._missed.append({**extra.to_dict(), "found": "would change the route"})
                 continue
             row = {"position": passage.position, "tag": extra.tag, "operation": label, "request": request.to_dict()}
             try:
