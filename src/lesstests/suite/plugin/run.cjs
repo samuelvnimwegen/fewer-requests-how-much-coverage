@@ -167,6 +167,7 @@ async function main() {
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);
     process.env.LESSTESTS_EXCHANGES = log;
+    process.env.LESSTESTS_FETCH = require.resolve("./fetch-app.cjs");
   }
   const temp = !marks && !direct && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
