@@ -39,6 +39,17 @@ class ValueDomain:
     separator: str | None = None
 
     @staticmethod
+    def child(path: str, name: str) -> str:
+        """Append a JSON field name without treating its punctuation as part of the path.
+
+        Returns:
+            The child path, with an empty or ambiguous name in quotes and brackets.
+        """
+        if not name or any(char in name for char in ".[]\\"):
+            return f"{path}[{json.dumps(name)}]"
+        return f"{path}.{name}" if path else name
+
+    @staticmethod
     def text_of(value: Any) -> str:
         """Write one documented value as text, the way it shows in an item.
 
@@ -61,7 +72,8 @@ class ValueDomain:
             and len({self.text_of(v) for v in self.values}) < len(self.values)
         ):
             text = json.dumps(value)
-        key = f"{operation} {self.location}:{self.name}={text}"
+        name = json.dumps(self.name) if "=" in self.name or self.name.startswith('"') else self.name
+        key = f"{operation} {self.location}:{name}={text}"
         return CoverageItem(Criterion.PARAMETER_VALUE, key)
 
     def sent(self, request: "SentRequest") -> Iterator[Any]:
@@ -173,7 +185,7 @@ class SentRequest:
                 self._walk(entry, path + "[]")
         elif isinstance(value, dict):
             for key, entry in value.items():
-                self._walk(entry, f"{path}.{key}" if path else str(key))
+                self._walk(entry, ValueDomain.child(path, key))
         else:
             self.leaves.setdefault(path, []).append(value)
 
@@ -295,20 +307,23 @@ class DomainReader:
         Returns:
             One set per field path.
         """
-        return [ValueDomain(location, path, values) for path, values in self._collect(schema).items()]
+        return [
+            ValueDomain(location, path, values)
+            for path, values in self._collect(schema, body=location == "body").items()
+        ]
 
-    def _collect(self, schema: Any) -> dict[str, tuple[Any, ...]]:
+    def _collect(self, schema: Any, *, body: bool = False) -> dict[str, tuple[Any, ...]]:
         """Walk a schema and join what several branches say about one path.
 
         Returns:
             The closed set of every path, like `""` for the schema itself and `[]` for its list items.
         """
         merged: dict[str, dict[str, Any]] = {}
-        for path, values in self._walk(schema, "", frozenset()):
+        for path, values in self._walk(schema, "", frozenset(), body):
             merged.setdefault(path, {}).update({json.dumps(value): value for value in values})
         return {path: tuple(values.values()) for path, values in merged.items()}
 
-    def _walk(self, schema: Any, path: str, seen: frozenset[str]) -> Iterator[tuple[str, tuple[Any, ...]]]:
+    def _walk(self, schema: Any, path: str, seen: frozenset[str], body: bool) -> Iterator[tuple[str, tuple[Any, ...]]]:
         """Visit a schema and every schema under it.
 
         Yields:
@@ -321,11 +336,14 @@ class DomainReader:
             yield path, values
         for key in ("allOf", "oneOf", "anyOf"):
             for branch in schema.get(key) or []:
-                yield from self._walk(branch, path, seen)
+                yield from self._walk(branch, path, seen, body)
         for name, field in (schema.get("properties") or {}).items():
-            yield from self._walk(field, f"{path}.{name}" if path else name, seen)
+            child = f"{path}.{name}" if path else name
+            if body:
+                child = ValueDomain.child(path, name)
+            yield from self._walk(field, child, seen, body)
         if "items" in schema:
-            yield from self._walk(schema["items"], path + "[]", seen)
+            yield from self._walk(schema["items"], path + "[]", seen, body)
 
     @staticmethod
     def _closed(schema: Any) -> tuple[Any, ...]:
@@ -396,7 +414,7 @@ class ParameterValues:
     """Counts the parameter value items each test reaches, and keeps them in their own file next to RESTCov's."""
 
     # A saved count from another reader is counted again, so a fix to the reader reaches old recordings.
-    READER = 3
+    READER = 4
     FILE = "parameter-values.json"
 
     def __init__(self, api: ApiDescription, domains: dict[str, list[ValueDomain]], spec_sha256: str = "") -> None:
