@@ -102,6 +102,8 @@ class Dotnet:
             completed[name] += 1
             if outcome == "Failed":
                 self.failed.add(name)
+        if again := [name for name in marked if 0 < completed[name] < marked[name]]:
+            raise ValueError(f"{again[0]} ran more than once. Turn retries off and run again.")
         if completed != marked or code != int(bool(self.failed)):
             raise ValueError("The test marks, TRX results and dotnet exit code disagree. Check the test log.")
         if self.runner != "xunit":

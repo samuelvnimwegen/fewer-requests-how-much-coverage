@@ -10,7 +10,8 @@ python -m lesstests.suite.dotnet --install
 ```
 
 This adds `LessTests.cs` to the tests. For xUnit v3 put `#define XUNIT_V3`
-on its first line. Keep only one assembly attribute that disables parallel tests.
+on its first line. For xUnit v3 before version 4 also add `#define XUNIT_V3_BEFORE_4`
+on the next line. Keep only one assembly attribute that disables parallel tests.
 Replace `factory.CreateClient()` in the tests or their shared helper with
 `LessTests.MarkAttribute.Client(factory)`. Leave the API alone.
 If a helper calls `factory.CreateDefaultClient(new AuthHandler())`, use
@@ -30,7 +31,7 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 Use a new folder. To record part of the project, add a VSTest filter such as
 `--filter FullyQualifiedName~Conduit.IntegrationTests.ApiTests`. Wait for every
 call in its test method. Calls from constructors and fixture cleanup are outside
-the marks. Overlapping tests and inconsistent TRX results stop the recording.
+the marks. Overlapping tests, retried tests and inconsistent TRX results stop the recording.
 Only clients you changed record calls. Keep the files private. A call that ends in an
 exception, a timeout or a cancellation is kept without an answer and counts as unanswered.
 Run `--install` again in a project with an older `LessTests.cs`, after you remove the old file.
