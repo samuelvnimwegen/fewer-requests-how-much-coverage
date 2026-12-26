@@ -82,6 +82,8 @@ public final class JUnitMarks implements TestExecutionListener {
                 running.remove(root);
                 // Vintage runs parameter rows as separate methods. A retry replaces only its own row.
                 Map<String, Outcome> rows = cases.computeIfAbsent(mark.test, key -> new HashMap<>());
+                byte[] key = node.getUniqueId().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                mark.row = java.util.UUID.nameUUIDFromBytes(key).toString();
                 rows.put(node.getUniqueId(), mark.outcome);
                 rows.values().forEach(mark::include);
                 mark.write();

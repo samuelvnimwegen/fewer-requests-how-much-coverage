@@ -62,7 +62,9 @@ public final class TestNGMarks implements ITestListener, IInvokedMethodListener 
         mark.include(outcome);
         mark.include(outcomes.getOrDefault(mark.test, Outcome.passed));
         // A retry gets a new window. A data row still counts if a later row passes.
-        if (!result.wasRetried()) {
+        if (result.wasRetried()) {
+            mark.row = "retry";
+        } else {
             outcomes.put(mark.test, mark.outcome);
         }
     }

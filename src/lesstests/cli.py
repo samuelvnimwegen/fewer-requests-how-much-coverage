@@ -521,6 +521,12 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.ambiguous:
+            print(
+                f"Warning: Older marks cannot distinguish retries from data rows for {join.ambiguous} tests. "
+                "Keeping all their requests. Record again with the new JVM listener to separate them.",
+                file=sys.stderr,
+            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)

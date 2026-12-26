@@ -9,6 +9,7 @@ import shutil
 import signal
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
@@ -148,6 +149,7 @@ class Mark:
     start_ns: int
     end_ns: int
     outcome: str
+    row: str | None = None
 
 
 class SuiteJoin:
@@ -169,6 +171,9 @@ class SuiteJoin:
                 raise ValueError(f"Tests {first.test!r} and {second.test!r} overlap. Run the suite serially.")
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = [mark.start_ns for mark in self.marks]
+        self._last_row = {(m.test, m.row): m for m in self.marks if m.row not in (None, "data")}
+        old = Counter(m.test for m in self.marks if m.row is None and "#" in m.test and "/" not in m.test)
+        self.ambiguous = sum(count > 1 for count in old.values())
 
     @staticmethod
     def _rows(path: Path) -> Iterator[dict[str, Any]]:
@@ -194,7 +199,10 @@ class SuiteJoin:
             The join.
         """
         return cls(
-            [Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in cls._rows(path)]
+            [
+                Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("row"))
+                for row in cls._rows(path)
+            ]
         )
 
     def owner(self, ns: int) -> str | None:
@@ -206,7 +214,12 @@ class SuiteJoin:
         number = bisect.bisect_right(self._starts, ns) - 1
         if number < 0 or ns > self.marks[number].end_ns:
             return None
-        return self.marks[number].test
+        mark = self.marks[number]
+        if mark.row == "retry" or (
+            mark.row is not None and self._last_row.get((mark.test, mark.row), mark) is not mark
+        ):
+            return None
+        return mark.test
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.

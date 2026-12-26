@@ -74,3 +74,41 @@ def test_both_printed_commands_keep_the_build_status(
                 result = subprocess.run([shell, "-ec", command], cwd=tmp_path, env=env, check=False)
                 assert result.returncode == code
                 assert status.read_text() == f"{code}\n"
+
+
+def test_join_distinguishes_retries_from_other_rows_of_the_same_method(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rows = [
+        ("JUnit#one", "first", "failed"),
+        ("JUnit#one", "second", "passed"),
+        ("JUnit#one", "first", "passed"),
+        ("TestNG#two", "retry", "skipped"),
+        ("TestNG#two", "data", "passed"),
+        ("TestNG#two", "data", "passed"),
+    ]
+    with (tmp_path / "marks.jsonl").open("w") as marks, (tmp_path / "exchanges.jsonl").open("w") as calls:
+        for i, (name, row, outcome) in enumerate(rows):
+            mark = {"test": name, "row": row, "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark), file=marks)
+            print(json.dumps({"ns": i * 10 + 1, "method": "GET", "target": f"/{i}", "status": 200}), file=calls)
+    cli.main(["join", "--run", str(tmp_path)])
+    assert "cannot distinguish" not in capsys.readouterr().err
+    head, *calls_saved = [json.loads(line) for line in (tmp_path / "suite.jsonl").read_text().splitlines()]
+    assert [call["target"] for call in calls_saved] == ["/1", "/2", "/4", "/5"]
+    assert head["unowned"] == 2
+
+
+def test_old_jvm_marks_warn_once_and_keep_all_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "lesstests.jar").touch()
+    (tmp_path / "build.status").write_text("0")
+    with (tmp_path / "marks.jsonl").open("w") as marks, (tmp_path / "exchanges.jsonl").open("w") as calls:
+        for i, name in enumerate(["A#a", "A#a", "A#a", "B#b", "B#b", "C#c"]):
+            mark = {"test": name, "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": "passed"}
+            print(json.dumps(mark), file=marks)
+            print(json.dumps({"ns": i * 10 + 1, "method": "GET", "target": f"/{i}", "status": 200}), file=calls)
+    cli.main(["join", "--run", str(tmp_path)])
+    output = capsys.readouterr()
+    assert output.err.count("cannot distinguish") == 1
+    assert "2 tests" in output.err
+    assert "6 requests with a test" in output.out

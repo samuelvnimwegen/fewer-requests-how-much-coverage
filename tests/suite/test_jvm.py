@@ -67,6 +67,7 @@ def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path
             public static void main(String[] args) {
                 SuiteMark mark = new SuiteMark();
                 mark.test = args[0];
+                mark.row = "first";
                 mark.include(SuiteMark.Outcome.failed);
                 mark.include(SuiteMark.Outcome.skipped);
                 mark.end = SuiteMark.now();
@@ -88,6 +89,7 @@ def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path
     after = time.time_ns()
     marks = SuiteJoin.read(path).marks
     assert [mark.test for mark in marks] == tests
+    assert [mark.row for mark in marks] == ["first", "first"]
     assert all(mark.outcome == "failed" and before <= mark.start_ns <= mark.end_ns <= after for mark in marks)
 
 

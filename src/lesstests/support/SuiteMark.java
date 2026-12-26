@@ -73,6 +73,7 @@ final class SuiteMark {
     }
 
     String test;
+    String row = "data";
     final long start = now();
     long end;
     Outcome outcome = Outcome.passed;
@@ -95,7 +96,7 @@ final class SuiteMark {
         }
         String id = test.replace("\\", "\\\\").replace("\"", "\\\"");
         String line = "{\"test\":\"" + id + "\",\"start_ns\":" + start + ",\"end_ns\":" + end
-                + ",\"outcome\":\"" + outcome + "\"}\n";
+                + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"}\n";
         append(Path.of(path), line);
         if (afterTest != null) afterTest.run();
     }
