@@ -2,9 +2,44 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { performance } = require("node:perf_hooks");
 
-// Read the worker clock, even when the suite replaces Date with a fake.
+// A setup file can replace Date and process.hrtime before the reporter loads.
+const ticks = performance.now.bind(performance);
+const wall = require("node:vm").runInNewContext("Date.now");
+let offset = measure();
+let last = 0;
+
+// Bracket a millisecond change. A pause between clock reads can spoil a sample.
+function measure() {
+  let left = ticks(), ms = wall();
+  let best = 0.1, result;
+  for (let i = 0, changes = 0; i < 100000 && changes < 3; i++) {
+    const before = ticks(), next = wall();
+    if (next !== ms) {
+      const right = ticks();
+      if (next === ms + 1 && right - left < best) {
+        best = right - left;
+        result = next - (left + right) / 2;
+      }
+      changes++;
+    }
+    left = before;
+    ms = next;
+  }
+  if (result === undefined) throw new Error("Cannot align the worker clock with the proxy. Retry the run.");
+  return result;
+}
+
 function now() {
-  return Math.round((performance.timeOrigin + performance.now()) * 1e6);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) offset = measure();
+    const before = wall(), ns = Math.round((ticks() + offset) * 1e6);
+    if (ns >= before * 1e6 && ns < (wall() + 1) * 1e6) {
+      if (ns < last - 100000) throw new Error("The system clock moved backwards. Retry the run.");
+      last = Math.max(last, ns);
+      return last;
+    }
+  }
+  throw new Error("The system clock changed during measurement. Retry the run.");
 }
 
 class Marks {
