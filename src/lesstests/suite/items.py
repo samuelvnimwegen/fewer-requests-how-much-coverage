@@ -9,6 +9,7 @@ from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, ReadbackSt
 from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
+from lesstests.suite.xml_fields import XmlFields
 
 
 class Operations:
@@ -119,6 +120,9 @@ class TrafficItems:
             requests = [Request(call.exchange, operation)]
             if saved is None:
                 items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
+                exchange = requests[0].exchange
+                for family, body in (("fields", exchange.request.body), ("answer", exchange.response.body)):
+                    items.extend((family, operation, path) for path in XmlFields.read(body.data))
                 if short and len(repeated) < 4096:
                     repeated[key] = operation, items
             for item in items:
