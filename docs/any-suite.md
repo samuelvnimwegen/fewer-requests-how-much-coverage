@@ -111,7 +111,7 @@ lesstests watch --runner junit --listen 7700 --upstream 7701 --out run
 
 It compiles a listener using the Maven or Gradle cache. Give `--classpath` with the runner jars
 if needed. For JUnit include the platform launcher, engine and commons. Run **one** of the
-two commands it prints. For example, with Surefire 3.5.2 or Gradle 8.12 the commands look like this.
+two commands it prints. With Surefire 3.5.2 or Gradle 8.12 the commands start like this.
 
 ```bash
 LESSTESTS_MARKS="$PWD/run/marks.jsonl" mvn test -DforkCount=1 \
@@ -122,8 +122,9 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 Run one module and test task at a time. Keep tests, data rows and forks serial.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
 Each serial fork checks the earlier logs and reads them again at the end.
-A stop between complete plans leaves valid logs. Keep `lesstests.jar` in the run folder so `join` can remind you
-to check that the build finished and the test count matches.
+Use the full command from `watch`, including the part that saves the exit code in `build.status`.
+Keep it with `lesstests.jar`. A stop between plans can leave valid logs. With the exit code, `join`
+accepts 0 or 1 and refuses other codes. If the file is missing, check that the whole build finished.
 The listener appends across forks. Never reuse the marks file. Stop `watch` and run
 `lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
 Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and

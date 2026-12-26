@@ -390,6 +390,20 @@ class WatchCommand:
             raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
         return Address(host or "127.0.0.1", int(port))
 
+    @staticmethod
+    def _build_result(folder: Path) -> str:
+        """Save the build exit code even in a shell with errexit enabled.
+
+        Returns:
+            The shell commands to append to the build.
+        """
+        status = folder / "build.status"
+        status.unlink(missing_ok=True)
+        return (
+            " && lesstests_code=0 || lesstests_code=$?; "
+            f'(echo "$lesstests_code" > {shlex.quote(str(status))} && exit "$lesstests_code")'
+        )
+
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
         parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
@@ -419,6 +433,7 @@ class WatchCommand:
                 raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
             Listener(args.runner).build(args.out, args.classpath, spring=True)
             folder = args.out.resolve()
+            result = self._build_result(folder)
             jar = folder / "lesstests.jar"
             marks = shlex.quote(str(folder / MARKS))
             script = shlex.quote(str(folder / "lesstests.gradle"))
@@ -426,9 +441,9 @@ class WatchCommand:
             print(
                 f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 {agent} "
                 f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
-                "-Djunit.jupiter.execution.parallel.enabled=false"
+                f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
             )
-            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks")
+            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}")
             return
         if not args.listen or not args.upstream:
             raise SystemExit("Set --listen and --upstream for a proxy.")
@@ -446,14 +461,15 @@ class WatchCommand:
             print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
             if args.runner in ("junit", "testng"):
                 folder = args.out.resolve()
+                result = self._build_result(folder)
                 marks = shlex.quote(str(folder / MARKS))
                 jar = shlex.quote(str(folder / "lesstests.jar"))
                 script = shlex.quote(str(folder / "lesstests.gradle"))
                 print(
                     f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 -Dmaven.test.additionalClasspath={jar} "
-                    "-Djunit.jupiter.execution.parallel.enabled=false"
+                    f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
                 )
-                print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks", flush=True)
+                print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}", flush=True)
                 return
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
@@ -488,6 +504,16 @@ class JoinCommand:
 
         if not (args.run / MARKS).exists():
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
+        if (args.run / "lesstests.jar").is_file():
+            status = args.run / "build.status"
+            if not status.exists():
+                print(
+                    "Warning: A build stopped between JVM test plans can leave a partial recording. "
+                    "Check that the build finished. Next time include the build.status part printed by watch.",
+                    file=sys.stderr,
+                )
+            elif status.read_bytes().strip() not in (b"0", b"1"):
+                raise SystemExit("The build stopped or build.status is invalid. Record the full suite again.")
         try:
             join = SuiteJoin.read(args.run / MARKS)
             recording, owned = join.write(args.run)
@@ -495,12 +521,6 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
-        if (args.run / "lesstests.jar").is_file():
-            print(
-                "Warning: A build stopped between JVM test plans can leave a partial recording. "
-                "Check that the build finished and the test count is what you expected.",
-                file=sys.stderr,
-            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)

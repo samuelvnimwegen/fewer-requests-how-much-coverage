@@ -125,6 +125,17 @@ def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
         str(folder / "lesstests.gradle"),
         "test",
         "--rerun-tasks",
+        "&&",
+        "lesstests_code=0",
+        "||",
+        "lesstests_code=$?;",
+        "(echo",
+        "$lesstests_code",
+        ">",
+        str(folder / "build.status"),
+        "&&",
+        "exit",
+        "$lesstests_code)",
     ]
     assert f"LESSTESTS_MARKS={folder / 'marks.jsonl'}" in args
     assert "-javaagent:" in " ".join(args)
