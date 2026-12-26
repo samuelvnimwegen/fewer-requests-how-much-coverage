@@ -194,6 +194,7 @@ class RecordCommand:
         Raises:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
+        from lesstests.record.discovery import ResumeDiscovery
         from lesstests.record.recording import Recorder, Recording
         from lesstests.subject.subjects import Runners, SuiteCatalog
 
@@ -203,17 +204,12 @@ class RecordCommand:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
         project = args.project.resolve()
         recording = Recording(args.out.resolve())
-        built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
-        print(f"Compiling a copy of {project} ...", flush=True)
-        built.prepare()
+        overlays = subject.overlays(project, args.suite)
+        built = subject.toolchain.project(project, recording.project_folder, overlays)
         connection = subject.connect(EnvFile.read(args.env_file), jacoco)
         package = SuiteCatalog.source(subject, args.suite).package
         suite = subject.toolchain.suite(built, package, connection.settings)
-        runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
         reset = subject.reset_policy
-        recorder = Recorder(
-            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
-        )
         meta = {
             "subject": subject.name,
             "suite": args.suite,
@@ -223,12 +219,33 @@ class RecordCommand:
             "restcov_base_path": subject.restcov_base_path,
             **subject.meta(),
         }
-        tests = None
-        if args.only is not None:
-            pattern = re.compile(args.only)
-            tests = [test for test in suite.tests() if pattern.search(test.id)]
+        pattern = re.compile(args.only) if args.only is not None else None
+        if pattern is not None:
             meta["only"] = args.only
-        recorder.run(meta, Progress.recorded, tests)
+        finished = False
+        if recording.has_meta and recording.meta().get("finished"):
+            found = ResumeDiscovery.tests(project, built, overlays, suite)
+            if found is not None:
+                if pattern is not None:
+                    found = [test for test in found if pattern.search(test.id)]
+                recording.check_resume({**meta, **reset.facts(), **connection.code.facts()}, found)
+                finished = not recording.pending(found, reset) and recording.complete(found, connection.code)
+        if not finished:
+            print(f"Compiling a copy of {project} ...", flush=True)
+            built.prepare()
+            runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
+            recorder = Recorder(
+                suite,
+                runner,
+                connection.service,
+                connection.proxy,
+                recording,
+                reset,
+                connection.code,
+                subject.redo_skipped,
+            )
+            tests = None if pattern is None else [test for test in suite.tests() if pattern.search(test.id)]
+            recorder.run(meta, Progress.recorded, tests)
         skipped = recording.skipped()
         if skipped:
             print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)
