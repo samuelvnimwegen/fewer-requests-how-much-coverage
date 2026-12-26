@@ -110,6 +110,8 @@ fs.writeFileSync("ran", "yes");
 marks.end(1, "passed");
 marks.write();
 fs.writeFileSync("finished", "yes");
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults: [{name: "api.js"}]}));
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
@@ -731,6 +733,8 @@ def test_failed_retry_cannot_hide_a_runner_error(node: str, tmp_path: Path) -> N
     jest.write_text(r"""
 const fs = require("node:fs");
 const row = { test: "jest#file/test@1", start_ns: 1, end_ns: 1 };
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults: [{name: "file"}]}));
 for (const outcome of ["failed", process.argv.includes("retry") ? "passed" : "failed"]) {
   fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ ...row, outcome }) + "\n");
 }
@@ -744,3 +748,98 @@ process.exitCode = 1;
     assert retry.returncode == 1 and b"outside a test" in retry.stderr
     with pytest.raises((OSError, ValueError)):
         SuiteJoin.read(marks)
+
+
+def test_vitest_applies_the_hook_in_each_resolved_project(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "node.js").write_text("""
+exports.parseCLI = () => ({ filter: ["test"], options: {} });
+exports.startVitest = async () => ({ close() {} });
+exports.createVitest = async () => ({
+  projects: [{ config: {} }, { config: { maxConcurrency: 5 } }],
+  state: { getFiles: () => [{filepath: "test"}] },
+  async start(filter) {
+    for (const {config} of this.projects) {
+      if (filter[0] !== "test" || !config.runner.endsWith("vitest.mjs") || config.maxConcurrency !== 1) throw Error();
+      require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, '{"test":"vitest#test/a@1","start_ns":1}\\n');
+    }
+  },
+  async close() {}
+});
+""")
+    marks = tmp_path / "marks"
+    command = [node, Watch.plugin_folder() / "run.cjs", "vitest", "--marks", marks]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    assert len(marks.read_text().splitlines()) == 2
+
+
+def test_a_successful_runner_cannot_seal_empty_logs(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text("process.exit(0)")
+    command = [node, Watch.plugin_folder() / "run.cjs", "mocha", "--in-process", "run"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
+    assert result.returncode and b"No test marks" in result.stderr
+    for name in ("marks", "exchanges"):
+        assert (tmp_path / f"run/{name}.jsonl.status").read_text() == "started\n"
+
+
+def test_jest_rejects_one_unmarked_file_among_two(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/jest/bin"
+    package.mkdir(parents=True)
+    (package / "jest.js").write_text("""
+const fs = require("node:fs");
+fs.writeFileSync(process.env.LESSTESTS_MARKS, '{"test":"jest#one.js/a@1","start_ns":1}\\n');
+const report = process.argv.find(arg => arg.startsWith("--outputFile="));
+if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults:[{name:"one.js"},{name:"two.js"}]}));
+""")
+    command = [node, Watch.plugin_folder() / "run.cjs", "jest", "--marks", "marks"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
+    assert result.returncode and b"two.js" in result.stderr
+    assert (tmp_path / "marks.status").read_text() == "started\n"
+
+
+def test_vitest_reused_worker_writes_each_file_once(node: str, tmp_path: Path) -> None:
+    for source in ("marks.cjs", "vitest.mjs"):
+        shutil.copy(Watch.plugin_folder() / source, tmp_path)
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "index.js").write_text("exports.TestRunner = class { onAfterRunFiles() {} };")
+    script = """
+import Runner from "./vitest.mjs";
+const runner = new Runner();
+for (const filepath of ["one.js", "two.js"]) {
+  runner.onCollected([{ tasks: [{ name: "test", file: { filepath } }] }]);
+  runner.onAfterRunFiles();
+}
+"""
+    marks = tmp_path / "marks"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest")
+    subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
+    assert len(marks.read_text().splitlines()) == 2
+
+
+def test_jest_rejects_a_second_json_destination_before_launch(node: str, tmp_path: Path) -> None:
+    command = [node, Watch.plugin_folder() / "run.cjs", "jest", "--marks", "marks", "--", "--json", "--outputFile=x"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
+    assert result.returncode and b"Remove --outputFile" in result.stderr
+    assert not (tmp_path / "x").exists()
+
+
+@pytest.mark.parametrize("setting", ["typecheck", "browser"])
+def test_vitest_explains_unsupported_projects(setting: str, node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "node.js").write_text("""
+exports.parseCLI = () => ({ filter: [], options: {} });
+exports.createVitest = async () => ({
+  projects: [{ config: { [process.env.SETTING]: {enabled: true} } }],
+  async start() { throw Error("Should not run"); },
+  async close() {}
+});
+""")
+    command = [node, Watch.plugin_folder() / "run.cjs", "vitest", "--marks", "marks"]
+    env = dict(os.environ, SETTING=setting)
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
+    assert result.returncode and b"Select only Node test projects" in result.stderr

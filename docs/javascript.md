@@ -100,7 +100,8 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
 
 Use Jest 30 with its default test runner. The helper supplies a Node environment,
 runs in one process by default and limits concurrent tests to one per worker. Leave out custom test
-environments, including per file overrides.
+environments, including per file overrides. Leave out `--outputFile`. The helper uses
+the Jest JSON report to check that each test file produced marks.
 
 ### Vitest
 
@@ -110,6 +111,8 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
 
 Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
 each worker, disables parallel files by default and limits concurrency to one per worker.
+Select only Node projects. Browser and typecheck projects are unsupported. Named Vitest
+projects add the project name to each id. Record them again before using old picks.
 
 ### Mocha
 
@@ -166,7 +169,7 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 node "$JS" "$RUNNER" --file checked/repaired.txt
 ```
 
-* To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Use one project per run and keep the order fixed. Avoid shuffle, watch mode and options that override the helper.
+* To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.

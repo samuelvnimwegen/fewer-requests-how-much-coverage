@@ -4,6 +4,20 @@ const { spawnSync } = require("node:child_process");
 const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
+function checkFiles(files) {
+  const lines = fs.readFileSync(process.env.LESSTESTS_MARKS, "utf8").split("\n").filter(Boolean);
+  const starts = new Set();
+  for (const line of lines) {
+    const row = JSON.parse(line);
+    if (row.error) throw new Error(row.error);
+    if (row.start_ns != null) starts.add(row.test.split("#")[1].split("/")[0]);
+  }
+  for (const file of files) {
+    const id = encodeURIComponent(path.relative(process.cwd(), file));
+    if (!starts.has(id)) throw Error("No test marks for " + file + ". Check the runner setup and environment overrides.");
+  }
+}
+
 function writePrivate(path, text, flag = "w") {
   const fd = fs.openSync(path, flag, 0o600);
   try {
@@ -34,23 +48,46 @@ async function run(runner, args, workers) {
       }
       return status;
     }
-    case "jest":
-      return launch("jest/bin/jest", [
-        workers ? "--maxWorkers=" + workers : "--runInBand",
-        "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs"),
-      ]);
+    case "jest": {
+      const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
+      if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
+      if (args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
+        throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
+      }
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
+      try {
+        const output = path.join(dir, "results.json");
+        const status = launch("jest/bin/jest", [...flags, "--json", "--outputFile=" + output]);
+        checkFiles(JSON.parse(fs.readFileSync(output, "utf8")).testResults.map(result => result.name));
+        return status;
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
     case "vitest": {
-      const { parseCLI, startVitest } = await import(local.resolve("vitest/node"));
+      const { parseCLI, createVitest } = await import(local.resolve("vitest/node"));
       const { filter, options } = parseCLI(["vitest", "run", ...args]);
-      const ctx = await startVitest("test", filter, {
+      process.env.TEST = process.env.VITEST = "true";
+      process.env.NODE_ENV ??= "test";
+      const ctx = await createVitest("test", {
         ...options, watch: false, fileParallelism: !!workers, maxConcurrency: 1, cache: false,
         ...(workers && { maxWorkers: workers }),
-        runner: require.resolve("./vitest.mjs"),
       });
-      await ctx.close();
-      if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
-        throw new Error("Vitest failed outside a test. Check its output and record again.");
-      }
+      try {
+        // Inline projects and workspace files can discard root runner options.
+        for (const { config } of ctx.projects) {
+          if (config.browser?.enabled || config.typecheck?.enabled) {
+            throw Error("Select only Node test projects. Vitest browser and typecheck projects are unsupported.");
+          }
+          config.runner = require.resolve("./vitest.mjs");
+          config.maxConcurrency = 1;
+        }
+        await ctx.start(filter);
+        if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
+          throw new Error("Vitest failed outside a test. Check its output and record again.");
+        }
+        if (!process.env.LESSTESTS_FILE) checkFiles(ctx.state.getFiles().map(file => file.filepath));
+      } finally { await ctx.close(); }
       return process.exitCode || 0;
     }
     case "mocha":
@@ -192,6 +229,7 @@ async function main() {
     else if (plan) dailySummary(plan, output);
     else {
       results(output, status);
+      if (!fs.statSync(output).size) throw Error("No test marks. Check the runner setup and test paths.");
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
     }

@@ -1,11 +1,13 @@
-import { TestRunner } from "vitest";
+import * as vitest from "vitest";
 import Marks from "./marks.cjs";
 
-export default class extends TestRunner {
-  marks = new Marks();
+const legacy = "vitest/runners";
+const TestRunner = vitest.TestRunner ?? (await import(legacy)).VitestTestRunner;
 
+export default class extends TestRunner {
   onCollected(files) {
-    for (const file of files) this.collect(file, []);
+    this.marks = new Marks();
+    for (const file of files) this.collect(file, file.projectName ? [file.projectName] : []);
     this.marks.applyDaily(test => { test.mode = "skip"; });
   }
 
