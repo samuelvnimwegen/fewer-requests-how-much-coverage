@@ -161,3 +161,9 @@ def test_the_run_limit_stops_new_runs(tmp_path: Path) -> None:
     with pytest.raises(OutOfRuns):
         runner(["t.py::setup"])
     assert runner.runs == 1
+
+
+def test_a_failed_command_with_an_all_passing_report_is_no_result(tmp_path: Path) -> None:
+    runner = _runner(tmp_path)
+    runner.command += " && exit 3"
+    assert runner(["t.py::setup"]) is None

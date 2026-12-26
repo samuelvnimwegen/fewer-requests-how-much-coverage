@@ -108,3 +108,11 @@ def test_the_repair_command_runs_the_suites_own_runner(tmp_path: Path, capsys: p
     assert (tmp_path / "out" / "repaired.txt").read_text() == "t.py::setup\nt.py::needs_setup\nt.py::last\n"
     assert "green in every run" in capsys.readouterr().out
     assert len(list((tmp_path / "out" / "runs").iterdir())) == 6
+
+
+def test_a_partial_final_check_is_reported_as_unverified(tmp_path: Path) -> None:
+    results = iter([{"t.py::needs_setup"}, {"t.py::needs_setup"}, set(), set(), set(), None])
+    summary = AloneStudy(ORDER, ["t.py::needs_setup"], Scope(), lambda tests: next(results)).repair(tmp_path)
+    assert summary["final_runs"] == [[], None]
+    assert not summary["green"]
+    assert "unverified" in RepairReport(summary).markdown()

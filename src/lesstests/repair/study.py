@@ -124,6 +124,11 @@ class RepairReport:
                 f"| `{repair['test']}` | {len(repair['candidates'])} | {added} | {repair['runs']} "
                 f"| {result}{'' if repair['finished'] else ', out of runs'} |"
             )
-        verdict = "green in every run" if summary["green"] else "NOT green in every run"
+        if summary["green"]:
+            verdict = "green in every run"
+        elif any(summary["final_runs"]):
+            verdict = "NOT green in every run"
+        else:
+            verdict = "unverified because the final checks were incomplete"
         lines += ["", f"The repaired list has {summary['repaired']} tests and is {verdict}."]
         return "\n".join(lines) + "\n"

@@ -140,10 +140,12 @@ class CommandRunner:
             if self.before and self._shell(self.before, log) != 0:
                 raise RuntimeError(f"The reset command failed or ran out of time, see {run}")
 
-            # A runner exits with an error code when a test fails, so the code says nothing here.
-            if self._shell(command, log) is None:
+            code = self._shell(command, log)
+            if code is None:
                 return None
-        return JUnitReport(report).red(tests, self.ids)
+        red = JUnitReport(report).red(tests, self.ids)
+        # A failed command needs a reported failure to explain its exit code.
+        return None if code and not red else red
 
     def _shell(self, command: str, log: IO[str]) -> int | None:
         """Run one shell command in its own process group and wait for it.
