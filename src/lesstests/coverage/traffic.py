@@ -7,6 +7,7 @@ import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Protocol, Self
@@ -46,8 +47,8 @@ class Request:
         try:
             if "gzip" in (headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return json.loads(data) if data else None
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return json.loads(data, parse_float=Decimal) if data else None
+        except (ValueError, InvalidOperation, OSError, EOFError, zlib.error, RecursionError):
             return None
 
     @cached_property
@@ -94,10 +95,11 @@ class Request:
         pairs = zip(reversed(url.path.rstrip("/").split("/")), reversed(template), strict=False)
         path = {unquote(part) for part, name in pairs if name.startswith("{")}
         query = {value for _, value in parse_qsl(url.query)}
+        # Keep the existing spelling of decimal values when masking a failed check.
         body = {
-            value if isinstance(value, str) else json.dumps(value)
+            value if isinstance(value, str) else json.dumps(value, default=float)
             for _, value in self.fields
-            if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+            if isinstance(value, (str, int, float, Decimal)) and not isinstance(value, bool)
         }
         return path | query | body
 
@@ -254,7 +256,7 @@ class ReadbackState:
                     collection = "/".join("{}" if part.isdigit() else part for part in parent.split("/"))
                     for key, value in pending[location].items():
                         if (
-                            type(value) in {int, bool, float, str}
+                            type(value) in {int, bool, float, str, Decimal}
                             and type(returned.get(key)) is type(value)
                             and returned[key] == value
                         ):
