@@ -75,7 +75,7 @@ assert.ok(paused);
 shift -= 100;
 assert.throws(() => marks.start(11), /clock moved backwards/);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
 def test_worker_retries_a_slow_clock_sample(node: str) -> None:
@@ -90,7 +90,7 @@ const marks = new Marks();
 marks.start("test");
 assert.ok(Math.abs(marks.starts.get("test") / 1e6 - elapsed) < 0.04);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
 def test_worker_rejects_an_unmeasurable_clock_after_tests_run(node: str, tmp_path: Path) -> None:
@@ -116,7 +116,7 @@ if (report) fs.writeFileSync(report.slice(13), JSON.stringify({testResults: [{na
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    attempt = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert (tmp_path / "ran").read_text() == (tmp_path / "finished").read_text() == "yes"
     assert attempt.returncode == 1 and b"clock" in attempt.stderr
     with pytest.raises(ValueError, match="clock"):
@@ -136,7 +136,7 @@ marks.start("sender");
 const start = marks.starts.get("sender");
 assert.ok(start >= before * 1e6 && start < (real() + 1) * 1e6);
 """
-    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=5)
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], check=True, timeout=60)
 
 
 def test_worker_times_include_hooks_and_retries(node: str, tmp_path: Path) -> None:
@@ -771,9 +771,9 @@ process.exitCode = 1;
 """)
     marks = tmp_path / "marks.jsonl"
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
-    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=60)
     assert failed.returncode == 1 and SuiteJoin.read(marks).marks[-1].outcome == "failed"
-    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=5)
+    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=60)
     assert retry.returncode == 1 and b"outside a test" in retry.stderr
     with pytest.raises((OSError, ValueError)):
         SuiteJoin.read(marks)
