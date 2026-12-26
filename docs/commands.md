@@ -187,7 +187,8 @@ lesstests auto --in-process --out run --runner junit --repair -- mvn test
 
 Use `--in-process` instead of proxy options for [pytest clients](any-suite.md),
 [Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files,
-and [Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle.
+[Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle,
+and [Ktor](jvm.md#ktor-without-a-proxy) when a build file names `ktor-server-test-host` and no Spring library.
 Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
