@@ -866,3 +866,17 @@ process.exitCode = 1;
     assert not Path("run/pick").exists()
     with pytest.raises(ValueError):
         SuiteJoin.read(Path("run/marks.jsonl"))
+
+
+@pytest.mark.parametrize(
+    ("runner", "args"),
+    [("unknown", []), ("node", []), ("node", ["missing.js"]), ("jest", ["--outputFile=x"])],
+)
+def test_invalid_arguments_preserve_existing_marks(node: str, tmp_path: Path, runner: str, args: list[str]) -> None:
+    marks = tmp_path / "marks"
+    marks.write_text("original")
+    command = [node, Watch.plugin_folder() / "run.cjs", runner, "--marks", "marks", "--", *args]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False)
+    assert result.returncode
+    assert marks.read_text() == "original"
+    assert not (tmp_path / "marks.status").exists()

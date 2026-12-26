@@ -270,3 +270,33 @@ def test_stop_counts_a_pending_worker_request_with_its_source(
     assert row["worker"] == "gw0"
     assert row["port"] == port
     assert "Recording stopped" in row["error"]
+
+
+def test_bad_control_port_preserves_existing_recording(tmp_path: Path) -> None:
+    log = tmp_path / "exchanges.jsonl"
+    status = tmp_path / "exchanges.jsonl.status"
+    log.write_text("original")
+    status.write_text("finished")
+    with pytest.raises(ValueError, match="--control"):
+        Watch(LOCAL, LOCAL, tmp_path, control=-1)
+    assert log.read_text() == "original"
+    assert status.read_text() == "finished"
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--listen", "0", "--upstream", "1", "--control", "65536"],
+        ["--listen", "1234", "--upstream", "1", "--control", "1234"],
+        ["--service", "a", "1234", "1", "--service", "b", "1234", "2"],
+    ],
+)
+def test_invalid_ports_stop_before_building_the_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    from lesstests.suite.jvm import Listener
+
+    monkeypatch.setattr(Listener, "build", lambda *args: pytest.fail("Started the listener build"))
+    with pytest.raises(SystemExit):
+        cli.main(["watch", "--runner", "junit", "--out", str(tmp_path), *arguments])
+    assert not list(tmp_path.iterdir())

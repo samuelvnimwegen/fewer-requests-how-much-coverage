@@ -507,6 +507,18 @@ class WatchCommand:
             endpoints[name] = listen, upstream
         if args.upstream_ca and not any(isinstance(up, HttpsUpstream) for _, up in endpoints.values()):
             raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        fixed = [addr for addr, _ in endpoints.values() if addr.port]
+        if len(set(fixed)) != len(fixed):
+            raise ValueError("Use distinct listen addresses or port 0 for each service.")
+        if args.control is not None:
+            from lesstests.suite.control import Control
+
+            Control.validate_port(args.control)
+            if any(
+                addr.port == args.control and addr.host.lower() in {"localhost", "127.0.0.1", "0.0.0.0"}
+                for addr in fixed
+            ):
+                raise ValueError("Use different ports for --control and --listen.")
         listeners = {addr for addr, _ in endpoints.values()}
         if any(Address(up.host, up.port) in listeners for _, up in endpoints.values() if up is not None):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
