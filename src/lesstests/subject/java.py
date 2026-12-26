@@ -147,17 +147,33 @@ class JavaSuite:
         """
         if not self.folder.is_dir():
             raise FileNotFoundError(f"No test package at {self.folder}")
-        found = [test for path in sorted(self.folder.rglob("*.java")) for test in self._tests_in(path)]
-        return sorted(found)
+        return sorted(test for path in sorted(self.folder.rglob("*.java")) for test, _ in self._tests_in(path))
 
-    def _tests_in(self, path: Path) -> list[JavaTest]:
-        source = MaskedJava(path.read_text(encoding="utf-8")).masked
+    def sources(self) -> dict[JavaTest, str]:
+        """Read the text of every enabled `@Test` method, from its `@Test` to its closing brace.
+
+        Returns:
+            The method text per test.
+
+        Raises:
+            FileNotFoundError: If the package folder does not exist.
+        """
+        if not self.folder.is_dir():
+            raise FileNotFoundError(f"No test package at {self.folder}")
+        return {test: text for path in sorted(self.folder.rglob("*.java")) for test, text in self._tests_in(path)}
+
+    def _tests_in(self, path: Path) -> list[tuple[JavaTest, str]]:
+        java = MaskedJava(path.read_text(encoding="utf-8"))
+        source = java.masked
         if self._CLASS_TEST.search(source):
             raise ValueError(f"{path} puts @Test on the class, which lesstests does not support")
         package = self._PACKAGE.search(source)
         class_name = f"{package.group(1)}.{path.stem}" if package else path.stem
         return [
-            JavaTest(class_name, match.group("name"))
+            (
+                JavaTest(class_name, match.group("name")),
+                java.text[match.start() : java.closing(source.index("{", match.end())) + 1],
+            )
             for match in self.TEST_METHOD.finditer(source)
             if not self._DISABLED.search(match.group("args") or "")
         ]
@@ -430,6 +446,18 @@ class MavenProject:
     def _java_helpers(self) -> JavaHelpers:
         return JavaHelpers(self.helpers, self.workdir / "lesstests-classes")
 
+    def compile_listener(self, output: Path) -> Path:
+        """Compile the proxy listener even for an older recorded project.
+
+        Returns:
+            The extra classpath directory for this run.
+        """
+        classes = output / "listener-classes"
+        classes.mkdir(parents=True, exist_ok=True)
+        source = self.support_overlay().source
+        subprocess.run(["javac", "-cp", self.classpath, "-d", str(classes), str(source)], check=True)
+        return classes.resolve()
+
     def prepare(self) -> None:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
@@ -581,6 +609,7 @@ class JvmSettings:
     env: dict[str, str] = field(default_factory=dict)
     listeners: tuple[str, ...] = ()
     public_env: dict[str, str] = field(default_factory=dict)
+    classpath: tuple[Path, ...] = ()
 
     def merged(self, other: "JvmSettings") -> "JvmSettings":
         """Join two settings. The other one wins where both set the same name.
@@ -594,6 +623,7 @@ class JvmSettings:
             {**self.env, **other.env},
             listeners,
             {**self.public_env, **other.public_env},
+            self.classpath + other.classpath,
         )
 
     def java_arguments(self) -> list[str]:
@@ -933,7 +963,8 @@ class JvmRunner:
             The command.
         """
         flags = [*project.jvm_arguments, *settings.java_arguments()]
-        return [project.java, *flags, "-cp", project.classpath, *arguments]
+        classpath = os.pathsep.join([*map(str, settings.classpath), project.classpath])
+        return [project.java, *flags, "-cp", classpath, *arguments]
 
     def _java(self, arguments: list[str], reports: Path, timeout: float) -> int | None:
         """Run the JVM and keep its console output next to its reports.

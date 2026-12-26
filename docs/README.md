@@ -21,7 +21,7 @@ flowchart LR
 |---|---|---|---|
 | Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
 | Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
-| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones. | `select/` |
+| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones, and on request with Greedy and FAST++ ones and with other picks that are exactly as good. | `select/` |
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
@@ -35,6 +35,7 @@ flowchart LR
 | [How it works](how-it-works.md) | What every step does, and why it does it that way |
 | [Setup](setup.md) | What to install, and what each API needs before a run |
 | [Commands](commands.md) | Every command with its options |
+| [Suites of any framework](any-suite.md) | The one file layout for a suite in any language, the items read from it, and `reduce` |
 | [Output](output.md) | The files a run writes |
 
 ## Where the code is
@@ -53,15 +54,30 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `subject/service.py` | The server under test: a container, a container with a database, or a live API |
 | `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
 | `coverage/restcov.py` | Black box coverage, measured by RESTCov |
+| `coverage/values.py` | Parameter value coverage, the eighth criterion, counted by the tool |
 | `coverage/traffic.py` | The traffic items: commands, modes, fields and readbacks |
+| `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
+| `suite/watch.py` | `watch` and `join`: the traffic of a whole suite run, joined with the times of its tests |
+| `suite/plugin/` | The pytest plugin that writes those times |
+| `suite/routes.py` | Route shapes learned from traffic, for a suite with no API description |
+| `suite/items.py` | The items of every test, read from that recording alone |
+| `suite/pick.py` | `reduce`: the smallest cover or a budget pick from that recording |
 | `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |
-| `select/study.py` | Selected against Random on a recording, and the report |
+| `select/baselines.py` | The baselines: Random, Greedy and FAST++ |
+| `select/tied.py` | The tied picks: other suites that are exactly as good as Selected |
+| `select/named.py` | The regression suite and the smoke suite |
+| `select/study.py` | Selected against the baselines on a recording, and the report |
+| `select/removal.py` | Removal of whole tests under a request budget, scored by request cases |
+| `cases/` | Request cases, where their values came from, and the cases one recording loses against another |
 | `merge/merger.py` | The Merge step |
 | `merge/study.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
 | `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
 | `bench/benchmark.py` | The benchmark and its report |
+| `repair/loop.py` | The loop that adds dropped tests back until a red kept test is green |
+| `repair/runner.py` | Runs a list with the suite's own runner and reads its JUnit report |
+| `repair/study.py` | `repair`: the picked list alone, the loop and the check of the repaired list |
 | `support/` | The Java helpers the tool compiles next to a project |
 
 ## Checks

@@ -42,8 +42,17 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 * The project is copied without its `target/` and `.git` folders, or `build/`, `.gradle/` and `.git` for Gradle, so `--out` must be outside it.
 * TestNG tests need `@Test` on each method. A class level `@Test` stops the run.
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
-* The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Merge and `fault-run` do not work on this suite.
+* The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Use lane zero because the tests cannot use the TestNG proxy listener. Merge and `fault-run` do not work on this suite.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
+
+## watch and join
+
+`watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+
+```bash
+uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+uv run lesstests join --run runs/meili
+```
 
 ## select
 
@@ -52,11 +61,94 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
-| `--draws` | How many random suites per budget (default 30) |
-| `--seed` | The seed of the random draws |
+| `--baselines` | The suites Selected is compared with: `random`, `length-matched-random`, `greedy`, `fast++` and `tied` (default `random length-matched-random`), see below |
+| `--draws` | How many suites per budget each baseline with a seed draws (default 30) |
+| `--seed` | The seed of the draws |
 | `--passing-only` | Limits every pick to tests that passed alone |
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
+| `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+### Parameter values, the eighth criterion
+
+RESTCov counts seven criteria. The eighth one, parameter value coverage after Martin-Lopez, Segura and Ruiz-Cortes (A-TEST 2019), is counted by the tool. Only a parameter with a closed set of values counts: an `enum`, or a `boolean` with the values `true` and `false`. One item is one documented value of one parameter of one operation that a request sends, like `GET /pet/findByStatus query:status=sold`.
+
+* Query, header, path and form parameters count, and so do the fields of a JSON request body. A body field is named by its path, like `status`, `category.name` or `tags[].name`.
+* Every local `$ref` is followed, and so are `allOf`, `oneOf` and `anyOf`, in a parameter schema and in a body. A `const` counts as a set of one value, and a type list that holds `boolean` as a boolean.
+* A parameter that shows up twice, such as one body under two JSON media types, counts its values once.
+* A list counts each of its values. A query or header list sent as one text is split the way the description says (`collectionFormat`, or `style` and `explode`).
+* In the query, header, path and form a value is text and must spell the documented value. A boolean ignores case there, an enum text does not. In a JSON body the type must match too, so the string `"true"` is not the boolean `true`.
+* A path value is read from the template, also when one segment holds several names, like `/files/{name}.{ext}`. A path the counter cannot split gives no item and a note.
+* A value outside the documented set gives no item. A multipart body, cookies and a parameter with `content` in place of `schema` are not read. A list or a nested field in a form body is named like a JSON field (`tags[]`), so plain form keys do not reach it.
+
+`coverage` saves these items in their own file, `coverage/parameter-values.json`, with the sha256 of the API description. `coverage.json` keeps RESTCov's seven criteria, so every version of the tool can still read it. Only `coverage` writes the new file. `select` reads it while it still fits the recording, the description and the reader, and otherwise counts the items in memory and writes nothing. `plan`, `merge` and `select --objective` never read them. The items need the API description the recording names. When it is missing, nothing is counted and `--parameter-values` stops with a message.
+
+`select` always reports the parameter values each version loses when they were counted, and its column "All" then counts them too. Only `--parameter-values` puts them in the integer program, each worth one, like a RESTCov item.
+
+### Baselines
+
+Every baseline keeps as many tests as Selected at the same budget and picks from the same pool. A plain `select` runs the two random baselines. Greedy, FAST++ and the tied picks come in by name. This command gives the comparison of the scope, Selected against Random, Greedy and FAST++:
+
+```bash
+uv run lesstests select --recording runs/petstore-single --baselines random greedy fast++
+```
+
+RESTCov measures every suite once more, so the cost grows with the suites. At the default of 30 draws a plain `select` measures 61 suites per budget, this command 62, and all five baselines together 122.
+
+| Baseline | How it picks | Picks per budget |
+|---|---|---|
+| `random` | Every suite of that size has the same chance. | One per draw |
+| `length-matched-random` | Random, with as many tests at each exact request count as Selected. | One per draw |
+| `greedy` | It keeps adding the test that reaches the most RESTCov items not reached yet. A tie goes to the test with the fewest requests, then to the lower test ID. When no test adds an item and places are left, it forgets the reached items and goes on over the tests not yet taken. | One |
+| `fast++` | FAST++ of Cruciani et al. (ICSE 2019). It reads the text of the tests and no coverage. The first test is random. Each next test is drawn with a chance in proportion to its squared distance to the nearest test already taken. | One per draw |
+| `tied` | Another suite that is exactly as good as Selected: as many tests, as many items, as many requests. See [Tied picks](#tied-picks). | One per draw |
+
+Greedy counts RESTCov items only. An item of another kind in the study, such as a traffic item, never steers it. The same holds for the regression and smoke suites below.
+
+FAST++ counts the words of two or more letters in each test, in lower case, and scales every count vector to length 1. The text of a test is its `@Test` method in the project copy of the recording. If one method of the suite cannot be found, such as in a JUnit suite, every test gets the text of its recorded requests in its place: method, path with query, and body. The report says which text was read.
+
+FAST++ here differs from the paper and from its public code in these points:
+
+* The paper projects the vectors to fewer dimensions to make distances cheap on huge suites. The tool skips that step and uses the exact distances.
+* The paper's text weighs a word by its count. The tool scales every vector to length 1, as the public code does.
+* The public code measures every distance to the first test only. The tool measures the distance to the nearest test already taken, as the paper's algorithm says.
+* The paper reads whole test classes for Java. The tool reads one method, so the method name and its annotation are words of the vector. Two tests with the same body and different names are close but not equal.
+* Distances are rounded to 9 decimals, so that equal texts are at distance zero exactly. A test at distance zero from a taken test is never drawn while another text is left.
+* Draw `n` of FAST++ gets the seed of draw `n` of Random. Python gives both the same first number, so every FAST++ suite starts from the first test that Random drew in the same draw. The first test is still uniform over the pool, so the FAST++ mean is not biased. But the two baselines are tied draw by draw and are not independent.
+
+### Tied picks
+
+Selected is the answer of an exact program: the most items at the budget, then the fewest requests. Often many suites share that answer, and the solver returns one of them. Which one is the solver's choice and not part of the method. On suites where many tests reach the same items, most of what Selected keeps can hang on that choice. The baseline `tied` shows it:
+
+```bash
+uv run lesstests select --recording runs/petstore-single --baselines random tied --draws 100
+```
+
+A pick is **tied** with Selected when three counts are equal: the number of tests, the number of items the tests reach together, and the number of requests they send. The items need not be the same ones. At a budget where Selected loses items, a tied pick can lose other items, as long as it loses as many. A pick that reaches more items than Selected is not tied. Such a pick can only exist when the solver of Selected stopped inside its default gap before it reached the most items.
+
+The three counts are the program of the default filling rule `fewest-requests`. The other filling rules fill their free places by an aim of their own, such as second hits or new values, which a tied pick would not hold. So `select` refuses `tied` together with another `--filling-rule` and says why. `--budgets cover` works: a tied pick of the smallest cover is another smallest cover with as few requests.
+
+How one draw is made:
+
+1. Every test of the pool gets a random weight between 0 and 1 from the seed of the draw.
+2. An integer program takes, among all tied picks, the one with the lowest total weight. The three equalities are constraints of that program. The solver has to prove the lowest weight up to its tolerance of 1e-6. Two tied picks whose weights are closer than that are equal to the solver. So the pick follows from the seed, the pool and the solver version, and it repeats with the solver that `uv.lock` pins.
+3. The tool counts the tests, items and requests of the drawn pick once more, without the solver. If one of the three differs from Selected, `select` stops with an error that names the budget and the draw. No draw is skipped.
+
+One draw may take 600 seconds. If the solver has not proven the lowest weight by then, `select` stops with an error that names the budget and the draw. A pick found in that time is tied but not proven the lightest, so it is not used.
+
+**The draws are not spread evenly over the tied picks.** Every tied pick can be drawn, because each one is the lightest for some weights. But a pick that is the lightest for more of the possible weights comes out more often. Tests that can stand in for each other, with the same items and the same requests, do get the same chance. So read the rows as "what other exact answers look like", not as a fair sample of all of them. Selected itself can be drawn too.
+
+In both report tables the row of the tied picks reads like a Random row: the mean over the draws with the lowest and highest draw. Its name also says how many of the draws are different suites, and how many are Selected itself when there are any, like `Tied picks (97 different in 100 draws, 2 equal to Selected)`. When Selected is the only tied pick, every draw is Selected and the row says so. Every draw loses the same number of items among those Selected counts and sends the same number of requests. With `--parameter-values`, Selected and the tied picks count parameter values too. Otherwise the "All" column can differ between draws because it includes measured parameter values. The spread shows in the single criteria where items are lost, in the server code with JaCoCo, and in anything a later step measures on the saved picks. Each draw is saved in `selection.json` as a version `tied` with its tests.
+
+The draws use the seeds of Random, one per budget and draw number, so adding the baseline or a budget changes no other suite of the study. Draw `n` of the tied picks and draw `n` of Random read the same random numbers from that seed, as FAST++ does. The first weights of a tied draw follow the numbers that chose the tests of the Random draw, so the two picks share slightly more tests than two independent picks would. The means of both baselines are not biased by this. But the two are linked draw by draw, so do not treat tied draw `n` and Random draw `n` as independent.
+
+### Regression and smoke suites
+
+The budget study also builds the two suites without a budget that the scope names, with the exact program of Selected. The regression suite is the fewest tests that keep every RESTCov item the pool reaches. The smoke suite is the fewest tests that keep every operation the pool reaches. The report gives their tests and requests, and the items each loses against the full suite. The exact regression suite has the same target as `--budgets cover` without `--parameter-values`.
+
+When `greedy` is one of the baselines, Greedy builds both suites too. It stops adding tests when the set is reached, so its suites can be larger than the exact ones.
+
+With `--passing-only` the pool is the tests that passed alone, and both suites aim at what those tests reach, not at what the full suite reaches. An item that only a failed test reaches can then never be kept, so the report counts it as lost against the full suite. `--objective tests` works the other way: there the full recording defines the required items, and a cover can be infeasible.
 
 ### Filling a leftover budget
 
@@ -80,7 +172,15 @@ Without `--traffic`, Select keeps RESTCov alone. With traffic enabled, the defau
 | `fields` | One operation sent a JSON leaf field. Array positions count as the same path. |
 | `readbacks` | A successful POST returned an integer `resourceId`. A later successful GET of that resource returned the same top level scalar field with the same type and value in that test. |
 
-`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+`select --objective tests` writes the chosen tests under `groups.Select.tests` in `selection/selection.json`. Budgets, baselines, draws and seeds belong to the fixed budget study. With `--passing-only`, only passing tests may be picked. The full recording still defines the required coverage, so a cover can be infeasible.
+
+## reduce
+
+`reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).
+
+```bash
+uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
+```
 
 ## merge
 
@@ -144,8 +244,106 @@ uv run lesstests fault-run --plan runs/fault-plan.json --out runs/fault-results 
 
 | Option | What it does |
 |---|---|
-| `--plan` | Read a saved fault plan |
+| `--plan` | Read a saved fault plan. A family in it may carry a rule for one case, see [the output page](output.md). |
 | `--out` | Write results outside the recording. Use the same folder to resume a matching run. |
 | `--live` | Start the service and execute the tests |
 | `--gate` | Stop new executions if all first 20 family verdicts are `unresolved` or at least 18 of them are `client error` |
 | `--env-file` | Read `NAME=value` lines for the tests |
+
+## cases
+
+List the request cases of one recording that another recording never sends. The example compares a recording with a recording of a rewritten suite.
+
+```bash
+uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewrite
+```
+
+| Option | What it does |
+|---|---|
+| `--original` | The recording whose cases must stay |
+| `--new` | The recording that should still send them |
+| `--removal` | Also prints what removal of whole original tests keeps at the new recording's request count |
+| `--draws` | How many random fills to draw with `--removal` (default 30) |
+| `--seed` | The seed of the random fills (default 1) |
+| `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
+
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+
+```text
+POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]
+GET /pet/findByStatus -> 400 ?status="unknown"  [PetTest.findByBadStatus #1]
+12 original cases, 10 kept, 2 lost, 3 new
+```
+
+An input in angle brackets, like `<id 1 from the run>`, stands for a value the run made. The command uses the origins of the subject, and says so on stderr when the original names a subject the tool does not know or its `meta.json` can't be read. It exits with 1 when a case is lost and with 0 when none is. It refuses a folder that has neither `meta.json` nor `tests/`. It warns when a recording holds tests that did not pass, since their traffic stops early.
+
+With `--removal` three lines follow the count. They give the cases the new recording keeps with its requests, the best set of whole original tests within the same requests, and the median and best of the random fills.
+
+```text
+At 48 requests the new recording keeps 10 of 12 original cases.
+Most cases that whole original tests keep within 48 requests: 9 cases with 5 tests and 46 requests
+30 random fills within 48 requests: median 7 cases, best 9
+```
+
+## hooks
+
+Say where the requests of a recording come from, without running anything. It needs a recording whose exchanges have times, which `record` writes since this version, and a [frame file](output.md#the-frame-file) from a helper that watched the same run.
+
+```bash
+uv run lesstests hooks --recording runs/fineract --out runs/fineract-hooks.json
+```
+
+| Option | What it does |
+|---|---|
+| `--recording` | The recording |
+| `--frames` | The frame file, by default `frames.jsonl` in the recording |
+| `--margin-ms` | How close to a frame edge a request counts as near one, from 0 to one hour (default 5) |
+| `--out` | Also write the counts, every hook and the candidates to this JSON file. It refuses the frame file, `meta.json`, any record or a link to one of them, and a new `.json` file in `tests/`. |
+
+It prints the requests per place, the share that hooks around a test sent and one line per hook of each class or module with its calls and requests. A candidate is a hook around a test that sent at least one request.
+
+## answers
+
+[Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
+
+## repair
+
+A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
+
+```bash
+uv run lesstests repair --order runs/vault/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
+    --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+```
+
+| Option | What it does |
+|---|---|
+| `--order` | Every test id of the suite in the order the suite runs them, one per line |
+| `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. |
+| `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
+| `--cwd` | The folder both commands run in |
+| `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
+| `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
+| `--repeats` | How often each full list runs (default 2) |
+| `--max-runs` | Stops starting runs after this many |
+| `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
+
+What it does:
+
+1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that is red once is reported and left alone.
+2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test is green, it cuts the added set by halves to a smallest set that still works, and keeps that set.
+3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
+4. It runs the repaired list twice and says whether it is green.
+
+| File in `--out` | What it holds |
+|---|---|
+| `repaired.txt` | The picked list with every added test, in run order |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `runs/run-001/` ... | Per run the list, the runner's output and its report |
+
+* With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
+* A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
+* The repaired list is checked in run order only. It can still fail in another order.
+* A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
+* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.

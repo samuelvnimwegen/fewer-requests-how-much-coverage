@@ -50,13 +50,18 @@ class RecordedTest:
 
         Returns:
             The record.
+
+        Raises:
+            ValueError: If an exchange is broken, naming its index.
         """
+        exchanges = []
+        for index, exchange in enumerate(raw["exchanges"]):
+            try:
+                exchanges.append(Exchange.from_dict(exchange))
+            except ValueError as error:
+                raise ValueError(f"exchange {index}: {error}") from error
         return cls(
-            JavaTest.from_id(raw["test"]),
-            Outcome(raw["outcome"]),
-            raw["seconds"],
-            [Exchange.from_dict(exchange) for exchange in raw["exchanges"]],
-            list(raw["errors"]),
+            JavaTest.from_id(raw["test"]), Outcome(raw["outcome"]), raw["seconds"], exchanges, list(raw["errors"])
         )
 
 
@@ -166,9 +171,16 @@ class Recording:
 
         Returns:
             The records, sorted by test.
+
+        Raises:
+            ValueError: If a file is not a test record, naming the file.
         """
-        paths = sorted(self.tests_folder.glob("*.json"))
-        records = [RecordedTest.from_dict(json.loads(path.read_text(encoding="utf-8"))) for path in paths]
+        records = []
+        for path in sorted(self.tests_folder.glob("*.json")):
+            try:
+                records.append(RecordedTest.from_dict(json.loads(path.read_text(encoding="utf-8"))))
+            except (KeyError, ValueError, TypeError) as error:
+                raise ValueError(f"{path}: not a test record: {error}") from error
         return sorted(records, key=lambda record: record.test)
 
     def logs_of(self, test: JavaTest) -> Path:
