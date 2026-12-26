@@ -714,10 +714,17 @@ class JoinCommand:
 
         if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
             PreviousResults(args.run).keep(args.run / LAYOUT)
+        jvm = (args.run / "lesstests.jar").is_file()
+        status = args.run / "build.status"
         if not (args.run / MARKS).exists():
+            if jvm and status.is_file():
+                code = status.read_bytes().strip()
+                if code.isdigit() and len(code) <= 3 and int(code):
+                    raise SystemExit(
+                        f"No marks. The build exited with {int(code)}. Check the build log and record again."
+                    )
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
-        if (args.run / "lesstests.jar").is_file():
-            status = args.run / "build.status"
+        if jvm:
             if not status.exists():
                 print(
                     "Warning: A build stopped between JVM test plans can leave a partial recording. "

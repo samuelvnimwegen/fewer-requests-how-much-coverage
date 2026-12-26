@@ -448,3 +448,14 @@ def test_join_refuses_ids_that_reduce_cannot_read(tmp_path: Path, test: str) -> 
     path.write_text(json.dumps({"test": test, "start_ns": 1, "end_ns": 2, "outcome": "passed"}) + "\n")
     with pytest.raises(ValueError, match="one line"):
         SuiteJoin.read(path)
+
+
+@pytest.mark.parametrize("exit_code", [1, 124])
+def test_join_points_to_a_failed_jvm_build_before_the_first_mark(tmp_path: Path, exit_code: int) -> None:
+    """Check the build output first when a JVM failed before writing any marks."""
+    (tmp_path / "lesstests.jar").touch()
+    (tmp_path / "build.status").write_text(f"{exit_code}\n")
+    (tmp_path / "exchanges.jsonl").touch()
+    with pytest.raises(SystemExit, match=f"build exited with {exit_code}.*build log"):
+        cli.main(["join", "--run", str(tmp_path)])
+    assert not (tmp_path / "suite.jsonl").exists()
