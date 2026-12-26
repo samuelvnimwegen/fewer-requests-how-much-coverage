@@ -45,7 +45,7 @@ class Listener:
             jars.extend(gradle.glob("org.apiguardian/apiguardian-api/*/*/*.jar"))
         return os.pathsep.join(map(str, jars))
 
-    def build(self, folder: Path, classpath: str | None) -> None:
+    def build(self, folder: Path, classpath: str | None, *, daily: bool = False) -> None:
         """Compile a listener and package it for service loading.
 
         Raises:
@@ -75,5 +75,14 @@ class Listener:
             with ZipFile(folder / "lesstests.jar", "w") as jar:
                 for file in Path(temporary).rglob("*.class"):
                     jar.write(file, file.relative_to(temporary))
-                jar.writestr(f"META-INF/services/{self.service}", f"lesstests.{self.name}\n")
+                services = f"lesstests.{self.name}\n"
+                if daily:
+                    if self.name == "JUnitMarks":
+                        jar.writestr(
+                            "META-INF/services/org.junit.platform.launcher.PostDiscoveryFilter",
+                            "lesstests.JUnitMarks$Daily\n",
+                        )
+                    else:
+                        services += "lesstests.TestNGMarks$Daily\n"
+                jar.writestr(f"META-INF/services/{self.service}", services)
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")
