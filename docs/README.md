@@ -28,6 +28,8 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `http/api.py` | The API description, and which operation a request belongs to |
 | `http/limits.py` | The limits the API description gives to a parameter or a body field |
 | `boundary/values.py` | Valid edges, off points and random values |
+| `boundary/candidates.py` | Find request values that did not come from earlier answers |
+| `boundary/runs.py` | Run one test with a plan and store the result |
 | `wire/plan.py` | The request changes for one test |
 | `wire/rewrite.py` | Read and replace values of a request and translate answers |
 | `wire/session.py` | Apply a plan and log the changes |

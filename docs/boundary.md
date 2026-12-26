@@ -49,3 +49,16 @@ A plan can also send extra copies of a request after its answer arrives. The tes
 `WireSession.log()` keeps the plan and the request count. It lists changed exchanges under
 `changed`, extra copies with their answers or errors under `extras`, and unapplied edits and
 copies under `missed`. Keep this log private. It can contain request headers and bodies.
+
+## Candidates and stored runs
+
+The finder reads query occurrences, path values and JSON leaves of a recorded test.
+It leaves out values seen in earlier answers of the same test and can cap the items read
+from each JSON list. This is a guess about where the test got each value. A coincidence can
+hide a useful candidate. A packed list in a query is not treated as one of its items.
+
+Each live run resets the local service, arms the proxy and runs one test from the recording's
+compiled project. Its result includes the test outcome, the traffic and the wire log.
+The store keeps separate runs by test, plan and repeat number. A proxy or JVM error can be retried.
+The command checks a digest of the recording metadata, test files and API description before reuse.
+Use a fresh store when the server, compiled tests or environment change.
