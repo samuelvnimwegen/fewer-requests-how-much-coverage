@@ -7,3 +7,5 @@ __pycache__/
 dist/
 build/
 runs/
+/replication/out/
+/replication/suites/petstore_single/src/test/java/data/largeImage.jpg

@@ -13,8 +13,9 @@ from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.record.recording import Recording
-from lesstests.select.baselines import DEFAULT_BASELINES, Baseline
+from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
+from lesstests.select.named import NamedSuite, NamedSuites
 from lesstests.select.selection import (
     Budget,
     CoverageMatrix,
@@ -23,6 +24,7 @@ from lesstests.select.selection import (
     CoverOptions,
     RandomSelector,
 )
+from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaTest, Outcome
 
 
@@ -96,13 +98,17 @@ class SelectionStudy:
         code: RecordingCode | None = None,
         baselines: Sequence[Baseline] = DEFAULT_BASELINES,
         filling_rule: type[FillingRule] = FewestRequests,
+        parameter_values: bool = False,
     ) -> None:
         """Set up the study. With `passing_only`, every suite uses tests that passed alone.
 
         With `code`, every smaller suite also gets the server code it keeps, and Selected the methods it lost.
+        With `parameter_values`, Selected also keeps parameter value items. They are always counted when present.
 
         Raises:
-            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected.
+            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name
+                selected, or if the tied picks are asked for with a filling rule other than fewest-requests,
+                or if parameter values should be kept but were not counted.
         """
         labels = [budget.label for budget in budgets]
         if len(set(labels)) != len(labels):
@@ -110,6 +116,15 @@ class SelectionStudy:
         names = [baseline.name for baseline in baselines]
         if "selected" in names or len(set(names)) != len(names):
             raise ValueError("Baseline names must be unique and cannot be selected")
+        if parameter_values and not coverage.has_values:
+            raise ValueError("Selected cannot keep parameter values, because they were not counted")
+
+        # A floor rule fills its free places by an aim of its own, which the three counts of a tied pick do not hold.
+        if filling_rule is not FewestRequests and any(isinstance(baseline, TiedPicks) for baseline in baselines):
+            raise ValueError(
+                f"The tied picks hold the program of {FewestRequests.name} only. "
+                f"Drop the baseline {TiedPicks.name} or the filling rule {filling_rule.name}"
+            )
         self._recording = recording
         self._coverage = coverage
         self._restcov = restcov
@@ -120,6 +135,10 @@ class SelectionStudy:
         self._code = code
         self._filling_rule = filling_rule
         self._baselines = tuple(baselines)
+        self._parameter_values = parameter_values
+
+        # Without the option the picks see the seven RESTCov criteria only, so they stay as they always were.
+        self._picking = coverage if parameter_values else coverage.only(Criterion.restcov())
 
     def run(self, out: Path) -> list[SmallerSuite]:
         """Build every smaller suite, measure it and write the results to `out`.
@@ -130,16 +149,16 @@ class SelectionStudy:
         records = self._recording.records()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
-        matrix = CoverageMatrix(self._coverage, requests, pool)
+        matrix = CoverageMatrix(self._picking, requests, pool)
         rule = self._filling_rule(
-            FillPool(matrix, self._coverage, requests, {r.test: r for r in records}, self._recording, self._seed)
+            FillPool(matrix, self._picking, requests, {r.test: r for r in records}, self._recording, self._seed)
         )
         suites: list[SmallerSuite] = []
         for budget in self._budgets:
             if isinstance(budget, Budget):
-                selected = budget.pick(matrix, self._coverage, requests, rule.select)
+                selected = budget.pick(matrix, self._picking, requests, rule.select)
             else:
-                selected = budget.pick(matrix, self._coverage, requests)
+                selected = budget.pick(matrix, self._picking, requests)
             suite = self._build("selected", selected, budget, 0, requests, out)
             if isinstance(budget, Budget) and isinstance(rule, FloorFill) and len(selected) < len(rule.floor):
                 suite = replace(suite, floor_size=len(rule.floor))
@@ -147,12 +166,34 @@ class SelectionStudy:
             for draw in range(1, self._draws + 1):
                 seed = RandomSelector.seed_for(self._seed, budget, draw)
                 for baseline in self._baselines:
-                    tests = baseline.draw(matrix, selected, seed)
-                    suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
+                    if baseline.seeded or draw == 1:
+                        tests = self._draw(baseline, matrix, selected, seed, f"budget {budget.label}, draw {draw}")
+                        suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
         if self._code is not None:
             suites = self._with_code(self._code, [record.test for record in records], suites)
-        self._write(out, len(records), sum(requests.values()), len(pool), suites)
+        greedy = any(isinstance(baseline, Greedy) for baseline in self._baselines)
+        named = NamedSuites(matrix, self._coverage, requests).build(greedy)
+        for suite in named:
+            self._check(suite.name, suite.tests, suite.coverage, out)
+        self._write(out, len(records), sum(requests.values()), len(pool), suites, named)
         return suites
+
+    @staticmethod
+    def _draw(
+        baseline: Baseline, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int, place: str
+    ) -> list[JavaTest]:
+        """Draw one comparison suite. A failed draw names its budget and draw, which the baseline does not know.
+
+        Returns:
+            The suite.
+
+        Raises:
+            RuntimeError: If the baseline fails. No draw is skipped.
+        """
+        try:
+            return baseline.draw(matrix, selected, seed)
+        except (ValueError, RuntimeError) as error:
+            raise RuntimeError(f"The {baseline.name} pick of {place} failed. {error}") from error
 
     @staticmethod
     def _with_code(code: RecordingCode, full: list[JavaTest], suites: list[SmallerSuite]) -> list[SmallerSuite]:
@@ -176,14 +217,32 @@ class SelectionStudy:
     ) -> SmallerSuite:
         joined = self._coverage.of(tests)
         suite = SmallerSuite(name, budget, draw, tests, joined, sum(requests[test] for test in tests))
-        logs = self._recording.gather_logs(tests, out / "logs" / suite.name)
-        measured = self._restcov.measure(logs, out / "restcov" / suite.name).items()
-        if measured != joined:
-            raise ValueError(f"RESTCov and the joined items differ for {suite.name}")
+        self._check(suite.name, tests, joined, out)
         return suite
 
-    def _write(self, out: Path, records_count: int, requests: int, pool: int, suites: list[SmallerSuite]) -> None:
+    def _check(self, name: str, tests: list[JavaTest], joined: CoverageSet, out: Path) -> None:
+        """Measure a suite with RESTCov on its own logs. A suite without tests has no logs to measure.
+
+        Raises:
+            ValueError: If RESTCov counts other items than the tests reach together.
+        """
+        if not tests:
+            return
+        logs = self._recording.gather_logs(tests, out / "logs" / name)
+        if self._restcov.measure(logs, out / "restcov" / name).items() != joined.only(Criterion.restcov()):
+            raise ValueError(f"RESTCov and the joined items differ for {name}")
+
+    def _write(
+        self,
+        out: Path,
+        records_count: int,
+        requests: int,
+        pool: int,
+        suites: list[SmallerSuite],
+        named: list[NamedSuite],
+    ) -> None:
         full = self._coverage.full
+        texts = [baseline.texts.kind for baseline in self._baselines if isinstance(baseline, FastPlusPlus)]
         result = {
             "tests": records_count,
             "requests": requests,
@@ -191,10 +250,13 @@ class SelectionStudy:
             "passing_only": self._passing_only,
             "seed": self._seed,
             "filling_rule": self._filling_rule.name,
+            "parameter_values": self._parameter_values,
             "draws": self._draws,
             "totals": self._coverage.totals,
             "full": {**full.counts(), "all": len(full)},
+            **({"fast_text": texts[0]} if texts else {}),
             "versions": [suite.to_dict(full) for suite in suites],
+            "named": [suite.to_dict(full) for suite in named],
         }
         out.mkdir(parents=True, exist_ok=True)
         (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
@@ -251,6 +313,7 @@ class StudyReport:
         Criterion.RESPONSE_TYPE: "Response types",
         Criterion.STATUS: "Status codes",
         Criterion.STATUS_CLASS: "Status classes",
+        Criterion.PARAMETER_VALUE: "Parameter values",
     }
 
     def __init__(self, result: dict[str, Any]) -> None:
@@ -263,8 +326,9 @@ class StudyReport:
         Returns:
             The report as Markdown.
         """
-        columns = [*self._LABELS.values(), "All", "Requests"]
-        keys = [*(criterion.value for criterion in self._LABELS), "all"]
+        shown = [criterion for criterion in self._LABELS if criterion.value in self._counted]
+        columns = [*(self._LABELS[criterion] for criterion in shown), "All", "Requests"]
+        keys = [*(criterion.value for criterion in shown), "all"]
         full = [str(self._result["full"][key]) for key in keys] + [str(self._result["requests"])]
         lines = [
             "# Coverage lost per budget",
@@ -273,9 +337,10 @@ class StudyReport:
             "The full suite row counts the items the suite covers. Every other row counts the items that version "
             "loses against the full suite. Requests counts what the kept tests send. "
             f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
-            "Length matched random keeps the same number of tests at each exact request count as Selected.",
+            "Length matched random keeps the same number of tests at each exact request count as Selected."
+            + self._baseline_notes(),
             "",
-            f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}.",
+            f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}. {self._program}",
             "",
             "| Budget | Kept | Version | " + " | ".join(columns) + " |",
             "|---|---:|---|" + "---:|" * len(columns),
@@ -288,13 +353,51 @@ class StudyReport:
                 name += f" ({selected['applied_rule']}, eligible pool cover needs {selected['floor_size']} tests)"
             lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(lost) + " |")
             for baseline, drawn in baselines.items():
-                name = self._baseline_label(baseline)
-                spread = [self._spread([version["lost"][key] for version in drawn]) for key in keys]
-                spread.append(self._spread([version["requests"] for version in drawn]))
+                name = self._row_name(baseline, drawn, selected)
+                counts = [[version["lost"][key] for version in drawn] for key in keys]
+                counts.append([version["requests"] for version in drawn])
+                plain = baseline in BaselineCatalog.ONE_PICK
+                spread = [str(values[0]) if plain else self._spread(values) for values in counts]
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
+        if self._result.get("named"):
+            lines += ["", *NamedSuites.table(self._result["named"], {key: self._LABELS[key] for key in shown})]
         if self.has_code:
             lines += ["", *self._code_table()]
         return "\n".join(lines) + "\n"
+
+    def _baseline_notes(self) -> str:
+        """Explain the Greedy, FAST++ and tied pick rows, when the study ran them.
+
+        Returns:
+            One sentence per baseline, or nothing.
+        """
+        names = {version["version"] for version in self._result["versions"]}
+        kind = self._result.get("fast_text")
+        greedy = " Greedy is one pick per budget, so it shows plain numbers." if Greedy.name in names else ""
+        fast = f" FAST++ spreads its picks over the {kind} of the tests and reads no coverage." if kind else ""
+        tied = (
+            " Tied picks are other suites that are exactly as good as Selected: as many tests, as many items and as "
+            "many requests. Their draws are not spread evenly over all such suites."
+            if TiedPicks.name in names
+            else ""
+        )
+        return greedy + fast + tied
+
+    @property
+    def _counted(self) -> set[str]:
+        """The criteria the study counted. Parameter values show only when they were counted."""
+        totals = self._result.get("totals") or {}
+        values = Criterion.PARAMETER_VALUE.value
+        return {criterion.value for criterion in Criterion.restcov()} | ({values} if values in totals else set())
+
+    @property
+    def _program(self) -> str:
+        """Say which items the program of Selected keeps."""
+        if self._result.get("parameter_values"):
+            return "Selected keeps the items of all eight criteria, parameter values included."
+        if Criterion.PARAMETER_VALUE.value in self._counted:
+            return "Selected keeps the seven RESTCov criteria. Parameter values are counted, not kept."
+        return "Selected keeps the seven RESTCov criteria."
 
     @property
     def has_code(self) -> bool:
@@ -334,10 +437,12 @@ class StudyReport:
                 kept += self._ceiling_cells(selected)
             lines.append(f"| {label} | {selected['kept']} | Selected | " + " | ".join(kept) + " |")
             for baseline, drawn in baselines.items():
-                name = self._baseline_label(baseline)
+                name = self._row_name(baseline, drawn, selected)
                 codes = [CodeKept.from_dict(version["code"]) for version in drawn]
                 spread = [
-                    self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
+                    f"{codes[0].share(kind):.1%}"
+                    if baseline in BaselineCatalog.ONE_PICK
+                    else self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
                     for kind in CodeKept.KINDS
                 ]
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |  |  |" + blanks)
@@ -451,7 +556,29 @@ class StudyReport:
         Returns:
             The display name of the baseline.
         """
-        return {"random": "Random", "length-matched-random": "Length matched random"}.get(name, name)
+        labels = {
+            "random": "Random",
+            "length-matched-random": "Length matched random",
+            "greedy": "Greedy",
+            "fast++": "FAST++",
+            "tied": "Tied picks",
+        }
+        return labels.get(name, name)
+
+    @classmethod
+    def _row_name(cls, baseline: str, drawn: list[dict[str, Any]], selected: dict[str, Any]) -> str:
+        """Name the row of a baseline. The tied picks also count their different draws and those equal to Selected.
+
+        Returns:
+            The name in the Version column.
+        """
+        label = cls._baseline_label(baseline)
+        if baseline != TiedPicks.name:
+            return label
+        picks = [tuple(version["tests"]) for version in drawn]
+        same = picks.count(tuple(selected["tests"]))
+        equal = f", {same} equal to Selected" if same else ""
+        return f"{label} ({len(set(picks))} different in {len(drawn)} draws{equal})"
 
     @staticmethod
     def _share_spread(values: list[float], selected: float) -> str:

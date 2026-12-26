@@ -249,6 +249,22 @@ def test_identity_refuses_a_live_api(tmp_path: Path) -> None:
         run.identity({})
 
 
+def test_fault_run_refuses_an_evomaster_recording_before_it_writes_anything(tmp_path: Path) -> None:
+    """Requirement: fault-run names the suite it can't hook into and leaves no results folder behind."""
+    rec = Recording(tmp_path / "rec")
+    rec.write_meta({"subject": "restful-booker", "suite": "evomaster", "spec": str(tmp_path / "spec.json")})
+    plan = tmp_path / "plan.json"
+    _plan(tmp_path, 1).save(plan)
+    out = tmp_path / "out"
+    with (
+        patch("lesstests.faults.run.subprocess.check_output") as command,
+        pytest.raises(ValueError, match="no hook yet for the evomaster suite of restful-booker"),
+    ):
+        main(["fault-run", "--plan", str(plan), "--out", str(out), "--live"])
+    command.assert_not_called()
+    assert not out.exists()
+
+
 class QuietProxy:
     def __enter__(self) -> "QuietProxy":
         return self
