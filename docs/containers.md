@@ -17,6 +17,12 @@ Use two terminals in the project folder. For a container API, export
 when the host needs it. Set `P` in terminal 2 to the port printed by `watch`.
 Stop `watch` with Ctrl+C in terminal 1 after pytest finishes, before `join`.
 
+Before you trust the pick, compare the API access log for this run with the
+requests that `join` reports, both inside and outside tests. Include setup
+and cleanup. For a container API, use `docker compose logs --no-log-prefix api`
+if it logs requests to the console. Exclude health checks and unrelated traffic.
+If calls are missing, check that every client uses `API_URL`.
+
 ## Host tests
 
 ```sh
