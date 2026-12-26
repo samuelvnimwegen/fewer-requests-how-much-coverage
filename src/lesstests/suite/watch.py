@@ -3,9 +3,11 @@
 import base64
 import bisect
 import json
+import shlex
 import signal
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Self
@@ -93,8 +95,22 @@ class Watch:
 
     @property
     def pytest_arguments(self) -> str:
-        """What to put on the pytest command line so the suite writes its marks into the same folder."""
-        return f"-p lesstests_marks --lesstests-marks {(self.folder / MARKS).resolve()}"
+        """Load the standalone file from the plugin folder on PYTHONPATH.
+
+        Returns:
+            Shell arguments for pytest in a separate environment.
+        """
+        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((self.folder / MARKS).resolve()))}"
+
+    @property
+    def installed_pytest(self) -> str:
+        """Load the plugin from the installed package.
+
+        Returns:
+            A shell command for the suite's environment.
+        """
+        marks = str((self.folder / MARKS).resolve())
+        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", "--lesstests-marks", marks])
 
     @staticmethod
     def plugin_folder() -> Path:
@@ -105,7 +121,7 @@ class Watch:
         """
         return Path(plugin.__path__[0])
 
-    def serve(self) -> None:
+    def serve(self, ready: Callable[[], None] | None = None) -> None:
         """Run until the process gets an interrupt or a terminate signal."""
         signals = {signal.SIGINT, signal.SIGTERM}
 
@@ -113,6 +129,8 @@ class Watch:
         signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             with self:
+                if ready:
+                    ready()
                 signal.sigwait(signals)
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)

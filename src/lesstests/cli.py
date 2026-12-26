@@ -4,8 +4,10 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import traceback
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -255,25 +257,41 @@ class WatchCommand:
             The address.
 
         Raises:
-            argparse.ArgumentTypeError: If the port is no number.
+            argparse.ArgumentTypeError: If the address lacks a valid port.
         """
         host, _, port = text.rpartition(":")
-        if not port.isdigit():
-            raise argparse.ArgumentTypeError(f"{text} is no port or host:port")
+        if not port.isdecimal() or int(port) > 65535 or "/" in host or ":" in host:
+            raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
         return Address(host or "127.0.0.1", int(port))
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
-        parser.add_argument("--listen", type=self.address, required=True, help="the port the tests call")
+        parser.add_argument(
+            "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
+        )
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
 
     def run(self, args: argparse.Namespace) -> None:
-        """Say how to start the tests, then record until interrupted."""
+        """Say how to start the tests once the proxy is listening.
+
+        Raises:
+            SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
+        """
+        if not args.upstream.port:
+            raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
+        if args.listen == args.upstream:
+            raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
         watch = Watch(args.listen, args.upstream, args.out)
-        print(f"Recording {args.listen.host}:{args.listen.port} into {args.out}. Stop with Ctrl-C after the suite.")
-        print(f"pytest: PYTHONPATH={watch.plugin_folder()} pytest {watch.pytest_arguments}", flush=True)
-        watch.serve()
+
+        def ready() -> None:
+            print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            print(f"With lesstests installed:\n{watch.installed_pytest}")
+            folder = shlex.quote(str(watch.plugin_folder()))
+            print("Without lesstests in the suite environment:")
+            print(f"PYTHONPATH={folder} python -m pytest {watch.pytest_arguments}", flush=True)
+
+        watch.serve(ready)
 
 
 class JoinCommand:
@@ -290,12 +308,17 @@ class JoinCommand:
         """Write `suite.jsonl` and print what it holds.
 
         Raises:
-            SystemExit: If the suite left no marks file.
+            SystemExit: If the suite left no marks file or a required field is invalid.
         """
         if not (args.run / MARKS).exists():
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
-        join = SuiteJoin.read(args.run / MARKS)
-        recording = join.run_folder(args.run)
+        try:
+            join = SuiteJoin.read(args.run / MARKS)
+            recording = join.run_folder(args.run)
+        except (KeyError, TypeError) as error:
+            raise SystemExit(
+                f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
+            ) from error
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {len(recording.calls)} requests with a test, "
@@ -451,8 +474,18 @@ class ReduceCommand:
         )
 
     def run(self, args: argparse.Namespace) -> None:
-        """Write one list of test ids per budget and print the summary."""
-        picker = SuitePicker(SuiteRecording.load(args.recording))
+        """Write one list of test ids per budget and print the summary.
+
+        Raises:
+            SystemExit: If the input is missing fields from the joined recording.
+        """
+        try:
+            recording = SuiteRecording.load(args.recording)
+        except (KeyError, TypeError) as error:
+            raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        picker = SuitePicker(recording)
+        if not picker.tests:
+            print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
         print(ReductionReport(summary).markdown())
 
@@ -905,7 +938,7 @@ class RepairCommand:
         )
         parser.add_argument("--before", help="shell command that gives every run a fresh server")
         parser.add_argument("--cwd", type=Path, help="the folder both commands run in")
-        parser.add_argument("--scope", type=re.compile, help="regular expression that names the server a test uses")
+        parser.add_argument("--scope", help="regular expression that names the server a test uses")
         parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest", help="how the report names a test")
         parser.add_argument("--repeats", type=BenchCommand.at_least_one, default=2, help="runs of each full list")
         parser.add_argument("--max-runs", type=BenchCommand.at_least_one, help="stop starting runs after this many")
@@ -921,12 +954,26 @@ class RepairCommand:
         return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def run(self, args: argparse.Namespace) -> None:
-        """Write the repaired list and print what was added back."""
+        """Write the repaired list and print what was added back.
+
+        Raises:
+            SystemExit: If the scope is invalid, the pick is empty or the runner could not check it.
+        """
+        try:
+            scope = Scope(re.compile(args.scope) if args.scope else None)
+        except re.error as error:
+            raise SystemExit(f"Invalid --scope pattern: {error}") from error
+        order, kept = self.ids(args.order), self.ids(args.kept)
+        if not kept:
+            raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")
         runner = CommandRunner(
             args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
         )
-        study = AloneStudy(self.ids(args.order), self.ids(args.kept), Scope(args.scope), runner, args.repeats)
-        print(RepairReport(study.repair(args.out)).markdown())
+        study = AloneStudy(order, kept, scope, runner, args.repeats)
+        try:
+            print(RepairReport(study.repair(args.out)).markdown())
+        except RuntimeError as error:
+            raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
 
 
 COMMANDS: tuple[Command, ...] = (
@@ -953,11 +1000,19 @@ COMMANDS: tuple[Command, ...] = (
 def main(argv: list[str] | None = None) -> None:
     """Parse the command line and run the chosen command."""
     parser = argparse.ArgumentParser(prog="lesstests", description="Record REST API test suites and cut them down.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('lesstests')}")
     commands = parser.add_subparsers(dest="command", required=True)
     for command in COMMANDS:
         command.add_arguments(commands.add_parser(command.name, help=command.help))
     args = parser.parse_args(sys.argv[1:] if argv is None else argv)
-    next(command for command in COMMANDS if command.name == args.command).run(args)
+    command = next(command for command in COMMANDS if command.name == args.command)
+    if args.command not in {"watch", "join", "reduce", "repair"}:
+        command.run(args)
+        return
+    try:
+        command.run(args)
+    except (OSError, ValueError) as error:
+        parser.error(f"{args.command}: {error}")
 
 
 if __name__ == "__main__":

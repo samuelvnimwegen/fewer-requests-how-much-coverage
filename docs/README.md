@@ -1,39 +1,17 @@
 # lesstests
 
-`lesstests` records a REST API test suite through a proxy and cuts it down by black box coverage. On a server it runs itself, it can also measure how much of the server's code the smaller suites still reach.
+Start with the [pytest quick start](quick-start.md). It takes a small REST API suite from four tests to a checked list of three.
 
-It covers the Record and Select steps of the scope, plus a Merge step and a benchmark. It runs on the PetStore, VAmPI, Restful Booker and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract.
-
-## The steps
-
-```mermaid
-flowchart LR
-    suite[Test suite] --> record[Record]
-    record --> coverage[Coverage]
-    coverage --> select[Select]
-    coverage --> merge[Merge]
-    coverage --> plan[Plan]
-    merge --> bench[Bench]
-    plan --> bench
-```
-
-| Step | Command | What it does | Code |
-|---|---|---|---|
-| Record | `lesstests record` | Runs every test alone through a proxy and stores each request and answer. | `record/`, `subject/` |
-| Coverage | `lesstests coverage` | Measures every test and the whole suite with RESTCov. | `coverage/` |
-| Select | `lesstests select` | Builds smaller suites by coverage and compares them with random ones. | `select/` |
-| Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
-| Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
-| Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
-
-`record --code-coverage` adds server code coverage with JaCoCo to every step after it.
+* [Record your own suite](any-suite.md) with `watch` and `join`, then choose tests with `reduce`.
+* [Check the pick with `repair`](commands.md#repair) and see which dropped tests it needs.
+* [Java suites and thesis subjects](setup.md) have a separate setup and workflow.
 
 ## Where to read more
 
 | Page | What it explains |
 |---|---|
 | [How it works](how-it-works.md) | What every step does, and why it does it that way |
-| [Setup](setup.md) | What to install, and what each API needs before a run |
+| [Java setup](setup.md) | What to install for each thesis subject |
 | [Commands](commands.md) | Every command with its options |
 | [Suites of any framework](any-suite.md) | The one file layout for a suite in any language, the items read from it, and `reduce` |
 | [Output](output.md) | The files a run writes |
