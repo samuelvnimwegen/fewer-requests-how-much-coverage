@@ -85,6 +85,7 @@ def test_no_proxy_traffic_explains_which_variable_to_read(
     assert stopped.value.code == 1
     assert "No test sent a request through the proxy" in (error := capsys.readouterr().err)
     assert "MY_PORT" in error
+    assert "in process" in error and "TestClient" in error and "HTTP server" in error
     assert not Path("my run/pick").exists()
 
 
