@@ -113,6 +113,7 @@ If a test starts another pytest process, record that child suite separately with
   called the API. Use the proxy below for clients that connect to a network server.
 * Check the pytest summary for unfinished response streams and requests without an answer.
   A client exception before a response is returned counts as unanswered and keeps the request with a null status.
+  So does an error of the app while a Starlette, FastAPI, Litestar or `WSGITransport` client reads the answer.
   If several apps share a method and path, the layout cannot tell them apart.
 
 ### Unread Flask responses

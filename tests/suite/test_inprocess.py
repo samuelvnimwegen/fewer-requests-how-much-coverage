@@ -1250,3 +1250,49 @@ def test_excess_app_instances_stop_before_schema_generation(tmp_path: Path) -> N
     with pytest.raises(pytest.UsageError, match="1,000"):
         recorder._save_description()
     assert not (tmp_path / "openapi.json").exists()
+
+
+def test_an_app_error_while_the_client_reads_is_no_answer(tmp_path: Path) -> None:
+    """Requirement: Newer Starlette raises the app's error after it sent a 500, and the test never gets that answer."""
+    (tmp_path / "httpx.py").write_text("class SyncByteStream: pass\n")
+    package = tmp_path / "starlette"
+    package.mkdir()
+    (package / "__init__.py").touch()
+    (package / "testclient.py").write_text("""
+import httpx
+from types import SimpleNamespace
+
+class _TestClientTransport:
+    raises = True
+    def handle_request(self, request):
+        def body():
+            yield b"Internal Server Error"
+            if self.raises:
+                raise RuntimeError("from the app")
+        return SimpleNamespace(status_code=500, headers={"Content-Encoding": "br"}, stream=body())
+""")
+    (tmp_path / "test_app.py").write_text("""
+from types import SimpleNamespace
+import pytest
+from starlette.testclient import _TestClientTransport
+
+def send(raises):
+    client = _TestClientTransport()
+    client.raises = raises
+    request = SimpleNamespace(method="GET", url=SimpleNamespace(scheme="http", raw_path=b"/pets"))
+    return b"".join(client.handle_request(request).stream)
+
+def test_raises():
+    with pytest.raises(RuntimeError, match="from the app"):
+        send(True)
+
+def test_answer():
+    assert send(False) == b"Internal Server Error"
+""")
+    result = _pytest(tmp_path, "-p", "lesstests.suite.plugin", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 requests, 0 outside tests, 1 unanswered, 0 streams not read to the end" in result.stdout
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == [
+        Call("test_app.py::test_raises", "GET", "/pets", None),
+        Call("test_app.py::test_answer", "GET", "/pets", 500, b"", b"Internal Server Error", codings=("", "br")),
+    ]
