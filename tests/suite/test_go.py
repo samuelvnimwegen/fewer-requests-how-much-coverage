@@ -1,4 +1,5 @@
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import TextIO
@@ -132,3 +133,174 @@ def test_go_rerun_checks_body_order_even_if_the_json_names_match(
         with pytest.raises(ValueError, match="order"):
             tests.run(path)
         assert not path.exists()
+
+
+def test_direct_go_uses_named_dispatches_and_final_go_outcomes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.suite.layout import Call, SuiteRecording
+
+    ids = ["go#TestPets/one", "go#TestPets/two"]
+    call = Call(ids[0], "POST", "/pets?a=b%20c", 201, b"pet", b"added")
+
+    def run(
+        command: list[str], *, env: dict[str, str], stdout: TextIO, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        assert command[-3:] == ["-run", "^TestPets$", "."]
+        assert "LESSTESTS_CONTROL_PORT" not in env and "LESSTESTS_GO_PICK" not in env
+        rows = [{"start": ids[0]}, call.to_dict(), call.to_dict(), {"start": ids[1]}]
+        Path(env["LESSTESTS_GO_RECORD"]).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        events = _events(
+            ("TestPets", "run"),
+            ("TestPets/one", "run"),
+            ("TestPets/one", "pass"),
+            ("TestPets/two", "run"),
+            ("TestPets/two", "skip"),
+            ("TestPets", "pass"),
+            ("", "pass"),
+        )
+        stdout.write("\n".join(events))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setenv("LESSTESTS_CONTROL_PORT", "1")
+    monkeypatch.setenv("LESSTESTS_GO_PICK", "stale")
+    path = tmp_path / "run/suite.jsonl"
+    GoTests.record(path, "^TestPets$")
+    assert SuiteRecording.load(path) == SuiteRecording(
+        ids, dict(zip(ids, ["passed", "skipped"], strict=True)), [call, call]
+    )
+    with pytest.raises(FileExistsError):
+        GoTests.record(path, "^TestPets$")
+
+
+@pytest.mark.parametrize("problem", ["parallel", "unmarked", "duplicate", "crash", "empty"])
+def test_direct_go_refuses_partial_or_ambiguous_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: str
+) -> None:
+    def run(
+        command: list[str], *, env: dict[str, str], stdout: TextIO, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        mark = {"start": "go#TestA"}
+        call = {
+            "test": "go#TestB" if problem == "unmarked" else "go#TestA",
+            "method": "GET",
+            "target": "/",
+            "status": 200,
+        }
+        rows = [mark, call] if problem != "empty" else [mark]
+        if problem == "duplicate":
+            rows.append(mark)
+        Path(env["LESSTESTS_GO_RECORD"]).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        events = _events(("TestA", "run"), ("TestA", "pass"), ("", "pass"))
+        if problem == "parallel":
+            events[1:1] = _events(("TestA", "pause"), ("TestA", "cont"))
+        if problem == "crash":
+            events.pop()
+        stdout.write("\n".join(events))
+        return subprocess.CompletedProcess(command, int(problem == "crash"))
+
+    monkeypatch.setattr(subprocess, "run", run)
+    path = tmp_path / "suite.jsonl"
+    with pytest.raises(ValueError):
+        GoTests.record(path, ".")
+    assert not path.exists()
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs Go for the live httptest recorder")
+def test_go_handler_runs_once_per_request_and_rejects_parallel_tests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite.layout import Call, SuiteRecording
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOWORK", "off")
+    (tmp_path / "go.mod").write_text("module pets\n\ngo 1.19\n")
+    GoTests.install("pets", tmp_path / "lesstests_test.go")
+    (tmp_path / "api_test.go").write_text(r"""
+package pets
+import (
+    "io"
+    "net/http"
+    "net/http/httptest"
+    "strings"
+    "testing"
+)
+func TestPets(t *testing.T) {
+    t.Run("cats/a+b", func(t *testing.T) {
+        defer lessTests(t)()
+        count := 0
+        handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+            count++
+            body, err := io.ReadAll(r.Body)
+            if err != nil || string(body) != "cat" { t.Fatal("wrong upload") }
+            w.WriteHeader(201)
+            w.Write(body)
+        })
+        for i:=0; i<2; i++ {
+            w := httptest.NewRecorder()
+            req := httptest.NewRequest("POST", "http://example.test/a%2Fb?q=1&q=2", strings.NewReader("cat"))
+            req.Header.Set("Authorization", "keep-out")
+            lessTestsServeHTTP(t,handler,w,req)
+            if w.Code != 201 || w.Body.String() != "cat" { t.Fatal("response was changed") }
+        }
+        if count != 2 {t.Fatal(count)}
+    })
+}
+func TestOverlap(t *testing.T) {
+    t.Parallel()
+    defer lessTests(t)()
+    lessTestsServeHTTP(t, http.NotFoundHandler(), httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+}
+""")
+    path = tmp_path / "suite.jsonl"
+    GoTests.record(path, "^TestPets$")
+    name = "go#TestPets/cats/a+b"
+    call = Call(name, "POST", "/a%2Fb?q=1&q=2", 201, b"cat", b"cat")
+    assert SuiteRecording.load(path) == SuiteRecording([name], {name: "passed"}, [call, call])
+    assert "keep-out" not in path.read_text()
+    report = tmp_path / "report.xml"
+    GoTests([name]).run(report)
+    assert JUnitReport(report).red([name], JUnitIds()) == set()
+    with pytest.raises(ValueError, match="t.Parallel.*--serial"):
+        GoTests.record(tmp_path / "bad.jsonl", "^TestOverlap$")
+    assert not (tmp_path / "bad.jsonl").exists()
+
+    before = (tmp_path / "api_test.go").read_bytes()
+    serial = tmp_path / "serial.jsonl"
+    GoTests.record(serial, "^TestOverlap$", serial=[])
+    assert SuiteRecording.load(serial).tests == ["go#TestOverlap"]
+    GoTests(["go#TestOverlap"]).run(report, serial=[])
+    assert not JUnitReport(report).red(["go#TestOverlap"], JUnitIds())
+    assert (tmp_path / "api_test.go").read_bytes() == before
+    (tmp_path / "api_test.go").write_bytes(before.replace(b"t.Parallel()", b"t.Parallel() // keep"))
+    with pytest.raises(ValueError, match="t.Parallel"):
+        GoTests.record(tmp_path / "residual.jsonl", "^TestOverlap$", serial=[])
+    with pytest.raises(ValueError, match="t.Parallel"):
+        GoTests(["go#TestOverlap"]).run(tmp_path / "residual.xml", serial=[])
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="uses the Go parser")
+def test_go_serial_only_removes_standalone_statements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOWORK", "off")
+    (tmp_path / "go.mod").write_text("module pets\n\ngo 1.19\n")
+    helper = tmp_path / "helper.go"
+    source = """package pets
+func check(other *T) {
+    /*
+    other.Parallel()
+    */
+    _ = `
+    other.Parallel()
+    `
+    if true { other.Parallel() }
+    other.Parallel() // keep
+    other.Parallel()
+}
+"""
+    helper.write_text(source)
+    overlay = tmp_path / "overlay.json"
+    GoTests._overlay(overlay, [helper])
+    changed = json.loads(overlay.read_text())["Replace"]
+    assert list(changed) == [str(helper)]
+    assert Path(changed[str(helper)]).read_text() == source.replace("    other.Parallel()\n}", "\n}")
+    assert helper.read_text() == source
