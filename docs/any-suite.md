@@ -177,6 +177,27 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
   A client exception before a response is returned counts as unanswered and leaves no row.
   If several apps share a method and path, the layout cannot tell them apart.
 
+### Django projects that use manage.py test
+
+Install pytest and pytest-django in the project's test environment. Find the settings
+module in `manage.py` or the project's test command. From the directory with `manage.py`,
+compare the test names and results before picking. Here is an example from Healthchecks.
+
+```bash
+python manage.py test hc.api.tests.test_get_check -v 2
+python -m pytest --ds=hc.settings -v hc/api/tests/test_get_check.py
+PYTEST_ADDOPTS="--ds=hc.settings" lesstests auto --in-process --out run --repair -- \
+    python -m pytest hc/api/tests/test_get_check.py
+```
+
+Use your own settings and test path. Put `--ds` in `PYTEST_ADDOPTS` for `auto` so repair
+gets the same settings. For a single class, use `path/to/test_views.py::MyTestCase`.
+If the results differ, check what the project's own runner sets up before using the pick.
+
+Both runners passed the same 10 tests in this Healthchecks module, 4 in the Knox
+login class and 14 in the Django notifications pages class. The Healthchecks pick
+kept 8 tests, covered all 130 items and passed twice.
+
 ### When the client uses a network port
 
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
