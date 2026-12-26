@@ -3,9 +3,12 @@ package lesstests;
 import java.util.HashMap;
 import java.util.Map;
 import lesstests.SuiteMark.Outcome;
+import org.junit.platform.engine.FilterResult;
+import org.junit.platform.engine.TestDescriptor;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.ClassSource;
 import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.PostDiscoveryFilter;
 import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.junit.platform.launcher.TestPlan;
@@ -15,6 +18,20 @@ public final class JUnitMarks implements TestExecutionListener {
     private final Map<TestIdentifier, SuiteMark> running = new HashMap<>();
     private final Map<String, Map<String, Outcome>> cases = new HashMap<>();
     private TestPlan plan;
+
+    /** Filter leaf tests only. A container can generate new children at execution time. */
+    public static final class Daily implements PostDiscoveryFilter {
+        @Override
+        public FilterResult apply(TestDescriptor node) {
+            if (node.isTest() && !node.isContainer() && node.getSource().orElse(null) instanceof MethodSource) {
+                MethodSource source = (MethodSource) node.getSource().get();
+                if (SuiteMark.omit(source.getClassName() + "#" + source.getMethodName())) {
+                    return FilterResult.excluded("Covered in the daily plan");
+                }
+            }
+            return FilterResult.included("Run by default");
+        }
+    }
 
     @Override
     public void testPlanExecutionStarted(TestPlan plan) {

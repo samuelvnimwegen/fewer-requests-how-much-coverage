@@ -27,7 +27,7 @@ class DailyPick:
             for mark in join.marks
         }
         if not any(self.sources.values()):
-            raise ValueError("Record again with LESSTESTS_SOURCES=1 using pytest, Mocha, Jest or Vitest.")
+            raise ValueError("Record again with LESSTESTS_SOURCES=1 using a supported runner.")
         if not kept or set(kept).difference(self.sources):
             raise ValueError("Give a nonempty --kept list from the same recording.")
         self.recorded = join.marks[0].start_ns // 10**9

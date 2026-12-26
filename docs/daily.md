@@ -88,8 +88,36 @@ For Mocha, Jest and Vitest, use the [JavaScript helper](any-suite.md#javascript-
 Set `LESSTESTS_SOURCES=1` on the Node recording command. After export run
 `node "$JS" "$RUNNER" --daily daily.json` with the same runner arguments.
 Only tests collected together can cover one another. With Jest and Vitest
-this can mean one file at a time. Playwright, JUnit and TestNG have no daily
-filter yet. Run the full suite there.
+this can mean one file at a time. **Run the full Playwright suite.** Its helper
+can replay a list of selected ids but cannot safely exclude individual tests
+while still discovering new ones.
+
+### JUnit and TestNG
+
+Follow the [Java recording steps](any-suite.md#recording-a-java-or-kotlin-suite).
+Set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle command. Join, reduce
+and export with `daily` as above. Point tests directly at a clean API. Use
+one module and test task at a time. For example, choose one of these commands.
+
+```bash
+lesstests daily-jvm --runner junit --plan daily.json -- mvn test
+lesstests daily-jvm --runner testng --plan daily.json -- ./gradlew test
+```
+
+Either framework works with either build tool. The command builds a temporary
+listener using the local jars or `--classpath`. It filters exact `Class#method`
+ids at discovery. New and renamed methods run. The build must report a passing
+result for each covering method or the command fails. Use serial tests and
+disable retries. JUnit containers such as test factories stay in the run.
+
+The listener hashes the compiled class the runner can read. This works for
+Java and Kotlin without guessing the source path. A change to that class
+brings back all its methods. Use the same build tool, JDK and compiler settings
+as the recording. A change to any of them can change the bytes. Code in other
+classes, including base classes, and new data from an external provider can
+escape the check. Run the full suite when these change.
+
+### Limits
 
 Only passing tests with requests and with every recorded item covered can
 be left out, even with a percentage budget. Matching traffic does not prove

@@ -369,6 +369,11 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 `lesstests daily --run run --kept run/checked/repaired.txt --out daily.json`.
 Record with `LESSTESTS_SOURCES=1` first.
 
+## daily-jvm
+
+[Run a daily plan with JUnit or TestNG](daily.md#junit-and-testng) with
+`lesstests daily-jvm --runner junit --plan daily.json -- mvn test`.
+
 ## known-bugs
 
 `known-bugs` counts how many hand labelled faults each saved version of a `select` run keeps. It reads the recording, the saved `selection/selection.json` and a labels file. It runs no test, makes no new pick and needs no RESTCov.

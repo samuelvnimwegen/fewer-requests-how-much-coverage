@@ -1,12 +1,12 @@
 """Deselect only covered pytest nodes in the current collection."""
 
-import json
 import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from ..daily_plan import DailyPlan
 from .lesstests_marks import sources
 
 
@@ -20,25 +20,8 @@ class Daily:
             UsageError: If the plan is missing or malformed.
         """
         try:
-            plan = json.loads(path.read_text(encoding="utf-8"))
-            self.recorded = plan["recorded"]
-            self.sources = plan["sources"]
-            self.dropped = plan["dropped"]
-            if (
-                plan["version"] != 1
-                or not isinstance(self.recorded, int)
-                or not isinstance(self.sources, dict)
-                or not isinstance(self.dropped, dict)
-                or any(
-                    test not in self.sources
-                    or not isinstance(owners, list)
-                    or not owners
-                    or any(owner in self.dropped or owner not in self.sources for owner in owners)
-                    for test, owners in self.dropped.items()
-                )
-            ):
-                raise pytest.UsageError(f"Invalid daily plan {path}")
-        except (OSError, ValueError, KeyError, TypeError) as error:
+            self.plan = DailyPlan(path)
+        except (OSError, ValueError) as error:
             raise pytest.UsageError(f"Cannot read daily plan {path}: {error}") from error
         self.left = self.changed = 0
         self.ran: set[str] = set()
@@ -48,12 +31,12 @@ class Daily:
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
         """Use only witnesses that survived other collection filters."""
         current = sources(items)
-        same = {test for test, digest in current.items() if digest and digest == self.sources.get(test)}
+        same = {test for test, digest in current.items() if digest and digest == self.plan.sources.get(test)}
         self.changed = sum(item.nodeid not in same for item in items)
         omitted = []
         remaining = []
         for item in items:
-            owners = self.dropped.get(item.nodeid)
+            owners = self.plan.dropped.get(item.nodeid)
             if item.nodeid in same and owners and same.issuperset(owners):
                 omitted.append(item)
                 self.required.update(owners)
@@ -77,7 +60,7 @@ class Daily:
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show the age and size of the daily run."""
-        age = max(0, int(time.time()) - self.recorded)
+        age = max(0, int(time.time()) - self.plan.recorded)
         terminalreporter.write_line(
             f"lesstests: {len(self.ran)} ran, {self.left} left out, {self.changed} new or changed, "
             f"recording {age // 86400}d {age // 3600 % 24}h old"

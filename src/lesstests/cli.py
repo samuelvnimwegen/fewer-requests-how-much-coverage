@@ -970,6 +970,35 @@ class DailyCommand:
         print(f"Up to {len(plan.dropped)} of {len(plan.sources)} tests can be left out. Review ids before committing.")
 
 
+class DailyJvmCommand:
+    """Run a daily plan through a Java build."""
+
+    name = "daily-jvm"
+    help = "run a daily plan with a JUnit or TestNG listener"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the plan, framework and build command."""
+        parser.add_argument("--plan", type=Path, required=True, help="the file saved by daily")
+        parser.add_argument("--runner", choices=["junit", "testng"], required=True)
+        parser.add_argument("--classpath", help="runner jars for javac instead of the local cache")
+        parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- mvn test or -- ./gradlew test")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the build and check every omission.
+
+        Raises:
+            SystemExit: With the daily run status or for a missing build command.
+        """
+        from lesstests.suite.daily_jvm import DailyJvm
+
+        if len(args.suite) < 3 or args.suite[0] != "--":
+            raise SystemExit("Give a test command after --, for example -- mvn test")
+        try:
+            raise SystemExit(DailyJvm(args.plan, args.runner).run(args.suite[1:], args.classpath))
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+
+
 class CodeCeilingCommand:
     """Compare a saved selection study with a white box yardstick."""
 
@@ -1679,6 +1708,7 @@ COMMANDS: tuple[Command, ...] = (
     SelectCommand(),
     ReduceCommand(),
     DailyCommand(),
+    DailyJvmCommand(),
     CodeCeilingCommand(),
     MergeCommand(),
     PlanCommand(),
@@ -1715,6 +1745,7 @@ def main(argv: list[str] | None = None) -> None:
         "join",
         "reduce",
         "daily",
+        "daily-jvm",
         "looks",
         "repair",
         "postman",

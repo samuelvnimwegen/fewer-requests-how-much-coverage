@@ -1,10 +1,14 @@
 package lesstests;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import lesstests.SuiteMark.Outcome;
 import org.testng.IInvokedMethod;
 import org.testng.IInvokedMethodListener;
+import org.testng.IMethodInstance;
+import org.testng.IMethodInterceptor;
 import org.testng.ITestContext;
 import org.testng.ITestListener;
 import org.testng.ITestResult;
@@ -13,6 +17,20 @@ import org.testng.ITestResult;
 public final class TestNGMarks implements ITestListener, IInvokedMethodListener {
     private final Map<Thread, SuiteMark> pending = new HashMap<>();
     private final Map<String, Outcome> outcomes = new HashMap<>();
+
+    /** Return the original method instances in their original order. */
+    public static final class Daily implements IMethodInterceptor {
+        @Override
+        public List<IMethodInstance> intercept(List<IMethodInstance> methods, ITestContext context) {
+            List<IMethodInstance> kept = new ArrayList<>();
+            for (IMethodInstance instance : methods) {
+                var method = instance.getMethod();
+                String id = method.getTestClass().getName() + "#" + method.getMethodName();
+                if (!SuiteMark.omit(id)) kept.add(instance);
+            }
+            return kept;
+        }
+    }
 
     private SuiteMark start() {
         Thread thread = Thread.currentThread();
