@@ -54,6 +54,10 @@ sent directly to the API or find every encoded link.
 Use your own test data on a shared remote API. Changes by others during a run
 can change the answers and the tests that pass.
 
+## Recording Rails tests
+
+For Rails tests that call the application directly, see [Minitest and RSpec](rails.md).
+
 ## Recording a pytest suite
 
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
