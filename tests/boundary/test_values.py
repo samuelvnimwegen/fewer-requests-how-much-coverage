@@ -142,6 +142,8 @@ def test_a_random_number_without_limits_is_an_integer_of_32_bits() -> None:
         ({"type": "string", "enum": [None, "a", "xy"], "minLength": 2}, "a", ["xy"]),
         ({"type": "string", "minLength": 1, "maxLength": 2}, "🌿éa", ["🌿", "🌿é"]),
         ({"type": "integer", "minimum": 0, "enum": [True, 1, -1]}, 0, [1]),
+        ({"type": "integer", "enum": [1.0, 1.5, 2.0, True]}, 3, [1, 2]),
+        ({"type": "integer", "const": 3.0}, 4, [3]),
         ({"type": "number", "maximum": 1e-10, "minimum": 1e-10}, 1, [1e-10]),
     ],
 )
