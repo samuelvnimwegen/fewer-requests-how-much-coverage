@@ -9,6 +9,12 @@ import ssl
 import threading
 import time
 from dataclasses import dataclass
+from email.errors import (
+    FirstHeaderLineIsContinuationDefect,
+    MisplacedEnvelopeHeaderDefect,
+    MissingHeaderBodySeparatorDefect,
+)
+from email.message import Message
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader
 from ipaddress import ip_address
@@ -174,6 +180,16 @@ class _HttpsConnection(_RequestLine, http.client.HTTPSConnection):
     pass
 
 
+def _broken(headers: Message) -> bool:
+    """Check for a line that ends the parsing early, which would drop all headers after it.
+
+    Returns:
+        True if a header line has no name and colon in the right place.
+    """
+    lost = (MissingHeaderBodySeparatorDefect, FirstHeaderLineIsContinuationDefect, MisplacedEnvelopeHeaderDefect)
+    return any(isinstance(defect, lost) for defect in headers.defects)
+
+
 class _ForwardingHandler(BaseHTTPRequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
@@ -202,15 +218,28 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         try:
             if not super().parse_request():
                 return False
+            if _broken(self.headers):
+                self.send_error(400, "Broken header line")
+                return False
         finally:
             self.raw_requestline = line
         self.requestline = line.rstrip(b"\r\n").decode("latin-1")
         self.path = line.split()[1].decode("latin-1")
+        self._accepted = True
         return True
+
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        """Leave a row for a request that the parser refuses, since it never gets to the forwarding code."""
+        if not self._accepted or (code == 501 and (message or "").startswith("Unsupported method")):
+            start = b" ".join(self.raw_requestline[:200].split()[:2]).decode("latin-1")
+            reason = f"{code} {message or self.responses[code][0]}"
+            self._proxy.log.fail(f"The proxy refused {start}\n{reason}", self._proxy.log.request_time())
+        super().send_error(code, message, explain)
 
     def handle_one_request(self) -> None:
         """Release a stream after its exchange has been recorded."""
         self._stream: _Stream | None = None
+        self._accepted = False
         try:
             super().handle_one_request()
         finally:
@@ -416,6 +445,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 initial = self.headers
                 for count in range(101):
                     super().begin()
+                    if _broken(self.headers):
+                        raise http.client.HTTPException("The API sent a broken header line")
                     # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
                     if self.status == 101 or not 100 <= self.status < 200:
                         return
