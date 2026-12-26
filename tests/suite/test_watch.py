@@ -281,7 +281,7 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])["request_count"] == count
     assert (count, head.calls, head.unowned, join.unanswered, join.retried) == (1, [], 2, 1, 1)
     assert SuiteRecording.load(layout).unanswered == 1
-    assert (join.with_requests, join.incomplete) == ({"a"}, 0)
+    assert (join.with_requests, join.incomplete) == ({"a", "b"}, 0)
     exchanges.write_text(json.dumps({**json.loads(_exchange(7)), "incomplete": True}))
     join.write(tmp_path)
     assert (join.with_requests, join.incomplete) == ({"b"}, 1)
