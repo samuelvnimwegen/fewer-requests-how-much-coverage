@@ -124,6 +124,8 @@ If the tests call a Python app without opening a socket, record them in the pyte
 This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
 Flask and Werkzeug test clients, WebTest `TestApp` and django-webtest, Django `Client` and `AsyncClient`,
 Django REST framework `APIClient` and Django Ninja `TestClient` and `TestAsyncClient`.
+The same command works with Tornado's default client and a Tornado HTTP server started
+in the test process. The server can choose a fresh local port for each test.
 
 The same option records HTTP calls to aiohttp `TestServer` and `RawTestServer`, including
 `aiohttp_client` and `aiohttp_server` fixtures. They open real sockets on ports chosen at run time.
@@ -146,6 +148,12 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
   The plugin observes uploads through the end of the handler and response chunks before transport compression.
   A file sent directly by the operating system can bypass the writer. Its status is recorded but its
   body can be missing. A missing body of known positive length counts as an unfinished stream.
+* Tornado's `AsyncHTTPTestCase.fetch`, `http_server_client` and `jp_fetch` use the default
+  `SimpleAsyncHTTPClient`. The plugin checks the server port and records calls to `localhost`,
+  `127.0.0.1` or `::1`. It copies upload and response chunks as they pass the client, including
+  the body of each redirect before Tornado drops it. An HTTP error such as 404 has a row
+  even when `fetch` raises. A connection that fails before the response finishes counts as
+  unanswered. The curl client and servers in another process are outside this recording.
 * The direct recording only lists tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
   When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
