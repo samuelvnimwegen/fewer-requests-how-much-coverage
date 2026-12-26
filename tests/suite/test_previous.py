@@ -51,3 +51,45 @@ def test_failed_repair_keeps_old_runs_out_of_current_results(tmp_path: Path) -> 
     assert not (out / "runs/run-002").exists()
     assert notes.read_text() == "manual"
     assert len(list(out.glob("previous-*/runs/run-*/report.xml"))) == 2
+
+
+@pytest.mark.parametrize("filename", ["marks.jsonl", "exchanges.jsonl", "suite.jsonl", "empty"])
+def test_cut_recordings_say_how_to_retry(tmp_path: Path, filename: str, capsys: pytest.CaptureFixture[str]) -> None:
+    marks = tmp_path / "marks.jsonl"
+    marks.write_text('{"test":"t","outcome":"passed","start_ns":1,"end_ns":2}\n')
+    (tmp_path / "exchanges.jsonl").write_text('{"ns":2,"method":"GET","status":200,"target":"/a"}\n')
+    if filename in ("empty", "suite.jsonl"):
+        suite = tmp_path / "suite.jsonl"
+        suite.write_text("" if filename == "empty" else '{"tests":[')
+        command = ["reduce", "--recording", str(suite), "--out", str(tmp_path / "pick")]
+    else:
+        (tmp_path / filename).write_text('{"target":"')
+        command = ["join", "--run", str(tmp_path)]
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(command)
+    assert stopped.value.code == 2
+    assert "Record again in a fresh folder" in capsys.readouterr().err
+
+
+def test_repair_interrupt_gives_a_next_step(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    order = tmp_path / "order.txt"
+    order.write_text("test.py::test_a\n")
+    with (
+        patch("lesstests.repair.study.AloneStudy.repair", side_effect=KeyboardInterrupt),
+        pytest.raises(SystemExit) as stopped,
+    ):
+        cli.main(
+            [
+                "repair",
+                "--order",
+                str(order),
+                "--kept",
+                str(order),
+                "--out",
+                str(tmp_path / "checked"),
+                "--run",
+                "pytest {tests} --junitxml {report}",
+            ]
+        )
+    assert stopped.value.code == 130
+    assert "Run repair again" in capsys.readouterr().err

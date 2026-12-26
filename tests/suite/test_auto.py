@@ -119,6 +119,7 @@ except KeyboardInterrupt:
     command = [sys.executable, "-m", "lesstests", *project, "--", sys.executable, "-c", script]
     result = subprocess.run(command, timeout=15, capture_output=True)
     assert result.returncode == 128 + signal.SIGINT
+    assert b"Run auto again" in result.stderr
     assert b"Traceback" not in result.stderr
     assert Path("teardown").read_text() == "clean"
     pid, port = map(int, Path("running").read_text().split())

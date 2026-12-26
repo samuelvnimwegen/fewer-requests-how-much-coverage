@@ -55,6 +55,7 @@ async function run(runner, args, workers) {
       try {
         const output = path.join(dir, "results.json");
         const status = launch("jest/bin/jest", [...flags, "--json", "--outputFile=" + output]);
+        if (!fs.existsSync(output)) throw Error("No Jest report. Check the log. Run Jest again without bail.");
         checkFiles(JSON.parse(fs.readFileSync(output, "utf8")).testResults.map(result => result.name));
         return status;
       } finally {

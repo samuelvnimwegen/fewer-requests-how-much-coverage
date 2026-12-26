@@ -275,3 +275,10 @@ def test_phpunit_stopped_before_all_selected_cases_even_when_windows_and_xml_mat
     with pytest.raises(ValueError, match="PHPUnit stopped early"):
         PhpTests(["tests/Feature"]).record(tmp_path / "run")
     assert not (tmp_path / "run/suite.jsonl").exists()
+
+
+def test_a_truncated_phpunit_report_explains_how_to_retry(tmp_path: Path) -> None:
+    report = tmp_path / "result.xml"
+    report.write_text("<testsuite><testcase")
+    with pytest.raises(ValueError, match="Run PHPUnit again"):
+        PhpTests.results(report, 1)
