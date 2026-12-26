@@ -120,14 +120,16 @@ class JavaSuite:
 
     _PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
     _TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([\w$]+)(?![\w$])[^;{}]*\{")
+    _ARGS = r"\((?:[^()]|\([^()]*\))*\)"
+    _TEST = rf"@(?:org\.testng\.annotations\.)?Test\b(?P<args>\s*{_ARGS})?\s*"
+    _NEXT = rf"(?:@[\w.]+(?:\s*{_ARGS})?\s*)*"
+    _ACCESS = r"public|protected|private"
     TEST_METHOD = re.compile(
-        r"@Test\b(?P<args>\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*"
-        r"public\s+(?:final\s+)?void\s+(?P<name>[\w$]+)\s*\("
+        _TEST + _NEXT + rf"(?:(?:{_ACCESS}|static|final|synchronized|strictfp|default)\s+)*"
+        r"(?:<[^;{}()]+>\s*)?void\s+(?P<name>[\w$]+)\s*\("
     )
-    _CLASS_TEST = re.compile(
-        r"@Test\b(?:\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*(?:public\s+)?(?:(?:final|abstract)\s+)*class\b"
-    )
-    _DISABLED = re.compile(r"enabled\s*=\s*false")
+    _CLASS_TEST = re.compile(_TEST + _NEXT + rf"(?:(?:{_ACCESS}|static|final|abstract|strictfp)\s+)*class\b")
+    _DISABLED = re.compile(r"\benabled\s*=\s*(?:\(\s*)*false\b(?:\s*\))*\s*(?=,|$)")
 
     def __init__(self, project: Path, package: str) -> None:
         """Point at a package inside the project's `src/test/java`."""
@@ -169,7 +171,10 @@ class JavaSuite:
         java = MaskedJava(path.read_text(encoding="utf-8"))
         source = java.masked
         if self._CLASS_TEST.search(source):
-            raise ValueError(f"{path} puts @Test on the class, which lesstests does not support")
+            raise ValueError(
+                f"{path} puts @Test on the class. Move @Test and its settings to each test method "
+                "and leave helper methods unannotated"
+            )
         package = self._PACKAGE.search(source)
         prefix = f"{package.group(1)}." if package else ""
         return [
