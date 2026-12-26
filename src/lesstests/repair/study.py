@@ -150,6 +150,18 @@ class RepairReport:
         self.summary = summary
         self.display = display or Display()
 
+    def _code(self, test: str) -> str:
+        """Mark an id as code. More backticks than the id holds keep the mark whole.
+
+        Returns:
+            The id between backticks, with its credentials hidden.
+        """
+        text = self.display.cell(test, "Test")
+        if "`" not in text:
+            return f"`{text}`"
+        mark = "`" * (max(map(len, re.findall("`+", text))) + 1)
+        return f"{mark} {text} {mark}"
+
     def markdown(self) -> str:
         """Write what was red, what came back and whether the repaired list is green.
 
@@ -162,7 +174,7 @@ class RepairReport:
             f"{len(summary['red_in_some_runs'])} red in some runs only.",
         ]
         if needed := summary.get("no_report_without"):
-            names = ", ".join(f"`{self.display.cell(test, 'Test')}`" for test in needed)
+            names = ", ".join(map(self._code, needed))
             lines.append(f"The list gave no report without {names}. The repaired list has them back.")
         if summary["red_in_some_runs"]:
             lines.append("Intermittent failures do not block repair trials but still count in the final checks.")
@@ -170,10 +182,11 @@ class RepairReport:
             lines += ["", "| Red test | Candidates | Added back | Runs | Result |", "|---|---|---|---|---|"]
         for repair in summary["repairs"]:
             result = "repaired" if repair["repaired"] else "still red"
-            name = self.display.cell(repair["test"], "Test")
-            added = ", ".join(f"`{self.display.cell(test, 'Test')}`" for test in repair["added"]) or "nothing"
+
+            # A table row splits at a bar, even inside code.
+            name, *added = (self._code(test).replace("|", r"\|") for test in [repair["test"], *repair["added"]])
             lines.append(
-                f"| `{name}` | {len(repair['candidates'])} | {added} | {repair['runs']} "
+                f"| {name} | {len(repair['candidates'])} | {', '.join(added) or 'nothing'} | {repair['runs']} "
                 f"| {result}{'' if repair['finished'] else ', out of runs'} |"
             )
         if summary["green"]:
