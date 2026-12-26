@@ -80,7 +80,7 @@ class BenchRun:
             "version": self.version,
             "round": self.round,
             "position": self.position,
-            "seconds": round(self.seconds, 3),
+            "seconds": self.seconds,
             "outcomes": self.outcomes,
             "requests": self.requests,
             "errors": self.errors,
