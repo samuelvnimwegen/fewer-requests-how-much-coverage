@@ -51,7 +51,7 @@ class _ForwardingHandler(_RequestHandler):
                     self._proxy.changed.notify_all()
 
     def _forward(self) -> None:
-        self._abandoned = self._silent = False
+        self._abandoned = self._silent = self._told = False
         self._ending: bytes | None = None
         self._unframed = False
         self._write_error: OSError | None = None
@@ -299,7 +299,7 @@ class _ForwardingHandler(_RequestHandler):
             return HttpResponse(answer.status, answer.reason, headers, Body(body))
 
     def _await_answer(self, upstream: socket.socket) -> None:
-        """Wait for the answer to start. The API hears it when the client stops sending meanwhile.
+        """Wait for data from the API. It hears it when the client stops sending meanwhile.
 
         Raises:
             TimeoutError: If the API stays silent longer than its limit.
@@ -320,6 +320,7 @@ class _ForwardingHandler(_RequestHandler):
 
                 # The client may have left or may only be done sending. The API has to judge that, as without a proxy.
                 if ended:
+                    self._told = True
                     with contextlib.suppress(OSError):
                         upstream.shutdown(socket.SHUT_WR)
         raise TimeoutError("timed out")
@@ -409,8 +410,16 @@ class _ForwardingHandler(_RequestHandler):
             self._write_error = error
         data = bytearray(first)
         self._write_part(first)
+
+        listens = self._streams and self._upload is None and not self._told
+        waiting = selectors.DefaultSelector()
+        waiting.register(upstream, selectors.EVENT_READ)
         try:
-            while answer.length != 0 and (part := answer.read1(65536)):
+            while answer.length != 0:
+                if listens and not self._told and not waiting.select(0) and not self._holds(answer, upstream):
+                    self._await_answer(upstream)
+                if not (part := answer.read1(65536)):
+                    break
                 data.extend(part)
                 # Record before sending the final bytes that release a waiting test.
                 if answer.length == 0:
@@ -420,13 +429,21 @@ class _ForwardingHandler(_RequestHandler):
                 else:
                     self._write_part(part)
         except (OSError, http.client.IncompleteRead) as error:
-            if not stream.cut:
+            if not stream.cut and not (listens and self._told):
                 raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
+            stream.stop()
+        finally:
+            waiting.close()
+
+        # An API that stops since its client left halfway cut the answer, as the proxy does after a second.
+        if listens and self._told and answer.length:
+            stream.stop()
+
         # A length shows that a part is missing. An open stream has no such end, so its row stays normal.
         if stream.cut and answer.length:
             got = len(data)
             raise http.client.HTTPException(f"The answer stopped after {got} of {got + answer.length} bytes")
-        self._silent = stream.deadline is not None
+        self._silent = stream.deadline is not None or (listens and self._told)
         if stream.cut or self._write_error is not None:
             self._abandoned = True
             return bytes(data)
@@ -435,6 +452,23 @@ class _ForwardingHandler(_RequestHandler):
         if chunked:
             self._ending = b"0\r\n" + bytes(trailers) + b"\r\n"
         return bytes(data)
+
+    @staticmethod
+    def _holds(answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
+        """Look for data that was read before but not used, which a selector cannot see.
+
+        Returns:
+            True if a read has something to start with.
+        """
+        limit = upstream.gettimeout()
+        upstream.settimeout(0)
+        try:
+            held = answer.fp.peek(1)
+        finally:
+            upstream.settimeout(limit)
+
+        # Between two chunks the end of the last one is left, and a read would wait for the next.
+        return bool(held) and not (answer.chunked and answer.chunk_left == 0 and held == b"\r\n")
 
     @staticmethod
     def _arrived(answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
