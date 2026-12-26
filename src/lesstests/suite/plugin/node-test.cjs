@@ -106,6 +106,8 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
   stream.on("test:complete", data => {
     const item = stack.pop();
     if (stack.length !== data.nesting + 1 || item.name !== data.name) reject("Unexpected node:test completion");
+    // Node runs a test that a hook made but never reports it.
+    if (item.children.length) reject(`node:test did not report "${item.children[0].name}". Create it outside hooks.`);
     const skipped = data.skip !== undefined || data.todo !== undefined;
     const failed = !skipped && !data.details.passed;
     if (failed) {

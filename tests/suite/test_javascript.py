@@ -587,6 +587,23 @@ def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     assert "concurrency" in result.stderr
 
 
+def test_node_refuses_a_test_made_in_a_hook(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "late.cjs").write_text("""
+const { describe, it, before } = require("node:test");
+describe("suite", () => {
+  before(() => { it("late", () => {}); });
+  it("fixed", () => {});
+});
+""")
+    result = subprocess.run(
+        [*command, "--marks", "marks.jsonl", "--", "late.cjs"], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert result.returncode == 1
+    assert 'node:test did not report "late"' in result.stderr
+    assert (tmp_path / "marks.jsonl.status").read_text() == "started\n"
+
+
 def test_node_file_cleanup_cannot_leave_a_green_report(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "api.cjs").write_text("""

@@ -184,6 +184,7 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
 
 Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
 for `afterEach` even though Mocha already reported the test result.
+Create each test when its file loads. A test that a hook adds later gets no id, so the run stops with its name.
 
 ### Node's own test runner
 
@@ -201,6 +202,7 @@ process. Give each test a name. Use serial `test`, `describe`, `it` and awaited
 the id has an occurrence number so repeated names stay distinct. Only leaves
 get marks. Setup in a parent goes to the first child and cleanup to the last.
 Keep requests out of module loading since it shares the first test's window.
+Create tests outside hooks. Node runs a test from a hook without reporting it, so the helper stops there.
 
 ### Deno test
 
