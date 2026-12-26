@@ -50,6 +50,7 @@ class Pick:
         return (
             "Solver time limit reached. Cover not proven smallest. "
             f"{found} {tests} found, at least {self.lower_bound} {verb} needed.{note}"
+            " Increase --solver-seconds or omit it to run without a time limit."
         )
 
     def to_dict(self) -> dict[str, Any]:

@@ -46,6 +46,7 @@ def test_limited_cover_is_verified_and_labelled_everywhere(
         *((out / name).read_text() for name in ("reduction.md", "reduction.json", "report.md", "report.html")),
     ]:
         assert "not proven smallest" in text
+        assert "--solver-seconds" in text
         assert "2 tests found" in text
         assert "at least 1" in text
         assert "Smallest cover" not in text
@@ -169,3 +170,37 @@ def test_solver_warning_cannot_overwrite_keep_input(tmp_path: Path, monkeypatch:
     with pytest.raises(SystemExit):
         cli.main([*args, "--keep", str(keep), "--solver-seconds", "0.5"])
     assert keep.read_text() == "a\n"
+
+
+@pytest.mark.parametrize("incumbent", [None, [0, 1, 0]])
+def test_request_timeout_preserves_ids_and_recognizes_proven_cost(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], incumbent: list[float] | None
+) -> None:
+    args = _args(tmp_path)
+    tests = ["a", "b", "c"]
+    calls = [Call(test, "GET", "/x", 200) for test in [*tests, "c"]]
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(tmp_path / "suite.jsonl")
+    results = iter([_result(0, [1, 0, 0]), _result(1, incumbent)])
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: next(results))
+    cli.main([*args, "--solver-seconds", "1"])
+    assert next(results, None) is None
+    out = tmp_path / "out"
+    assert (out / "cover.txt").read_text() == ("b\n" if incumbent else "a\n")
+    assert "warning" not in json.loads((out / "reduction.json").read_text())["picks"]["cover"]
+    assert "not proven" not in capsys.readouterr().out
+    assert "Smallest cover" in (out / "report.md").read_text()
+    assert not (out / "reduction.md").exists()
+
+
+def test_request_timeout_does_not_certify_an_expensive_incumbent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _args(tmp_path)
+    tests = ["a", "b"]
+    calls = [Call(test, "GET", "/x", 200) for test in ["a", "b", "b"]]
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(tmp_path / "suite.jsonl")
+    results = iter([_result(0, [1, 0]), _result(1, [0, 1])])
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: next(results))
+    cli.main([*args, "--solver-seconds", "1"])
+    assert (tmp_path / "out" / "cover.txt").read_text() == "b\n"
+    assert "The request count may still improve." in capsys.readouterr().out
