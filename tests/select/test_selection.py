@@ -202,6 +202,8 @@ def test_prerequisites_change_the_optimum_instead_of_growing_the_pick() -> None:
     target = CoverageSet.union(candidates.values())
     needs = [(_test("dependent"), _test("setup"))]
     assert SmallestCover().select(candidates, requests, target, requires=needs) == [_test("other")]
+    timed = SmallestCover().solve(candidates, requests, target, requires=needs, seconds=10)
+    assert timed.tests == [_test("other")]
     matrix = CoverageMatrix(SuiteCoverage(candidates, target, {}), requests, candidates, requires=needs)
     assert CoverageSelector().select(matrix, 1) == [_test("other")]
 

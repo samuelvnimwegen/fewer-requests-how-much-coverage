@@ -1,13 +1,21 @@
 """Pick the tests of a smaller suite from a recording of any framework."""
 
 import json
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
+from lesstests.select.selection import (
+    Budget,
+    CoverageMatrix,
+    CoverageSelector,
+    CoverBudget,
+    CoverSolution,
+    SmallestCover,
+)
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteFile, SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
@@ -25,6 +33,21 @@ class Pick:
     requests: int
     items: Counter[str]
     only_keep: int | None = None
+    lower_bound: int | None = None
+
+    @property
+    def warning(self) -> str:
+        """Explain an unfinished cover without claiming a minimum."""
+        if self.lower_bound is None:
+            return ""
+        found = len(self.tests)
+        tests = "test" if found == 1 else "tests"
+        verb = "is" if self.lower_bound == 1 else "are"
+        note = " The request count may still improve." if found == self.lower_bound else ""
+        return (
+            "Solver time limit reached. Cover not proven smallest. "
+            f"{found} {tests} found, at least {self.lower_bound} {verb} needed.{note}"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the pick into JSON friendly counts.
@@ -32,9 +55,15 @@ class Pick:
         Returns:
             The number of tests and requests, and the kept items per family.
         """
-        counts = {"tests": len(self.tests), "requests": self.requests, "items": dict(sorted(self.items.items()))}
+        counts: dict[str, Any] = {
+            "tests": len(self.tests),
+            "requests": self.requests,
+            "items": dict(sorted(self.items.items())),
+        }
         if self.only_keep is not None:
             counts["only_keep"] = self.only_keep
+        if self.lower_bound is not None:
+            counts.update(proven=False, lower_bound=self.lower_bound, warning=self.warning)
         return counts
 
 
@@ -45,18 +74,20 @@ class RemainingItems:
     per_test: dict[str, ItemSet]
     tests: list[str]
 
-    def choose(self, budget: Budget | CoverBudget, requests: dict[str, int], fixed: int) -> list[str]:
+    def choose(
+        self, budget: Budget | CoverBudget, requests: dict[str, int], fixed: int, seconds: float | None
+    ) -> CoverSolution[str]:
         """Fill the remaining places without giving credit twice for an item.
 
         Returns:
-            The additional tests.
+            The additional tests and any lower bound on their count.
 
         Raises:
             ValueError: If the listed tests and remaining checks do not fit the budget.
         """
         if isinstance(budget, CoverBudget):
             target = ItemSet(frozenset(item for reached in self.per_test.values() for item in reached.items))
-            return SmallestCover().select(self.per_test, requests, target)
+            return SmallestCover().solve(self.per_test, requests, target, seconds=seconds)
         size = budget.size(len(self.tests) + fixed)
         if fixed > size:
             raise ValueError(
@@ -65,7 +96,7 @@ class RemainingItems:
             )
         matrix = CoverageMatrix(self, requests, self.tests)
         required = frozenset(item for item in matrix.items if item[0] == "check")
-        return CoverageSelector().select(matrix, size - fixed, required=required)
+        return CoverSolution(CoverageSelector().select(matrix, size - fixed, required=required, seconds=seconds))
 
 
 class SuitePicker:
@@ -82,13 +113,17 @@ class SuitePicker:
         *,
         checks: "CheckedAnswers | None" = None,
         openapi: OpenApiRoutes | None = None,
+        solver_seconds: float | None = None,
         required_tests: frozenset[str] = frozenset(),
     ) -> None:
         """Read the items and build the pool.
 
         Raises:
-            ValueError: If a listed test is outside the pool or the pool has ambiguous ids with a keep list.
+            ValueError: For an invalid solver time limit, ambiguous ids or a listed test outside the pool.
         """
+        if solver_seconds is not None and (not math.isfinite(solver_seconds) or solver_seconds <= 0):
+            raise ValueError("The solver needs a positive finite number of seconds")
+        self.solver_seconds = solver_seconds
         self.recording = recording
         self.traffic = TrafficItems(recording, source, checks.per_test if checks else None, openapi)
         self.checks = checks
@@ -126,21 +161,32 @@ class SuitePicker:
         return self.traffic.of(self.tests)
 
     def pick(self, budget: Budget | CoverBudget) -> Pick:
-        """Pick the smallest cover, or the share of the pool with the most items.
+        """Pick a cover or the share of the pool with the most items.
 
         Returns:
             The pick. Both selectors break a tie by the fewest requests.
+
+        Raises:
+            RuntimeError: If the returned cover misses any item or contradicts the solver bound.
         """
-        chosen = self.remaining.choose(budget, self.requests, len(self.required_tests))
-        chosen.extend(self.required_tests)
+        solution = self.remaining.choose(budget, self.requests, len(self.required_tests), self.solver_seconds)
+        chosen = [*solution.tests, *self.required_tests]
+        lower_bound = solution.lower_bound
+        if isinstance(budget, CoverBudget):
+            if self.traffic.of(chosen).items != self.target.items:
+                raise RuntimeError("The solver's candidate did not cover every item. No new pick was written.")
+            if lower_bound is not None:
+                if lower_bound > len(solution.tests):
+                    raise RuntimeError("The solver returned a cover smaller than its lower bound.")
+                lower_bound += len(self.required_tests)
         kept = set(chosen)
         in_order = [test for test in self.recording.tests if test in kept]
         only_keep = None
         if self.required_tests:
-            usual = self.pool.choose(budget, self.requests, 0)
+            usual = self.pool.choose(budget, self.requests, 0, self.solver_seconds).tests
             only_keep = len(self.required_tests.difference(usual))
         requests = sum(self.requests[test] for test in chosen)
-        return Pick(budget.label, in_order, requests, self.families(chosen), only_keep)
+        return Pick(budget.label, in_order, requests, self.families(chosen), only_keep, lower_bound)
 
     def families(self, tests: list[str]) -> Counter[str]:
         """Count the items some tests reach, per family.
@@ -170,6 +216,11 @@ class SuitePicker:
             # A saved label is data. Only a budget can name an output file.
             if re.fullmatch(r"cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%", label):
                 (out / f"{label.removesuffix('%')}.txt").unlink(missing_ok=True)
+        status = out / "reduction.md"
+        if status.is_file() and not status.is_symlink():
+            with status.open("rb") as stream:
+                if stream.readline(64).strip() == b"# REST API cover status":
+                    status.unlink()
         markdown = out / "report.md"
         if markdown.is_file() and not markdown.is_symlink():
             with markdown.open("rb") as stream:
@@ -213,6 +264,9 @@ class SuitePicker:
         if self.required_tests:
             summary["required_tests"] = len(self.required_tests)
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        if any(pick.warning for pick in picks):
+            text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()
+            (out / "reduction.md").write_text(text, encoding="utf-8")
         if report:
             from lesstests.suite.report import PickReport
 
@@ -261,6 +315,9 @@ class ReductionReport:
                     f"{budget} includes {pick['only_keep']} of {self.summary['required_tests']} listed tests "
                     "only because of --keep. The comparison uses the pick without the list."
                 )
+        for pick in self.summary["picks"].values():
+            if "warning" in pick:
+                lines.extend(["", pick["warning"]])
         return "\n".join(lines) + "\n"
 
     @staticmethod

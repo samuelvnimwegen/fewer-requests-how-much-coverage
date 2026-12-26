@@ -958,6 +958,7 @@ class ReduceCommand:
         """Declare the recording file, the output folder and the budgets."""
         self.add_pick_options(parser)
         parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
+        parser.add_argument("--solver-seconds", type=float, help="time limit per solver call, unlimited by default")
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
         parser.add_argument("--keep", type=Path, help="test ids to include in every pick, one per line")
@@ -980,7 +981,7 @@ class ReduceCommand:
             raise ValueError(f"--keep file {path} has no test ids.")
         if out.is_dir():
             for file in out.iterdir():
-                output = file.name in {"reduction.json", "report.md", "report.html", "limits.json"}
+                output = file.name in {"reduction.json", "reduction.md", "report.md", "report.html", "limits.json"}
                 pick = re.fullmatch(r"(?:order|cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?)\.txt", file.name)
                 if (output or pick) and file.is_file() and file.samefile(path):
                     raise ValueError(f"--keep file {path} is also a reduction output. Use another folder.")
@@ -999,7 +1000,7 @@ class ReduceCommand:
         """Write one list of test ids per budget and print the summary.
 
         Raises:
-            SystemExit: If the input is missing fields from the joined recording.
+            SystemExit: If the input is missing fields or the solver cannot produce a usable result.
             ValueError: If a base path has no description.
         """
         from lesstests.select.selection import CoverBudget
@@ -1019,7 +1020,14 @@ class ReduceCommand:
 
                 checks = CheckedAnswers.read(args.looks, args.recording, recording, source)
             routes = OpenApiRoutes.load(args.openapi, calls, args.base_path) if args.openapi else None
-            return SuitePicker(recording, source, checks=checks, openapi=routes, required_tests=required_tests)
+            return SuitePicker(
+                recording,
+                source,
+                checks=checks,
+                openapi=routes,
+                required_tests=required_tests,
+                solver_seconds=args.solver_seconds,
+            )
 
         try:
             if args.recording.is_file():
@@ -1032,7 +1040,10 @@ class ReduceCommand:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
-        summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
+        try:
+            summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
+        except RuntimeError as error:
+            raise SystemExit(f"reduce: {error}") from error
         print(ReductionReport(summary).markdown())
 
 

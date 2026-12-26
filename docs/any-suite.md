@@ -467,10 +467,11 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `--looks` | Keep every observed check from [looks](commands.md#looks) on this same recording |
 | `--report` | Explain the picks and the limits of each percentage budget |
 | `--keep` | File of test ids to include in every pick, one per line |
-| `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep. Each budget needs a distinct label. |
+| `--solver-seconds` | Optional positive time limit in seconds for each solver call, unlimited by default |
+| `--budgets` | `cover` (the default) to keep every item with as few tests as possible, or percentages of the pool to keep. Each budget needs a distinct label. |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
-* `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
+* By default `cover` keeps every item a test of the pool reaches with the fewest tests, then the fewest requests. A percentage keeps that share of the pool with the most items, then the fewest requests. Both use the selectors of `select`.
 * The request count of a pick is an estimate. The setup requests of a shared fixture count for the first test that used it and its cleanup requests for the last, so a pick that drops those tests and keeps another user of the fixture sends a few more.
 * A pick is made from the recording alone. Nothing here runs the smaller suite, so a kept test can still need a dropped one.
 
@@ -482,6 +483,26 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 
 When reusing an output folder, `reduce` removes obsolete pick lists named in the previous
 `reduction.json` and replaces the previous reduction report. Use a separate folder to keep both runs.
+
+### Limiting solver time
+
+Some sets of overlapping requests take a long time to solve. For example, use
+`--solver-seconds 30` to allow each solver call up to 30 seconds. This is
+separate from any limit on running tests. A cover can need two calls, one
+for the fewest tests and one for the fewest requests. Each percentage and
+its optional report can start more calls. The whole command can take longer.
+
+If time runs out, `reduce` checks that the cover it found still keeps every
+item. The terminal, `reduction.md`, `reduction.json` and any requested report
+show the number it found and a lower bound. For example, 33 tests found and
+at least 25 needed means the actual minimum could be anywhere from 25 to 33.
+If the bounds agree, the size is known but a different cover may need fewer
+requests. A timed pick can differ between machines or between runs.
+
+When no cover is found in time, or a percentage pick cannot be proven, the
+command stops without writing new lists. A report shows an unproven limit
+as Unknown and uses `null` in `limits.json`. Without a time limit, both
+cover objectives must finish before the command writes the cover.
 
 ### Keep observed checks
 
