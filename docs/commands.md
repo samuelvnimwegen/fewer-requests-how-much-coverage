@@ -733,7 +733,8 @@ A pick is made from a recording, so nothing has run it yet. A kept test can need
 ```bash
 uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
     --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
-    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::' &&
+    cat runs/vault/repair/repaired.txt
 ```
 
 | Option | What it does |
@@ -754,7 +755,13 @@ What it does:
 1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that fails only some initial runs does not block a repair trial. It still counts in the final checks.
 2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test passes, it tries smaller groups by halves. It only keeps a group when the target, every added test and the previously passing tests still pass. This can miss a smaller alternative.
 3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
-4. It runs the repaired list twice and says whether it is green. If the checks are incomplete and none showed a failure, the verdict is unverified.
+4. If the list changed, it runs the repaired list twice. Otherwise it uses the first checks again. If the checks are incomplete and none showed a failure, the verdict is unverified.
+
+Use `&&` as above to take the next step only if every final check passed.
+A red or unverified list gives exit code 1. You can still inspect the list and the summary.
+If the initial runs gave no usable result, only the run logs are available.
+A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
+if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
 | File in `--out` | What it holds |
 |---|---|

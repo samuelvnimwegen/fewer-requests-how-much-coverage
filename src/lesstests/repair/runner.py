@@ -10,7 +10,7 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import IO, Protocol
@@ -129,6 +129,7 @@ class CommandRunner:
     runs: int = 0
     environment: dict[str, str] | None = None
     strict: bool = False
+    explain_missing: bool = field(default=False, kw_only=True)
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -165,14 +166,31 @@ class CommandRunner:
         # One pass, so a test id that holds the text of a mark is never filled in itself.
         command = re.sub(r"\{(tests|file|reports?)\}", lambda match: marks[match.group(1)], self.command)
         with private_file(run / "output.txt") as log:
-            if self.before and self._shell(self.before, log) != 0:
-                raise RuntimeError(f"The reset command failed or ran out of time, see {run}")
+            if self.before:
+                reset = self._shell(self.before, log)
+                if reset is None:
+                    self._timeout(log, "reset command")
+                if reset != 0:
+                    raise RuntimeError(f"The reset command failed, see {run}")
 
             # A nonzero exit can still leave a usable report for failed tests.
             code = self._shell(command, log)
             if code is None:
+                self._timeout(log, "runner")
                 return None
+            if self.explain_missing and not report.exists():
+                self._explain(log, "The runner wrote no report. Check --run and the report path.")
         return self.result(report, tests, code)
+
+    def _timeout(self, log: IO[str], name: str) -> None:
+        unit = "second" if self.timeout == 1 else "seconds"
+        self._explain(log, f"The {name} timed out after {self.timeout:g} {unit}. Raise --timeout to allow more time.")
+
+    def _explain(self, log: IO[str], message: str) -> None:
+        """Keep the reason for a missing result with the output the runner already wrote."""
+        print(f"\n{message}", file=log)
+        path = self.folder / f"run-{self.runs:03d}" / "output.txt"
+        print(f"{message} See {path}.", file=sys.stderr)
 
     def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
         """Read a completed run.
