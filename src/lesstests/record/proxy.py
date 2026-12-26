@@ -79,6 +79,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
     protocol_version = "HTTP/1.1"
+    # Headers and body are separate writes. Waiting for the header ACK stalls persistent clients.
+    disable_nagle_algorithm = True
 
     @property
     def _proxy(self) -> _LoggingServer:
