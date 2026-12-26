@@ -245,8 +245,8 @@ class SuiteFile:
         self._initial = self._version()
         line = next((line for line in iter(file.readline, "") if line.strip()), None)
         if line is None:
-            raise ValueError(f"{file.name} holds no head line")
-        raw = json.loads(line)
+            raise ValueError(f"{file.name} holds no head line. Record again in a fresh folder.")
+        raw = self._decode(line)
         if not isinstance(raw, dict):
             raise ValueError(f"{file.name} needs a recording head object")
         self._raw_head = raw
@@ -260,6 +260,22 @@ class SuiteFile:
         self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], int(raw.get("unowned", 0)))
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
+
+    def _decode(self, line: str) -> Any:
+        """Read one line from the recording.
+
+        Returns:
+            The decoded JSON value.
+
+        Raises:
+            ValueError: If a line is malformed or incomplete.
+        """
+        try:
+            return json.loads(line)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"Invalid JSON in {self.file.name}. Check free space. Record again in a fresh folder."
+            ) from error
 
     def _version(self) -> tuple[int, int, int] | None:
         if not self.file.seekable():
@@ -309,7 +325,7 @@ class SuiteFile:
         self.requests.clear()
         for line in self.file:
             if line.strip():
-                call = Call.from_dict(json.loads(line))
+                call = Call.from_dict(self._decode(line))
                 self.requests[call.test] += 1
                 yield call
                 if self._remember:

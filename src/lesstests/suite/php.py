@@ -59,7 +59,11 @@ class PhpTests:
             ValueError: If a case is ambiguous or the process failed outside the tests.
         """
         outcomes: dict[str, str] = {}
-        for case in ET.parse(report).iter("testcase"):
+        try:
+            xml = ET.parse(report)
+        except ET.ParseError as error:
+            raise ValueError("Incomplete or invalid JUnit XML. Check the test log. Run PHPUnit again.") from error
+        for case in xml.iter("testcase"):
             owner, name = case.get("classname"), case.get("name")
             test = f"{owner}#{name}"
             if not owner or not name or test in outcomes or test.splitlines() != [test] or test.strip() != test:

@@ -843,3 +843,14 @@ exports.createVitest = async () => ({
     env = dict(os.environ, SETTING=setting)
     result = subprocess.run(command, cwd=tmp_path, capture_output=True, check=False, env=env)
     assert result.returncode and b"Select only Node test projects" in result.stderr
+
+
+def test_jest_bail_without_a_report_explains_how_to_retry(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/jest/bin"
+    package.mkdir(parents=True)
+    (package / "jest.js").write_text("process.exitCode = 1;")
+    command = [node, Watch.plugin_folder() / "run.cjs", "jest", "--marks", "marks", "--", "--bail"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "Run Jest again without bail" in result.stderr
+    assert "ENOENT" not in result.stderr

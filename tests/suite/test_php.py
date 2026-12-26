@@ -261,3 +261,10 @@ def test_pest_keeps_the_failed_example_when_a_laravel_exception_escapes(
     message = capsys.readouterr().out
     assert "3 requests in 4 Pest tests" in message
     assert "1 with no answer" in message
+
+
+def test_a_truncated_phpunit_report_explains_how_to_retry(tmp_path: Path) -> None:
+    report = tmp_path / "result.xml"
+    report.write_text("<testsuite><testcase")
+    with pytest.raises(ValueError, match="Run PHPUnit again"):
+        PhpTests.results(report, 1)

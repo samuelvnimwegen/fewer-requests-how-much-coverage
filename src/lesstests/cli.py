@@ -634,6 +634,7 @@ class AutoCommand:
             )
             code = run.run(suite, args.budget, args.repair, args.before)
         except KeyboardInterrupt:
+            print("Interrupted. Run auto again with a fresh --out folder.", file=sys.stderr)
             raise SystemExit(130) from None
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
@@ -687,6 +688,7 @@ class JoinCommand:
 
         Raises:
             SystemExit: If the suite left no marks file or a required field is invalid.
+            ValueError: If the marks or exchanges contain invalid JSON.
         """
         from lesstests.previous import PreviousResults
         from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
@@ -708,6 +710,11 @@ class JoinCommand:
         try:
             join = SuiteJoin.read(args.run / MARKS)
             recording, owned = join.write(args.run)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "Invalid JSON in marks.jsonl or exchanges.jsonl. Check free space and use one writer per file. "
+                "Record again in a fresh folder."
+            ) from error
         except (KeyError, TypeError) as error:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
@@ -1971,6 +1978,9 @@ class RepairCommand:
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:
             summary = study.repair(args.out)
+        except KeyboardInterrupt:
+            print("Interrupted. Run repair again before using the repaired list.", file=sys.stderr)
+            raise SystemExit(130) from None
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
         print(RepairReport(summary).markdown())
