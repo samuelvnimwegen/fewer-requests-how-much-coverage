@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 from lesstests.suite.watch import Watch
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
@@ -20,7 +21,7 @@ const work = files => {
   for (const file of files) {
     if (process.env.EDIT === file) fs.appendFileSync(file, "\n");
     const marks = new Marks(), tests = [];
-    if (file === "c.test.js") require(path.resolve("helper.js"));
+    if (file === process.env.NO_MARKS) continue;
     for (const line of fs.readFileSync(file, "utf8").split("\n").filter(Boolean)) {
       const [title, outcome] = line.split(" ");
       const test = { title: file === process.env.RENAME ? title + "2" : title, outcome: process.env[title] || outcome };
@@ -86,15 +87,27 @@ class DailySuite:
         (root / "b.test.js").write_text("copy passed\nown passed\n")
         (root / "c.test.js").write_text("owner passed\n")
         (root / "helper.js").write_text("exports.checks = 2;\n")
-        self.copy, own, self.owner = (
+        self.copy, self.own, self.owner = (
             f"{runner}#b.test.js/copy@1",
             f"{runner}#b.test.js/own@1",
             f"{runner}#c.test.js/owner@1",
         )
-        digests = {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in ("b.test.js", "c.test.js")}
-        sources = {self.copy: digests["b.test.js"], own: digests["b.test.js"], self.owner: digests["c.test.js"]}
-        plan = {"version": 1, "recorded": 1, "sources": sources, "dropped": {self.copy: [self.owner]}}
-        (root / "daily.json").write_text(DailyPlan.encode(plan))
+        (root / "daily.json").write_text(self.plan(self.copy))
+
+    def plan(self, *dropped: str) -> str:
+        """Leave out tests that `owner` covers.
+
+        Returns:
+            The text of the plan for the files as they are now.
+        """
+        digests = {
+            name: hashlib.sha256((self.root / name).read_bytes()).hexdigest() for name in ("b.test.js", "c.test.js")
+        }
+        sources = {self.copy: digests["b.test.js"], self.own: digests["b.test.js"], self.owner: digests["c.test.js"]}
+        opened = {"helper.js": OpenedFiles.digest(self.root, "helper.js")}
+        covers = {test: [self.owner] for test in dropped}
+        plan = {"version": 1, "recorded": 1, "sources": sources, "opened": opened, "dropped": covers}
+        return DailyPlan.encode(plan)
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         """Start the daily run.
@@ -143,13 +156,26 @@ def test_a_copy_runs_when_its_covering_file_does_not_run_unchanged(suite: DailyS
     assert "0 left out" in result.stdout
 
 
-@pytest.mark.xfail(strict=True, reason="The plan does not list the helpers of a JavaScript file yet")
 def test_a_copy_runs_when_a_helper_of_its_covering_file_changed(suite: DailySuite) -> None:
-    # The covering test stays green and unchanged, but it can check less than before.
+    # The file of the covering test stays the same, but the test can check less than before.
     (suite.root / "helper.js").write_text("exports.checks = 1;\n")
     result = suite.run()
     assert result.returncode == 0, result.stderr
-    assert "0 left out" in result.stdout
+    assert "since helper.js changed" in result.stdout
+    assert "3 ran, 0 left out" in result.stdout
+
+
+def test_a_file_can_have_all_its_tests_left_out(suite: DailySuite) -> None:
+    (suite.root / "daily.json").write_text(suite.plan(suite.copy, suite.own))
+    result = suite.run()
+    assert result.returncode == 0, result.stderr
+    assert "1 ran, 2 left out" in result.stdout
+
+
+def test_a_jest_file_without_marks_still_fails(tmp_path: Path) -> None:
+    result = DailySuite(tmp_path, "jest").run(NO_MARKS="b.test.js")
+    assert result.returncode == 1
+    assert "No test marks for" in result.stderr
 
 
 @pytest.mark.parametrize(

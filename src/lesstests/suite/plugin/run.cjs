@@ -10,7 +10,9 @@ function checkFiles(files) {
   for (const line of lines) {
     const row = JSON.parse(line);
     if (row.error) throw new Error(row.error);
-    if (row.start_ns != null) starts.add(row.test.split("#")[1].split("/")[0]);
+
+    // A daily run can leave out every test of a file. Its worker still writes a row for each of them.
+    if (row.start_ns != null || row.outcome === "omitted") starts.add(row.test.split("#")[1].split("/")[0]);
   }
   for (const file of files) {
     const id = encodeURIComponent(path.relative(process.cwd(), file));
