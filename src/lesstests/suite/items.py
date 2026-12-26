@@ -48,7 +48,9 @@ class Parameters:
         """
         for request in requests:
             query = urlsplit(request.exchange.request.target).query
-            for name in sorted({name for name, _ in parse_qsl(query, keep_blank_values=True)}):
+            for name in sorted(
+                {name for name, _ in parse_qsl(query, keep_blank_values=True, errors="surrogateescape")}
+            ):
                 yield request.operation, name
 
 
