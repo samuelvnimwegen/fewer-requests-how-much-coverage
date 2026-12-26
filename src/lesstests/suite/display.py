@@ -3,7 +3,7 @@
 import json
 import re
 from typing import Any
-from urllib.parse import parse_qsl, unquote
+from urllib import parse
 
 from lesstests.privacy import CREDENTIAL, message
 from lesstests.suite.layout import Call, SuiteRecording, SuiteSource
@@ -25,7 +25,7 @@ class Display:
                 if value is not None:
                     self._json(value)
                 else:
-                    self._pairs(parse_qsl(Call.plain(body, coding).decode("utf-8", "replace")))
+                    self._form(Call.plain(body, coding))
 
         self.values.discard("")
         number = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
@@ -37,6 +37,20 @@ class Display:
         for name, value in pairs:
             if CREDENTIAL.fullmatch(name) and value:
                 self._remember(value)
+
+    def _form(self, data: bytes) -> None:
+        # ASCII separators cannot split a UTF-8 character. Decode only values with a credential name.
+        for field in data.split(b"&"):
+            name, _, value = field.partition(b"=")
+            if not value:
+                continue
+            try:
+                label = name.decode("utf-8")
+            except UnicodeDecodeError:
+                # The replacement character in the decoded name cannot match CREDENTIAL.
+                continue
+            if CREDENTIAL.fullmatch(parse.unquote_plus(label)):
+                self._remember(parse.unquote_plus(value.decode("utf-8", "replace")))
 
     def _json(self, root: Any) -> None:
         pending = [(root, False)]
@@ -68,7 +82,7 @@ class Display:
             The printable cell.
         """
         text = str(value)
-        decoded = unquote(text)
+        decoded = parse.unquote(text)
         if column.startswith("Operation"):
             parts = decoded.partition(" ")[2].split("/")
         elif column == "Detail":

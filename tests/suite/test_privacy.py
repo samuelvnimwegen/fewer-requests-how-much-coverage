@@ -246,3 +246,50 @@ def test_export_and_daily_plan_are_private_and_exclusive(tmp_path: Path) -> None
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
         with pytest.raises(FileExistsError):
             save(target)
+
+
+def test_display_skips_decoding_an_unrelated_upload_but_reads_later_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from urllib import parse
+
+    from lesstests.suite.display import Display
+
+    unquote = parse.unquote_plus
+    decoded = []
+
+    def observe(value: str, *args, **kwargs) -> str:
+        decoded.append(len(value))
+        return unquote(value, *args, **kwargs)
+
+    monkeypatch.setattr(parse, "unquote_plus", observe)
+    data = b"upload=" + b"%fe+" * 65536 + b"&%61uth%5FtoKen=example%2Bvalue%3D%26&password=example+space"
+    display = Display(SuiteRecording([], {}, [Call("login", "POST", "/x", 200, gzip.compress(data))]))
+    assert 0 < max(decoded) < 100
+    assert display.cell("example+value=&", "Command") == "(hidden)"
+    assert display.cell("example space", "Command") == "(hidden)"
+
+
+def test_display_reads_form_fields_in_malformed_binary_and_unicode_bodies() -> None:
+    from lesstests.suite.display import Display
+
+    call = Call(
+        "login",
+        "POST",
+        "/x",
+        200,
+        b"\xe2&api-%E2%84%AAey=example%FFafter&password=example=more&&",
+        b"\xffpass=skip&cooKie=id%3Dexample_cookie%3B+HttpOnly&token=example\xfe",
+    )
+    display = Display(SuiteRecording([], {}, [call]))
+    for value in ("example�after", "example=more", "example_cookie", "example�"):
+        assert display.cell(value, "Command") == "(hidden)"
+
+
+def test_display_decodes_labelled_form_before_matching_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.http.coding import Brotli
+    from lesstests.suite.display import Display
+
+    monkeypatch.setattr(Brotli, "read", staticmethod(lambda data: b"%74oken=example%2Bvalue" if data == b"br" else None))
+    call = Call("login", "POST", "/x", 200, b"br", codings=("br", ""))
+    assert Display(SuiteRecording([], {}, [call])).cell("example+value", "Command") == "(hidden)"
