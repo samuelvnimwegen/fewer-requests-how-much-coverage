@@ -338,3 +338,32 @@ def test_auto_records_ktor_when_the_build_has_its_test_host_and_no_spring(
     monkeypatch.setattr(Listener, "build", lambda *args, client: clients.append(client))
     suite_for(["./gradlew", "test"], "junit").recording(tmp_path / "run", {}, in_process=True)
     assert clients == [client]
+
+
+@pytest.mark.parametrize(
+    ("command", "options"),
+    [
+        ("node --test", []),
+        ("npx tsx --test", ["--import", "tsx"]),
+        ("node --import tsx --env-file=.env --test", ["--import", "tsx", "--env-file=.env"]),
+    ],
+)
+def test_node_test_keeps_the_loader_of_a_typescript_suite(tmp_path: Path, command: str, options: list[str]) -> None:
+    from lesstests.suite.runners import suite_for
+
+    suite = suite_for([*shlex.split(command), "a.test.ts", "b.test.ts"])
+    args = suite.recording(tmp_path, {}, in_process=True)
+    assert args[: len(options) + 1] == ["node", *options]
+    assert args[len(options) + 2 :] == ["node", "--in-process", str(tmp_path), "--", "a.test.ts", "b.test.ts"]
+    runner = suite.runner("", tmp_path, {}, None)
+    assert shlex.split(runner.command)[: len(options) + 1] == ["node", *options]
+
+
+@pytest.mark.parametrize(
+    "command", ["node a.js", "tsx a.ts", "tsx --test", "node --test --watch a.js", "node --test-only --test a.js"]
+)
+def test_node_test_refuses_a_command_it_cannot_repeat(command: str) -> None:
+    from lesstests.suite.runners import suite_for
+
+    with pytest.raises(ValueError, match="explicit test files after"):
+        suite_for(shlex.split(command))

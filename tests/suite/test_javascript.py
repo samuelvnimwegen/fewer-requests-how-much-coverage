@@ -1057,3 +1057,16 @@ def test_jest_bail_without_a_report_explains_how_to_retry(node: str, tmp_path: P
     assert result.returncode == 1
     assert "Run Jest again without bail" in result.stderr
     assert "ENOENT" not in result.stderr
+
+
+def test_node_worker_gets_the_loader_of_the_launcher(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "loader.cjs").write_text("""
+const { registerHooks } = require("node:module");
+registerHooks({ resolve: (name, context, next) => next(name === "./lib.js" ? "./lib.cjs" : name, context) });
+""")
+    (tmp_path / "lib.cjs").write_text("module.exports = 1;")
+    (tmp_path / "api.mjs").write_text('import { test } from "node:test"; import "./lib.js"; test("one", () => {});')
+    args = [command[0], "--require", "./loader.cjs", *command[1:], "--in-process", "run", "--", "api.mjs"]
+    subprocess.run(args, cwd=tmp_path, check=True, timeout=30)
+    assert [mark.test for mark in SuiteJoin.read(tmp_path / "run/marks.jsonl").marks] == ["node#api.mjs/one@1"]
