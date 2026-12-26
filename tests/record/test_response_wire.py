@@ -1,10 +1,13 @@
+import select
 import socket
+import struct
 import threading
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
+from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, RecordingProxy
 
 
@@ -64,3 +67,149 @@ def test_interim_limit_does_not_count_the_final_reply(
     assert f"HTTP/1.1 {expected} ".encode() in reply
     assert len(exchanges) == (expected == 200)
     assert len(errors) == (expected == 502)
+
+
+@pytest.mark.parametrize("framing", ["chunked", "length", "close"])
+def test_client_receives_an_event_before_the_service_finishes(
+    api: Address, monkeypatch: pytest.MonkeyPatch, framing: str
+) -> None:
+    release = threading.Event()
+    first, last = b"data: 1\n\n", b"data: 2\n\n"
+
+    def reply(handler: _Api) -> None:
+        handler.send_response_only(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        if framing == "chunked":
+            handler.send_header("Transfer-Encoding", "chunked")
+            handler.send_header("Trailer", "X-Total")
+        elif framing == "length":
+            handler.send_header("Content-Length", str(len(first + last)))
+        handler.end_headers()
+        handler.wfile.write(b"9\r\n" + first + b"\r\n" if framing == "chunked" else first)
+        release.wait(5)
+        handler.wfile.write(b"9\r\n" + last + b"\r\n0\r\nX-Total: 2\r\n\r\n" if framing == "chunked" else last)
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=2) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET /events HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        try:
+            assert stream.readline().startswith(b"HTTP/1.1 200")
+            while stream.readline().strip():
+                pass
+            if framing == "chunked":
+                assert stream.readline() == b"9\r\n"
+            assert stream.read(len(first)) == first
+        finally:
+            release.set()
+        tail = stream.read()
+        if framing == "chunked":
+            assert tail == b"\r\n9\r\n" + last + b"\r\n0\r\nX-Total: 2\r\n\r\n"
+        else:
+            assert tail == last
+        exchanges, errors = proxy.log.take()
+    assert not errors
+    assert [entry.response.body.data for entry in exchanges] == [first + last]
+
+
+def test_proxy_keeps_the_whole_answer_when_the_client_stops_reading(
+    api: Address, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = threading.Event()
+    logged = threading.Event()
+
+    def reply(handler: _Api) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")
+        release.wait(5)
+        handler.wfile.write(b"3\r\ntwo\r\n5\r\nthree\r\n0\r\n\r\n")
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    with RecordingProxy(Address("127.0.0.1", 0), api) as proxy:
+        add = proxy.log.add
+
+        def record(exchange: Exchange) -> None:
+            add(exchange)
+            logged.set()
+
+        monkeypatch.setattr(proxy.log, "add", record)
+        try:
+            with socket.create_connection(("127.0.0.1", proxy.port), timeout=2) as client:
+                client.sendall(b"GET /stream HTTP/1.1\r\nHost: local\r\n\r\n")
+                data = b""
+                while b"one" not in data:
+                    part = client.recv(4096)
+                    assert part
+                    data += part
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        finally:
+            release.set()
+        assert logged.wait(3)
+        exchanges, _ = proxy.log.take()
+        assert [entry.response.body.data for entry in exchanges] == [b"onetwothree"]
+
+
+def test_broken_stream_closes_without_a_second_status_or_a_successful_record(
+    api: Address, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reply(handler: _Api) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n")
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=2) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET /stream HTTP/1.1\r\nHost: local\r\n\r\n")
+        assert stream.read() == b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\none\r\n"
+        exchanges, errors = proxy.log.take()
+    assert not exchanges
+    assert len(errors) == 1
+    assert errors[0].startswith("GET /stream")
+
+
+@pytest.mark.parametrize("mode", ["silent", "active", "stop"])
+def test_open_stream_is_recorded_and_released_after_disconnect_or_stop(
+    api: Address, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    finished = threading.Event()
+    release = threading.Event()
+
+    def reply(handler: _Api) -> None:
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
+        handler.wfile.write(b"3\r\none\r\n")
+        try:
+            while not release.wait(0.03):
+                if mode == "active":
+                    handler.wfile.write(b"3\r\ntwo\r\n")
+                if select.select([handler.connection], [], [], 0)[0] and not handler.connection.recv(1):
+                    break
+        except ConnectionError:
+            pass
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    proxy = RecordingProxy(Address("127.0.0.1", 0), api)
+    with proxy, socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
+        try:
+            client.sendall(b"GET /events HTTP/1.1\r\nHost: local\r\n\r\n")
+            data = b""
+            while b"one" not in data:
+                part = client.recv(4096)
+                assert part
+                data += part
+            if mode == "stop":
+                proxy.stop()
+            else:
+                client.close()
+            assert finished.wait(3)
+            proxy.stop()
+            exchanges, _ = proxy.log.take()
+            assert len(exchanges) == 1
+            assert exchanges[0].response.body.data.startswith(b"one")
+        finally:
+            release.set()
