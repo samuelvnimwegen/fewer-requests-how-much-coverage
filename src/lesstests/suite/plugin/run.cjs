@@ -120,6 +120,10 @@ function results(marks) {
   for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
     const row = JSON.parse(line);
     if (row.error) throw new Error(row.error);
+    if (cases.has(row.test) && cases.get(row.test).project !== row.project) {
+      const file = decodeURIComponent(row.test.split("#")[1].split("/")[0]);
+      throw Error(`Jest ran ${file} in more than one project. Choose one with --selectProjects or --projects after --.`);
+    }
     cases.set(row.test, row);
   }
   return cases;

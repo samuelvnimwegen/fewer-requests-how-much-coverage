@@ -146,6 +146,9 @@ runs in one process by default and limits concurrent tests to one per worker. Le
 environments, including per file overrides. Leave out `--outputFile`. The helper uses
 the Jest JSON report to check that each test file produced marks.
 
+If the Jest config has several `projects` that run the same test file, record one project at a time.
+Pass `-- --selectProjects pets` to every command. The run stops when one file ran in two projects.
+
 ### Vitest
 
 For Vitest 4.1 and Supertest with an app object, run from the workspace root with the Python

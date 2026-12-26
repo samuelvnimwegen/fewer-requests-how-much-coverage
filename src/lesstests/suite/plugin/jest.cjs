@@ -8,6 +8,8 @@ module.exports = class extends TestEnvironment {
   constructor(config, context) {
     super(config, context);
     this.file = context.testPath;
+    // Two projects can run one file with the same titles, which looks like a retry in the marks.
+    if (config.globalConfig?.projects.length > 1) this.marks.project = config.projectConfig.id;
   }
 
   collect(suite, titles) {
