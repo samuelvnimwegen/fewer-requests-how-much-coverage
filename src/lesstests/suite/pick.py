@@ -73,7 +73,7 @@ class SuitePicker:
         """
         return Counter(item[0] for item in self.traffic.of(tests).items)
 
-    def reduce(self, budgets: list[Budget | CoverBudget], out: Path) -> dict[str, Any]:
+    def reduce(self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False) -> dict[str, Any]:
         """Pick at every budget and write one list per budget, the run order and `reduction.json`.
 
         Returns:
@@ -96,6 +96,10 @@ class SuitePicker:
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        if report:
+            from lesstests.suite.report import PickReport
+
+            PickReport(self, picks).write(out)
         return summary
 
 

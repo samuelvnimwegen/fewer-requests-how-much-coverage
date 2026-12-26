@@ -470,6 +470,7 @@ class AutoCommand:
         )
         parser.add_argument("--repair", nargs="?", const="", help="check the pick with pytest or a repair command")
         parser.add_argument("--before", help="shell command to reset the API before each run")
+        ReduceCommand.add_report(parser)
         parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
 
     def run(self, args: argparse.Namespace) -> None:
@@ -484,7 +485,14 @@ class AutoCommand:
             raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
         try:
             suite = PytestSuite(args.suite[1:])
-            run = AutoRun(args.listen, args.upstream, args.out, args.url_env or args.port_env, args.url_env is not None)
+            run = AutoRun(
+                args.listen,
+                args.upstream,
+                args.out,
+                args.url_env or args.port_env,
+                args.url_env is not None,
+                args.report,
+            )
             code = run.run(suite, args.budget, args.repair, args.before)
         except KeyboardInterrupt:
             raise SystemExit(130) from None
@@ -745,10 +753,18 @@ class ReduceCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
+        self.add_report(parser)
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
         parser.add_argument(
             "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
+        )
+
+    @staticmethod
+    def add_report(parser: argparse.ArgumentParser) -> None:
+        """Offer a detailed report for the pick lists."""
+        parser.add_argument(
+            "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
         )
 
     def run(self, args: argparse.Namespace) -> None:
@@ -768,7 +784,7 @@ class ReduceCommand:
         picker = SuitePicker(recording)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
-        summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
+        summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
         print(ReductionReport(summary).markdown())
 
 

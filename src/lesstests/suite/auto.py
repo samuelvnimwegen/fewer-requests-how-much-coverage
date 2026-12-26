@@ -70,6 +70,7 @@ class AutoRun:
     out: Path
     variable: str
     url: bool
+    report: bool = False
 
     def _environment(self, address: Address) -> dict[str, str]:
         value = f"http://{address.host}:{address.port}" if self.url else str(address.port)
@@ -106,7 +107,8 @@ class AutoRun:
         recording = self._join(marks)
         failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
         if code or failed:
-            print(f"Suite exited with code {code}. {failed} failed tests excluded from the pick.", file=sys.stderr)
+            noun = "test" if failed == 1 else "tests"
+            print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
         if not recording.calls:
             return 1
         picker = SuitePicker(recording)
@@ -114,7 +116,7 @@ class AutoRun:
             print("No passing test sent a request through the proxy.", file=sys.stderr)
             return 1
         pick = self.out / "pick"
-        summary = picker.reduce([budget], pick)
+        summary = picker.reduce([budget], pick, report=self.report)
         kept = pick / f"{budget.label.rstrip('%')}.txt"
         print(ReductionReport(summary).markdown())
         print(f"Pick saved in {kept}")
