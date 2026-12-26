@@ -76,11 +76,18 @@ class SuitePicker:
 
     @staticmethod
     def _retire(out: Path, current: set[str]) -> None:
-        """Remove obsolete lists named by the previous reduction and its optional report."""
+        """Remove obsolete lists named by the previous reduction and its optional report.
+
+        Raises:
+            ValueError: If the previous summary cannot be read.
+        """
         summary = out / "reduction.json"
         if not summary.is_file() or summary.is_symlink():
             return
-        previous = json.loads(summary.read_text(encoding="utf-8"))
+        try:
+            previous = json.loads(summary.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise ValueError(f"Cannot read {summary} of an earlier run. Remove it or use another folder") from error
         if not isinstance(previous, dict) or not isinstance(previous.get("picks"), dict):
             return
         for label in previous["picks"].keys() - current:

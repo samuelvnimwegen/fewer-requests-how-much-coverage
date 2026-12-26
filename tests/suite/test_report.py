@@ -2,6 +2,8 @@ import json
 from itertools import combinations
 from pathlib import Path
 
+import pytest
+
 from lesstests import cli
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.layout import Call, SuiteRecording
@@ -126,3 +128,13 @@ def test_reduce_does_not_treat_arbitrary_summary_entries_as_paths(tmp_path: Path
     picker.reduce([CoverBudget()], out)
     assert (tmp_path / "private.txt").read_text() == "private\n"
     assert (out / "report.md").read_text() == "notes\n"
+
+
+def test_reduce_names_a_broken_summary_and_keeps_the_old_files(tmp_path: Path) -> None:
+    picker = SuitePicker(_suite())
+    picker.reduce([Budget(0.5)], tmp_path)
+    (tmp_path / "reduction.json").write_text('{"pi')
+    with pytest.raises(ValueError, match=r"reduction\.json of an earlier run"):
+        picker.reduce([CoverBudget()], tmp_path)
+    assert (tmp_path / "50.txt").exists()
+    assert not (tmp_path / "cover.txt").exists()
