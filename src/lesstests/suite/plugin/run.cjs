@@ -5,8 +5,8 @@ const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
 async function run(runner, args) {
-  function launch(bin, flags) {
-    const result = spawnSync(process.execPath, [local.resolve(bin), ...args, ...flags], { stdio: "inherit" });
+  function launch(bin, flags, prefix = []) {
+    const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
     if (result.error) throw result.error;
     return result.status ?? 1;
   }
@@ -23,6 +23,20 @@ async function run(runner, args) {
       });
       await ctx.close();
       return process.exitCode || 0;
+    }
+    case "mocha":
+      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")]);
+    case "playwright": {
+      const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
+      if (process.env.LESSTESTS_FILE) {
+        // Use the runner's own ids, so even newlines or grep characters are literal.
+        const list = path.join(path.dirname(process.env.LESSTESTS_MARKS), "selected.json");
+        const picked = fs.readFileSync(process.env.LESSTESTS_FILE, "utf8").split(/\r?\n/).filter(Boolean);
+        const failedTests = picked.map(id => decodeURIComponent(id.slice(id.lastIndexOf("@") + 1)));
+        fs.writeFileSync(list, JSON.stringify({ status: "failed", failedTests }));
+        flags.push("--last-failed", "--last-failed-file", list);
+      }
+      return launch("@playwright/test/cli", flags, ["test"]);
     }
     default: throw new Error("Unknown runner " + runner);
   }

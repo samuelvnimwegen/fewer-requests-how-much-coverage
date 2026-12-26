@@ -397,7 +397,12 @@ class WatchCommand:
         )
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
-        parser.add_argument("--runner", choices=("pytest", "jest", "vitest"), default="pytest", help="show its command")
+        parser.add_argument(
+            "--runner",
+            choices=("pytest", "jest", "vitest", "mocha", "playwright"),
+            default="pytest",
+            help="show its command",
+        )
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.

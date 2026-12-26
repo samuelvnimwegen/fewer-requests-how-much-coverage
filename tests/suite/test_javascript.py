@@ -12,7 +12,7 @@ from lesstests.repair.runner import CommandRunner, JUnitIds
 from lesstests.suite.watch import SuiteJoin, Watch
 
 
-@pytest.mark.parametrize("runner", ["jest", "vitest"])
+@pytest.mark.parametrize("runner", ["jest", "vitest", "mocha", "playwright"])
 def test_watch_prints_only_the_requested_command(
     runner: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -107,3 +107,92 @@ emit("run_finish");
     runner.command += " -- retry"
     assert runner([test]) == set()
     assert runner(["jest#api.test.js/unknown@1"]) is None
+
+
+def _reporter(node: str, folder: Path, runner: str, script: str) -> SuiteJoin:
+    marks = folder / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER=runner, LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / f"{runner}.cjs"], check=True, env=env)
+    return SuiteJoin.read(marks)
+
+
+def test_mocha_cleanup_failure_stays_with_last_active_test(node: str, tmp_path: Path) -> None:
+    script = """
+const runner = new (require("node:events").EventEmitter)();
+const test = { file: "api.js", titlePath: () => ["active"], retriedTest: () => null };
+const skip = { ...test, titlePath: () => ["skip"] };
+const suite = runner.suite = { tests: [test, skip], suites: [] };
+new (require(process.argv[1]))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+runner.emit("test", test);
+runner.emit("pass", test);
+runner.emit("test end", test);
+runner.emit("pending", skip);
+runner.emit("fail", { type: "hook", parent: suite, fullTitle: () => "after" }, Error("cleanup"));
+runner.emit("suite end", suite);
+runner.emit("end");
+"""
+    active, skipped = _reporter(node, tmp_path, "mocha", script).marks
+    assert (active.outcome, skipped.outcome) == ("failed", "skipped")
+    assert active.end_ns == skipped.start_ns
+
+
+def test_playwright_uses_worker_steps_and_bounds_rounding_by_next_start(node: str, tmp_path: Path) -> None:
+    script = r"""
+const reporter = new (require(process.argv[1]))();
+const test = { id: "native-id", location: { file: "api.ts" }, titlePath: () => ["", "", "api.ts", "case\n#"] };
+reporter.onTestEnd(test, { status: "failed", startTime: new Date(100), duration: 2,
+  steps: [{ startTime: new Date(108), duration: 5 }] });
+reporter.onTestEnd(test, { status: "passed", startTime: new Date(113), duration: 1,
+  steps: [{ startTime: new Date(121), duration: 3 }] });
+reporter.onEnd();
+"""
+    join = _reporter(node, tmp_path, "playwright", script)
+    first, retry = join.marks
+    assert first.test == retry.test
+    assert first.test.endswith("/case%0A%23@native-id")
+    assert (first.outcome, retry.outcome) == ("failed", "passed")
+    assert first.start_ns == 100_000_000
+    assert first.end_ns == retry.start_ns == 113_000_000
+    assert join.owner(124_999_999) == retry.test
+
+
+def test_playwright_shared_cleanup_can_arrive_with_a_trailing_skip(node: str, tmp_path: Path) -> None:
+    script = """
+const reporter = new (require(process.argv[1]))();
+const test = { id: "one", location: { file: "api.ts" }, titlePath: () => ["", "", "api.ts", "case"] };
+reporter.onTestEnd(test, { status: "passed", startTime: new Date(100), duration: 2, steps: [] });
+reporter.onTestEnd({ ...test, id: "two" }, { status: "skipped", startTime: new Date(103), duration: 0, steps: [] });
+reporter.onTestEnd({ ...test, id: "three" }, { status: "skipped", startTime: new Date(104), duration: 0,
+  steps: [{ title: "After Hooks", startTime: new Date(105), duration: 8 }] });
+reporter.onTestEnd({ ...test, id: "four" }, { status: "passed", startTime: new Date(113), duration: 4, steps: [] });
+reporter.onEnd();
+"""
+    join = _reporter(node, tmp_path, "playwright", script)
+    assert join.owner(110_000_000) == join.marks[0].test
+    assert [mark.outcome for mark in join.marks] == ["passed", "skipped", "skipped", "passed"]
+
+
+def test_playwright_selects_exact_runner_ids_without_title_patterns(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/@playwright/test"
+    package.mkdir(parents=True)
+    (package / "cli.js").write_text(r"""
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] !== "test" || !args.includes("--workers=1") || !args.includes("--last-failed")) throw Error("flags");
+const path = args[args.indexOf("--last-failed-file") + 1];
+const { failedTests } = JSON.parse(fs.readFileSync(path, "utf8"));
+if (failedTests.join() !== "selected-id") throw Error("wrong test list");
+const Reporter = require(args.find(arg => arg.startsWith("--reporter=")).split(",")[1]);
+const reporter = new Reporter();
+const test = { id: failedTests[0], location: { file: "api.ts" }, titlePath: () => ["", "", "api.ts", "case\n#"] };
+reporter.onTestEnd(test, { status: "skipped", startTime: new Date(100), duration: 0, steps: [] });
+reporter.onEnd();
+""")
+    command = (
+        shlex.join([node, str(Watch.plugin_folder() / "run.cjs"), "playwright"]) + " --file {file} --report {report}"
+    )
+    runner = CommandRunner(command, tmp_path / "saved runs", JUnitIds(), cwd=tmp_path)
+    test = "playwright#api.ts/case%0A%23@selected-id"
+    assert runner([test]) == {test}
