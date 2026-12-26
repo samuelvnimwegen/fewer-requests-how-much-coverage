@@ -148,3 +148,22 @@ def test_listed_test_covers_its_check_and_leaves_one_place_for_the_other(tmp_pat
     looks.write_text(json.dumps(data))
     main([*args, "33"])
     assert (out / "33.txt").read_text() == "plain\n"
+
+
+def test_why_uses_the_same_checks_and_routes_as_reduce(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source, looks, _ = _fixture(tmp_path)
+    api = tmp_path / "api.json"
+    api.write_text(json.dumps({"openapi": "3.0.0", "paths": {"/row": {"get": {}}}}))
+    out = tmp_path / "pick"
+    options = ["--recording", str(source), "--looks", str(looks), "--openapi", str(api)]
+    main(["reduce", "--out", str(out), *options])
+    why = ["why", "checked", "--pick", str(out)]
+    capsys.readouterr()
+    for partial in [options[:2], options[:4]]:
+        with pytest.raises(SystemExit) as stopped:
+            main([*why, *partial])
+        assert stopped.value.code == 2
+    main([*why, *options])
+    text = capsys.readouterr().out
+    assert "Observed check GET /row 200 wrong value.boolean" in text
+    assert "Only here" in text and "wide" in text and "missing field" not in text

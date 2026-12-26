@@ -1176,6 +1176,71 @@ class ReduceCommand:
         print(ReductionReport(summary).markdown())
 
 
+class WhyCommand:
+    """Explain one test against the saved pick without running the solver."""
+
+    name = "why"
+    help = "show which kept tests cover the items of one recorded test"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the test, pick and recording options."""
+        parser.add_argument("test", help="test id or a unique part of it")
+        parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl used for reduce")
+        parser.add_argument("--pick", type=Path, required=True, help="pick folder or a list like pick/50.txt")
+        parser.add_argument("--looks", type=Path, help="same looks.json as for reduce")
+        parser.add_argument("--openapi", type=Path, help="same API description as for reduce")
+        parser.add_argument("--base-path", help="same base path as for reduce")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Show the calls and item owners from this pick.
+
+        Raises:
+            ValueError: If the pick, recording or item options disagree.
+        """
+        from lesstests.suite.checks import CheckedAnswers
+        from lesstests.suite.layout import SuiteFile
+        from lesstests.suite.openapi import OpenApiRoutes
+        from lesstests.suite.pick import SuitePicker
+        from lesstests.suite.report import PickExplanation
+
+        path = args.pick / "cover.txt" if args.pick.is_dir() else args.pick
+        if args.pick.is_dir() and not path.is_file():
+            lists = list(args.pick.glob("[0-9]*.txt"))
+            if len(lists) == 1:
+                path = lists[0]
+        if not path.is_file():
+            raise ValueError("No pick list found. Give the path to a saved list, such as --pick pick/50.txt.")
+        kept = RepairCommand.ids(path)
+        summary = json.loads((path.parent / "reduction.json").read_text(encoding="utf-8"))
+        try:
+            label = "cover" if path.name == "cover.txt" else path.stem + "%"
+            saved = summary["picks"][label]
+            if ("observed_checks" in summary) != bool(args.looks):
+                raise ValueError("Use the same --looks option as for reduce.")
+            if ("routes" in summary) != bool(args.openapi) or (args.base_path is not None and not args.openapi):
+                raise ValueError("Use the same --openapi and --base-path options as for reduce.")
+            with args.recording.open(encoding="utf-8") as file:
+                source = SuiteFile(file, remember=True)
+                head = source.head
+                checks = CheckedAnswers.read(args.looks, args.recording, head, source) if args.looks else None
+                routes = OpenApiRoutes.load(args.openapi, source, args.base_path) if args.openapi else None
+                picker = SuitePicker(head, source, checks=checks, openapi=routes)
+                if (
+                    head.tests != RepairCommand.ids(path.parent / "order.txt")
+                    or len(kept) != len(set(kept))
+                    or not set(kept) <= picker.per_test.keys()
+                    or len(kept) != saved["tests"]
+                    or sum(picker.requests[t] for t in kept) != saved["requests"]
+                    or picker.families(kept) != saved["items"]
+                    or picker.families(picker.tests) != summary["items"]
+                    or (routes and routes.summary() != summary["routes"])
+                ):
+                    raise ValueError("The pick does not match the recording or options. Check the inputs to reduce.")
+                PickExplanation(picker, kept).show(args.test, source)
+        except (KeyError, TypeError) as error:
+            raise ValueError("Expected suite.jsonl and a pick from reduce.") from error
+
+
 class DailyCommand:
     """Save exclusions for future suite runs."""
 
@@ -1994,6 +2059,7 @@ COMMANDS: tuple[Command, ...] = (
     SelectCommand(),
     ReduceCommand(),
     GapsCommand(),
+    WhyCommand(),
     DailyCommand(),
     DailyJvmCommand(),
     CodeCeilingCommand(),
@@ -2054,6 +2120,7 @@ def _main(argv: list[str] | None) -> None:
         "join",
         "reduce",
         "gaps",
+        "why",
         "daily",
         "daily-jvm",
         "looks",
