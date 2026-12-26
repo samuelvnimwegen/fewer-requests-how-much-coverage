@@ -26,6 +26,17 @@ class _Api(BaseHTTPRequestHandler):
         self.wfile.write(self.replies[self.path])
 
 
+def _closing(reply: bytes) -> bytes:
+    """Add the one header that the proxy owes a client that asked for the end of the connection.
+
+    Returns:
+        The same bytes with `Connection: close` in the final answer.
+    """
+    interim, status, rest = reply.rpartition(b"HTTP/1.1 ")
+    line, end, rest = rest.partition(b"\r\n")
+    return interim + status + line + end + b"Connection: close\r\n" + rest
+
+
 @pytest.fixture
 def api() -> Iterator[Address]:
     with ThreadingHTTPServer(("127.0.0.1", 0), _Api) as server:
@@ -46,7 +57,7 @@ def test_proxy_keeps_response_headers_and_logs_only_the_final_answer(api: Addres
         with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
             client.sendall(f"GET {path} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n".encode())
             with client.makefile("rb") as stream:
-                assert stream.read() == _Api.replies[path]
+                assert stream.read() == _closing(_Api.replies[path])
         exchanges, errors = proxy.log.take()
     assert not errors
     assert [entry.response.status for entry in exchanges] == [status]
@@ -358,7 +369,7 @@ def test_extra_requests_do_not_send_their_interim_replies_to_the_client(
         with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
             client.sendall(b"GET /pets?id=1 HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
             with client.makefile("rb") as stream:
-                assert stream.read() == reply
+                assert stream.read() == _closing(reply)
     assert len(session.log()["extras"]) == 1
 
 
@@ -375,4 +386,4 @@ def test_streaming_respects_the_server_buffer_setting(api: Address, monkeypatch:
         client.makefile("rb") as stream,
     ):
         client.sendall(b"GET /buffer HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
-        assert stream.read() == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        assert stream.read() == _closing(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")

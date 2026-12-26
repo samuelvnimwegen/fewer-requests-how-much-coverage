@@ -466,7 +466,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if matched:
             self.send_header("X-Lesstests-Execution", matched.receipt)
         if response.status >= 200:
-            self._send_early_close()
+            self._send_close()
         if self.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
             for key, value in response.headers.without(*HOP_BY_HOP).pairs:
                 self.send_header(key, value)
@@ -656,9 +656,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         else:
             connection.endheaders(data or None)
 
-    def _send_early_close(self) -> None:
-        """Keep a client from sending its next request into the rest of an unfinished upload."""
-        if self._upload is not None and not self._upload.ended(0):
+    def _send_close(self) -> None:
+        """Keep a client from sending its next request into a connection that ends or has an unfinished upload."""
+        if self.close_connection or (self._upload is not None and not self._upload.ended(0)):
             self.send_header("Connection", "close")
 
     def _relay(
@@ -692,20 +692,19 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             if self._proxy.stopping:
                 self._stream.stop()
         self._ending = b""
+        chunked = answer.chunked and not self._old
+        if not chunked and answer.length is None:
+            self._unframed = self.close_connection = True
         self._send_status(answer.status, answer.reason, headers)
-        self._send_early_close()
+        self._send_close()
         for key, value in headers.without(*HOP_BY_HOP, "content-length").pairs:
             self.send_header(key, value)
-        chunked = answer.chunked and not self._old
         if chunked:
             self.send_header("Transfer-Encoding", "chunked")
             for key, value in headers.pairs:
                 if key.lower() == "trailer":
                     self.send_header(key, value)
-        elif answer.length is None:
-            self._unframed = True
-            self.send_header("Connection", "close")
-        else:
+        elif answer.length is not None:
             self.send_header("Content-Length", str(answer.length + len(first)))
         try:
             self.end_headers()
