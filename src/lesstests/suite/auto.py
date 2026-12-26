@@ -110,7 +110,7 @@ class AutoRun:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
             code = 1
-        if not recording.calls and not recording.incomplete_requests:
+        if not (recording.calls or recording.incomplete_requests or recording.unseen_websockets):
             if wrapper:
                 print(hint, file=sys.stderr)
             if not self.upstream:
@@ -231,6 +231,8 @@ class AutoRun:
         join = SuiteJoin.read(marks)
         recording = join.run_folder(self.out)
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
+        for notice in join.websocket_notices(recording):
+            print(notice)
         if not self.upstream and join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         if self.upstream and not any(call.status is not None for call in recording.calls):

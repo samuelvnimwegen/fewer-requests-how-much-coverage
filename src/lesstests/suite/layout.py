@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import json
+import math
 import os
 import re
 import zlib
@@ -207,6 +208,7 @@ class SuiteRecording:
     unowned: int = 0
     unanswered: int = 0
     incomplete_requests: dict[str, int] = field(default_factory=dict, kw_only=True)
+    unseen_websockets: dict[str, int] = field(default_factory=dict, kw_only=True)
     source_sha256: str | None = field(default=None, kw_only=True, repr=False, compare=False)
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
 
@@ -235,10 +237,12 @@ class SuiteRecording:
         head: dict[str, Any] = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
         if self.unanswered:
             head["unanswered"] = self.unanswered
-        if self.incomplete_requests:
+        kept = {"incomplete_requests": self.incomplete_requests, "unseen_websockets": self.unseen_websockets}
+        kept = {name: counts for name, counts in kept.items() if counts}
+        if kept:
             # Older versions would drop these tests. They stop on a text in `unowned` and print it.
-            head["unowned"] = "Update lesstests to read incomplete_requests"
-            head.update(unowned_count=self.unowned, incomplete_requests=self.incomplete_requests)
+            head["unowned"] = f"Update lesstests to read {' and '.join(kept)}"
+            head.update(unowned_count=self.unowned, **kept)
         return head
 
     def write_head(self, file: TextIO, count: int) -> None:
@@ -281,6 +285,7 @@ class SuiteRecording:
                 head.unowned,
                 head.unanswered,
                 incomplete_requests=head.incomplete_requests,
+                unseen_websockets=head.unseen_websockets,
                 source_sha256=head.source_sha256,
             )
 
@@ -321,19 +326,29 @@ class SuiteFile:
             raise ValueError(f"{file.name} needs a nonnegative unanswered count")
         unowned = int(raw.get("unowned_count", raw.get("unowned", 0)))
         self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], unowned, unanswered)
-        incomplete = raw.get("incomplete_requests", {})
-        if (
-            not isinstance(incomplete, dict)
-            or any(
-                test not in self.head.by_test or not self.head.passed(test) or type(n) is not int or n < 1
-                for test, n in incomplete.items()
-            )
-            or sum(incomplete.values()) > unanswered
-        ):
-            raise ValueError(f"{file.name} needs valid incomplete_requests counts for passing tests")
-        self.head.incomplete_requests = incomplete
+        self.head.incomplete_requests = self._counts("incomplete_requests", unanswered)
+        self.head.unseen_websockets = self._counts("unseen_websockets")
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
+
+    def _counts(self, name: str, most: float = math.inf) -> dict[str, int]:
+        """Read the tests that every pick keeps for one reason.
+
+        Returns:
+            The number of cases per passing test.
+
+        Raises:
+            ValueError: If a count is invalid or belongs to no passing test.
+        """
+        counts = self._raw_head.get(name, {})
+        if (
+            not isinstance(counts, dict)
+            or any(not self.head.passed(test) or type(n) is not int or n < 1 for test, n in counts.items())
+            or not self.head.by_test.keys() >= counts.keys()
+            or sum(counts.values()) > most
+        ):
+            raise ValueError(f"{self.file.name} needs valid {name} counts for passing tests")
+        return counts
 
     def _decode(self, line: str) -> Any:
         """Read one line from the recording.
@@ -449,6 +464,7 @@ class SuiteParts:
             sum(p.head.unowned for p in parts),
             sum(p.head.unanswered for p in parts),
             incomplete_requests={test: n for p in parts for test, n in p.head.incomplete_requests.items()},
+            unseen_websockets={test: n for p in parts for test, n in p.head.unseen_websockets.items()},
         )
 
     def __iter__(self) -> Iterator[Call]:

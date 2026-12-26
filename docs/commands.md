@@ -529,6 +529,9 @@ of `suite.jsonl`. Every pick keeps these tests, also when they have no other req
 Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
 Older versions refuse a recording with this field and ask for an update.
 
+A passing pytest test can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
+`unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```

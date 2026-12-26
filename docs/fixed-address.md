@@ -31,8 +31,10 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | Netty | Point the application's `HttpProxyHandler` at `127.0.0.1:7700`. Netty alone ignored the Java options. |
 
 A suite can use one client for REST calls and another for WebSockets. If only the first
-one follows the settings, a test keeps its REST rows and loses its WebSocket without a
-warning. `reduce` can then drop it. Check that `reduce` reports your WebSocket calls.
+one follows the settings, the proxy sees the REST calls of a test and not its WebSocket.
+The pytest plugin notices this for Tornado, aiohttp and `websockets`. `join` names such a
+test and every pick keeps it. With another client or runner, check that `reduce` reports
+your WebSocket calls.
 
 Use this only for tests that call one API. The proxy sends every request to
 `--upstream`, even if the client names a different host. Node fetch and Netty
