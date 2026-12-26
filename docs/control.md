@@ -12,6 +12,8 @@ before setup and to `/passed`, `/failed` or `/skipped` after cleanup. Wait for 2
 each time. Use one line without surrounding spaces. Only use a trusted machine.
 Any local process can call the control port on 127.0.0.1. Use no other marks plugin.
 
+For Karate, [record one scenario at a time](karate.md).
+
 Run serially with retries off. Duplicate ids, overlapping tests and missing ends
 invalidate the run. Stop on any callback error. Wait for all work before ending
 a test. A request first seen during the next test cannot be distinguished from
