@@ -1,0 +1,250 @@
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from lesstests.cli import main
+from lesstests.suite.layout import Call, SuiteRecording
+
+
+def run_gaps(tmp_path: Path, doc: str, calls: list[Call], *extra: str) -> Path:
+    outcomes = {"green": "passed", "red": "failed", "grey": "skipped"}
+    recording = tmp_path / "suite.jsonl"
+    SuiteRecording(list(outcomes), outcomes, calls, 3).save(recording)
+    spec = tmp_path / "api.yaml"
+    spec.write_text(doc)
+    main(["gaps", "--recording", str(recording), "--openapi", str(spec), *extra])
+    return tmp_path / "gaps.json"
+
+
+def test_method_status_query_and_privacy(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    doc = """
+openapi: 3.1.0
+paths:
+  /cats/{id}:
+    parameters:
+      - {in: query, name: optional, required: false}
+      - {in: header, name: ignored}
+    get:
+      parameters:
+        - {in: query, name: optional}
+        - {$ref: '#/components/parameters/filters~1q'}
+        - {in: query, name: missing}
+      responses: {200: {}, '404': {}, 4XX: {}, default: {}, x-info: {}}
+    post:
+      responses: {201: {}}
+  /old:
+    get:
+      deprecated: true
+      responses: {200: {}}
+components:
+  parameters:
+    filters/q: {name: q, in: query}
+"""
+    calls = [
+        Call("red", "GET", "/cats/one?optional=private", 200),
+        Call("green", "GET", "/cats/secret?optional=&optional=private&Q=x", 200, b"secret", b"secret"),
+        Call("green", "GET", "/cats/one", 404),
+        Call("red", "GET", "/cats/two?q=x", 409),
+        Call("grey", "GET", "/cats/three?q=x", 403),
+        Call("red", "POST", "/cats/a%2Fb", 409),
+        Call("grey", "POST", "/cats/two", 201),
+        Call("green", "PUT", "/elsewhere?hidden=x", 501),
+    ]
+    output = run_gaps(tmp_path, doc, calls)
+    content = output.read_text()
+    report = json.loads(content)
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert report["operation"] == {
+        "documented": 3,
+        "passed": 1,
+        "only_nonpassing": [{"operation": "POST /cats/{id}", "outcomes": ["failed", "skipped"]}],
+        "never": [{"operation": "GET /old"}],
+    }
+    assert report["status"] == {
+        "documented": 6,
+        "passed": 2,
+        "only_nonpassing": [
+            {"operation": "GET /cats/{id}", "status": "4XX", "outcomes": ["failed", "skipped"]},
+            {"operation": "POST /cats/{id}", "status": "201", "outcomes": ["skipped"]},
+        ],
+        "never": [
+            {"operation": "GET /cats/{id}", "status": "default"},
+            {"operation": "GET /old", "status": "200"},
+        ],
+    }
+    assert report["query"] == {
+        "documented": 4,
+        "passed": 1,
+        "only_nonpassing": [{"operation": "GET /cats/{id}", "query": "q", "outcomes": ["failed", "skipped"]}],
+        "never": [
+            {"operation": "GET /cats/{id}", "query": "missing"},
+            {"operation": "POST /cats/{id}", "query": "optional"},
+        ],
+    }
+    assert report["undocumented_status"] == [
+        {"call": 6, "outcome": "failed", "operation": "POST /cats/{id}", "status": 409}
+    ]
+    assert report["unmatched"] == [{"call": 8, "outcome": "passed", "status": 501}]
+    assert report["unowned"] == 3 and report["unchecked_host"] == 7
+    printed = capsys.readouterr().out
+    assert "operation | 3 | 1 | 1 | 1" in printed
+    assert "status | 6 | 2 | 2 | 2" in printed
+    assert "query | 4 | 1 | 1 | 2" in printed
+    for private in ("optional", "/cats/", "green", "red", "grey", "elsewhere", "hidden", "secret"):
+        assert private not in printed.split("Details in")[0].split("Ignored")[0]
+    for private in ("elsewhere", "private", "secret", "hidden", "green", "grey"):
+        assert private not in content
+
+
+def test_swagger_default_and_override(tmp_path: Path) -> None:
+    out = tmp_path / "custom.json"
+    default = run_gaps(
+        tmp_path,
+        """
+swagger: '2.0'
+basePath: /old
+parameters:
+  Page: {in: query, name: page}
+paths:
+  /cats:
+    get:
+      parameters: [{$ref: '#/parameters/Page'}]
+      responses: {default: {}, 4XX: {}}
+""",
+        [Call("green", "GET", "/v1/cats?p%61ge", 503), Call("green", "GET", "/old/cats", 409)],
+        "--base-path",
+        "/v1",
+        "--out",
+        str(out),
+    )
+    assert not default.exists()
+    data = json.loads(out.read_text())
+    assert data["query"]["passed"] == 1
+    assert data["status"]["never"] == [{"operation": "GET /cats", "status": "4XX"}]
+    assert data["unmatched"] == [{"call": 2, "outcome": "passed", "status": 409}]
+    assert not data["undocumented_status"]
+
+
+def test_aliases_merge_and_guesses_do_not_count(tmp_path: Path) -> None:
+    path = run_gaps(
+        tmp_path,
+        """
+openapi: 3.0.0
+servers: [{url: 'https://a.example/v1'}, {url: 'https://b.example/v2'}]
+paths:
+  /pets/{id}:
+    get:
+      responses: {200: {}, 404: {}}
+  /pets/search:
+    post: {}
+""",
+        [
+            Call("green", "GET", "https://a.example/v1/pets/1", 200),
+            Call("green", "GET", "https://b.example/v2/pets/2", 404),
+            Call("red", "GET", "https://a.example/v1/pets/search", 405),
+            Call("grey", "POST", "https://other.example/v2/pets/search", 401),
+        ],
+    )
+    report = json.loads(path.read_text())
+    assert report["operation"]["documented"] == 2
+    assert report["operation"]["never"] == [{"operation": "POST /pets/search"}]
+    assert report["status"]["passed"] == 2
+    assert [row["call"] for row in report["unmatched"]] == [3, 4]
+    assert report["unchecked_host"] == 0
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_output_refuses_existing_file_or_link(tmp_path: Path, old: bool) -> None:
+    target = tmp_path / "gaps.json"
+    if old:
+        target.write_text("unchanged")
+    else:
+        target.symlink_to(tmp_path / "other")
+    with pytest.raises(SystemExit) as caught:
+        run_gaps(tmp_path, "openapi: 3.0.0\npaths: {/health: {get: {}}}", [])
+    assert caught.value.code == 2
+    assert not (tmp_path / "other").exists()
+    if old:
+        assert target.read_text() == "unchanged"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        "parameters: [{$ref: '#/absent'}]",
+        "parameters: [{$ref: '#/components/parameters/loop'}]",
+        "parameters: [{$ref: 'external.yaml#/page'}]",
+        "responses: {42Z: {}}",
+        "responses: []",
+        "parameters: [{in: query, name: 7}]",
+    ],
+)
+def test_unreadable_declaration_stops_before_writing(tmp_path: Path, item: str) -> None:
+    doc = f"""
+openapi: 3.0.0
+components:
+  parameters:
+    loop: {{$ref: '#/components/parameters/loop'}}
+paths:
+  /items:
+    get:
+      {item}
+"""
+    with pytest.raises(SystemExit) as error:
+        run_gaps(tmp_path, doc, [])
+    assert error.value.code == 2
+    assert not (tmp_path / "gaps.json").exists()
+
+
+def test_no_passing_request_still_reports_all_gaps(tmp_path: Path) -> None:
+    report = json.loads(
+        run_gaps(tmp_path, "openapi: 3.1.0\npaths: {/a: {get: {responses: {204: {}}}}}", []).read_text()
+    )
+    assert report["operation"]["never"] == [{"operation": "GET /a"}]
+    assert report["status"]["never"] == [{"operation": "GET /a", "status": "204"}]
+
+
+def test_distinct_operations_that_expand_to_one_url_are_ambiguous(tmp_path: Path) -> None:
+    report = json.loads(
+        run_gaps(
+            tmp_path,
+            """
+openapi: 3.1.0
+paths:
+  /items:
+    get:
+      servers: [{url: /v1}]
+      responses: {200: {}}
+  /v1/items:
+    get:
+      responses: {204: {}}
+""",
+            [Call("green", "GET", "/v1/items", 204)],
+        ).read_text()
+    )
+    assert report["operation"]["passed"] == 0
+    assert len(report["operation"]["never"]) == 2
+    assert report["unmatched"] == [{"call": 1, "outcome": "passed", "status": 204}]
+
+
+def test_parameter_reference_to_a_path_list(tmp_path: Path) -> None:
+    report = json.loads(
+        run_gaps(
+            tmp_path,
+            """
+openapi: 3.0.0
+paths:
+  /a:
+    parameters: [{in: query, name: q}]
+    get: {}
+  /b:
+    get:
+      parameters: [{$ref: '#/paths/~1a/parameters/0'}]
+""",
+            [Call("green", "GET", "/b?q=", 200)],
+        ).read_text()
+    )
+    assert report["query"]["passed"] == 1
+    assert report["query"]["never"] == [{"operation": "GET /a", "query": "q"}]

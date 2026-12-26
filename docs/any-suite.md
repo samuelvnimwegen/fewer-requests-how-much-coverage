@@ -115,6 +115,31 @@ links to other path definitions. The other items still come from the recording.
   when a match has no host to check. This includes recordings from `watch`.
   Record services separately if they share paths and the recording omits hosts.
 
+## gaps
+
+```bash
+lesstests gaps --recording run/suite.jsonl --openapi api.yaml
+```
+
+Check what the whole suite missed before choosing a smaller suite. The table
+counts documented items once per operation. The command creates a private
+`run/gaps.json` beside the recording. Use `--out another.json` to choose a new
+file. It refuses to overwrite a file. Keep the report private because it names
+operations and query parameters from the description.
+
+| Item | Counting rule |
+|---|---|
+| Operation | Include deprecated operations. Use the same routes and `--base-path` as `reduce`. Several servers for one method and path count once. A call matching two distinct operations at the same URL is unmatched. |
+| Status | Count each response choice once. An exact code wins, then its range such as `4XX`, then `default`. A 404 that matches an exact code leaves the other two untouched. |
+| Query | Include optional and required names on paths and operations, including local parameter references. Names are case sensitive. Empty values count and repeats count once. |
+| Test result | A passing test wins. `only_nonpassing` lists items reached only by failed or skipped tests and names their outcomes. `never` lists items no test reached. Calls outside tests are ignored. |
+| Other calls | `unmatched` lists calls without a clear documented route, including method, host and prefix mismatches. `undocumented_status` lists calls to matched operations without a matching response choice. |
+
+Both call lists give the outcome, status and call number starting at 1 after the
+recording head. Look up the path there. The report omits recorded URLs, bodies
+and test ids. Inline path references and external parameter references first.
+A gap shows missing traffic. It says nothing about what the tests assert.
+
 ## reduce
 
 ```bash
