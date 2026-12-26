@@ -95,10 +95,12 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
         }
     }
 
-    public static HttpClient Client<T>(WebApplicationFactory<T> factory) where T : class
+    // Use own handlers where a test calls CreateDefaultClient with them. The recorder sees what they send.
+    public static HttpClient Client<T>(WebApplicationFactory<T> factory, params DelegatingHandler[] own) where T : class
     {
-        if (Log.Length == 0 || Environment.GetEnvironmentVariable("LESSTESTS_DOTNET_REPAIR") == "1")
-        { return factory.CreateClient(); }
+        var record = Log.Length != 0 && Environment.GetEnvironmentVariable("LESSTESTS_DOTNET_REPAIR") != "1";
+        if (own.Length != 0) { return factory.CreateDefaultClient(record ? [.. own, new Recorder()] : own); }
+        if (!record) { return factory.CreateClient(); }
         var options = factory.ClientOptions;
         var handlers = new List<DelegatingHandler>();
         if (options.AllowAutoRedirect) { handlers.Add(new RedirectHandler(options.MaxAutomaticRedirections)); }
