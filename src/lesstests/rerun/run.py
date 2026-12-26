@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 from lesstests.record.policies import ResetPolicies
 from lesstests.record.recording import RecordedTest, Recorder, Recording, ResetTime
 from lesstests.rerun.order import RunOrder
-from lesstests.subject.subjects import SUBJECTS, Runners
+from lesstests.subject.subjects import Runners, SuiteCatalog
 
 
 @dataclass(slots=True)
@@ -96,7 +96,7 @@ class PolicyRun:
         if self._out.has_meta:
             raise ValueError(f"{self._out.folder} already holds a run. Pick a new --out")
         meta = self._recording.meta()
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.recorded(meta)
         copy = self._recording.project_folder
         project = subject.toolchain.project(copy, copy, ())
         connection = subject.connect(env)

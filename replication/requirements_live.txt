@@ -1,0 +1,6 @@
+cffi==2.1.1
+cryptography==50.0.2
+numpy==2.5.4
+pycparser==3.12
+PyYAML==6.0.3
+scipy==1.18.1

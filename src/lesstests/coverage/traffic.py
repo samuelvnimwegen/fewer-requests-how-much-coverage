@@ -5,16 +5,18 @@ import json
 import re
 import zlib
 from collections import defaultdict
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cached_property
+from pathlib import Path
 from typing import Any, Protocol, Self
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
+from lesstests.coverage.failures import Failure, Mask
 from lesstests.coverage.restcov import CoverageSet, Criterion
 from lesstests.http.api import ApiDescription
 from lesstests.http.exchange import Body, Exchange, Headers
-from lesstests.record.recording import RecordedTest
+from lesstests.record.recording import RecordedTest, Recording
 from lesstests.subject.java import JavaTest
 
 type Item = tuple[str, ...]
@@ -30,6 +32,9 @@ class Request:
         self.exchange = exchange
         self.operation = operation
 
+        # The check that failed after this answer. Only the last request of a red test has one.
+        self.failure: Failure | None = None
+
     @staticmethod
     def body(body: Body, headers: Headers) -> Any:
         """Read a recorded JSON body. The recording keeps a gzip body compressed.
@@ -41,9 +46,21 @@ class Request:
         try:
             if "gzip" in (headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return json.loads(data)
+            return json.loads(data) if data else None
         except (ValueError, OSError, EOFError, zlib.error, RecursionError):
             return None
+
+    @cached_property
+    def request_json(self) -> Any:
+        """The request value shared by field and readback coverage."""
+        request = self.exchange.request
+        return self.body(request.body, request.headers)
+
+    @cached_property
+    def answer_json(self) -> Any:
+        """The answer value shared by field and readback coverage."""
+        response = self.exchange.response
+        return self.body(response.body, response.headers)
 
     @cached_property
     def fields(self) -> list[tuple[str, Any]]:
@@ -52,8 +69,37 @@ class Request:
         Returns:
             The field paths and their values.
         """
-        request = self.exchange.request
-        return list(self._leaves(self.body(request.body, request.headers), ""))
+        return list(self._leaves(self.request_json, ""))
+
+    @cached_property
+    def answer_fields(self) -> list[tuple[str, Any]]:
+        """Read the leaf values of the answer the same way.
+
+        Returns:
+            The field paths and their values.
+        """
+        return list(self._leaves(self.answer_json, ""))
+
+    @cached_property
+    def sent(self) -> set[str]:
+        """Read the values the test chose for this request, as text.
+
+        Returns:
+            The path values, query values and JSON body values.
+        """
+        url = urlsplit(self.exchange.request.target)
+        template = self.operation.partition(" ")[2].split("/")
+
+        # The recorded path can start with a server prefix, so the two are lined up from the end.
+        pairs = zip(reversed(url.path.rstrip("/").split("/")), reversed(template), strict=False)
+        path = {unquote(part) for part, name in pairs if name.startswith("{")}
+        query = {value for _, value in parse_qsl(url.query)}
+        body = {
+            value if isinstance(value, str) else json.dumps(value)
+            for _, value in self.fields
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+        }
+        return path | query | body
 
     @classmethod
     def _leaves(cls, value: Any, path: str) -> Iterator[tuple[str, Any]]:
@@ -174,11 +220,11 @@ class Readbacks:
             if req.method in {"PUT", "PATCH", "DELETE"} or (req.method == "POST" and tail.isdigit()):
                 pending.pop(location, None)
             if req.method == "POST" and not tail.isdigit():
-                created = Request.body(res.body, res.headers)
+                created = request.answer_json
                 resource = created.get("resourceId") if isinstance(created, dict) else None
                 if type(resource) is int:
                     target = (url.scheme, host, f"{path}/{resource}")
-                    written = Request.body(req.body, req.headers)
+                    written = request.request_json
 
                     # Repeated create identifiers make the source of a later value ambiguous.
                     if target not in seen and isinstance(written, dict):
@@ -187,7 +233,7 @@ class Readbacks:
                         pending.pop(target, None)
                     seen.add(target)
             if req.method == "GET" and location in pending:
-                returned = Request.body(res.body, res.headers)
+                returned = request.answer_json
                 if isinstance(returned, dict):
                     collection = "/".join("{}" if part.isdigit() else part for part in parent.split("/"))
                     for key, value in pending[location].items():
@@ -199,7 +245,31 @@ class Readbacks:
                             yield collection, key
 
 
-FAMILIES: dict[str, Family] = {"commands": Commands(), "modes": Modes(), "fields": Fields(), "readbacks": Readbacks()}
+class Disagreements:
+    """Failed checks of red tests. Tests that fail the same check on the same operation share one item."""
+
+    def items(self, requests: list[Request]) -> Iterator[Item]:
+        """Read the failed check, with ids and the values the test sent masked.
+
+        Yields:
+            An operation, the expected value and the found value.
+        """
+        if not any(request.failure is not None for request in requests):
+            return
+        mask = Mask(value for request in requests for value in request.sent)
+        for request in requests:
+            if request.failure is not None:
+                expected, found = request.failure.check
+                yield request.operation, mask.apply(expected), mask.apply(found)
+
+
+FAMILIES: dict[str, Family] = {
+    "commands": Commands(),
+    "modes": Modes(),
+    "fields": Fields(),
+    "readbacks": Readbacks(),
+    "disagreements": Disagreements(),
+}
 
 
 @dataclass(slots=True)
@@ -209,12 +279,29 @@ class TrafficCoverage:
     witnesses: dict[str, dict[Item, set[JavaTest]]]
 
     @classmethod
+    def of(cls, recording: Recording, full: CoverageSet, names: tuple[str, ...]) -> Self:
+        """Collect the families of a recording, with the failed checks its reports hold.
+
+        Returns:
+            The witnesses of each enabled family.
+        """
+        meta = recording.meta()
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        return cls.collect(recording.records(), api, full, names, recording.failures())
+
+    @classmethod
     def collect(
-        cls, records: list[RecordedTest], api: ApiDescription, full: CoverageSet, names: tuple[str, ...]
+        cls,
+        records: list[RecordedTest],
+        api: ApiDescription,
+        full: CoverageSet,
+        names: tuple[str, ...],
+        failures: Mapping[JavaTest, Failure] | None = None,
     ) -> Self:
         """Match requests to observed RESTCov paths with literal paths tried first.
 
         A path that some operation of the request's own method covers wins over a path of another method.
+        `failures` holds the failed check of each red test, which the `disagreements` family reads.
 
         Returns:
             The witnesses of each enabled family.
@@ -239,6 +326,11 @@ class TrafficCoverage:
                     own = [p for p in fitting if (method.upper(), p) in operations]
                     matched[method, path] = next(iter(own or fitting), "<unmatched>")
                 requests.append(Request(exchange, f"{method} {matched[method, path]}"))
+
+            # A failed check stops the test, so it is about the last answer the test got.
+            failure = failures.get(record.test) if failures else None
+            if requests and failure is not None:
+                requests[-1].failure = failure.without_name_of(record.test)
             for name in names:
                 for item in FAMILIES[name].items(requests):
                     witnesses[name][item].add(record.test)
@@ -246,6 +338,20 @@ class TrafficCoverage:
             modes = witnesses["modes"]
             witnesses["modes"] = {item: modes[item] for item in Modes.bounded(modes)}
         return cls(witnesses)
+
+    def within(self, tests: Iterable[JavaTest]) -> Self:
+        """Leave out every test outside a pool, and every item no test of the pool shows.
+
+        Returns:
+            The witnesses inside the pool.
+        """
+        pool = set(tests)
+        return type(self)(
+            {
+                name: {item: group & pool for item, group in items.items() if group & pool}
+                for name, items in self.witnesses.items()
+            }
+        )
 
     def counts(self, tests: list[JavaTest]) -> dict[str, int]:
         """Count distinct covered items in each enabled family.

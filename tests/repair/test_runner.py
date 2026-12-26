@@ -1,0 +1,146 @@
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fake_runner import FAKE_RUNNER
+
+from lesstests.repair.loop import OutOfRuns
+from lesstests.repair.runner import CommandRunner, JUnitIds, JUnitReport, PytestIds
+
+
+def _runner(tmp_path: Path, before: str | None = None, max_runs: int | None = None) -> CommandRunner:
+    (tmp_path / "fake_runner.py").write_text(FAKE_RUNNER)
+    command = f"{sys.executable} {tmp_path / 'fake_runner.py'} {{file}} {{report}}"
+    return CommandRunner(command, tmp_path / "runs", PytestIds(), before, max_runs=max_runs)
+
+
+def _gone(pid: int) -> bool:
+    """Wait for a killed process to end. A kill is not instant, and a dead process stays listed until it is reaped."""
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except (ProcessLookupError, FileNotFoundError):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _report(tmp_path: Path, body: str) -> JUnitReport:
+    path = tmp_path / "report.xml"
+    path.write_text(f"<testsuites><testsuite>{body}</testsuite></testsuites>")
+    return JUnitReport(path)
+
+
+def test_pytest_ids_match_functions_classes_and_parameters() -> None:
+    """Requirement: A node id maps to the class name and name pytest writes into its report."""
+    ids = PytestIds()
+    assert ids.case("tests/a.py::test_z") == ("tests.a", "test_z")
+    assert ids.case("tests/api/a.py::TestX::test_y") == ("tests.api.a.TestX", "test_y")
+    assert ids.case("tests/a.py::test_p[x::y-1]") == ("tests.a", "test_p[x::y-1]")
+
+
+def test_junit_ids_split_at_the_hash() -> None:
+    """Requirement: A Maven style id maps to its class and method."""
+    assert JUnitIds().case("org.x.PetTest#adds") == ("org.x.PetTest", "adds")
+
+
+def test_a_report_gives_the_tests_that_did_not_pass(tmp_path: Path) -> None:
+    """Requirement: A failure, an error and a skip are red, since every picked test passed in the full suite."""
+    report = _report(
+        tmp_path,
+        '<testcase classname="tests.a.TestX" name="test_y"><failure/></testcase>'
+        '<testcase classname="tests.a" name="test_z"/>'
+        '<testcase classname="tests.a" name="test_s"><skipped/></testcase>'
+        '<testcase classname="tests.a" name="test_e"/><testcase classname="tests.a" name="test_e"><error/></testcase>',
+    )
+    tests = ["tests/a.py::TestX::test_y", "tests/a.py::test_z", "tests/a.py::test_s", "tests/a.py::test_e"]
+    assert report.red(tests, PytestIds()) == {"tests/a.py::TestX::test_y", "tests/a.py::test_s", "tests/a.py::test_e"}
+
+
+def test_a_report_that_lacks_a_test_is_no_result(tmp_path: Path) -> None:
+    """Requirement: A test that did not run must not count as green."""
+    report = _report(tmp_path, '<testcase classname="tests.a" name="test_z"/>')
+    assert report.red(["tests/a.py::test_z", "tests/a.py::test_gone"], PytestIds()) is None
+
+
+def test_a_missing_or_broken_report_is_no_result(tmp_path: Path) -> None:
+    """Requirement: A runner that crashed leaves no verdict."""
+    assert JUnitReport(tmp_path / "none.xml").red([], PytestIds()) is None
+    (tmp_path / "broken.xml").write_text("<testsuites>")
+    assert JUnitReport(tmp_path / "broken.xml").red([], PytestIds()) is None
+
+
+def test_the_runner_runs_the_list_in_order_and_reads_the_red_tests(tmp_path: Path) -> None:
+    """Requirement: The command gets the list file and the report path, and a failing exit code is no error."""
+    runner = _runner(tmp_path)
+    assert runner(["t.py::needs_setup", "t.py::other"]) == {"t.py::needs_setup"}
+    assert runner(["t.py::setup", "t.py::needs_setup"]) == set()
+    assert (tmp_path / "runs" / "run-002" / "tests.txt").read_text() == "t.py::setup\nt.py::needs_setup\n"
+
+
+def test_the_runner_can_pass_the_ids_on_the_command_line(tmp_path: Path) -> None:
+    """Requirement: `{tests}` becomes the quoted ids, so an id with a space or a bracket stays one argument."""
+    script = "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(chr(10).join(sys.argv[2:]))"
+    command = f'{sys.executable} -c "{script}" {tmp_path / "seen.txt"} {{tests}}'
+    CommandRunner(command, tmp_path / "runs", PytestIds())(["t.py::a b", "t.py::c[$x]"])
+    assert (tmp_path / "seen.txt").read_text() == "t.py::a b\nt.py::c[$x]"
+
+
+def test_the_reset_command_runs_before_every_run(tmp_path: Path) -> None:
+    """Requirement: Each run starts from a fresh server, so the reset comes first every time."""
+    marker = tmp_path / "resets.txt"
+    runner = _runner(tmp_path, before=f"echo reset >> {marker}")
+    runner(["t.py::setup"])
+    runner(["t.py::setup"])
+    assert marker.read_text() == "reset\nreset\n"
+
+
+def test_a_failing_reset_stops_everything(tmp_path: Path) -> None:
+    """Requirement: Without a fresh server no later run can be trusted."""
+    with pytest.raises(RuntimeError, match="reset command"):
+        _runner(tmp_path, before="exit 3")(["t.py::setup"])
+
+
+def test_a_run_past_its_time_is_no_result_and_leaves_no_process(tmp_path: Path) -> None:
+    """Requirement: A hanging run counts as no result, and the runner behind the shell is killed with it."""
+    pid_file = tmp_path / "pid.txt"
+    command = f"sleep 30 & echo $! > {pid_file}; wait"
+    runner = CommandRunner(command, tmp_path / "runs", PytestIds(), timeout=0.5)
+    assert runner(["t.py::setup"]) is None
+    assert _gone(int(pid_file.read_text()))
+
+
+def test_a_reset_past_its_time_stops_everything(tmp_path: Path) -> None:
+    """Requirement: The time limit holds for the reset command too."""
+    runner = _runner(tmp_path, before="sleep 30")
+    runner.timeout = 0.3
+    with pytest.raises(RuntimeError, match="reset command"):
+        runner(["t.py::setup"])
+
+
+def test_an_empty_list_starts_no_run(tmp_path: Path) -> None:
+    """Requirement: A runner with no test id would run the whole suite, so nothing is started."""
+    runner = _runner(tmp_path)
+    assert runner([]) == set()
+    assert (runner.runs, (tmp_path / "runs").exists()) == (0, False)
+
+
+def test_a_test_id_that_holds_a_mark_is_not_filled_in(tmp_path: Path) -> None:
+    """Requirement: The marks are filled in one pass, so `{report}` inside an id stays as it is."""
+    script = "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(chr(10).join(sys.argv[2:]))"
+    command = f'{sys.executable} -c "{script}" {tmp_path / "seen.txt"} {{tests}}'
+    CommandRunner(command, tmp_path / "runs", PytestIds())(["t.py::a[{report}]"])
+    assert (tmp_path / "seen.txt").read_text() == "t.py::a[{report}]"
+
+
+def test_the_run_limit_stops_new_runs(tmp_path: Path) -> None:
+    """Requirement: After the set number of runs the next call raises and starts nothing."""
+    runner = _runner(tmp_path, max_runs=1)
+    runner(["t.py::setup"])
+    with pytest.raises(OutOfRuns):
+        runner(["t.py::setup"])
+    assert runner.runs == 1

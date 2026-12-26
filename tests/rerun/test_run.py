@@ -4,13 +4,14 @@ from typing import Any
 
 import pytest
 
+from lesstests import cli
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.policies import AfterWrites
 from lesstests.record.recording import RecordedTest, Recording, ResetTime
 from lesstests.rerun import run
 from lesstests.rerun.order import RunOrder
 from lesstests.rerun.run import PolicyRun
-from lesstests.subject.java import JavaTest, Outcome
+from lesstests.subject.java import JavaTest, JUnitLauncher, Outcome
 from lesstests.subject.subjects import SUBJECTS
 
 
@@ -73,3 +74,13 @@ def test_a_folder_that_holds_a_run_is_refused(tmp_path: Path, monkeypatch: pytes
     out.write_meta({"policy": "once"})
     with pytest.raises(ValueError, match="already holds a run"):
         PolicyRun(_source(tmp_path / "rec"), out, "once").run(RunOrder(()), {})
+
+
+def test_rerun_uses_the_evomaster_toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run, "Recorder", FakeRecorder)
+    source = _source(tmp_path / "rec")
+    source.write_meta({**source.meta(), "suite": "evomaster", "package": "evomaster.petstore"})
+    out = tmp_path / "rerun"
+    cli.main(["rerun", "--recording", str(source.folder), "--out", str(out)])
+    assert isinstance(FakeRecorder.made[-1].runner._launcher, JUnitLauncher)
+    assert Recording(out).meta()["suite"] == "evomaster"
