@@ -44,6 +44,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
 | `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |
 | `select/baselines.py` | The baselines: Random, Greedy and FAST++ |
+| `select/tied.py` | The tied picks: other suites that are exactly as good as Selected |
 | `select/named.py` | The regression suite and the smoke suite |
 | `select/study.py` | Selected against the baselines on a recording, and the report |
 | `select/removal.py` | Removal of whole tests under a request budget, scored by request cases |

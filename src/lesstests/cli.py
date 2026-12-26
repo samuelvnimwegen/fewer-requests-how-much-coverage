@@ -478,7 +478,7 @@ class SelectCommand(CoverCommand):
         """Run the study and print the report.
 
         Raises:
-            SystemExit: If a budget study option is used with the minimum cover, or parameter values cannot be read.
+            SystemExit: If the settings conflict or requested parameter values cannot be read.
         """
         from lesstests.record.recording import Recording
         from lesstests.select.baselines import DEFAULT_BASELINES, BaselineCatalog
@@ -502,19 +502,22 @@ class SelectCommand(CoverCommand):
             CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
         else:
             rule = FILLING_RULES[args.filling_rule]
-            study = SelectionStudy(
-                recording,
-                coverage,
-                restcov,
-                args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
-                30 if args.draws is None else args.draws,
-                1 if args.seed is None else args.seed,
-                args.passing_only,
-                code,
-                baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
-                filling_rule=rule,
-                parameter_values=args.parameter_values,
-            )
+            try:
+                study = SelectionStudy(
+                    recording,
+                    coverage,
+                    restcov,
+                    args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
+                    30 if args.draws is None else args.draws,
+                    1 if args.seed is None else args.seed,
+                    args.passing_only,
+                    code,
+                    baselines=BaselineCatalog.build(args.baselines, recording) if args.baselines else DEFAULT_BASELINES,
+                    filling_rule=rule,
+                    parameter_values=args.parameter_values,
+                )
+            except ValueError as error:
+                raise SystemExit(str(error)) from error
             study.run(out)
         print((out / "report.md").read_text(encoding="utf-8"))
 

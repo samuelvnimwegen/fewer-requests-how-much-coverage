@@ -15,6 +15,7 @@ from lesstests.select.baselines import (
     UniformRandom,
 )
 from lesstests.select.selection import CoverageMatrix
+from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaTest, Outcome
 
 
@@ -185,9 +186,15 @@ def test_the_catalog_builds_each_named_baseline_once_in_order(tmp_path: Path) ->
     recording = Recording(tmp_path)
     recording.write_meta({})
     _record(recording, "a", "/pets")
-    built = BaselineCatalog.build(["fast++", "greedy", "random", "greedy", "length-matched-random"], recording)
-    assert [type(baseline) for baseline in built] == [FastPlusPlus, Greedy, UniformRandom, LengthMatchedRandom]
-    assert [baseline.name for baseline in built] == ["fast++", "greedy", "random", "length-matched-random"]
+    built = BaselineCatalog.build(["fast++", "greedy", "random", "greedy", "length-matched-random", "tied"], recording)
+    assert [type(baseline) for baseline in built] == [
+        FastPlusPlus,
+        Greedy,
+        UniformRandom,
+        LengthMatchedRandom,
+        TiedPicks,
+    ]
+    assert [baseline.name for baseline in built] == ["fast++", "greedy", "random", "length-matched-random", "tied"]
     assert sorted(BaselineCatalog.NAMES) == sorted(baseline.name for baseline in built)
     with pytest.raises(ValueError, match="Unknown baselines: fast-r"):
         BaselineCatalog.build(["random", "fast-r"], recording)

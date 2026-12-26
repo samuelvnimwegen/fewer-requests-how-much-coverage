@@ -13,7 +13,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite, under RESTCov's seven criteria, with the documented total of each |
 | `coverage/parameter-values.json` | Made by `coverage`. The parameter value items of every test, the documented total, the sha256 of the API description and the paths the counter could not split |
 | `selection/report.md` | Items lost under each criterion per budget for Selected and each baseline, the regression and smoke suites and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
-| `selection/selection.json` | Every smaller suite with its tests, items reached (`covered`) and lost (`lost`) per criterion and requests under `versions`, the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` when FAST++ ran. `parameter_values` says whether Selected used parameter values. |
+| `selection/selection.json` | Every smaller suite with its tests, items reached (`covered`) and lost (`lost`) per criterion and requests under `versions` (the tied picks as version `tied`), the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` when FAST++ ran. `parameter_values` says whether Selected used parameter values. |
 
 With code coverage it also holds:
 
