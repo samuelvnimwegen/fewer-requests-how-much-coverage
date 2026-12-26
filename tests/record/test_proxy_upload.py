@@ -5,8 +5,11 @@ import threading
 import time
 from collections.abc import Callable, Generator
 
+import pytest
+
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 
+CHUNKED = b"Transfer-Encoding: chunked\r\n"
 Api = Callable[[socket.socket], None]
 
 
@@ -81,3 +84,75 @@ def test_an_early_refusal_of_a_large_upload_reaches_the_test() -> None:
         assert _until(client, b"no").startswith(b"HTTP/1.1 413")
         [(status, _)] = _rows(log)
     assert status == 413
+
+
+def test_the_api_sees_a_slow_upload_as_it_arrives() -> None:
+    """Requirement: A time limit of the API runs from the first byte, as it does without the proxy."""
+    seen = threading.Event()
+
+    def api(connection: socket.socket) -> None:
+        assert b"first" in _until(connection, b"first")
+        seen.set()
+        _until(connection, b"last")
+        connection.sendall(_answer(b"200 OK"))
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(b"Content-Length: 9\r\n") + b"first")
+        assert seen.wait(3)
+        client.sendall(b"last")
+        assert _until(client, b"no").startswith(b"HTTP/1.1 200")
+        assert _rows(log) == [(200, b"firstlast")]
+
+
+def test_the_connection_stays_usable_after_a_slow_upload() -> None:
+    def api(connection: socket.socket) -> None:
+        assert _until(connection, b"late").endswith(b"\r\nContent-Length: 8\r\n\r\nverylate")
+        connection.sendall(_answer(b"200 OK"))
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(b"Content-Length: 8\r\n"))
+        time.sleep(0.1)
+        client.sendall(b"very")
+        time.sleep(0.1)
+        client.sendall(b"late")
+        assert _until(client, b"no").startswith(b"HTTP/1.1 200")
+        assert _rows(log) == [(200, b"verylate")]
+        client.sendall(b"BAD\r\n\r\n")
+
+        # Python 3.12 answers a line without a version in the HTTP/0.9 form, so there is no status line.
+        assert b"400" in client.recv(4096)
+
+
+@pytest.mark.parametrize("rest", [b"", b"zz\r\n"])
+def test_a_slow_upload_that_breaks_off_is_never_complete_for_the_api(rest: bytes) -> None:
+    ended = threading.Event()
+
+    def api(connection: socket.socket) -> None:
+        with contextlib.suppress(ConnectionError):
+            data = _until(connection, b"\r\n\r\n")
+            while part := connection.recv(4096):
+                data += part
+            assert b"0\r\n\r\n" not in data
+        ended.set()
+
+    with _proxy(api) as (client, log):
+        client.sendall(_head(CHUNKED) + b"3\r\none\r\n")
+        time.sleep(0.15)
+        client.sendall(rest)
+        client.shutdown(socket.SHUT_WR)
+        assert _until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 400")
+        assert ended.wait(5)
+        exchanges, errors = log.take()
+    assert not exchanges
+    assert "unreadable request body" in errors[0]
+
+
+def test_an_unreachable_api_still_gives_a_502_for_a_slow_upload(refused_port: int) -> None:
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), Address("127.0.0.1", refused_port)) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=5) as client,
+    ):
+        client.sendall(_head(b"Content-Length: 8\r\n") + b"start")
+        assert _until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 502")
+        client.shutdown(socket.SHUT_WR)
+        assert len(proxy.log.take()[1]) == 1

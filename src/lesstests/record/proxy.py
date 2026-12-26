@@ -3,6 +3,7 @@
 import contextlib
 import http.client
 import re
+import select
 import selectors
 import socket
 import ssl
@@ -22,6 +23,7 @@ from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import message as safe_message
 from lesstests.record.tls import CertificateAuthority
+from lesstests.record.upload import Upload
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
@@ -230,6 +232,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
         sent_ns = log.request_time()
         self._trailers = Headers()
+        self._upload: Upload | None = None
         try:
             body = self._read_body()
         except (OSError, ValueError, OverflowError) as error:
@@ -240,6 +243,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             with contextlib.suppress(OSError):
                 self.send_error(400, "Unreadable request body")
             return
+        upload = self._upload
         request = self._request(Body(body))
         if (request.headers.get("Upgrade") or "").strip().lower() == "websocket":
             log.fail(f"{self._label()}: WebSocket upgrades are not supported", sent_ns)
@@ -258,13 +262,21 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 wire.send_extras(passage, lambda copy: self._send_upstream(copy, extra=True))
                 response = wire.incoming(passage, response)
         except (OSError, http.client.HTTPException) as error:
-            log.fail(f"{self._label()}: {error}", sent_ns)
+            broken = upload.error if upload is not None else None
+            log.fail(f"{self._label()}: {f'unreadable request body: {broken}' if broken else error}", sent_ns)
             if self._ending is None:
-                self.send_error(502, "Upstream service unreachable")
+                with contextlib.suppress(OSError):
+                    self.send_error(400 if broken else 502, None if broken else "Upstream service unreachable")
             else:
                 # The client already has a status line. Close without pretending the body is complete.
                 self.close_connection = True
+            if upload is not None:
+                upload.finish()
             return
+        if upload is not None:
+            upload.finish()
+            self.close_connection = self.close_connection or not upload.complete
+            request = self._request(Body(bytes(upload.data)))
         self._deliver(log, Exchange(request, response, sent_ns))
 
     def _deliver(self, log: "ExchangeLog", exchange: Exchange) -> None:
@@ -378,6 +390,12 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         finally:
             connection.close()
 
+    @property
+    def _streams(self) -> bool:
+        """Whether a body can go on in parts. One TLS connection cannot read and write in two threads."""
+        remote = isinstance(self.server, _ProxyServer) and isinstance(self.server.upstream, HttpsUpstream)
+        return not (remote or self._proxy.buffer_response or isinstance(self.connection, ssl.SSLSocket))
+
     def _talk(self, connection: http.client.HTTPConnection, request: HttpRequest, *, extra: bool) -> HttpResponse:
         """Send one request on a connection and read the whole answer.
 
@@ -445,9 +463,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             connection.putheader("Transfer-Encoding", "chunked")
             if self.headers.get("Trailer"):
                 connection.putheader("Trailer", ", ".join(self.headers.get_all("Trailer", [])))
+        elif self._upload is not None and length is not None:
+            connection.putheader("Content-Length", length.partition(",")[0].strip())
         elif data or length is not None:
             connection.putheader("Content-Length", str(len(data)))
-        if chunked:
+        if self._upload is not None:
+            connection.endheaders()
+            self._upload.start(connection.sock, chunked=chunked)
+        elif chunked:
             connection.endheaders()
             part = b"%x\r\n%s\r\n" % (len(data), data) if data else b""
             lines = "".join(f"{name}: {value}\r\n" for name, value in self._trailers.pairs)
@@ -536,10 +559,40 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self._write_error = error
 
     def _read_body(self) -> bytes:
-        return b"".join(self._body_parts())
+        """Read a body that is already there. A slow or large one goes on while it still arrives.
 
-    def _body_parts(self) -> Iterator[bytes]:
-        """Yield the body as it arrives.
+        Returns:
+            The bytes so far. The upload takes care of the rest.
+        """
+        # Nearly every body follows its headers at once, and then one thread is enough.
+        self._patience = time.monotonic() + 0.05 if self._streams else None
+        parts, data = self._body_parts(), bytearray()
+        for part in parts:
+            data += part or b""
+            if self._patience is not None and (part is None or len(data) > 65536):
+                self._patience = None
+                self._upload = Upload(parts, bytes(data), lambda: self._trailers)
+                break
+        return bytes(data)
+
+    def _ready(self) -> bool:
+        """Check that a read returns without a long wait.
+
+        Returns:
+            True if the client sent more or closed, or if there is no limit on the wait.
+        """
+        if self._patience is None:
+            return True
+        self.connection.settimeout(0)
+        try:
+            if cast(BufferedReader, self.rfile).peek(1):
+                return True
+        finally:
+            self.connection.settimeout(None)
+        return bool(select.select([self.connection], [], [], max(0, self._patience - time.monotonic()))[0])
+
+    def _body_parts(self) -> Iterator[bytes | None]:
+        """Yield the body as it arrives, and None each time before a read that would take long.
 
         Raises:
             ValueError: If the framing is broken or unclear, or the client stops too early.
@@ -557,16 +610,20 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             raise ValueError("Invalid content length")
         yield from self._exact(int(length))
 
-    def _exact(self, left: int) -> Iterator[bytes]:
+    def _exact(self, left: int) -> Iterator[bytes | None]:
         while left:
+            if not self._ready():
+                yield None
             part = cast(BufferedReader, self.rfile).read1(min(left, 65536))
             if not part:
                 raise ValueError("Incomplete request body")
             left -= len(part)
             yield part
 
-    def _chunks(self) -> Iterator[bytes]:
+    def _chunks(self) -> Iterator[bytes | None]:
         while True:
+            if not self._ready():
+                yield None
             line = self.rfile.readline().partition(b";")[0].strip()
             if not line or line.strip(b"0123456789abcdefABCDEF"):
                 raise ValueError("Invalid chunk size")
@@ -578,6 +635,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                     self._skip_trailers()
                 return
             yield from self._exact(size)
+
+            # Node sends the end of a chunk together with the next one.
+            if not self._ready():
+                yield None
             if self.rfile.readline(2) != b"\r\n":
                 raise ValueError("Missing chunk terminator")
 
