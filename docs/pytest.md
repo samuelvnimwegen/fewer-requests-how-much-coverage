@@ -61,6 +61,9 @@ If a test starts another pytest process, record that child suite separately with
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
   When recording through the proxy, an interrupted pytest run can leave an incomplete marks log that blocks the join.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  With `LESSTESTS_SOURCES=1`, workers also send test file hashes for a [daily plan](daily.md).
+  A retry or a disagreement between workers leaves that test without a hash.
+  Add `-n 0` to the pytest command that uses `--lesstests-daily` to run the plan in one process.
   Leave out `--dist=each` because it runs each test on every worker under the same name.
   If a worker crashes before sending its recording, the controller names it and leaves the file empty.
   The test list follows the starts seen by the controller. Calls stay in order within a worker.
