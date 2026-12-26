@@ -117,3 +117,9 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
 | `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
+
+### How stable is a pick?
+
+A second recording can keep different tests even when the item counts stay the same.
+For example, an optional answer field may appear in a different test. To check a pick,
+record twice from the same starting state and compare the test ids in both `cover.txt` files.
