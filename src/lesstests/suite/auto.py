@@ -13,6 +13,7 @@ from lesstests.repair.runner import CommandRunner
 from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
 from lesstests.suite.runners import Suite
 from lesstests.suite.watch import MARKS, SuiteJoin, Watch
@@ -28,6 +29,8 @@ class AutoRun:
     variable: str
     url: bool
     report: bool = False
+    openapi: Path | None = None
+    base_path: str | None = None
 
     def _environment(self, address: Address) -> dict[str, str]:
         host = f"[{address.host}]" if ":" in address.host else address.host
@@ -44,6 +47,8 @@ class AutoRun:
             ValueError: For invalid settings, an existing run or unusable traffic.
             RuntimeError: When a reset or repair fails.
         """
+        if self.base_path is not None and not self.openapi:
+            raise ValueError("--base-path needs --openapi")
         if not self.upstream.port:
             raise ValueError("Set --upstream to the API port, from 1 to 65535.")
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", self.variable):
@@ -73,7 +78,8 @@ class AutoRun:
             code = 1
         if not recording.calls:
             return 1
-        picker = SuitePicker(recording)
+        routes = OpenApiRoutes.load(self.openapi, recording.calls, self.base_path) if self.openapi else None
+        picker = SuitePicker(recording, openapi=routes)
         if not picker.tests:
             print("No passing test sent a request through the proxy.", file=sys.stderr)
             return 1

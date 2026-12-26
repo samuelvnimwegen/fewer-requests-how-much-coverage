@@ -89,3 +89,30 @@ def test_equivalent_checks_are_shared_and_run_numbers_are_ignored(tmp_path: Path
     main(["reduce", "--recording", str(source), "--out", str(tmp_path / "out"), "--looks", str(looks)])
     assert (tmp_path / "out/cover.txt").read_text() == "wide\n"
     assert json.loads((tmp_path / "out/reduction.json").read_text())["items"]["check"] == 1
+
+
+def test_openapi_and_observed_checks_are_both_in_the_report(tmp_path: Path) -> None:
+    source, looks, _ = _fixture(tmp_path)
+    api = tmp_path / "api.json"
+    api.write_text(json.dumps({"openapi": "3.0.0", "paths": {"/row": {"get": {}}}}))
+    out = tmp_path / "picks"
+    main(
+        [
+            "reduce",
+            "--recording",
+            str(source),
+            "--out",
+            str(out),
+            "--openapi",
+            str(api),
+            "--looks",
+            str(looks),
+            "--report",
+        ]
+    )
+    assert (out / "cover.txt").read_text() == "checked\nwide\n"
+    for name in ("report.md", "report.html"):
+        content = (out / name).read_text()
+        assert "3 calls from OpenAPI (1 to 3)" in content
+        assert "1 call from the guess (4)" in content
+        assert "2 observed checks" in content

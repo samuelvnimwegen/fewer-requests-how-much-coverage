@@ -116,7 +116,15 @@ class ApiDescription:
         Returns:
             The description.
         """
-        document = cls.document(path)
+        return cls.from_document(cls.document(path), base_path)
+
+    @classmethod
+    def from_document(cls, document: dict[str, Any], base_path: str | None = None) -> Self:
+        """Read operations from an already parsed document.
+
+        Returns:
+            The description.
+        """
         reader = _DocumentReader(document)
         prefixes = [*reader.server_paths(), *([base_path] if base_path else [])]
         return cls(reader.operations(), prefixes)

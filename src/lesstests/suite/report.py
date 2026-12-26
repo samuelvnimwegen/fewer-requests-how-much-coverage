@@ -16,6 +16,7 @@ from scipy.optimize import Bounds, milp
 from lesstests.coverage.traffic import Item
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, SmallestCover
 from lesstests.suite.items import ItemSet
+from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import Pick, SuitePicker
 
 FAMILIES = {
@@ -163,6 +164,11 @@ class PickReport:
                 for p in self.picks
             ),
         )
+        shapes = self.picker.traffic.shapes
+        if isinstance(shapes, OpenApiRoutes):
+            for line in shapes.report(shapes.summary()):
+                if line:
+                    doc.text(line.removeprefix("* "))
         if self.picker.checks is not None:
             doc.text(
                 f"Every pick keeps all {self.counts['check']} observed checks. "

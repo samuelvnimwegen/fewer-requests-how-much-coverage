@@ -519,7 +519,7 @@ class AutoCommand:
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
         parser.add_argument("--before", help="shell command to reset the API before each run")
-        ReduceCommand.add_report(parser)
+        ReduceCommand.add_pick_options(parser)
         parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
 
     def run(self, args: argparse.Namespace) -> None:
@@ -542,6 +542,8 @@ class AutoCommand:
                 args.url_env or args.port_env,
                 args.url_env is not None,
                 args.report,
+                args.openapi,
+                args.base_path,
             )
             code = run.run(suite, args.budget, args.repair, args.before)
         except KeyboardInterrupt:
@@ -895,11 +897,11 @@ class ReduceCommand:
     """Pick a smaller suite from a recording of any framework."""
 
     name = "reduce"
-    help = "pick the tests to keep from a suite recording of any framework, with no API description"
+    help = "pick the tests to keep from a suite recording of any framework"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
-        self.add_report(parser)
+        self.add_pick_options(parser)
         parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
@@ -908,8 +910,10 @@ class ReduceCommand:
         )
 
     @staticmethod
-    def add_report(parser: argparse.ArgumentParser) -> None:
-        """Offer a detailed report for the pick lists."""
+    def add_pick_options(parser: argparse.ArgumentParser) -> None:
+        """Offer documented routes and a detailed report for the pick lists."""
+        parser.add_argument("--openapi", type=Path, help="OpenAPI 3 or Swagger 2 routes in JSON or YAML")
+        parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
         )
@@ -919,9 +923,11 @@ class ReduceCommand:
 
         Raises:
             SystemExit: If the input is missing fields from the joined recording.
+            ValueError: If a base path has no description.
         """
         from lesstests.select.selection import CoverBudget
         from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.openapi import OpenApiRoutes
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
         try:
@@ -933,7 +939,10 @@ class ReduceCommand:
             from lesstests.suite.checks import CheckedAnswers
 
             checks = CheckedAnswers.read(args.looks, args.recording, recording)
-        picker = SuitePicker(recording, checks)
+        if args.base_path is not None and not args.openapi:
+            raise ValueError("--base-path needs --openapi")
+        routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path) if args.openapi else None
+        picker = SuitePicker(recording, checks, routes)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)

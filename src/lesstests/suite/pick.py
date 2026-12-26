@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.openapi import OpenApiRoutes
 
 if TYPE_CHECKING:
     from lesstests.suite.checks import CheckedAnswers
@@ -40,10 +41,12 @@ class SuitePicker:
     no pick could ever want it.
     """
 
-    def __init__(self, recording: SuiteRecording, checks: "CheckedAnswers | None" = None) -> None:
+    def __init__(
+        self, recording: SuiteRecording, checks: "CheckedAnswers | None" = None, openapi: OpenApiRoutes | None = None
+    ) -> None:
         """Read the items and build the pool."""
         self.recording = recording
-        self.traffic = TrafficItems(recording, checks.per_test if checks else None)
+        self.traffic = TrafficItems(recording, checks.per_test if checks else None, openapi)
         self.checks = checks
         counts = recording.requests
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
@@ -137,6 +140,8 @@ class SuitePicker:
         }
         if self.checks is not None:
             summary["observed_checks"] = self.families(self.tests)["check"]
+        if isinstance(self.traffic.shapes, OpenApiRoutes):
+            summary["routes"] = self.traffic.shapes.summary()
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
         if report:
             from lesstests.suite.report import PickReport
@@ -177,6 +182,8 @@ class ReductionReport:
                 f"| {budget} | {self._share(pick['tests'], pool)} | {self._share(pick['requests'], requests)} "
                 f"| {self._share(kept, items)} |"
             )
+        if "routes" in self.summary:
+            lines.extend(OpenApiRoutes.report(self.summary["routes"]))
         return "\n".join(lines) + "\n"
 
     @staticmethod

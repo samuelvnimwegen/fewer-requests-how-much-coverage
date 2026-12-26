@@ -163,3 +163,10 @@ def test_auto_brackets_ipv6_in_proxy_and_direct_urls(tmp_path: Path) -> None:
     run = AutoRun(Address("::1", 0), Address("2001:db8::1", 8070), tmp_path, "API_URL", True)
     assert run._environment(Address(run.listen.host, 8071))["API_URL"] == "http://[::1]:8071"
     assert run._environment(run.upstream)["API_URL"] == "http://[2001:db8::1]:8070"
+
+
+def test_auto_uses_the_description_and_base_path_override(project: list[str]) -> None:
+    spec = {"swagger": "2.0", "basePath": "/v1", "paths": {"/counter": {"get": {}}}}
+    Path("api.json").write_text(json.dumps(spec))
+    cli.main([*project, "--openapi", "api.json", "--base-path", "/", "--report", *PYTEST, "test counter.py"])
+    assert "2 calls from OpenAPI" in Path("my run/pick/report.md").read_text()
