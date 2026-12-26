@@ -49,6 +49,7 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 * Both recording modes only list tests that finished with a result. An interrupted attempt leaves
   its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  Leave out `--dist=each` because it runs each test on every worker under the same name.
   If a worker crashes before sending its recording, the controller names it and leaves the file empty.
   The test list follows the starts seen by the controller. Calls stay in order within a worker.
   A shared fixture can run once per worker. Rerunning the pick in one process can change its requests.
