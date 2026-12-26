@@ -158,12 +158,12 @@ class Marks {
     // Finish the tests, but refuse the recording if any boundary lacked a clock.
     if (offset === undefined && !this.pick && !process.env.LESSTESTS_DAILY) {
       const error = "Cannot align the worker clock with the proxy. Record again.";
-      fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n");
+      fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n", { mode: 0o600 });
       return;
     }
     const lines = [...this.rows, ...this.omitted].map(row =>
       JSON.stringify({ ...row, source: this.sources.get(row.test) }) + "\n");
-    fs.appendFileSync(process.env.LESSTESTS_MARKS, lines.join(""));
+    fs.appendFileSync(process.env.LESSTESTS_MARKS, lines.join(""), { mode: 0o600 });
   }
 }
 
