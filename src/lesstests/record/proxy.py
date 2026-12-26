@@ -780,7 +780,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         parts, data = self._body_parts(), bytearray()
         for part in parts:
             data += part or b""
-            if self._patience is not None and (part is None or len(data) > 65536):
+            if self._patience is not None and (part is None or len(data) > 4 << 20):
                 self._patience = None
                 self._upload = Upload(parts, bytes(data), self.connection, lambda: self._trailers)
                 break
