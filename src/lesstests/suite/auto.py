@@ -110,7 +110,7 @@ class AutoRun:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
             code = 1
-        if not recording.calls:
+        if not recording.calls and not recording.incomplete_requests:
             if wrapper:
                 print(hint, file=sys.stderr)
             if not self.upstream:

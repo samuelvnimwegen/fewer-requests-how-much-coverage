@@ -365,6 +365,7 @@ class SuiteJoin:
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
+        self._incomplete_requests: Counter[str] = Counter()
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
         for mark in self.marks:
@@ -441,9 +442,13 @@ class SuiteJoin:
 
     def _recording(self, calls: list[Call]) -> SuiteRecording:
         outcomes = {mark.test: mark.outcome for mark in self.marks}
-        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned, self.unanswered)
+        incomplete = {test: n for test, n in self._incomplete_requests.items() if outcomes[test] == "passed"}
+        return SuiteRecording(
+            list(outcomes), outcomes, calls, self.unowned, self.unanswered, incomplete_requests=incomplete
+        )
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
+        self._incomplete_requests.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
         for row in LogStatus.rows(exchanges):
             if row.get("empty_service"):
@@ -457,6 +462,8 @@ class SuiteJoin:
                     continue
                 self.unanswered += 1
                 if row.get("status") or not row.get("method") or not row.get("target"):
+                    if mark and self._final(mark) and mark.outcome == "passed":
+                        self._incomplete_requests[mark.test] += 1
                     continue
                 row["status"] = None
             if mark is None or not self._final(mark):
@@ -484,6 +491,7 @@ class SuiteJoin:
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
+            self.with_requests.update(recording.incomplete_requests)
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT

@@ -202,7 +202,8 @@ class PickReport:
                 "A failure can come from setup or parsing. The minimum loss for each family considers it alone."
             )
         if self.picker.automatic:
-            doc.text(ReductionReport.upload_notice(self.picker.traffic.incomplete_uploads.total()))
+            tests = len(self.picker.automatic) if recording.incomplete_requests else 0
+            doc.text(ReductionReport.keep_notice(self.picker.traffic.incomplete_uploads.total(), tests))
         if self.picker.no_requests:
             doc.text(self.picker.no_request_notice)
         doc.text(
@@ -422,7 +423,9 @@ class PickExplanation:
             else:
                 print("Kept tests cover every recorded item of this test.")
             print("Recorded items can overlap even when assertions differ.")
-        if test in self.picker.automatic:
+        if test in recording.incomplete_requests:
+            print("Every pick keeps this test because a request could not be recorded in full.")
+        elif test in self.picker.automatic:
             print("Every pick keeps this test because it has an incomplete upload.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):
             status = call.status if call.status is not None else "no answer"
