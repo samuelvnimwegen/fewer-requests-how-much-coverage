@@ -541,7 +541,9 @@ def test_bench_runs_the_agent_for_a_recording_with_code_coverage_unless_told_not
     monkeypatch.setattr(
         cli.JaCoCoOption, "recording_code", classmethod(lambda cls, args, recording: FakeRecordingCode())
     )
-    monkeypatch.setattr(code.BenchCode, "count", classmethod(lambda cls, code, dumps, original: cls({}, {})))
+    monkeypatch.setattr(
+        code.BenchCode, "count", classmethod(lambda cls, _code, dumps, original: code.BenchCode({}, {}))
+    )
     FakeBenchmark.made.clear()
     args = ["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "r.py"]
     cli.main([*args, "--no-code-coverage"] if flag else args)
