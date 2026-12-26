@@ -1,0 +1,122 @@
+const dc = require("node:diagnostics_channel");
+const fs = require("node:fs");
+const { AsyncLocalStorage, AsyncResource } = require("node:async_hooks");
+
+const serving = new AsyncLocalStorage();
+
+// Mocha can construct the app before it constructs its reporter.
+function initialize({ fastify }) {
+  // An injection callback runs on the handler's next tick. Restore its caller's context.
+  const inject = fastify.inject;
+  fastify.inject = function (options, callback) {
+    if (typeof callback === "function") return inject.call(this, options, AsyncResource.bind(callback));
+    const result = inject.apply(this, arguments);
+    if (typeof result?.end === "function") {
+      const end = result.end;
+      result.end = function (cb) {
+        return typeof cb === "function" ? end.call(this, AsyncResource.bind(cb)) : end.apply(this, arguments);
+      };
+    }
+    return result;
+  };
+  fastify.addHook("onRequest", (req, reply, next) => {
+    if (req.raw.isLightMyRequest) serving.run(true, next);
+    else next();
+  });
+}
+dc.subscribe("fastify.initialization", initialize);
+
+function copy(stream, name, chunks) {
+  const original = stream[name];
+  stream[name] = function (data, encoding) {
+    if (typeof data === "string" || ArrayBuffer.isView(data)) {
+      chunks.push(Buffer.from(data, typeof encoding === "string" ? encoding : undefined));
+    }
+    return original.apply(this, arguments);
+  };
+}
+
+exports.start = function (now) {
+  const subscriptions = [];
+  const sockets = new Map();
+  const fetches = new WeakMap();
+  const pending = new Set();
+  const output = process.env.LESSTESTS_EXCHANGES;
+  function observe(name, handler) {
+    dc.subscribe(name, handler);
+    subscriptions.push(() => dc.unsubscribe(name, handler));
+  }
+
+  // Match each HTTP/1 request from this worker to the receiving socket, including reuse.
+  function sent(socket, call) {
+    if (!socket.localPort || !socket.remotePort) return;
+    const key = socket.localPort + ":" + socket.remotePort;
+    if (!sockets.has(key)) {
+      sockets.set(key, []);
+      socket.once("close", () => sockets.delete(key));
+    }
+    sockets.get(key).push(call);
+  }
+  observe("http.client.request.created", ({ request }) => {
+    if (serving.getStore()) return;
+    // Servers can reject an upload without reading any of it.
+    const call = { ns: now(), upload: [], request };
+    copy(request, "write", call.upload);
+    copy(request, "end", call.upload);
+    request.once("socket", socket => {
+      if (socket.connecting) socket.once("connect", () => sent(socket, call));
+      else sent(socket, call);
+    });
+  });
+  observe("undici:request:create", ({ request }) => {
+    if (!serving.getStore()) fetches.set(request, { ns: now() });
+  });
+  observe("undici:client:sendHeaders", ({ request, socket }) => sent(socket, fetches.get(request)));
+
+  // The parser calls the handler and emits body events in the server's async context.
+  observe("http.server.request.start", () => serving.enterWith(true));
+  observe("http.server.response.created", ({ request, response }) => {
+    const injected = request.isLightMyRequest;
+    const socket = request.socket;
+    const call = injected ? !serving.getStore() && { ns: now() }
+      : sockets.get(socket?.remotePort + ":" + socket?.localPort)?.shift();
+    if (!call) return;
+    const { ns, upload = [] } = call;
+    const row = { ns, method: request.method, target: request.url };
+    const answer = [];
+    const payload = request._lightMyRequest?.payload;
+    if (injected && (!payload || Buffer.isBuffer(payload) || typeof payload === "string")) {
+      if (payload) upload.push(Buffer.from(payload));
+    } else if (!call.upload) {
+      // Observe bytes before decoding. A data listener would put the stream into flowing mode.
+      copy(request, "push", upload);
+    }
+    copy(response, "write", answer);
+    // LightMyRequest ends with a call to its own write method.
+    if (!injected) copy(response, "end", answer);
+    function finish(error) {
+      if (!pending.delete(finish)) return;
+      if (error) row.error = error;
+      else {
+        row.status = response.statusCode;
+        row.request_body = Buffer.concat(upload).toString("base64");
+        row.answer_body = response._hasBody ? Buffer.concat(answer).toString("base64") : "";
+      }
+      fs.appendFileSync(output, JSON.stringify(row) + "\n");
+    }
+    pending.add(finish);
+    response.once("close", () => finish("Response closed early"));
+    response.once("finish", () => {
+      if (injected) {
+        if (payload?.read && !request.readableEnded) return finish("Incomplete injection upload");
+      } else if (call.request ? !call.request.writableEnded : !request.complete) {
+        return finish("Incomplete upload");
+      }
+      finish();
+    });
+  });
+  return () => {
+    for (const unsubscribe of subscriptions) unsubscribe();
+    for (const finish of pending) finish("Request still open at the end of the run");
+  };
+};

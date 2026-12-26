@@ -112,6 +112,34 @@ the proxy with the command for your runner below. Point the suite at the
 proxy and run the printed command in another terminal. It uses the project's runner
 and TypeScript setup. No extra npm package is needed.
 
+### A server in the test process
+
+For Jest, Vitest or Mocha use the same runner settings below and skip the proxy.
+From the test project, use a fresh folder and the Python environment with lesstests installed.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+export RUNNER=mocha
+node "$JS" "$RUNNER" --in-process run -- test/api.js
+lesstests join --run run
+```
+
+Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
+
+* I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
+  Older Node versions can lack the HTTP diagnostics events.
+* This records HTTP/1 between a Node client and a server in the same worker, including
+  random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
+  `inject` uses light-my-request 6.8.4 without a socket. Its internal fields can change.
+* The time for `join` is when the client started the request. Calls made inside a request
+  handler are excluded using its async context. A background job outside that context
+  can look like a test. Keep one API per run. Ports are omitted.
+* Bodies are copied in memory. An aborted response, a fetch upload cut short by an early
+  answer or an unread injection stream can leave an error in `exchanges.jsonl`.
+  `join` counts these as unanswered. A connection that never reaches a server leaves no row.
+  Keep the files private.
+
 ### Jest
 
 ```bash
