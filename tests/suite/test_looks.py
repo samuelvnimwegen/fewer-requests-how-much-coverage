@@ -382,3 +382,67 @@ sys.exit(code)
     if stopped:
         assert f"{stopped} change{'s' if stopped > 1 else ''} {unjudged}" in report
     assert json.loads((out / "looks.json").read_text())["tests"]
+
+
+def test_a_null_gets_one_other_value_after_all_other_changes() -> None:
+    """Requirement: Nulls at any depth share one last group, and only looks makes this change."""
+    from lesstests.faults.faults import ResponseFaults
+
+    data = b'{"error": null, "rows": [{"end": null, "n": 1}, {"end": null, "n": 2}], "last": [null]}'
+    call = Call("one", "GET", "/x", 200, answer_body=data)
+    groups = list(Probe.groups(0, "GET /x", call))
+    nulls = groups[-1]
+    assert [group.late for group in groups] == [False] * (len(groups) - 1) + [True]
+    assert [(c.change, c.path) for c in nulls.changes] == [
+        ("wrong value.null", ("error",)),
+        ("wrong value.null", ("rows", None, "end")),
+        ("wrong value.null", ("last", None)),
+    ]
+    response = nulls.apply(call.exchange)
+    assert response and json.loads(response.body.data) == {
+        "error": "changed",
+        "rows": [{"end": "changed", "n": 1}, {"end": "changed", "n": 2}],
+        "last": ["changed"],
+    }
+    assert "wrong value.null" not in {f.change for f in ResponseFaults("GET /x", call.exchange).families()}
+
+
+@pytest.mark.parametrize(
+    ("limit", "runs", "last"),
+    [(11, 11, []), (12, 12, ["T#a"]), (200, 13, ["T#a", "T#b"])],
+)
+def test_a_check_on_null_is_found_without_taking_a_run_from_other_changes(
+    tmp_path: Path, limit: int, runs: int, last: list[str]
+) -> None:
+    """Requirement: `get("error") is None` is a check, and the null runs come after all other runs."""
+    (tmp_path / "runner.py").write_text("""
+import os, sys, json, pathlib, urllib.request, urllib.error
+test = pathlib.Path(sys.argv[1]).read_text().strip().split('#')[1]
+try:
+    data = json.load(urllib.request.urlopen(f"http://127.0.0.1:{os.environ['API_PORT']}/{test}"))
+    failed = data.get('error') is not None or test == 'b' and data['n'] != 1
+except (urllib.error.HTTPError, KeyError):
+    failed = True
+tag = '<failure/>' if failed else ''
+pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{tag}</testcase>')
+""")
+    calls = [
+        Call("T#a", "GET", "/a", 200, answer_body=b'{"error": null}'),
+        Call("T#b", "GET", "/b", 200, answer_body=b'{"error": null, "n": 1}'),
+    ]
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording(["T#a", "T#b"], {"T#a": "passed", "T#b": "passed"}, calls).save(path)
+    run = shlex.quote(sys.executable) + " runner.py {file} {report}"
+    out = tmp_path / "out"
+    args = ["--recording", str(path), "--out", str(out), "--cwd", str(tmp_path), "--ids", "junit"]
+    main(["looks", *args, "--run", run, "--max-runs", str(limit)])
+    result = json.loads((out / "looks.json").read_text())
+    checks = [(test, c["change"], c["run"]) for test, row in result["tests"].items() for c in row["checks"]]
+    assert result["runs"] == runs
+    assert [test for test, change, _ in checks if change == "wrong value.null"] == last
+    assert {change for test, change, _ in checks if test == "T#b"} >= {"status", "wrong value.number", "missing field"}
+    assert sum(row["untried"] for row in result["tests"].values()) == 2 - len(last)
+    if last:
+        pick = ["--looks", str(out / "looks.json"), "--out", str(tmp_path / "pick")]
+        main(["reduce", "--recording", str(path), *pick])
+        assert (tmp_path / "pick/cover.txt").read_text().split() == ["T#a", "T#b"]

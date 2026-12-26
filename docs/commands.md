@@ -795,6 +795,9 @@ the server. The address given to the tests leads through the proxy.
 4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
    order while it can reserve a first change for each. It takes turns among those tests until the
    budget runs out. Passing groups may hide checks when changes cancel each other out.
+5. After all other changes, each `null` gets the text `changed` in its place. This finds a check like
+   `body.get("error") is None`. A client that reads a number or a date there can fail for that reason alone.
+   The report calls this change `wrong value.null`.
 
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each

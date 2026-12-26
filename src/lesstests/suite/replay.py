@@ -6,10 +6,38 @@ from dataclasses import dataclass, replace
 from http import HTTPStatus
 from threading import Lock
 
-from lesstests.faults.faults import FaultFamily, JsonDocument, ResponseFaults
+from lesstests.faults.faults import BodyChange, FaultFamily, JsonDocument, Location, ResponseFaults
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.proxy import Address, Proxy, _ForwardingHandler, _ProxyServer
 from lesstests.suite.layout import Call
+
+
+class NullValue(BodyChange):
+    """Put a text in the place of a null, whose real type the recording does not show."""
+
+    KIND = "wrong value.null"
+
+    def kind(self, location: Location) -> str | None:
+        """Recognise a null.
+
+        Returns:
+            The change for a null value.
+        """
+        return self.KIND if location.value is None else None
+
+    def edit(self, location: Location) -> str:
+        """Choose a value that is neither null nor empty.
+
+        Returns:
+            The same text that replaces other texts.
+        """
+        return "changed"
+
+
+class LooksFaults(ResponseFaults):
+    """Add changes that only looks makes. The study commands keep the shared list."""
+
+    BODY_CHANGES = (*ResponseFaults.BODY_CHANGES, NullValue())
 
 
 @dataclass(frozen=True)
@@ -19,24 +47,32 @@ class Probe:
     index: int
     changes: tuple[FaultFamily, ...]
 
+    @property
+    def late(self) -> bool:
+        """Whether this group waits until every other change of every test has run."""
+        return self.changes[0].change == NullValue.KIND
+
     @classmethod
     def groups(cls, index: int, operation: str, call: Call) -> Iterator["Probe"]:
         """Keep edits on the same level together so none hides another.
 
         Yields:
-            Status first, then values, lists and missing fields.
+            Status first, then values, lists, missing fields and nulls.
         """
-        faults = ResponseFaults(operation, call.exchange)
+        faults = LooksFaults(operation, call.exchange)
         yield cls(index, (faults.status,))
         groups: dict[tuple[str, int], dict[FaultFamily, None]] = defaultdict(dict)
         if document := JsonDocument.read(faults.exchange):
             for candidate in faults.candidates(document):
                 family = candidate.family
-                kind = family.kind if family.change in {"missing field", "empty list"} else "value"
-                groups[kind, len(family.path)][family] = None
+                kind = family.change if family.change in {"missing field", "empty list", NullValue.KIND} else "value"
+
+                # No null holds another, so one group takes them all.
+                groups[kind, len(family.path) if kind != NullValue.KIND else 0][family] = None
         elif faults.exchange.response.body.data and call.method != "HEAD":
             yield cls(index, (replace(faults.status, change="empty body"),))
-        for key in sorted(groups, key=lambda group: group[0] == "missing field"):
+        order = {"missing field": 1, NullValue.KIND: 2}
+        for key in sorted(groups, key=lambda group: order.get(group[0], 0)):
             yield cls(index, tuple(groups[key]))
 
     def apply(self, exchange: Exchange) -> HttpResponse | None:
@@ -46,7 +82,7 @@ class Probe:
             The edited answer or None if the changes no longer fit.
         """
         first = self.changes[0]
-        faults = ResponseFaults(first.operation, exchange)
+        faults = LooksFaults(first.operation, exchange)
         response = exchange.response
         if first == faults.status:
             status = faults.changed_status(response.status)

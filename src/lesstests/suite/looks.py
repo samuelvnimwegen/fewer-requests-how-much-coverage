@@ -138,6 +138,7 @@ class Looks:
                     continue
                 for index, call in enumerate(calls):
                     row.groups.extend(Probe.groups(index, shapes.operation(call), call))
+                row.groups = deque(sorted(row.groups, key=lambda group: group.late))
                 for _ in range(2):
                     outcome = self._run(row.test)
                     if outcome != "passed":
@@ -145,12 +146,13 @@ class Looks:
                         break
                 else:
                     ready.append(row)
-            while ready and (limit is None or self.runner.runs < limit):
-                row = ready.popleft()
+            late: deque[Evidence] = deque()
+            while (ready or late) and (limit is None or self.runner.runs < limit):
+                row = (ready or late).popleft()
                 probe = row.groups.popleft()
                 row.record(probe, self._run(row.test, probe), self.runner.runs)
                 if row.groups:
-                    ready.append(row)
+                    (late if row.groups[0].late else ready).append(row)
 
         return self._write(out, digest, rows, time.monotonic() - start)
 
