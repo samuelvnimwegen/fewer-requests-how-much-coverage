@@ -1,11 +1,12 @@
 """A pytest plugin that writes when every test started and ended, and how it ended.
 
-Load it with `-p lesstests_marks --lesstests-marks marks.jsonl`, with this folder on `PYTHONPATH`. It imports
-nothing but the standard library, so the suite needs no `lesstests` install. Tests must run one after another.
+Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, add this folder to
+`PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`. Run tests in order.
 """
 
 import json
 import time
+from pathlib import Path
 from typing import Any
 
 OPTION = "--lesstests-marks"
@@ -50,7 +51,18 @@ def pytest_addoption(parser: Any) -> None:
 
 
 def pytest_configure(config: Any) -> None:
-    """Start writing when the option is given."""
+    """Start writing when the option is given.
+
+    Raises:
+        UsageError: If the marks file cannot be opened.
+    """
     path = config.getoption(OPTION)
     if path:
-        config.pluginmanager.register(MarkWriter(path), "lesstests-mark-writer")
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            writer = MarkWriter(path)
+        except OSError as error:
+            from pytest import UsageError
+
+            raise UsageError(f"Cannot write {OPTION} file: {error}") from error
+        config.pluginmanager.register(writer, "lesstests-mark-writer")
