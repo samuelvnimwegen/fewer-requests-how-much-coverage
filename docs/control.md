@@ -156,6 +156,18 @@ For the v3 hook I ran .NET SDK 11.0.101 with xunit.v3.mtp-off 4.0.4 and
 xunit.runner.visualstudio 4.0.2. The parallelism attribute depends on the
 xUnit version. I did not check older v3 releases.
 
+### NUnit and MSTest
+
+Add `--runner nunit` or `--runner mstest` to each Python command above, including
+`--install` and the command in `--run`. Make the test classes or their common base
+inherit `LessTests.MarkAttribute`. Use its client and run serially as above.
+In MSTest keep the inherited `TestContext` and `IDisposable` implementation.
+
+Give each data row a unique stable name on one line. Repair checks the exact
+rows and their order. A skip after setup keeps its mark. I used VSTest with
+.NET SDK 11.0.101, NUnit 4.4.0 with NUnit3TestAdapter 5.2.0 and MSTest 4.5.3.
+I did not check Microsoft.Testing.Platform.
+
 ## .NET and xUnit (run with .NET SDK 10.0.405 and xUnit 2.9.3)
 
 In one xUnit test project add this file and run `dotnet test`. Use the assembly

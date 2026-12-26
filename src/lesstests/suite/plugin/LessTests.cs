@@ -7,6 +7,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
+#if MSTEST
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+[assembly: DoNotParallelize]
+#elif NUNIT
+using NUnit.Framework;
+[assembly: NonParallelizable]
+#else
 using Xunit;
 #if XUNIT_V3
 using Xunit.v3;
@@ -16,10 +23,17 @@ using Xunit.Sdk;
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 #endif
 [assembly: LessTests.Mark]
+#endif
 
 namespace LessTests;
 
+#if MSTEST
+public abstract class MarkAttribute : IDisposable
+#elif NUNIT
+public abstract class MarkAttribute
+#else
 public sealed class MarkAttribute : BeforeAfterTestAttribute
+#endif
 {
     private static readonly string Log = Environment.GetEnvironmentVariable("LESSTESTS_DOTNET") ?? "";
     private static readonly Lock Gate = new();
@@ -29,6 +43,17 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
 
     private static long Now() => last = Math.Max(last + 1, (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) * 100);
     private static void Write(object row) => File.AppendAllText(Log, System.Text.Json.JsonSerializer.Serialize(row) + "\n");
+#if MSTEST
+    public TestContext TestContext { get; set; } = null!;
+    private string Id => TestContext.FullyQualifiedTestClassName + "#" + TestContext.TestName + ":" + TestContext.TestDisplayName;
+    [TestInitialize] public void LessTestsStart() => Begin(Id);
+    // A throwing TestCleanup skips base cleanup methods. Disposal still runs.
+    void IDisposable.Dispose() => Finish(Id);
+#elif NUNIT
+    private static string Id => TestContext.CurrentContext.Test.ClassName + "#" + TestContext.CurrentContext.Test.Name;
+    [SetUp] public void LessTestsStart() => Begin(Id);
+    [TearDown] public void LessTestsEnd() => Finish(Id);
+#else
     private static string Id(MethodInfo method) => method.DeclaringType!.FullName + "#" + method.Name;
 
 #if XUNIT_V3
@@ -36,27 +61,36 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
 #else
     public override void Before(MethodInfo method)
 #endif
+        => Begin(Id(method));
+#endif
+
+    private static void Begin(string id)
     {
         if (Log.Length == 0) { return; }
         lock (Gate)
         {
-            if (active) { Write(new { error = "Overlapping xUnit tests. Disable parallel execution." }); }
+            if (active) { Write(new { error = "Overlapping tests. Disable parallel execution." }); }
             active = true;
-            Write(new { start = Id(method), ns = Now() });
+            Write(new { start = id, ns = Now() });
         }
     }
 
+#if !MSTEST && !NUNIT
 #if XUNIT_V3
     public override void After(MethodInfo method, IXunitTest test)
 #else
     public override void After(MethodInfo method)
 #endif
+        => Finish(Id(method));
+#endif
+
+    private static void Finish(string id)
     {
         if (Log.Length == 0) { return; }
         lock (Gate)
         {
             if (pending != 0) { Write(new { error = "Await all HTTP calls before the test ends." }); }
-            Write(new { end = Id(method), ns = Now() });
+            Write(new { end = id, ns = Now() });
             active = false;
         }
     }
@@ -79,7 +113,7 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
         {
             lock (Gate)
             {
-                if (!active) { Write(new { error = "HTTP outside an xUnit test method." }); }
+                if (!active) { Write(new { error = "HTTP outside a test method." }); }
                 pending++;
             }
             try
