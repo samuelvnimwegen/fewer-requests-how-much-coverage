@@ -2,7 +2,11 @@ import json
 import os
 import shlex
 import sys
+from collections.abc import Iterator
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 import pytest
 
@@ -113,6 +117,29 @@ def test_override_and_ambiguous_build(tmp_path: Path, monkeypatch: pytest.Monkey
         suite_for(["mocha"], classpath="runner.jar")
 
 
+@pytest.fixture
+def upstream(tmp_path: Path) -> Iterator[str]:
+    (tmp_path / "test").write_text("ok")
+    handler = partial(SimpleHTTPRequestHandler, directory=tmp_path)
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield str(server.server_port)
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+REQUEST = """
+import time, urllib.request
+started = time.time_ns()
+with urllib.request.urlopen("http://127.0.0.1:" + os.environ["API_PORT"] + "/test") as response:
+    assert response.read() == b"ok"
+ended = time.time_ns()
+"""
+
+
 @pytest.mark.parametrize(
     ("command", "code"),
     [
@@ -126,7 +153,7 @@ def test_override_and_ambiguous_build(tmp_path: Path, monkeypatch: pytest.Monkey
     ],
 )
 def test_recorded_failures_survive_the_launcher_exit_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, code: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, code: int, upstream: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
@@ -139,19 +166,19 @@ def test_recorded_failures_survive_the_launcher_exit_code(
         f"""#!{sys.executable}
 import json, os, sys
 from pathlib import Path
-assert os.environ["API_PORT"] != "1"
+assert os.environ["API_PORT"] != "{upstream}"
+{REQUEST}
 path = Path(os.environ["LESSTESTS_MARKS"] if "LESSTESTS_MARKS" in os.environ else sys.argv[sys.argv.index("--marks")+1])
 with path.open("w") as file:
     for i, outcome in enumerate(["passed", "failed", "failed"]):
-        print(json.dumps(dict(test="T#case"+str(i), outcome=outcome, start_ns=i, end_ns=i+1)), file=file)
-with path.with_name("exchanges.jsonl").open("a") as file:
-    print(json.dumps(dict(ns=0, method="GET", target="/test", status=200, request_body="", answer_body="")), file=file)
+        start = started if not i else ended+i
+        print(json.dumps(dict(test="T#case"+str(i), outcome=outcome, start_ns=start, end_ns=ended+i+1)), file=file)
 sys.exit({code})
 """
     )
     script.chmod(0o755)
     options = ["--runner", "junit"] if jvm else []
-    args = ["auto", "--upstream", "1", "--report", "--out", "my run", *options, "--", *command.split()]
+    args = ["auto", "--upstream", upstream, "--report", "--out", "my run", *options, "--", *command.split()]
     with pytest.raises(SystemExit) as stopped:
         cli.main(args)
     assert stopped.value.code == 1
@@ -203,21 +230,19 @@ def test_a_custom_jvm_command_reads_xml_and_rejects_missing_inputs(tmp_path: Pat
 
 
 def test_a_crashed_launcher_with_only_passing_marks_makes_no_pick(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, upstream: str
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    script = """
-import os, shlex
+    script = f"""
+import json, os, shlex
 from pathlib import Path
 marks = Path(shlex.split(os.environ["PYTEST_ADDOPTS"])[-1])
-marks.write_text('{"test":"test.py::one","start_ns":0,"end_ns":2,"outcome":"passed"}')
-marks.with_name("exchanges.jsonl").write_text(
-    '{"ns":1,"method":"GET","target":"/","status":200,"request_body":"","answer_body":""}'
-)
+{REQUEST}
+marks.write_text(json.dumps(dict(test="test.py::one", start_ns=started, end_ns=ended, outcome="passed")))
 raise SystemExit(1)
 """
     monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
     with pytest.raises(SystemExit) as stopped:
-        cli.main(["auto", "--upstream", "1", "--out", "run", "--", sys.executable, "-c", script])
+        cli.main(["auto", "--upstream", upstream, "--out", "run", "--", sys.executable, "-c", script])
     assert stopped.value.code == 1
     assert not Path("run/pick").exists()

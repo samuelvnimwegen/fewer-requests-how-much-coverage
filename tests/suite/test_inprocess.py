@@ -382,7 +382,11 @@ def test_interrupted():
         "marks.jsonl",
     )
     assert result.returncode == 2, result.stdout + result.stderr
-    marks = SuiteJoin.read(tmp_path / "marks.jsonl").marks
+    with pytest.raises(ValueError, match="interrupted"):
+        SuiteJoin.read(tmp_path / "marks.jsonl")
+    # Check the completed rows separately, as in an older log without a status.
+    (tmp_path / "finished.jsonl").write_bytes((tmp_path / "marks.jsonl").read_bytes())
+    marks = SuiteJoin.read(tmp_path / "finished.jsonl").marks
     assert [mark.test for mark in marks] == ["test_api.py::test_passes"]
     suite = SuiteRecording.load(tmp_path / "suite.jsonl")
     assert suite.outcomes == {mark.test: mark.outcome for mark in marks}
