@@ -280,10 +280,11 @@ matching assertions. Skipping an earlier test can leave the client or server in 
 different state during the daily run even if every remaining test passes.
 Older pytest plans count all tests as changed. Record again. Each test includes
 the `conftest.py` files pytest loaded from its root down to the test folder.
-The outermost `test/` or `tests/` folder on that path adds its uncollected Python
-files and JSON, YAML and CSV files. Without one, only the fixture chain is added,
-except that tests at the root also count other Python files there. Using different
-test paths can bring back extra tests. `daily --check` uses recorded paths and can
-count a new test file as a helper. Other files and the API can change unseen. Run the full suite after
+In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
+and CSV files count for the whole folder. Files matching pytest's `python_files`
+count when the test, a fixture or a helper imports them. Star imports and dynamic
+imports can bring back extra tests. Root tests also check Python files at the root.
+Elsewhere only fixtures count. `daily --check` can miss command line settings.
+Other files, indirect loading and the API can change unseen. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.

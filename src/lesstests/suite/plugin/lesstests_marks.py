@@ -5,12 +5,15 @@ Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, a
 or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 """
 
+import ast
+import configparser
 import contextlib
 import hashlib
 import json
 import os
 import stat
 import time
+import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib import import_module
@@ -64,23 +67,108 @@ class PytestSources:
     """Bind each test file to its fixture chain and the shared test inputs."""
 
     def __init__(self, root: Path, tests: set[Path], plugins: Any = None) -> None:
-        """Hash shared files once, excluding the paths pytest collected."""
+        """Index shared helpers and follow imports within each test folder."""
         self.root, self.tests, self.plugins = root, tests, plugins
-        self.shared: dict[Path | None, Any] = {}
+        self.shared: dict[Path | None, tuple[Any, set[Path], set[Path]]] = {}
+        self.imports: dict[Path, set[Path]] = {}
+        self.patterns = plugins.getplugin("pytestconfig").getini("python_files") if plugins else self._patterns()
 
-    def _shared(self, folder: Path | None) -> Any:
+    def _patterns(self) -> list[str]:
+        defaults = ["test_*.py", "*_test.py"]
+        configs = ("pytest.toml", ".pytest.toml", "pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+        for name in configs:
+            path = self.root / name
+            if not path.is_file() or path.is_symlink():
+                continue
+            try:
+                if name.endswith(".toml"):
+                    table = tomllib.loads(path.read_text(encoding="utf-8"))
+                    if name == "pyproject.toml":
+                        table = table["tool"]
+                    table = table["pytest"]
+                    value = table.get("ini_options", table).get("python_files", defaults)
+                    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+                        return value
+                    return value.split() if isinstance(value, str) else []
+                parser = configparser.RawConfigParser()
+                parser.read(path, encoding="utf-8")
+                section = "tool:pytest" if name == "setup.cfg" else "pytest"
+                if section in parser:
+                    return parser[section].get("python_files", " ".join(defaults)).split()
+            except KeyError:
+                continue
+            except (OSError, ValueError, TypeError, AttributeError, configparser.Error):
+                return []
+        return defaults
+
+    def _references(self, path: Path) -> set[Path] | None:
+        if path not in self.imports:
+            if not path.resolve().is_relative_to(self.root) or not path.is_file():
+                return None
+            names: set[Path] = set()
+            try:
+                tree = ast.parse(path.read_bytes())
+            except (SyntaxError, ValueError, RecursionError):
+                return None
+            ancestors = [p for p in path.parents if p.is_relative_to(self.root)]
+            loaders = {"__import__", "import_module", "spec_from_file_location", "pytest_plugins"}
+            loaders.update({"run_path", "run_module", "exec_module", "load_module"})
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr in loaders:
+                    return None
+                if isinstance(node, ast.Name) and node.id in loaders:
+                    return None
+                if isinstance(node, ast.alias) and node.name in loaders:
+                    return None
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                bases = ancestors
+                if isinstance(node, ast.ImportFrom):
+                    if any(n.name == "*" for n in node.names) or node.module == "importlib":
+                        return None
+                    if node.level:
+                        bases = bases[node.level - 1 : node.level]
+                    module = node.module or ""
+                    modules = [module, *(f"{module}.{n.name}".strip(".") for n in node.names)]
+                else:
+                    modules = [n.name for n in node.names]
+                names.update(
+                    (base / name.replace(".", "/")).with_suffix(".py") for name in modules if name for base in bases
+                )
+            self.imports[path] = names
+        return self.imports[path]
+
+    def _dependencies(self, paths: set[Path], candidates: set[Path]) -> set[Path]:
+        found: set[Path] = set()
+        pending = paths.copy() if candidates else set()
+        while pending:
+            imports = self._references(pending.pop())
+            if imports is None:
+                return candidates
+            new = (imports & candidates) - found
+            pending.update(new)
+            found.update(new)
+        return found
+
+    def _shared(self, folder: Path | None) -> tuple[Any, set[Path], set[Path]]:
         if folder not in self.shared:
-            digest = hashlib.sha256(b"lesstests pytest v2\0")
+            digest = hashlib.sha256(b"lesstests pytest v3\0")
+            candidates, helpers = set(), set()
             if folder:
                 if folder.resolve() != folder:
                     raise ValueError("Expected a test folder inside the project.")
                 files = folder.glob("*.py") if folder == self.root else folder.rglob("*")
                 suffixes = {".py", ".json", ".yaml", ".yml", ".csv"}
-                for path in sorted(p for p in files if p.suffix.lower() in suffixes and p not in self.tests):
+                for path in sorted(p for p in files if p.suffix.lower() in suffixes):
                     if path.name != "conftest.py" and not path.is_dir():
-                        digest.update(self._input(path))
-            self.shared[folder] = digest
-        return self.shared[folder].copy()
+                        if path in self.tests or (path.suffix == ".py" and any(path.match(p) for p in self.patterns)):
+                            candidates.add(path)
+                        else:
+                            digest.update(self._input(path))
+                            if path.suffix == ".py":
+                                helpers.add(path)
+            self.shared[folder] = digest, candidates, self._dependencies(helpers, candidates)
+        return self.shared[folder]
 
     def _input(self, path: Path) -> bytes:
         if not path.resolve().is_relative_to(self.root) or not path.is_file():
@@ -99,12 +187,17 @@ class PytestSources:
             test = self._input(path)
             folders = [p for p in reversed(path.parents) if p.is_relative_to(self.root)]
             suite = next((p for p in folders[1:] if p.name in {"test", "tests"}), None)
-            digest = self._shared(self.root if path.parent == self.root else suite)
+            shared, candidates, common = self._shared(self.root if path.parent == self.root else suite)
+            digest = shared.copy()
+            inputs = {path}
             for folder in folders:
                 conf = folder / "conftest.py"
                 loaded = self.plugins.hasplugin(str(conf)) if self.plugins is not None else conf.is_file()
                 if loaded:
                     digest.update(self._input(conf))
+                    inputs.add(conf)
+            for imported in sorted((common | self._dependencies(inputs, candidates)) - {path}):
+                digest.update(self._input(imported))
             digest.update(test)
             return digest.hexdigest()
         except (OSError, RuntimeError, ValueError):

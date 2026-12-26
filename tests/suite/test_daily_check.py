@@ -23,7 +23,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         "recorded": int(time.time()) - 3 * 86400,
         "sources": {
             name: hashlib.sha256(
-                b"lesstests pytest v2\0" + name.split("::")[0].encode() + b"\0" + bytes.fromhex(DIGEST)
+                b"lesstests pytest v3\0" + name.split("::")[0].encode() + b"\0" + bytes.fromhex(DIGEST)
             ).hexdigest()
             for name in [KEPT, *COPIES]
         },
