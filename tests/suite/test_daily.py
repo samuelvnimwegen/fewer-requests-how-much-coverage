@@ -294,9 +294,7 @@ def test_pytest_uses_collected_paths_and_only_loaded_conftests(tmp_path: Path, m
 
 
 @pytest.mark.parametrize("name", ["helper.py", "cases.json"])
-def test_shared_inputs_follow_the_outer_test_folder(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
-) -> None:
+def test_shared_inputs_follow_the_outer_test_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     monkeypatch.chdir(tmp_path)
     api = tmp_path / "hc/api/tests"
     for folder in (api / "v1/tests", tmp_path / "backend/tests"):
