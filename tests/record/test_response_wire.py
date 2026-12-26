@@ -213,3 +213,39 @@ def test_open_stream_is_recorded_and_released_after_disconnect_or_stop(
             assert exchanges[0].response.body.data.startswith(b"one")
         finally:
             release.set()
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        (b"//pets/2?", b"//pets/2?"),
+        (b"http://local/pets?", b"/pets?"),
+        (b"http://local?", b"/?"),
+        (b"/pets/\xff?q=\x81", b"/pets/\xff?q=\x81"),
+        (b"/caf\xc3\xa0", b"/caf\xc3\xa0"),
+        (b"/caf\xc3\xa0/menu", b"/caf\xc3\xa0/menu"),
+        (b"/raw/\x85?q=\xa0", b"/raw/\x85?q=\xa0"),
+    ],
+)
+def test_request_target_keeps_its_original_bytes(
+    api: Address, monkeypatch: pytest.MonkeyPatch, target: bytes, expected: bytes
+) -> None:
+    def reply(handler: _Api) -> None:
+        # Read the request line directly so the test server cannot normalize the target.
+        received = handler.rfile.readline().split(b" ")[1]
+        while handler.rfile.readline().strip():
+            pass
+        handler.close_connection = True
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(received) + received)
+
+    monkeypatch.setattr(_Api, "handle_one_request", reply)
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET " + target + b" HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        assert stream.read().partition(b"\r\n\r\n")[2] == expected
+        exchanges, errors = proxy.log.take()
+    assert not errors
+    assert [entry.request.target.encode("latin-1") for entry in exchanges] == [expected]

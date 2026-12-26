@@ -129,10 +129,26 @@ class _LoggingServer(ThreadingHTTPServer):
         return fault.apply(exchange) if fault is not None else exchange.response
 
 
+class _RequestLine:
+    """Undo the handler's one to one decoding when writing the request line upstream."""
+
+    def _encode_request(self, request: str) -> bytes:
+        return request.encode("latin-1")
+
+
+class _HttpConnection(_RequestLine, http.client.HTTPConnection):
+    pass
+
+
+class _HttpsConnection(_RequestLine, http.client.HTTPSConnection):
+    pass
+
+
 class _ForwardingHandler(BaseHTTPRequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
     protocol_version = "HTTP/1.1"
+    raw_requestline: bytes
     # Headers and body are separate writes. Waiting for the header ACK stalls persistent clients.
     disable_nagle_algorithm = True
 
@@ -142,6 +158,25 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         """Keep the console quiet, the recording holds every exchange."""
+
+    def parse_request(self) -> bool:
+        """Keep the original target bytes while the standard parser checks the request.
+
+        Returns:
+            Whether the standard HTTP parser accepted the request.
+        """
+        # The parser splits decoded text on Unicode whitespace. These two bytes can occur
+        # inside UTF-8 characters, so protect them until the parser has checked the request.
+        line = self.raw_requestline
+        self.raw_requestline = line.replace(b"\x85", b"%85").replace(b"\xa0", b"%A0")
+        try:
+            if not super().parse_request():
+                return False
+        finally:
+            self.raw_requestline = line
+        self.requestline = line.rstrip(b"\r\n").decode("latin-1")
+        self.path = line.split()[1].decode("latin-1")
+        return True
 
     def handle_one_request(self) -> None:
         """Release a stream after its exchange has been recorded."""
@@ -242,7 +277,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return target
         parts = urlsplit(target)
         path = parts.path or "/"
-        return f"{path}?{parts.query}" if parts.query else path
+        return f"{path}?{parts.query}" if "?" in target.partition("#")[0] else path
 
     def _request(self, body: Body) -> HttpRequest:
         """Build the request as it goes upstream and into the log.
@@ -274,7 +309,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The connection, not yet connected.
         """
         server = cast("_ProxyServer", self.server)
-        return http.client.HTTPConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
+        return _HttpConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
 
     def _send_upstream(self, request: HttpRequest) -> HttpResponse:
         connection = self._connect()
@@ -528,7 +563,7 @@ class _TunnelHandler(_ForwardingHandler):
 
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context
-        return http.client.HTTPSConnection(self._host, self._port, timeout=60, context=context)
+        return _HttpsConnection(self._host, self._port, timeout=60, context=context)
 
     @staticmethod
     def _stale(connection: http.client.HTTPConnection) -> bool:
