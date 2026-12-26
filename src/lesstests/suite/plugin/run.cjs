@@ -36,6 +36,7 @@ async function run(runner, args, workers) {
     return result.status ?? 1;
   }
   switch (runner) {
+    case "bun": return require("./bun-run.cjs")(args, results);
     case "node": {
       const files = args.map(file => fs.realpathSync(file));
       if (!files.length || new Set(files).size !== files.length) throw Error("Pass distinct test files after --");
@@ -197,6 +198,7 @@ async function main() {
     throw new Error("Use --in-process DIR, --marks PATH, --daily PATH or --file PATH [--report PATH]");
   }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
+  if (runner === "bun" && (daily || urls)) throw Error("Use Bun without --daily or --urls.");
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = daily ? path.resolve(daily) : "";
   const proxies = urls ? urls.split(",") : [];
@@ -208,7 +210,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use mocha, jest, vitest or node in process");
+    if (!["mocha", "jest", "vitest", "node", "bun"].includes(runner)) throw new Error("Use mocha, jest, vitest, bun or node in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);

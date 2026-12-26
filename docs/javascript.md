@@ -92,6 +92,34 @@ fit in memory. Cloning can buffer streams and affect backpressure. A handler tha
 throws, a body that cannot be cloned or a copy still open when the runner stops
 counts as unanswered. The wrapper is active only during recording.
 
+### Bun test
+
+Use Bun 1.5.0 with Node 22 as the launcher. [Wrap the handler](#requests-sent-straight-to-a-handler)
+in your test helper. For Elysia use `app.handle`. Give the launcher the same list of
+individual test files on every run. Run in the project root with lesstests installed.
+
+```bash
+export JS=$(python -c 'from lesstests.suite.watch import Watch
+print(Watch.plugin_folder() / "run.cjs")')
+export API_TEST=test/api.test.ts
+node "$JS" bun --in-process run -- "$API_TEST" &&
+lesstests join --run run &&
+lesstests reduce --recording run/suite.jsonl --out pick &&
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+  --run 'node "$JS" bun --file {file} --report {report} -- "$API_TEST"' &&
+node "$JS" bun --file checked/repaired.txt -- "$API_TEST"
+```
+
+Each file runs in a separate process, one at a time. Bun's `aroundEach` covers the test
+and its individual hooks. Keep requests out of shared setup and cleanup. Wait for each
+request. Only the last attempt owns traffic. Leave off repeats, shuffle, filters and
+`--daily`. Keep the test order and skip conditions fixed between recording and repair.
+
+Bun's JUnit report can give two tests the same name. The helper uses its totals to
+check completion. For repair it counts occurrences of each file and nested title,
+then calls `context.skip()` before setup for each unwanted test. A pick ending in
+`/same@2` runs only the second matching test. A missing id stops repair.
+
 ### Jest
 
 ```bash
@@ -173,3 +201,12 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
+
+### Other JavaScript runners
+
+For an HTTP server use the [control port](control.md) with one test at a time and retries off.
+
+* Cypress users can send `cy.request` to the proxy and keep browser traffic separate.
+* With AVA run serially both within files and across files.
+* With tap use the control port unless you switch the tests to `node:test`.
+* With Jasmine wait for the control port in a serial reporter before starting the next case.
