@@ -70,42 +70,133 @@ Age alone does not trigger a new recording.
 
 ## GitHub Actions
 
-Save this as `.github/workflows/api.yml`. Here `requirements-ci.txt` installs
-pytest, the suite dependencies and a pinned build of lesstests with `daily`.
-Here a fixture starts the API on port 8000. Adjust that setup for your project.
+Save this as `.github/workflows/api.yml` on the default branch. The nightly job runs
+the full suite, repairs the pick and uploads only `daily.json`. A pull request reads
+the latest successful scheduled run of this workflow on the default branch.
+It cannot supply its own plan through a pull request artifact.
+
+Use this only when every test id is safe to share with anyone who can read the
+repository, including parameter values. Use dummy data. Keep credentials, raw
+recordings and runner logs out of artifacts. Use `pull_request` with read access
+and no secrets for the tests. Do not use `pull_request_target` to run a contributor's code.
+
+Here `requirements-ci.txt` installs pytest, your dependencies and a pinned build
+of lesstests with `daily --check`. The [counter example](../examples/test_counter.py)
+works as `tests/test_counter.py`. Its fixture starts a clean API on `COUNTER_PORT`
+for each run. Tests connect to `API_PORT`, which the recorder changes to the proxy
+port. Replace the server setup for your API. Keep the two jobs in the same project root.
 
 ```yaml
 name: REST tests
 on:
-  push:
   schedule:
     - cron: "17 2 * * *"
+  pull_request:
+
 permissions:
   contents: read
+
 env:
+  COUNTER_PORT: "8000"
   API_PORT: "8000"
+
 jobs:
-  small:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install -r requirements-ci.txt
-      - run: python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
   full:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
         with:
-          python-version: "3.12"
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
       - run: python -m pip install -r requirements-ci.txt
-      - run: python -m pytest tests
+      - name: Record, repair and export
+        run: |
+          run="$RUNNER_TEMP/recording"
+          LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out "$run" \
+            --repair -- python -m pytest tests
+          lesstests daily --run "$run" --kept "$run/checked/repaired.txt" \
+            --out "$RUNNER_TEMP/daily.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daily-plan
+          path: ${{ runner.temp }}/daily.json
+          if-no-files-found: error
+          retention-days: 7
+
+  small:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Find a successful nightly run
+        id: nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/api.yml/runs" \
+            -f event=schedule -f branch="$BRANCH" -f status=success -F per_page=1 \
+            --jq '.workflow_runs[0].id // empty')
+          if [ -z "$id" ]
+          then
+            echo "::error::No successful nightly run. Check the full job."
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: daily-plan
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.nightly.outputs.id }}
+          path: ${{ runner.temp }}/plan
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-ci.txt
+      - name: Check the plan and run the tests
+        run: |
+          plan="$RUNNER_TEMP/plan/daily.json"
+          python - "$plan" <<'PY'
+          import json
+          import sys
+          import time
+          from pathlib import Path
+          recorded = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["recorded"]
+          if not 0 <= time.time() - recorded < 48 * 3600:
+              sys.exit("Plan is at least 48 hours old or dated in the future. Check the nightly job.")
+          PY
+          if lesstests daily --check "$plan"
+          then
+            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily "$plan"
+          else
+            code=$?
+            if [ "$code" -ne 1 ]
+            then
+              exit "$code"
+            fi
+            echo "Too many planned omissions lost. Running the full suite."
+            python -m pytest tests
+          fi
 ```
+
+Wait for the first successful night before requiring the small job. A missing
+or expired artifact stops the job. The 48 hour limit is an example policy
+based on the recording time, independent of artifact retention. If a valid
+plan has lost at least half its omissions, or has none, this example runs
+everything so edits on a pull request can still pass. Other check errors stop
+the job. Rerun a failed night after fixing the cause, then rerun the pull request job.
+
+Keep the filename in the [workflow lookup](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+in sync with the workflow. The [artifact download](https://github.com/actions/download-artifact#download-artifacts-from-other-workflow-runs-or-repositories)
+uses the selected run id and read access to Actions.
 
 ## Other runners and limits
 
