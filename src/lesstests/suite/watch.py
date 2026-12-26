@@ -417,15 +417,6 @@ class SuiteJoin:
     def _final(self, mark: Mark) -> bool:
         return mark.row != "retry" and self._last.get((mark.test, mark.row), mark) is mark
 
-    def owner(self, ns: int, worker: str | None = None) -> str | None:
-        """Find the final attempt running on this worker.
-
-        Returns:
-            The test id or None outside its final window.
-        """
-        mark = self._window(ns, worker)
-        return mark.test if mark and self._final(mark) else None
-
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
 
