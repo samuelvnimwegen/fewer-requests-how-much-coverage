@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from lesstests.faults.rules import CaseRule
 from lesstests.http.api import ApiDescription
-from lesstests.http.exchange import Body, Exchange, HttpResponse
+from lesstests.http.exchange import Body, Exchange, Headers, HttpResponse
 
 type FieldPath = tuple[str | None, ...]
 
@@ -330,6 +330,18 @@ class JsonDocument:
             return None
         try:
             data = gzip.decompress(response.body.data) if encoding == "gzip" else response.body.data
+        except (OSError, EOFError, zlib.error):
+            return None
+        return cls.parse(data, exact)
+
+    @classmethod
+    def parse(cls, data: bytes, exact: bool = False) -> Self | None:
+        """Index the values of a JSON request or answer.
+
+        Returns:
+            The indexed document or None if the bytes cannot be written back.
+        """
+        try:
             charset = json.detect_encoding(data)
 
             # Keep the byte order mark in the text so writing it preserves the original byte order.
@@ -350,7 +362,7 @@ class JsonDocument:
             )
             document._walk(value, (), tokens)
             return document
-        except (OSError, EOFError, zlib.error, ArithmeticError, ValueError, RecursionError):
+        except (ArithmeticError, ValueError, RecursionError):
             return None
 
     def _walk(self, value: Any, path: tuple[str | int, ...], tokens: Iterator[re.Match[str]]) -> Location:
@@ -399,9 +411,7 @@ class JsonDocument:
             parts.extend((self.text[cursor:start], token or ""))
             cursor = end
         parts.append(self.text[cursor:])
-        headers = response.headers.without(
-            "content-encoding", "content-length", "etag", "content-md5", "digest", "repr-digest", "content-digest"
-        )
+        headers = response.headers.without("content-encoding", *Headers.STALE)
         return replace(
             response, body=Body("".join(parts).encode(self.encoding, errors="surrogatepass")), headers=headers
         ), tuple(edits)

@@ -9,6 +9,8 @@ from typing import Any, Self
 class Headers:
     """HTTP headers in the order they were sent, with repeats kept."""
 
+    STALE = ("content-length", "etag", "content-md5", "digest", "repr-digest", "content-digest")
+
     pairs: tuple[tuple[str, str], ...] = ()
 
     def get(self, name: str) -> str | None:

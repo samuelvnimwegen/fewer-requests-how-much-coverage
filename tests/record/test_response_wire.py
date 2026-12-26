@@ -309,3 +309,54 @@ def test_unexpected_protocol_switch_is_an_upstream_error(api: Address, monkeypat
         exchanges, errors = proxy.log.take()
     assert not exchanges
     assert errors == ["GET /switch: Protocol upgrades are not supported"]
+
+
+@pytest.mark.parametrize("kind", ["wire", "fault"])
+def test_chunked_answer_is_edited_before_reaching_the_client(
+    api: Address, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    from lesstests.faults.faults import FaultFamily, ProxyFault
+    from lesstests.http.api import ApiDescription, Operation
+    from lesstests.wire.plan import Change, Edit, Place, WirePlan
+    from lesstests.wire.session import WireSession
+
+    description = ApiDescription([Operation("GET", "/pets", frozenset())], [])
+    response = (
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+        b'B\r\n{"id":"42"}\r\n0\r\n\r\n'
+    )
+    monkeypatch.setitem(_Api.replies, "/pets?id=42", response)
+    fault = ProxyFault(description, FaultFamily("GET /pets", None, 200, (), "status")) if kind == "fault" else None
+    with RecordingProxy(Address("127.0.0.1", 0), api, fault=fault) as proxy:
+        if kind == "wire":
+            edit = Edit(0, "GET /pets", Change(Place("query", ("id", 0)), "42"))
+            proxy.wire(WireSession(WirePlan((edit,), translate_back=True), description))
+        target = "/pets?id=42" if fault else "/pets?id=12"
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
+            client.sendall(f"GET {target} HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n".encode())
+            with client.makefile("rb") as stream:
+                reply = stream.read()
+    assert reply.startswith(b"HTTP/1.1 400" if fault else b"HTTP/1.1 200")
+    assert reply.endswith(b'{"id":"42"}' if fault else b'{"id":"12"}')
+
+
+def test_extra_requests_do_not_send_their_interim_replies_to_the_client(
+    api: Address, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.http.api import ApiDescription, Operation
+    from lesstests.wire.plan import Change, Extra, Place, WirePlan
+    from lesstests.wire.session import WireSession
+
+    description = ApiDescription([Operation("GET", "/pets", frozenset())], [])
+    extra = Extra(0, "GET /pets", (Change(Place("query", ("id", 0)), "2"),))
+    session = WireSession(WirePlan(extras=(extra,)), description)
+    reply = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+    monkeypatch.setitem(_Api.replies, "/pets?id=1", reply)
+    monkeypatch.setitem(_Api.replies, "/pets?id=2", _Api.replies["/hints"])
+    with RecordingProxy(Address("127.0.0.1", 0), api) as proxy:
+        proxy.wire(session)
+        with socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client:
+            client.sendall(b"GET /pets?id=1 HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+            with client.makefile("rb") as stream:
+                assert stream.read() == reply
+    assert len(session.log()["extras"]) == 1

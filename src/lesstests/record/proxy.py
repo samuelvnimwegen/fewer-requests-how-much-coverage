@@ -18,6 +18,7 @@ from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import JvmSettings, MavenProject
+from lesstests.wire.session import WireSession
 
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 
@@ -105,6 +106,7 @@ class _LoggingServer(ThreadingHTTPServer):
         self.changed = threading.Condition()
         self.stopping = False
         self.fault: ProxyFault | None = None
+        self.wire: WireSession | None = None
 
     def service_actions(self) -> None:
         """Check for client disconnects even when an event stream is silent."""
@@ -215,8 +217,17 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             log.fail(f"{self._label()}: WebSocket upgrades are not supported", sent_ns)
             self.send_error(501, "WebSocket upgrades are not supported")
             return
+
+        # A plan may change the request here. The log then holds the request as it went on to the service.
+        wire = self._wired()
+        passage = wire.outgoing(request) if wire is not None else None
+        request = passage.sent if passage is not None else request
         try:
             response = self._send_upstream(request)
+            if wire is not None and passage is not None:
+                # The extra requests go out before the test gets its answer, so their order on the service is fixed.
+                wire.send_extras(passage, lambda copy: self._send_upstream(copy, extra=True))
+                response = wire.incoming(passage, response)
         except (OSError, http.client.HTTPException) as error:
             log.fail(f"{self._label()}: {error}", sent_ns)
             if self._ending is None:
@@ -244,6 +255,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             return
         if matched:
             matched.sent = True
+
+    def _wired(self) -> WireSession | None:
+        return self._proxy.wire
 
     def _send_response(self, response: HttpResponse, matched: ProxyFault | None) -> None:
 
@@ -313,14 +327,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         server = cast("_ProxyServer", self.server)
         return _HttpConnection(server.upstream.host, server.upstream.port, timeout=server.timeout)
 
-    def _send_upstream(self, request: HttpRequest) -> HttpResponse:
+    def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
         connection = self._connect()
         try:
-            return self._talk(connection, request)
+            return self._talk(connection, request, extra=extra)
         finally:
             connection.close()
 
-    def _talk(self, connection: http.client.HTTPConnection, request: HttpRequest) -> HttpResponse:
+    def _talk(self, connection: http.client.HTTPConnection, request: HttpRequest, *, extra: bool) -> HttpResponse:
         """Send one request on a connection and read the whole answer.
 
         Returns:
@@ -367,7 +381,8 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                         return
                     if count == 100:
                         raise http.client.HTTPException("Too many informational replies")
-                    forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
+                    if not extra:
+                        forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
                     self.headers = initial
 
             def _read_and_discard_trailer(self) -> None:
@@ -382,7 +397,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 raise http.client.HTTPException("Protocol upgrades are not supported")
             if request.method == "HEAD" or answer.status in (204, 304):
                 body = b""
-            elif self._proxy.fault is not None or self.request_version != "HTTP/1.1":
+            elif self._proxy.fault is not None or self._wired() is not None or self.request_version != "HTTP/1.1":
                 body = answer.read()
             else:
                 body = self._relay(answer, headers, trailers)
@@ -597,6 +612,10 @@ class _TunnelHandler(_ForwardingHandler):
         self._proxy.log.add(self._intercepting.redactor.apply(Exchange(exchange.request, response, exchange.sent_ns)))
         return response
 
+    def _wired(self) -> WireSession | None:
+        # The recording leaves out a passthrough host, so a plan must not count or change its requests either.
+        return None if self._host.lower() in self._intercepting.passthrough else self._proxy.wire
+
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context
         return _HttpsConnection(self._host, self._port, timeout=60, context=context)
@@ -614,7 +633,7 @@ class _TunnelHandler(_ForwardingHandler):
             selector.register(connection.sock, selectors.EVENT_READ)
             return bool(selector.select(0))
 
-    def _send_upstream(self, request: HttpRequest) -> HttpResponse:
+    def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
         """Reuse one upstream connection per tunnel, so every request doesn't pay for a new TLS handshake.
 
         Returns:
@@ -632,7 +651,7 @@ class _TunnelHandler(_ForwardingHandler):
         if self._open is None:
             self._open = self._connect()
         try:
-            return self._talk(self._open, request)
+            return self._talk(self._open, request, extra=extra)
         except (http.client.RemoteDisconnected, ConnectionResetError, BrokenPipeError):
             self._open.close()
             self._open = None
@@ -641,7 +660,7 @@ class _TunnelHandler(_ForwardingHandler):
 
             # The service may have applied a write before disconnecting. Only retry reads.
             self._open = self._connect()
-            return self._talk(self._open, request)
+            return self._talk(self._open, request, extra=extra)
 
 
 class _ConnectHandler(BaseHTTPRequestHandler):
@@ -740,6 +759,11 @@ class Proxy:
             if fault is not None:
                 self.log = self._server.log = ExchangeLog()
             self._server.fault = fault
+
+    def wire(self, session: WireSession | None) -> None:
+        """Select the plan that changes the requests of the next test run, or None to pass them on unchanged."""
+        if self._server is not None:
+            self._server.wire = session
 
     def start(self) -> None:
         """Open the port and serve in a background thread."""
