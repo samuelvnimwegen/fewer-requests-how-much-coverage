@@ -1,11 +1,12 @@
 import contextlib
 import json
 from pathlib import Path
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fake_restcov import FakeRestCov
 
-from lesstests.bench.benchmark import Benchmark, BenchReport
+from lesstests.bench.benchmark import Benchmark, BenchReport, BenchRun
 from lesstests.bench.versions import SuiteVersion, VersionPlan
 from lesstests.coverage.code import BenchCode
 from lesstests.coverage.jacoco import CodeCounts, CodeKept
@@ -325,3 +326,65 @@ def test_the_dumps_of_counted_runs_must_all_be_there(tmp_path: Path) -> None:
     runs = benchmark.run(tmp_path / "bench", rounds=1, warmup=0)
     with pytest.raises(FileNotFoundError, match="round-1-original.exec"):
         Benchmark.dumps(tmp_path / "bench", runs)
+
+
+def test_a_finished_benchmark_replays_progress_without_starting_anything(tmp_path: Path) -> None:
+    benchmark, runner, service = _bench(tmp_path)
+    expected = benchmark.run(tmp_path, rounds=2)
+    runner.order.clear()
+    proxy = MagicMock()
+    benchmark._proxy = proxy
+    benchmark._service = Mock(wraps=service)
+    progress: list[BenchRun] = []
+    actual = benchmark.run(tmp_path, rounds=2, warmup=2, progress=progress.append)
+    assert actual == progress == expected
+    assert BenchReport(_plan(), actual).markdown() == BenchReport(_plan(), expected).markdown()
+    assert not proxy.mock_calls
+    assert not benchmark._service.mock_calls
+    assert not runner.order
+    with pytest.raises(FileNotFoundError, match="round-1-original.exec"):
+        Benchmark.dumps(tmp_path, actual)
+
+
+@pytest.mark.parametrize("reason", ["missing", "timeout", "never started"])
+def test_a_gap_still_warms_up_and_only_repeats_that_run(tmp_path: Path, reason: str) -> None:
+    benchmark, runner, service = _bench(tmp_path)
+    expected = benchmark.run(tmp_path, rounds=2)
+    path = tmp_path / "runs" / "round-2-select-merge.json"
+    if reason == "missing":
+        path.unlink()
+    else:
+        saved = json.loads(path.read_text())
+        if reason == "timeout":
+            saved["finished"] = False
+        else:
+            saved.update(requests=0, outcomes={"error": 1})
+        path.write_text(json.dumps(saved))
+    runner.order.clear()
+    service.resets = 0
+    progress: list[BenchRun] = []
+    assert benchmark.run(tmp_path, rounds=2, warmup=2, progress=progress.append) == expected
+    assert progress == expected
+    assert runner.order == [4, 4, 1]
+    assert service.resets == 3
+    assert BenchRun.from_dict(json.loads(path.read_text())) == expected[4]
+
+
+def test_an_invalid_saved_run_is_reported_before_startup(tmp_path: Path) -> None:
+    benchmark, _, service = _bench(tmp_path)
+    benchmark.run(tmp_path, rounds=1)
+    (tmp_path / "runs" / "round-1-select.json").write_text("{")
+    benchmark._service = Mock(wraps=service)
+    with pytest.raises(json.JSONDecodeError):
+        benchmark.run(tmp_path, rounds=1)
+    assert not benchmark._service.mock_calls
+
+
+def test_a_failed_warmup_stops_the_service(tmp_path: Path) -> None:
+    benchmark, _, service = _bench(tmp_path)
+    benchmark._service = Mock(wraps=service)
+    benchmark._runner = Mock()
+    benchmark._runner.run_suite.side_effect = RuntimeError("warmup failed")
+    with pytest.raises(RuntimeError, match="warmup failed"):
+        benchmark.run(tmp_path, rounds=1)
+    benchmark._service.stop.assert_called_once()

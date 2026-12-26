@@ -3,8 +3,8 @@
 import json
 import statistics
 from collections import Counter
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Self, cast
@@ -146,34 +146,36 @@ class Benchmark:
             Every counted run.
         """
         self._claim(out)
+        schedule: list[tuple[SuiteVersion, int, int, Path, BenchRun | None]] = []
+        for number in range(1, rounds + 1):
+            for position, version in enumerate(self._order(number), start=1):
+                saved = out / "runs" / f"{self.run_name(version.name, number)}.json"
+                run = BenchRun.from_dict(json.loads(saved.read_text(encoding="utf-8"))) if saved.exists() else None
+                schedule.append((version, number, position, saved, run if run is not None and run.started else None))
+
+        pending = any(run is None for _, _, _, _, run in schedule)
         runs: list[BenchRun] = []
+        with self._session(out, warmup) if pending else nullcontext():
+            for version, number, position, saved, run in schedule:
+                if run is None:
+                    run = self._started(version, number, position, out)
+                    saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+                runs.append(run)
+                if progress is not None:
+                    progress(run)
+        return runs
+
+    @contextmanager
+    def _session(self, out: Path, warmup: int) -> Generator[None, None, None]:
+        """Warm up once before any new runs and stop the service even on failure."""
         with self._proxy:
             try:
                 self._service.start()
-
-                # Warm up runs count for nothing. They take the first JVM and connection costs off the first round.
                 for number in range(1, warmup + 1):
                     self._once(self._plan.original, -number, 0, out)
-                for number in range(1, rounds + 1):
-                    for position, version in enumerate(self._order(number), start=1):
-                        saved = out / "runs" / f"{self.run_name(version.name, number)}.json"
-                        run = (
-                            BenchRun.from_dict(json.loads(saved.read_text(encoding="utf-8")))
-                            if saved.exists()
-                            else None
-                        )
-
-                        # A saved run that never started gets another go, or the report would refuse it forever.
-                        if run is None or not run.started:
-                            run = self._started(version, number, position, out)
-                            saved.parent.mkdir(parents=True, exist_ok=True)
-                            saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
-                        runs.append(run)
-                        if progress is not None:
-                            progress(run)
+                yield
             finally:
                 self._service.stop()
-        return runs
 
     def _claim(self, out: Path) -> None:
         """Tie the folder to this plan and to whether the agent runs, so saved runs never mix with other ones.
