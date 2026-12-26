@@ -23,6 +23,8 @@ may describe output received later. Neither reliably locates every request.
 A header could separate parallel tests but needs changes to every client and
 misses outcomes and tests without requests.
 
+For Hurl, [keep every capture chain in one file](hurl.md).
+
 ## Shell and curl (run)
 
 Save as `suite.sh`. This small suite checks two endpoints and also writes the
