@@ -1,0 +1,146 @@
+# Recording a Java or Kotlin suite
+
+[Install lesstests](quick-start.md#install) and run the suite once to cache the jars.
+For a single pick, choose your client below. For [every push](daily.md#junit-and-testng),
+set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
+
+* For MockMvc, WebTestClient or REST Assured, start with [Spring Boot without a proxy](#spring-boot-without-a-proxy).
+* For RestTestClient or a client calling a separate HTTP server, see [server ports](#java-test-server-ports) and use the proxy below.
+* For [the thesis subjects](setup.md), use their separate setup.
+
+## Use a proxy
+
+Use a JDK from 11 onwards and a fresh run folder.
+Point the suite at the proxy port and start `watch`,
+with `testng` for TestNG 7 or `junit` for JUnit 5 and JUnit 4 through Vintage.
+
+```bash
+lesstests watch --runner junit --listen 7700 --upstream 7701 --out run
+```
+
+It compiles a listener using the Maven or Gradle cache. Give `--classpath` with the runner jars
+if needed. For JUnit include the platform launcher, engine and commons. Run **one** of the
+two commands it prints. For example, with Surefire 3.5.2 or Gradle 8.12 the commands look like this.
+
+```bash
+LESSTESTS_MARKS="$PWD/run/marks.jsonl" mvn test -DforkCount=1 \
+    -Dmaven.test.additionalClasspath="$PWD/run/lesstests.jar" -Djunit.jupiter.execution.parallel.enabled=false
+LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --rerun-tasks
+```
+
+Run one module and test task at a time. Keep tests, data rows and forks serial.
+Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
+Each serial fork checks the earlier logs and reads them again at the end. A stop between complete plans cannot be detected.
+The listener appends across forks. Never reuse the marks file. Stop `watch` and run
+`lesstests join --run run`, then `lesstests reduce --recording run/suite.jsonl --out pick`.
+Overlapping windows stop the join. Shared setup and cleanup such as `BeforeAll` and
+`AfterAll` stay outside the tests. Each `Class#method` covers all its rows or dynamic tests.
+A failed or skipped row keeps the method out of the pool. A retry gets a new window. Tests the runner omits
+entirely, such as disabled TestNG methods, leave no mark.
+
+## Check the pick
+
+Point the tests back at the API. Reset it before each run with [`--before`](commands.md#repair)
+if it keeps state. These Maven commands use the default report folder.
+
+```bash
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'mvn clean test -Dmaven.test.failure.ignore=true -Dtest="$(paste -sd, {file})" && cp target/surefire-reports/TEST-*.xml {reports}/' &&
+python -c 'import json, sys
+sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
+mvn test -Dtest="$(paste -sd, checked/repaired.txt)"
+```
+
+The Gradle script uses `Class.method` filters and writes XML with method names in place of display names.
+
+```bash
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'LESSTESTS_TESTS={file} LESSTESTS_REPORTS={reports} ./gradlew -I run/lesstests.gradle test --rerun-tasks' &&
+python -c 'import json, sys
+sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
+LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks
+```
+
+The runner decides the order. Use standard XML names that include the method.
+Custom display names can prevent a match. Check the report before trusting the pick.
+
+### Java test server ports
+
+A test can pass while calling its own server directly. If `join` shows zero requests
+in all three counts, check where the client connects. The listener only marks tests.
+For the proxy example above, the server must listen on 7701 and the client must
+call 7700. Use two free ports and change both examples to match. Add the options
+below to the Maven command that `watch` prints.
+
+**Spring Boot.** In the Spring testing web guide with Boot 4.0.10 and RestTestClient,
+`@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)` ignored
+`-Dserver.port`. I changed `RANDOM_PORT` to `DEFINED_PORT` and used these options.
+
+```bash
+-Dserver.port=7701 '-DargLine=-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts='
+```
+
+**Quarkus.** In the getting started example with Quarkus 4.0.2.1 and REST Assured
+6.3.0 I needed no project edit.
+
+```bash
+-Dquarkus.http.test-port=7701 '-DargLine=-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts='
+```
+
+Both examples clear the Java proxy bypass for localhost. Use these settings only
+when the test JVM sends plain HTTP to this one API. Other clients in the same JVM
+can send traffic to the same proxy, which forwards everything to one server.
+Merge the options into an existing `argLine` if needed.
+
+**Micronaut.** In the first application guide with Micronaut Platform 5.2.0 and
+Netty HttpClient I found no setting that redirected `@Client("/")`. The Netty
+proxy tried CONNECT and got 501. I changed the annotation to
+`@Client("${api.url:/}")` and used these options.
+
+```bash
+-Dmicronaut.server.port=7701 -Dapi.url=http://127.0.0.1:7700
+```
+
+For direct reruns remove the proxy options and `-Dapi.url`. I used
+`-Dserver.port=0` for Spring Boot, `-Dquarkus.http.test-port=0` for Quarkus and
+`-Dmicronaut.server.port=-1` for Micronaut.
+
+### Spring Boot without a proxy
+
+I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
+and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
+Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
+folder and run one of the two commands this prints. For TestNG use `--runner testng`.
+
+```bash
+lesstests watch --runner junit --in-process --out run
+```
+
+This command exits after building a test agent and the listener in one jar.
+The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
+as well as the runner jars. Keep Surefire's default system class loader. If you already
+use `argLine`, add the printed `-javaagent` option to your existing options.
+The Gradle init script adds the agent to each test worker when the listener jar
+contains it. No project edit is needed with the default setup.
+
+```bash
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+Use the [Maven or Gradle repair command](#check-the-pick) without the agent. Keep tests serial and finish
+reading each response in its test.
+
+* MockMvc supplies the result before its default assertions. Async dispatch updates the
+  same request. For GET with no query string, I encode the MockMvc parameters as a query.
+* WebTestClient works with a controller or a server. The agent reads Spring's own saved
+  bytes after the test. A call through MockMvcWebTestClient counts only once.
+* I ran REST Assured 5.5.5 on a random port with Apache HttpCore 4.4.16. The agent
+  follows each HTTP exchange, including redirects, and copies response bytes as they
+  are read. Ordinary calls from the app through Apache HttpClient are excluded.
+* A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
+  upload or a request that cannot be read twice. The recorder warns about known gaps
+  and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
+  the bytes available. Requests that fail before a result exists can be absent.
+* The agent uses internal client methods and fields. If a method it needs is missing,
+  it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.

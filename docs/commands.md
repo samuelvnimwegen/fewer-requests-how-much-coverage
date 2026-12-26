@@ -139,12 +139,12 @@ For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
 and test paths. For a custom launcher use `--runner pytest` and give the repair
 command, for example `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
 
-For [Node suites](any-suite.md#javascript-and-typescript-api-suites), install the
+For [Node suites](javascript.md), install the
 runner locally. Give the runner name directly or through `npx`, `npm exec --`,
 `pnpm exec` or `yarn`. The Node helper runs the local package with the same
 filters for recording and repair. Give the underlying command for a package script.
 
-For [Java and Kotlin](any-suite.md#recording-a-java-or-kotlin-suite), run the tests
+For [Java and Kotlin](jvm.md), run the tests
 normally once to cache the jars. The tool looks for JUnit or TestNG dependencies
 in the root POM, or `useJUnitPlatform` or `useTestNG` in the Gradle build file.
 Choose the listener explicitly if the build uses a parent or a separate module.
@@ -648,7 +648,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 |---|---|
 | `--order` | Every test id of the suite in the order the suite runs them, one per line |
 | `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
-| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of [JVM reports](any-suite.md#recording-a-java-or-kotlin-suite) named `TEST-*.xml`. |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of [JVM reports](jvm.md) named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
 | `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
