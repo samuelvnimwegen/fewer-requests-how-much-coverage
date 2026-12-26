@@ -133,6 +133,7 @@ class SuitePicker:
         self.checks = checks
         counts = self.traffic.counts
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
+        self.no_requests = [test for test in recording.tests if not counts[test] and recording.passed(test)]
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
         self.requests = {test: counts[test] for test in self.tests}
         self.required_tests = required_tests
@@ -158,6 +159,16 @@ class SuitePicker:
                 if test not in required_tests
             }
             self.remaining = RemainingItems(remaining, list(remaining))
+
+    @property
+    def no_request_notice(self) -> str:
+        """Explain why some passing tests are outside the pool and the pick."""
+        count = len(self.no_requests)
+        subject = "test" if count == 1 else "tests"
+        return (
+            f"{count} passing {subject} with no recorded request stayed out of the pool and pick. "
+            "Check the address if you expected API calls."
+        )
 
     @property
     def target(self) -> ItemSet:
@@ -259,6 +270,7 @@ class SuitePicker:
         summary = {
             "tests": len(recorded),
             "pool": len(self.tests),
+            "no_requests": len(self.no_requests),
             "not_passed": sum(not self.recording.passed(test) for test in recorded),
             "requests": self.traffic.counts.total(),
             "pool_requests": sum(self.requests.values()),

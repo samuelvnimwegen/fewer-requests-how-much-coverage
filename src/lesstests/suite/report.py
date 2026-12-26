@@ -201,6 +201,8 @@ class PickReport:
                 "These are changes that made a test fail. See looks.md for gaps and excluded tests. "
                 "A failure can come from setup or parsing. The minimum loss for each family considers it alone."
             )
+        if self.picker.no_requests:
+            doc.text(self.picker.no_request_notice)
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}

@@ -76,6 +76,7 @@ def test_reduce_writes_one_list_per_budget_and_a_summary(tmp_path: Path) -> None
         "tests": 5,
         "pool": 3,
         "not_passed": 1,
+        "no_requests": 1,
         "requests": 6,
         "pool_requests": 5,
         "unowned": 2,
@@ -250,7 +251,13 @@ def test_reduce_refuses_an_empty_pool_and_retires_old_picks(
     assert stopped.value.code == 1
     output = capsys.readouterr()
     assert output.out == ""
-    assert output.err == "No passing test has a request. Check the proxy address and the test marks.\n"
+    notice = (
+        "1 passing test with no recorded request stayed out of the pool and pick. "
+        "Check the address if you expected API calls. 'quiet'\n"
+        if recording.passed("quiet")
+        else ""
+    )
+    assert output.err == notice + "No passing test has a request. Check the proxy address and the test marks.\n"
     assert list(out.iterdir()) == [personal]
     assert personal.read_text() == "keep this"
 
@@ -287,6 +294,8 @@ def test_reduce_only_mentions_requests_outside_tests_when_recorded(
     output = capsys.readouterr().out
     extra = f"{note} to no test. Requests from suite setup run again with every pick.\n" if count else ""
     assert output == (
+        "1 passing test with no recorded request stayed out of the pool and pick. "
+        "Check the address if you expected API calls. 't::quiet'\n"
         "5 recorded tests, 3 in the pool with 5 requests and 4 items.\n"
         f"{extra}\n"
         "| Budget | Tests | Requests | Items |\n"
