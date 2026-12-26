@@ -8,6 +8,7 @@ import socket
 import ssl
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedReader
@@ -304,7 +305,18 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(response.body.data)
 
-    do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _forward  # noqa: N815
+    def __getattr__(self, name: str) -> Callable[[], None]:
+        """Forward every method, since an API may use names such as LIST or QUERY.
+
+        Returns:
+            The handler for a method that is a legal token.
+
+        Raises:
+            AttributeError: If the name is not a method to forward.
+        """
+        if name != "do_CONNECT" and re.fullmatch(r"do_[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+            return self._forward
+        raise AttributeError(name)
 
     def _label(self) -> str:
         """Name the request in an error message.
@@ -334,6 +346,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The request.
         """
         target = self._origin_form(self.path)
+
+        # Without a path, OPTIONS asks about the whole server (RFC 9112, 3.2.4).
+        if self.command == "OPTIONS" and re.fullmatch(r"https?://[^/?#]+", self.path, re.I):
+            target = "*"
         return HttpRequest(self.command, target, Headers(tuple(self.headers.items())), body)
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
