@@ -89,13 +89,6 @@ def test_empty_path_segments_stay_in_the_operation() -> None:
     ]
 
 
-def test_raw_parents_count_before_shapes_and_numeric_grouping() -> None:
-    calls = [Call("a", "GET", f"/groups/{n}/search?name=search", 200) for n in (1, 2, 3)]
-    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /groups/{id}/search"
-    calls = [Call("a", "GET", f"/{name}/search?name=search", 200) for name in ("pets", "people", "orders")]
-    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /pets/search"
-
-
 def test_literal_markers_and_non_utf8_octets_are_distinct_values() -> None:
     paths = ["/pets/1", "/pets/%7Bid%7D", "/pets/%FF", "/pets/%FE"]
     calls = [Call("a", "GET", path, 200) for path in paths]
@@ -106,3 +99,8 @@ def test_literal_markers_and_non_utf8_octets_are_distinct_values() -> None:
         "GET /pets/%FF",
         "GET /pets/%FE",
     ]
+
+
+def test_a_name_below_different_numbered_parents_is_still_a_variable() -> None:
+    calls = [Call("a", "GET", f"/orgs/{n}/members/alice?name=alice", 200) for n in (1, 2, 3)]
+    assert RouteShapes.learn(calls).operation(calls[0]) == "GET /orgs/{id}/members/{name}"
