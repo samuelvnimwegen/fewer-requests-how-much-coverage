@@ -1,0 +1,59 @@
+# PHPUnit with Laravel or Symfony
+
+These tests send requests straight to the application. The recorder listens to the kernel and never wraps the HTTP client your application uses for other services. Run from the project root with PHP, Composer's `vendor/bin/phpunit` and the Python environment that has lesstests. Use one process and a stable test order. I checked PHP 8.3 with PHPUnit 9.5 and 12.5.
+
+## Laravel feature tests
+
+In the shared test class, add this once just after `parent::setUp()` and before any calls to the API.
+
+```php
+if (class_exists(\LessTests\Recorder::class, false)) {
+    \LessTests\Recorder::laravel($this->app);
+}
+```
+
+The listener uses `RequestHandled`. Keep it enabled if you fake other events. If a test replaces the application, register it on the new application too.
+
+## Symfony WebTestCase
+
+Add a listener in the test namespace. Register it in the test container so it also runs when the client reboots the kernel.
+
+```php
+<?php
+namespace App\Tests;
+
+use Symfony\Component\HttpKernel\Event\TerminateEvent;
+
+final class RequestListener
+{
+    public function __invoke(TerminateEvent $event): void
+    {
+        if (class_exists(\LessTests\Recorder::class, false)) {
+            \LessTests\Recorder::terminate($event);
+        }
+    }
+}
+```
+
+In `config/services_test.yaml`, under `services`, add
+
+```yaml
+    App\Tests\RequestListener:
+        tags:
+            - { name: kernel.event_listener, event: kernel.terminate }
+```
+
+## Record and check a pick
+
+Pass the same PHPUnit paths after `--` both times. Replace `tests/Feature` with your own path.
+
+```sh
+python -m lesstests.suite.php --out run -- tests/Feature
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out checked \
+  --run 'python -m lesstests.suite.php --file {file} --report {report} -- tests/Feature'
+```
+
+The recorder loads the PHPUnit hooks before the project's normal bootstrap. It writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns PHPUnit's exit code. One id is one JUnit case, for example `Tests.Feature.ApiTest#testGet with data set #0`. Named data sets keep the quoted name. Every id must be unique and fit on one line. The runner selects literal ids with a single PHPUnit filter and rejects a different list or order before publishing the XML. Avoid random order, process isolation, extra filters and options that stop the run early. Very large picks can exceed the command or regular expression size limit.
+
+Only completed requests reaching the listener appear. Symfony subrequests are ignored. Raw request bodies are kept when present. Form fields with no raw body are encoded as a query string without uploaded files. Streamed and file responses have an empty recorded body. The recorder never calls their callbacks. Keep the output private. URLs, bodies and data set names may contain sensitive data even though the recorder omits headers.
