@@ -4,6 +4,7 @@ Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, a
 `PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`. Run tests in order.
 """
 
+import contextlib
 import json
 import os
 import stat
@@ -20,10 +21,11 @@ class MarkWriter:
     def __init__(self, path: str) -> None:
         """Open the marks file, line buffered so a killed run still leaves the finished tests."""
         # This plugin can run on a machine without the rest of the package.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
         self._file = os.fdopen(os.open(path, flags, 0o600), "w", buffering=1, encoding="utf-8")
         if hasattr(os, "fchmod") and stat.S_ISREG(os.fstat(self._file.fileno()).st_mode):
-            os.fchmod(self._file.fileno(), 0o600)
+            with contextlib.suppress(PermissionError):
+                os.fchmod(self._file.fileno(), 0o600)
         self._running: dict[str, dict[str, Any]] = {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:

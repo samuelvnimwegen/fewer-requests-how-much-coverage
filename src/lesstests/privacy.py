@@ -1,5 +1,6 @@
 """Protect recording files and hide common credential assignments in messages."""
 
+import contextlib
 import os
 import re
 import stat
@@ -19,24 +20,20 @@ ASSIGNMENT = re.compile(
 
 
 def message(text: str) -> str:
-    """Hide the whole message when a quoted value or a cookie could span several words.
+    """Keep the diagnostic before a credential and omit the rest of that line.
 
     Returns:
         The message or a visible replacement.
     """
-    return "(hidden)" if ASSIGNMENT.search(unquote_plus(text)) else text
-
-
-def _owner_only(path: str, flags: int) -> int:
-    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    try:
-        # The creation mode does not apply when replacing an older recording.
-        if hasattr(os, "fchmod") and stat.S_ISREG(os.fstat(fd).st_mode):
-            os.fchmod(fd, 0o600)
-    except OSError:
-        os.close(fd)
-        raise
-    return fd
+    lines = text.split("\n")
+    for index, line in enumerate(lines):
+        decoded = unquote_plus(line)
+        if match := ASSIGNMENT.search(decoded):
+            lines[index] = decoded[: match.start()] + "(hidden)"
+            tail = re.sub(r"\\.", "", decoded[match.end() :])
+            if any(tail.count(quote) % 2 for quote in ("'", '"')):
+                return "\n".join(lines[: index + 1])
+    return "\n".join(lines)
 
 
 def private_file(path: Path, buffering: int = -1) -> TextIOWrapper:
@@ -45,7 +42,14 @@ def private_file(path: Path, buffering: int = -1) -> TextIOWrapper:
     Returns:
         A UTF-8 text stream.
     """
-    return open(path, "w", buffering=buffering, encoding="utf-8", opener=_owner_only)  # noqa: SIM115
+    file = open(  # noqa: SIM115
+        path, "w", buffering=buffering, encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)
+    )
+    # A writable file from a container can belong to another user.
+    if hasattr(os, "fchmod") and stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+        with contextlib.suppress(PermissionError):
+            os.fchmod(file.fileno(), 0o600)
+    return file
 
 
 def write_private(path: Path, text: str) -> None:

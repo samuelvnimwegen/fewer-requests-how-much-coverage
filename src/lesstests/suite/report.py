@@ -108,8 +108,8 @@ class Document:
         self.markdown.extend(["| " + " | ".join(headers) + " |", "| " + " | ".join(["---"] * len(headers)) + " |"])
         for row in rows:
             cells = [
-                html.escape(self.display.cell(cell), quote=False).replace("\n", r"\n").replace("\r", r"\r")
-                for cell in row
+                html.escape(self.display.cell(cell, column), quote=False).replace("\n", r"\n").replace("\r", r"\r")
+                for column, cell in zip(headers, row, strict=True)
             ]
             self.html.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
             escaped = [re.sub(r"([\\|`*\[\]~])", r"\\\1", cell) for cell in cells]

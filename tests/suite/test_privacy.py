@@ -142,3 +142,57 @@ def test_secret_header_values_in_json_can_reappear_without_the_header_name(tmp_p
     )
     text = (tmp_path / "report.md").read_text()
     assert "hidden" in text and "example_" not in text
+
+
+@pytest.mark.parametrize("value", ["test", "admin", "secret", "password", "1234", 123456789, 1, False])
+def test_plain_values_only_hide_whole_values_or_path_segments(value: object) -> None:
+    from lesstests.suite.display import Display
+
+    body = json.dumps({"password": value}).encode()
+    display = Display(SuiteRecording([], {}, [Call("one", "POST", "/x", 200, body)]))
+    word = value if isinstance(value, str) else json.dumps(value)
+    test = f"tests/{word}/test_{word}_login.py::test_user[{word}]"
+    assert display.cell(test, "Only test") == test
+    assert display.cell("1", "Requests") == "1"
+    assert display.cell(f"GET /{word}/x", "Operation") == "(hidden)"
+    assert display.cell(f"modeType {json.dumps(value)}", "Detail") == "(hidden)"
+    assert display.cell(word, "Command") == "(hidden)"
+    assert display.cell(f"not{word}", "Command") == f"not{word}"
+
+
+def test_errors_keep_file_reason_and_other_lines() -> None:
+    from lesstests.privacy import message
+
+    original = "reduce: suite.jsonl has unknown test login[token=abc]\nsecond failure\nCookie: sid=abc"
+    assert message(original) == "reduce: suite.jsonl has unknown test login[(hidden)\nsecond failure\n(hidden)"
+    assert message('problem with "password": "first\nsecond"') == 'problem with "(hidden)'
+    assert message("proxy: /path?access_token%3Dabc") == "proxy: /path?(hidden)"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix permissions")
+@pytest.mark.parametrize("denied", [True, False])
+def test_links_and_writable_files_owned_by_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, denied: bool
+) -> None:
+    from lesstests.suite.plugin.lesstests_marks import MarkWriter
+
+    def refuse(fd: int, mode: int) -> None:
+        raise PermissionError
+
+    if denied:
+        monkeypatch.setattr(os, "fchmod", refuse)
+    for name in ("marks", "suite"):
+        target = tmp_path / name
+        target.write_text("before")
+        path = tmp_path / f"{name}.link" if not denied else target
+        if not denied:
+            path.symlink_to(target)
+        if name == "suite":
+            SuiteRecording([], {}, []).save(path)
+            assert SuiteRecording.load(target).tests == []
+        else:
+            writer = MarkWriter(str(path))
+            writer.pytest_runtest_logstart("one")
+            writer.pytest_runtest_logfinish("one")
+            writer.pytest_unconfigure()
+            assert json.loads(target.read_text())["test"] == "one"

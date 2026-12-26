@@ -1,6 +1,7 @@
 """Keep credential values out of the text shown for a pick or a replay."""
 
 import json
+import re
 from typing import Any
 from urllib.parse import parse_qsl, unquote
 
@@ -24,6 +25,12 @@ class Display:
                     self._json(value)
                 else:
                     self._pairs(parse_qsl(Call.plain(body).decode("utf-8", "replace")))
+
+        self.values.discard("")
+        number = re.compile(r"[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+        self.distinct = {
+            v for v in self.values if len(v) >= 8 and not CREDENTIAL.fullmatch(v) and not number.fullmatch(v)
+        }
 
     def _pairs(self, pairs: list[tuple[str, str]]) -> None:
         for name, value in pairs:
@@ -53,7 +60,7 @@ class Display:
                 if "=" in part:
                     self.values.add(part.partition("=")[2].strip(' "'))
 
-    def cell(self, value: object) -> str:
+    def cell(self, value: object, column: str) -> str:
         """Hide labelled credentials and their echoes before escaping a table cell.
 
         Returns:
@@ -61,6 +68,12 @@ class Display:
         """
         text = str(value)
         decoded = unquote(text)
-        if any(secret and (secret in text or secret in decoded) for secret in self.values):
+        if column.startswith("Operation"):
+            parts = decoded.partition(" ")[2].split("/")
+        elif column == "Detail":
+            parts = [decoded, decoded.partition(" ")[2].strip('"'), decoded.rpartition("command=")[2].strip('"')]
+        else:
+            parts = [decoded] if column == "Command" or column.lower().endswith("test") else []
+        if self.values.intersection(parts) or any(v in text or v in decoded for v in self.distinct):
             return "(hidden)"
         return message(text)

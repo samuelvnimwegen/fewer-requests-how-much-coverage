@@ -148,7 +148,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         Returns:
             The method and target.
         """
-        return f"{self.command} {self.path}"
+        return safe_message(f"{self.command} {self.path}")
 
     @staticmethod
     def _origin_form(target: str) -> str:

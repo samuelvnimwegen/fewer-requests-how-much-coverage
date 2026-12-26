@@ -157,10 +157,8 @@ class Progress:
     @staticmethod
     def recorded(number: int, total: int, record: RecordedTest) -> None:
         """Print one recorded test."""
-        print(
-            f"[{number}/{total}] {record.outcome.value:7} {record.requests:3} requests  {safe_message(record.test.id)}",
-            flush=True,
-        )
+        name = safe_message(record.test.id)
+        print(f"[{number}/{total}] {record.outcome.value:7} {record.requests:3} requests  {name}", flush=True)
 
     @staticmethod
     def benched(run: BenchRun) -> None:
@@ -274,12 +272,8 @@ class RecordCommand:
             recorder.run(meta, Progress.recorded, tests)
         skipped = recording.skipped()
         if skipped:
-            print(
-                f"{len(skipped)} tests are still skipped:",
-                *(safe_message(test.id) for test in skipped),
-                sep="\n  ",
-                flush=True,
-            )
+            names = (safe_message(test.id) for test in skipped)
+            print(f"{len(skipped)} tests are still skipped:", *names, sep="\n  ", flush=True)
 
         # Only counting needs the class files, so they come out of the image once the tests ran.
         connection.code.classes(recording.classes_folder)

@@ -542,9 +542,8 @@ class Recorder:
         for attempt in range(1, self._redo_skipped + 1):
             if record.outcome is not Outcome.SKIPPED:
                 break
-            print(
-                f"Redo {attempt} of {self._redo_skipped}: {message(test.id)} was skipped, so it runs again", flush=True
-            )
+            name = message(test.id)
+            print(f"Redo {attempt} of {self._redo_skipped}: {name} was skipped, so it runs again", flush=True)
             record = self._attempt(test, True)
         return record
 
