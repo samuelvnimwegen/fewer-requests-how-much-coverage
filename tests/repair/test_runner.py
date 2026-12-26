@@ -288,3 +288,14 @@ def test_one_xml_report_must_not_hide_a_failed_fixture(
         f'<testcase classname="Pets" name="getPet"/><testcase classname="Pets" name="tearDown"><{outcome}/></testcase>',
     )
     assert report.red([test], style) is None
+
+
+@pytest.mark.skipif(os.name != "posix", reason="The limit for one argument is a Unix rule")
+def test_a_list_longer_than_one_argument_still_runs_with_the_same_quotes(tmp_path: Path) -> None:
+    tests = [f"t.py::test_{'long' * 20}[{i}-it's $HOME]" for i in range(2000)]
+    runner = CommandRunner(
+        "printf '%s\\n' {tests} > seen.txt; pwd > {report}", tmp_path / "runs", PytestIds(), cwd=tmp_path
+    )
+    assert runner(tests) is None
+    assert (tmp_path / "seen.txt").read_text().splitlines() == tests
+    assert (tmp_path / "runs" / "run-001" / "report.xml").read_text().strip() == str(tmp_path.resolve())

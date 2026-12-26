@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import IO, Protocol
+from typing import IO, ClassVar, Protocol
 
 from lesstests.privacy import private_file, write_private
 from lesstests.repair.loop import OutOfRuns
@@ -132,7 +132,7 @@ class CommandRunner:
 
     The command names its inputs with four marks. `{tests}` becomes the quoted ids, `{file}` a file with one id
     per line, and `{report}` the path where the command must leave a JUnit XML report. Use `{reports}` instead
-    for a fresh folder of XML reports.
+    for a fresh folder of XML reports. `prefix` leads from the working folder to the folder the ids start from.
     """
 
     command: str
@@ -147,6 +147,10 @@ class CommandRunner:
     strict: bool = False
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
+    prefix: str = field(default="", kw_only=True)
+
+    # Linux refuses one argument of 128 KiB or more, and `sh -c` gets the whole command as one.
+    ARGUMENT_LIMIT: ClassVar[int] = 128 * 1024
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -177,7 +181,7 @@ class CommandRunner:
         report.unlink(missing_ok=True)
         marks: dict[str, str] = {}
         if "{tests}" in self.command:
-            marks["tests"] = shlex.join(tests)
+            marks["tests"] = shlex.join([self.prefix + test for test in tests])
         if "{file}" in self.command:
             marks["file"] = shlex.quote(str(listed.resolve()))
         if "{report}" in self.command:
@@ -188,6 +192,10 @@ class CommandRunner:
 
         # One pass, so a test id that holds the text of a mark is never filled in itself.
         command = re.sub(r"\{(tests|file|reports?)\}", lambda match: marks[match.group(1)], self.command)
+        if len(os.fsencode(command)) >= self.ARGUMENT_LIMIT:
+            script = run / "command.sh"
+            write_private(script, command + "\n")
+            command = f"sh {shlex.quote(str(script.resolve()))}"
         with private_file(run / "output.txt") as log:
             if self.before:
                 reset = self._shell(self.before, log)

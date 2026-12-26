@@ -248,6 +248,22 @@ class PytestSuite(Suite):
             return self.command[: start + 3]
         raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
 
+    def prefix(self, tests: list[str]) -> str:
+        """Find the way to the test files. Pytest writes ids from its root but reads them from the working folder.
+
+        Returns:
+            The relative path to the root, or an empty text when it is the working folder or unknown.
+        """
+        here = Path.cwd()
+        places = [here, *here.parents]
+        for word in self.command[len(self._launcher()) :]:
+            target = here / word.partition("::")[0]
+            if os.path.exists(target):  # noqa: PTH110
+                places.extend([target, *target.parents])
+        files = {test.partition("::")[0] for test in tests}
+        root = next((place for place in places if all((place / file).is_file() for file in files)), here)
+        return "" if root == here else os.path.relpath(root) + os.sep
+
     def explain_missing(self, code: int) -> None:
         """Explain the first unusable pytest check without replaying recording plugins."""
         reasons = {4: "command line usage error", 5: "no tests collected or selected"}
