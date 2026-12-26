@@ -46,6 +46,7 @@ lesstests join --run runs/meili
 | `suite.jsonl` | `join` | The layout above |
 
 * The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. A stream ended this way uses the time the reply began so it can still belong to the test that read it. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
+* The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. It cannot switch protocols. A WebSocket upgrade request gets a 501 and an unexpected 101 from the service gives a 502. The error names the request.
 * A request belongs to the test that was running when its answer came back. A test runs from before its first fixture to after its last cleanup.
 * If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
