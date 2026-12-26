@@ -160,6 +160,8 @@ class PickReport:
                 for p in self.picks
             ),
         )
+        if self.picker.no_requests:
+            doc.text(self.picker.no_request_notice)
         self._excluded()
         self._unique()
         limits: dict[str, Any] = {}

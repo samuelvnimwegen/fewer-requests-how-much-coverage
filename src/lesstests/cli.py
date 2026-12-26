@@ -503,9 +503,11 @@ class JoinCommand:
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
         passed = sum(recording.passed(test) for test in recording.tests)
+        quiet = sum(recording.passed(test) for test in recording.tests if test not in join.with_requests)
+        notice = f" {quiet} passing test{'s' if quiet != 1 else ''} with no recorded request." if quiet else ""
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
-            f"{recording.unowned} outside every test, {join.unanswered} with no answer."
+            f"{recording.unowned} outside every test, {join.unanswered} with no answer.{notice}"
         )
 
 
@@ -755,6 +757,12 @@ class ReduceCommand:
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         picker = SuitePicker(recording)
+        if picker.no_requests:
+            import reprlib
+
+            short = reprlib.Repr(maxstring=80)
+            examples = ", ".join(short.repr(test) for test in picker.no_requests[:3])
+            print(f"{picker.no_request_notice} {examples}", file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
             picker.retire(args.out, set())

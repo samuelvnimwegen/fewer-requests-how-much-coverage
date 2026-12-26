@@ -164,6 +164,7 @@ class SuiteJoin:
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
         self.unowned = self.unanswered = 0
         self._starts = [mark.start_ns for mark in self.marks]
+        self.with_requests: set[str] = set()
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -223,9 +224,11 @@ class SuiteJoin:
             The head of the recording and the number of owned requests.
         """
         count = 0
+        self.with_requests.clear()
         # The head needs the final unowned count, so spool the calls until all exchanges have been read.
         with TemporaryFile(mode="w+", encoding="utf-8", dir=folder) as calls:
             for call in self._calls(folder / EXCHANGES):
+                self.with_requests.add(call.test)
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
