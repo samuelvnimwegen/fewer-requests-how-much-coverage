@@ -93,3 +93,12 @@ def test_budget_limits_match_every_subset_and_distinguish_avoidable_losses(tmp_p
             assert numbers["minimum_loss"] == min(len(items - subset) for subset in by_size[len(chosen)])
             assert numbers["lost"] == len(items & lost)
     assert limits["25%"]["families"]["status"] == {"total": 3, "tests_for_all": 2, "minimum_loss": 1, "lost": 2}
+
+
+def test_cover_report_replaces_previous_budget_limits(tmp_path: Path) -> None:
+    SuitePicker(_suite()).reduce([Budget(0.25)], tmp_path, report=True)
+    limits = tmp_path / "limits.json"
+    assert "25%" in json.loads(limits.read_text())
+    other = SuiteRecording(["new"], {"new": "passed"}, [Call("new", "GET", "/other", 200)])
+    SuitePicker(other).reduce([CoverBudget()], tmp_path, report=True)
+    assert json.loads(limits.read_text()) == {}
