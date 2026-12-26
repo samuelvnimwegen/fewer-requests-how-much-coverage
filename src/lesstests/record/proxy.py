@@ -25,6 +25,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
+CONNECT_SECONDS = 60.0
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 
 
@@ -159,18 +160,30 @@ class _LoggingServer(ThreadingHTTPServer):
         return fault.apply(exchange) if fault is not None else exchange.response
 
 
-class _RequestLine:
-    """Undo the handler's one to one decoding when writing the request line upstream."""
+class _HttpConnection(http.client.HTTPConnection):
+    """Keep the target bytes, and use the time limit for connecting only if the answer has none."""
+
+    def limit(self, seconds: float | None) -> Self:
+        """Choose how long each read of the answer may take. None waits as long as the client does.
+
+        Returns:
+            This connection.
+        """
+        self._limit = seconds
+        self.timeout = CONNECT_SECONDS if seconds is None else seconds
+        return self
+
+    def connect(self) -> None:
+        """Open the connection and set the limit for the answer."""
+        super().connect()
+        self.sock.settimeout(self._limit)
 
     def _encode_request(self, request: str) -> bytes:
+        # Undo the handler's one to one decoding when writing the request line upstream.
         return request.encode("latin-1")
 
 
-class _HttpConnection(_RequestLine, http.client.HTTPConnection):
-    pass
-
-
-class _HttpsConnection(_RequestLine, http.client.HTTPSConnection):
+class _HttpsConnection(_HttpConnection, http.client.HTTPSConnection):
     pass
 
 
@@ -355,8 +368,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         server = cast("_ProxyServer", self.server)
         upstream = server.upstream
         if isinstance(upstream, HttpsUpstream):
-            return _HttpsConnection(upstream.host, upstream.port, timeout=server.timeout, context=upstream.context)
-        return _HttpConnection(upstream.host, upstream.port, timeout=server.timeout)
+            secure = _HttpsConnection(upstream.host, upstream.port, context=upstream.context)
+            return secure.limit(server.timeout)
+        return _HttpConnection(upstream.host, upstream.port).limit(server.timeout)
 
     def _send_upstream(self, request: HttpRequest, *, extra: bool = False) -> HttpResponse:
         upstream = self.server.upstream if isinstance(self.server, _ProxyServer) else None
@@ -664,11 +678,13 @@ class _LoopbackHandler(_PlainHandler):
         return True
 
     def _connect(self) -> http.client.HTTPConnection:
-        return _HttpConnection(self._destination.host, self._destination.port, timeout=60)
+        return _HttpConnection(self._destination.host, self._destination.port).limit(None)
 
 
 class _ProxyServer(_LoggingServer):
-    def __init__(self, listen: Address, upstream: Address | HttpsUpstream, log: "ExchangeLog", timeout: float) -> None:
+    def __init__(
+        self, listen: Address, upstream: Address | HttpsUpstream, log: "ExchangeLog", timeout: float | None
+    ) -> None:
         super().__init__(listen, _PlainHandler, log)
         self.upstream = upstream
         self.timeout = timeout
@@ -743,7 +759,7 @@ class _TunnelHandler(_ForwardingHandler):
 
     def _connect(self) -> http.client.HTTPConnection:
         context = self._intercepting.upstream_context
-        return _HttpsConnection(self._host, self._port, timeout=60, context=context)
+        return _HttpsConnection(self._host, self._port, context=context).limit(60)
 
     @staticmethod
     def _stale(connection: http.client.HTTPConnection) -> bool:
@@ -969,10 +985,10 @@ class RecordingProxy(Proxy):
         self,
         listen: Address,
         upstream: Address | HttpsUpstream,
-        timeout: float = 60.0,
+        timeout: float | None = 60.0,
         fault: ProxyFault | None = None,
     ) -> None:
-        """Set up the proxy without opening the port yet. `timeout` is how long one answer may take."""
+        """Set up the proxy without opening the port yet. `timeout` limits each read of an answer, None waits."""
         super().__init__(listen, fault)
         self._upstream = upstream
         self._timeout = timeout
