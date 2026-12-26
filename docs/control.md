@@ -69,46 +69,58 @@ The wrapper gets the quoted ids in order. Use `{file}` for a longer list.
 Map each `Class#name` to exactly one matching XML case. Reset state with
 `--before` if needed.
 
-## Go (not run)
+## Go (run with Go 1.26.12)
 
-Put this in `pets_test.go` in package `pets`. Run `go test -count=1 -parallel=1 .`
-in one package. Avoid parallel tests and give each case its own id.
+Use one package. From its folder, copy the hook once, using the package name
+at the top of your test file. Run Python in the environment with lesstests.
+
+```sh
+python -m lesstests.suite.go --install pets
+```
+
+This creates `lesstests_test.go`. Put `defer lessTests(t)()` before setup in each
+test that makes calls. For table tests put it inside each `t.Run` callback,
+leaving the parent unmarked. Keep the final parentheses. The hook starts
+immediately, catches and rethrows a panic in the test body and marks the outcome
+after later `t.Cleanup` functions. It does nothing in a normal run.
 
 ```go
-package pets
-
-import (
-    "net/http"
-    "strings"
-    "testing"
-)
-
 func TestPets(t *testing.T) {
-    mark := func(event string) {
-        r, err := http.Post("http://127.0.0.1:7702/"+event, "text/plain", strings.NewReader(t.Name()))
-        if err != nil { t.Fatal(err) }
-        defer r.Body.Close()
-        if r.StatusCode != 204 { t.Fatal(r.Status) }
-    }
-    mark("start")
-    t.Cleanup(func() {
-        switch {
-        case t.Failed(): mark("failed")
-        case t.Skipped(): mark("skipped")
-        default: mark("passed")
-        }
-    })
-    r, err := http.Get("http://127.0.0.1:7700/pets")
+    defer lessTests(t)()
+    r, err := http.Get(os.Getenv("API") + "/pets")
     if err != nil { t.Fatal(err) }
     defer r.Body.Close()
     if r.StatusCode != 200 { t.Error(r.Status) }
 }
 ```
 
-## .NET and xUnit (not run)
+Import `net/http`, `os` and `testing`. Start `watch` as above. Leave `TestMain`
+and parent fixtures outside the marks. Their requests have no owner. Disable
+`t.Parallel()` for repeatable order. If you keep it, call it before the hook.
+Even with one worker, Go can change the order when tests are dropped.
+
+```sh
+API=http://127.0.0.1:7700 LESSTESTS_CONTROL_PORT=7702 go test -count=1 -parallel=1 -shuffle=off .
+# Stop watch after the run. Discard a run that crashed or had a callback error.
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/cover.txt \
+    --out checked --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
+```
+
+The ids are `go#` followed by `t.Name()`. Keep names and table order stable.
+The wrapper anchors each part of the `-run` pattern. Go can also match siblings
+with slashes in their names, so the hook checks membership before each body.
+The wrapper refuses a different list or order. It reads outcomes from
+`go test -json`. Its start events can be timestamped after the API received
+the request, so only the synchronous hook determines ownership.
+
+## .NET and xUnit (run with .NET SDK 10.0.405 and xUnit 2.9.3)
 
 In one xUnit test project add this file and run `dotnet test`. Use the assembly
 attribute only once. Include any setup and cleanup inside the marked block.
+A skipped fact whose body never runs leaves no mark. Keep the namespace in the
+id for `--ids junit`. I checked the report names with JunitXml.TestLogger 8.1.0.
 
 ```csharp
 using System.Net;
@@ -117,12 +129,14 @@ using System.Threading.Tasks;
 using Xunit;
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 
+namespace Pets;
+
 public class Api {
     [Fact]
     public async Task Pets() {
         using var client = new HttpClient();
         async Task Mark(string step) {
-            using var id = new StringContent("Api#Pets");
+            using var id = new StringContent("Pets.Api#Pets");
             using var result = await client.PostAsync("http://127.0.0.1:7702/" + step, id);
             Assert.Equal(HttpStatusCode.NoContent, result.StatusCode);
         }
