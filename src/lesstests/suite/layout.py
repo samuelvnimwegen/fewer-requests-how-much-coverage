@@ -102,6 +102,26 @@ class Call:
             "answer_body": base64.b64encode(self.answer_body).decode("ascii"),
         }
 
+    @staticmethod
+    def _body(raw: dict[str, Any], field: str) -> bytes:
+        """Read a base64 body, allowing wrapped lines.
+
+        Returns:
+            The decoded bytes, or empty bytes for a missing body.
+
+        Raises:
+            ValueError: If the body is not base64.
+        """
+        value = raw.get(field)
+        if value is None:
+            return b""
+        if isinstance(value, str):
+            try:
+                return base64.b64decode(b"".join(value.encode("ascii").split()), validate=True)
+            except ValueError:
+                pass
+        raise ValueError(f"Expected base64 in {field}")
+
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> Self:
         """Read a call written by `to_dict`.
@@ -114,8 +134,8 @@ class Call:
             raw["method"],
             raw["target"],
             int(raw["status"]),
-            base64.b64decode(raw.get("request_body") or ""),
-            base64.b64decode(raw.get("answer_body") or ""),
+            cls._body(raw, "request_body"),
+            cls._body(raw, "answer_body"),
         )
 
 
@@ -172,15 +192,23 @@ class SuiteRecording:
             The recording.
 
         Raises:
-            ValueError: If the file is empty or a request names a test the head does not list.
+            ValueError: If the file is empty, the test ids cannot form a list, a request names an unknown
+                test or a body is not base64.
         """
         with path.open(encoding="utf-8") as file:
             lines = [line for line in file if line.strip()]
         if not lines:
             raise ValueError(f"{path} holds no head line")
         head = json.loads(lines[0])
+        tests = head["tests"]
+        if not isinstance(tests, list) or any(
+            not isinstance(test, str) or not test.strip() or test.splitlines() != [test] for test in tests
+        ):
+            raise ValueError(f"{path} needs a list of test ids, each on one line")
+        if len(set(tests)) != len(tests):
+            raise ValueError(f"{path} has duplicate test ids in the head")
         calls = [Call.from_dict(json.loads(line)) for line in lines[1:]]
-        unknown = {call.test for call in calls}.difference(head["tests"])
+        unknown = {call.test for call in calls}.difference(tests)
         if unknown:
             raise ValueError(f"{path} has requests of tests the head does not list, such as {sorted(unknown)[0]}")
-        return cls(list(head["tests"]), dict(head["outcomes"]), calls, int(head.get("unowned", 0)))
+        return cls(tests, dict(head["outcomes"]), calls, int(head.get("unowned", 0)))

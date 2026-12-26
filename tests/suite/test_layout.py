@@ -80,3 +80,32 @@ def test_an_empty_file_stops_the_load(tmp_path: Path) -> None:
     (tmp_path / "suite.jsonl").write_text("\n")
     with pytest.raises(ValueError, match="no head line"):
         SuiteRecording.load(tmp_path / "suite.jsonl")
+
+
+def test_a_repeated_test_in_the_head_cannot_count_twice(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    path.write_text(json.dumps({"tests": ["a", "a"], "outcomes": {"a": "passed"}}))
+    with pytest.raises(ValueError, match="duplicate"):
+        SuiteRecording.load(path)
+
+
+@pytest.mark.parametrize("test", ["", " ", "a\nb", "a\r", "a\u2028b"])
+def test_a_test_id_must_fit_on_one_line(tmp_path: Path, test: str) -> None:
+    path = tmp_path / "suite.jsonl"
+    path.write_text(json.dumps({"tests": [test], "outcomes": {test: "passed"}}))
+    with pytest.raises(ValueError, match="one line"):
+        SuiteRecording.load(path)
+
+
+@pytest.mark.parametrize("field", ["request_body", "answer_body"])
+def test_a_broken_body_cannot_silently_lose_its_fields(field: str) -> None:
+    row = Call("a", "POST", "/", 201).to_dict()
+    row[field] = "!!"
+    with pytest.raises(ValueError, match="base64"):
+        Call.from_dict(row)
+
+
+def test_a_wrapped_base64_body_still_loads() -> None:
+    row = Call("a", "POST", "/", 201).to_dict()
+    row["request_body"] = "eyJh\r\nIjoxfQ=="
+    assert Call.from_dict(row).request_json == {"a": 1}

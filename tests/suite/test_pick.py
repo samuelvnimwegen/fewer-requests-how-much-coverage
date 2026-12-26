@@ -126,3 +126,11 @@ def test_cover_retains_each_distinct_path_with_the_same_status_and_body() -> Non
     calls = [Call(path, "GET", path, 200) for path in paths]
     picker = SuitePicker(SuiteRecording(paths, dict.fromkeys(paths, "passed"), calls))
     assert picker.pick(CoverBudget()).tests == paths
+
+
+def test_reduce_refuses_two_picks_that_would_write_the_same_file(tmp_path: Path) -> None:
+    budgets = [Budget(0.4999999), Budget(0.5)]
+    assert [budget.size(3) for budget in budgets] == [1, 2]
+    with pytest.raises(ValueError, match="own label"):
+        SuitePicker(_recording()).reduce([*budgets], tmp_path)
+    assert not list(tmp_path.iterdir())
