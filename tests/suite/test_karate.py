@@ -23,6 +23,7 @@ public interface RuntimeHook {
 SCENARIO = """
 package com.intuit.karate.core;
 import java.util.List;
+import java.util.Map;
 
 public class ScenarioRuntime {
     public final ScenarioRuntime caller = this, scenario = this, result = this;
@@ -35,6 +36,11 @@ public class ScenarioRuntime {
     public ScenarioRuntime getResource() { return this; }
     public String getRelativePath() { return "a & b.feature"; }
     public int getLine() { return line; }
+    public String getName() { return System.getProperty("name" + line, ""); }
+    public Map<String, Object> getExampleData() {
+        String value = System.getProperty("row" + line);
+        return value == null ? null : Map.of("name", value);
+    }
     public boolean isFailed() { return line == 2; }
     public boolean isAborted() { return line == 3; }
     public boolean isSkipped() { return line == 2; }
@@ -137,3 +143,22 @@ def test_changed_or_ambiguous_runs_have_no_report(
     result = subprocess.run([*runner, mode, selection, report], check=False)
     assert result.returncode != 0
     assert not report.exists()
+
+
+def test_a_scenario_that_took_the_line_of_a_picked_one_gives_no_report(tmp_path: Path, runner: list[str]) -> None:
+    """Requirement: An edited feature must not turn a pick into a green run of another scenario."""
+    report, selection = tmp_path / "report.xml", tmp_path / "pick.txt"
+    test = "a & b.feature#1 Add a pet {name=dog #1}"
+
+    def run(ids: list[str], name: str = "Add  a\npet", row: str = "dog #1") -> int:
+        report.unlink(missing_ok=True)
+        selection.write_text("".join(f"{test}\n" for test in ids))
+        command = [runner[0], f"-Dname1={name}", f"-Drow1={row}", *runner[1:], "features", selection, report]
+        return subprocess.run(command, check=False).returncode
+
+    assert run([test]) == 0
+    assert JUnitReport(report).red([test], JUnitIds()) == set()
+    assert run([test], name="Delete a pet") and not report.exists()
+    assert run([test], row="cat") and not report.exists()
+    assert run(["a & b.feature#1"]) == 0
+    assert JUnitReport(report).red(["a & b.feature#1"], JUnitIds()) == set()

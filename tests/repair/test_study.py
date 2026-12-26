@@ -238,6 +238,7 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
         ("robot/a.robot#Seed", "robot/b.robot#Add", "robot/b.robot#Read *?"),
         ("A::Test#seed", "B::Test#setup", "B::Test#red"),
         ("rspec#./a.rb[1:1]", "rspec#./b.rb[1:1]", "rspec#./b.rb[1:2]"),
+        ("rspec#./a.rb[1:1] Adds [a]", "rspec#./b.rb[1:1] Adds [a]", "rspec#./b.rb[1:2] Reads [b]"),
         *[
             (f"{r}#a/seed@1", f"{r}#b/prepare@1", f"{r}#b/red@1")
             for r in ("jest", "mocha", "vitest", "node", "playwright")
