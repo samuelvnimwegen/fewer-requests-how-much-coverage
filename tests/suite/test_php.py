@@ -261,3 +261,42 @@ def test_pest_keeps_the_failed_example_when_a_laravel_exception_escapes(
     message = capsys.readouterr().out
     assert "3 requests in 4 Pest tests" in message
     assert "1 with no answer" in message
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="needs the PHP CLI")
+def test_symfony_records_only_main_requests_on_both_event_apis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.suite import php
+
+    monkeypatch.setenv("LESSTESTS_PHP_RUN", str(tmp_path))
+    (tmp_path / "vendor").mkdir()
+    (tmp_path / "vendor/autoload.php").touch()
+    helper = Path(php.__file__).parent / "plugin/lesstests.php"
+    script = r"""
+namespace PHPUnit\Runner;
+interface BeforeTestHook {}
+interface AfterTestHook {}
+require $argv[1];
+class Event {
+    public $main;
+    function __construct($main) { $this->main = $main; }
+    function getRequest() { return $this; }
+    function getResponse() { return $this; }
+    function getRealMethod() { return 'GET'; }
+    function getRequestUri() { return '/' . get_class($this); }
+    function getStatusCode() { return 200; }
+    function getContent() { return '{}'; }
+}
+class Legacy extends Event {
+    function isMasterRequest() { return $this->main; }
+}
+class Current extends Event {
+    function isMainRequest() { return $this->main; }
+}
+foreach ([false, true] as $main) {
+    \LessTests\Recorder::terminate(new Legacy($main));
+    \LessTests\Recorder::terminate(new Current($main));
+}
+"""
+    subprocess.run(["php", "-r", script, str(helper)], cwd=tmp_path, check=True)
+    calls = (tmp_path / "exchanges.jsonl").read_text().splitlines()
+    assert [json.loads(row)["target"] for row in calls] == [r"/PHPUnit\Runner\Legacy", r"/PHPUnit\Runner\Current"]

@@ -50,7 +50,8 @@ final class Recorder
 
     public static function terminate($event): void
     {
-        if ($event->isMainRequest()) {
+        $main = method_exists($event, "isMainRequest") ? $event->isMainRequest() : $event->isMasterRequest();
+        if ($main) {
             self::exchange($event->getRequest(), $event->getResponse());
         }
     }
