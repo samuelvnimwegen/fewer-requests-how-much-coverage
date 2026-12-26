@@ -471,6 +471,7 @@ def test_reduce_excludes_a_second_writer_until_the_report_is_done(
 ) -> None:
     from lesstests.suite import pick
 
+    pytest.importorskip("fcntl")
     picker = SuitePicker(_recording())
     write = pick.write_private
     attempted = False
@@ -489,3 +490,29 @@ def test_reduce_excludes_a_second_writer_until_the_report_is_done(
     assert (tmp_path / "cover.txt").is_file()
     picker.reduce([Budget(0.5)], tmp_path)
     assert not (tmp_path / "cover.txt").exists()
+
+
+def test_reduce_still_works_without_fcntl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import runpy
+    import sys
+
+    from lesstests import previous
+
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    runpy.run_path(previous.__file__)
+    SuitePicker(_recording()).reduce([CoverBudget()], tmp_path)
+    assert (tmp_path / "cover.txt").is_file()
+
+
+@pytest.mark.parametrize("reason", ["ENOTSUP", "ENOLCK"])
+def test_reduce_still_works_without_directory_locks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    import errno
+
+    def unsupported(descriptor: int, flags: int) -> None:
+        raise OSError(getattr(errno, reason), "Directory locking unavailable")
+
+    monkeypatch.setattr(pytest.importorskip("fcntl"), "flock", unsupported)
+    SuitePicker(_recording()).reduce([CoverBudget()], tmp_path)
+    assert (tmp_path / "cover.txt").is_file()

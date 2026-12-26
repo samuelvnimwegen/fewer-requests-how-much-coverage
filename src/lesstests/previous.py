@@ -1,6 +1,5 @@
 """Keep previous results separate from the current run."""
 
-import fcntl
 import os
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -10,18 +9,26 @@ from tempfile import mkdtemp
 
 @contextmanager
 def exclusive_output(folder: Path) -> Generator[None]:
-    """Hold the output directory open and locked until all related files are ready.
+    """Lock the output directory when the platform and file system support it.
 
     Raises:
         ValueError: If another command already holds the directory lock.
     """
     folder.mkdir(parents=True, exist_ok=True)
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
     descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise ValueError(f"Another command is already writing to {folder}. Wait or use another folder.") from error
+        except OSError:
+            # Some file systems do not support locking directories.
+            pass
         yield
     finally:
         os.close(descriptor)

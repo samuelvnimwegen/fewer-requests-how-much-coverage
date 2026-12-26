@@ -138,6 +138,7 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
 
 
 def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Path) -> None:
+    pytest.importorskip("fcntl")
     other = AloneStudy(ORDER, ORDER[:2], Scope(), _run, 1)
 
     def overlap(tests: list[str]) -> set[str]:
