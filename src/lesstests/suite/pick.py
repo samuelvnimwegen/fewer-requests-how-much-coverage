@@ -1,5 +1,6 @@
 """Pick the tests of a smaller suite from a recording of any framework."""
 
+import hashlib
 import json
 import math
 import re
@@ -290,6 +291,12 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if self.recording.source_sha256:
+            summary["recording_sha256"] = self.recording.source_sha256
+        elif layout is not None and layout.is_file():
+            # Auto can pass the joined recording straight from memory.
+            with layout.open("rb") as file:
+                summary["recording_sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
         if self.parts:
             summary.update(parts=len(self.parts), unanswered=self.recording.unanswered)
             selected = {pick.budget.rstrip("%"): set(pick.tests) for pick in picks}
@@ -308,7 +315,7 @@ class SuitePicker:
             summary["routes"] = self.traffic.shapes.summary()
         if self.required_tests:
             summary["required_tests"] = len(self.required_tests)
-        if layout is not None and DailyItems.available(layout):
+        if layout is not None and layout.is_file() and DailyItems.available(layout):
             summary["daily"] = DailyItems.evidence(layout, self, picks)
         write_private(out / "reduction.json", json.dumps(summary, indent=1))
         if any(pick.warning for pick in picks):

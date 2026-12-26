@@ -1,3 +1,5 @@
+import hashlib
+import json
 from pathlib import Path
 
 import pytest
@@ -91,3 +93,34 @@ def test_masks_matches_owners_and_calls(tmp_path: Path, capsys: pytest.CaptureFi
         main(["why", test, *args])
         text = capsys.readouterr().out
         assert "hiddenvalue" not in text and "(hidden)" in text
+
+
+def test_why_refuses_different_calls_with_matching_counts(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    source = Path(pick[1])
+    source.write_bytes(source.read_bytes().replace(b"/pets", b"/cats"))
+    with pytest.raises(SystemExit):
+        main(["why", "case", *pick])
+    result = capsys.readouterr()
+    assert "recording" in result.err and "/cats" not in result.out
+
+
+def test_why_warns_when_an_old_pick_has_no_hash(pick: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    path = Path(pick[-1]) / "reduction.json"
+    summary = json.loads(path.read_text())
+    summary.pop("recording_sha256", None)
+    path.write_text(json.dumps(summary))
+    main(["why", "case", *pick])
+    result = capsys.readouterr()
+    assert "Kept" in result.out
+    assert "could not check" in result.err and "recording" in result.err
+
+
+def test_pick_hash_covers_the_exact_recording_bytes(tmp_path: Path) -> None:
+    source = tmp_path / "input"
+    SuiteRecording(["a"], {"a": "passed"}, [Call("a", "GET", "/pets", 200)]).save(source)
+    raw = b"\r\n" + source.read_bytes().replace(b"\n", b"\r\n") + b"\r\n"
+    source.write_bytes(raw)
+    main(["reduce", "--recording", str(source), "--out", str(tmp_path)])
+    summary = json.loads((tmp_path / "reduction.json").read_text())
+    assert summary["recording_sha256"] == hashlib.sha256(raw).hexdigest()
+    main(["why", "a", "--recording", str(source), "--pick", str(tmp_path)])

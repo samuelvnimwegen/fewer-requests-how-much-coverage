@@ -1,6 +1,7 @@
 """One layout for the recording of any REST API test suite."""
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -193,6 +194,7 @@ class SuiteRecording:
     calls: list[Call]
     unowned: int = 0
     unanswered: int = 0
+    source_sha256: str | None = field(default=None, kw_only=True, repr=False, compare=False)
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -251,10 +253,13 @@ class SuiteRecording:
         Returns:
             The recording.
         """
-        with path.open(encoding="utf-8") as file:
+        with path.open(encoding="utf-8", newline="") as file:
             source = SuiteFile(file)
             head = source.head
-            return cls(head.tests, head.outcomes, list(source), head.unowned, head.unanswered)
+            calls = list(source)
+            return cls(
+                head.tests, head.outcomes, calls, head.unowned, head.unanswered, source_sha256=head.source_sha256
+            )
 
 
 class SuiteFile:
@@ -270,8 +275,12 @@ class SuiteFile:
         self._remember = remember
         self._cache: list[Call | _PackedCall] | None = None
         self._initial = self._version()
-        line = next((line for line in iter(file.readline, "") if line.strip()), None)
-        if line is None:
+        self._prefix = hashlib.sha256()
+        for line in iter(file.readline, ""):
+            self._prefix.update(line.encode("utf-8"))
+            if line.strip():
+                break
+        else:
             raise ValueError(f"{file.name} holds no head line. Record again in a fresh folder.")
         raw = self._decode(line)
         if not isinstance(raw, dict):
@@ -353,7 +362,11 @@ class SuiteFile:
         if self.start is not None:
             self.file.seek(self.start)
         self.requests.clear()
+        # Hash only the first complete pass, including blank lines and the original line endings.
+        digest = self._prefix.copy() if self.head.source_sha256 is None else None
         for line in self.file:
+            if digest is not None:
+                digest.update(line.encode("utf-8"))
             if line.strip():
                 call = Call.from_dict(self._decode(line))
                 self.requests[call.test] += 1
@@ -373,6 +386,8 @@ class SuiteFile:
                     if not self._remember or size > 16 * 1024 * 1024 or len(cache) > 65536:
                         cache.clear()
                         self._remember = False
+        if digest is not None:
+            self.head.source_sha256 = digest.hexdigest()
         self._cache = cache if self._remember else None
 
 

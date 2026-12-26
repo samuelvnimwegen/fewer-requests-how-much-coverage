@@ -1204,7 +1204,7 @@ class ReduceCommand:
                     combined = SuiteParts(parts, args.same_api)
                     picker = pick(combined.head, combined)
             elif args.recording.is_file():
-                with args.recording.open(encoding="utf-8") as file:
+                with args.recording.open(encoding="utf-8", newline="") as file:
                     source = SuiteFile(file, remember=True)
                     picker = pick(source.head, source)
             else:
@@ -1280,12 +1280,16 @@ class WhyCommand:
                 raise ValueError("Use the same --looks option as for reduce.")
             if ("routes" in summary) != bool(args.openapi) or (args.base_path is not None and not args.openapi):
                 raise ValueError("Use the same --openapi and --base-path options as for reduce.")
-            with args.recording.open(encoding="utf-8") as file:
+            with args.recording.open(encoding="utf-8", newline="") as file:
                 source = SuiteFile(file, remember=True)
                 head = source.head
                 checks = CheckedAnswers.read(args.looks, args.recording, head, source) if args.looks else None
                 routes = OpenApiRoutes.load(args.openapi, source, args.base_path) if args.openapi else None
                 picker = SuitePicker(head, source, checks=checks, openapi=routes)
+                if "recording_sha256" not in summary:
+                    print("Warning: No hash in this pick. I could not check the exact recording.", file=sys.stderr)
+                elif summary["recording_sha256"] != head.source_sha256:
+                    raise ValueError("Use the exact recording that produced this pick. Check --recording.")
                 if (
                     head.tests != RepairCommand.ids(path.parent / "order.txt")
                     or len(kept) != len(set(kept))

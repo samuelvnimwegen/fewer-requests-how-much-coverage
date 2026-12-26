@@ -140,6 +140,7 @@ def test_one():
         ("missing field", ["b"]),
     ]
     assert "wrong value.number" in (out / "looks.md").read_text()
+    assert (out / "looks.md").stat().st_mode & 0o777 == 0o600
 
 
 def test_divergence_instability_and_limits(tmp_path: Path) -> None:
