@@ -391,7 +391,8 @@ class BenchReport:
         if not kept:
             return ["" for _ in CodeKept.KINDS]
         return [
-            f"{statistics.median(run.share(kind) for run in kept):.1%} of {kept[0].reference.of(kind)}"
+            f"{statistics.median(run.share(kind) for run in kept):.1%} of "
+            f"{self._totals([run.reference.of(kind) for run in kept])}"
             for kind in CodeKept.KINDS
         ]
 
@@ -415,6 +416,7 @@ class BenchReport:
         requests = statistics.median(run.requests for run in runs)
         passed = statistics.median(run.outcomes.get("passed", 0) for run in runs)
         kept, kept_values = [], []
+        totals, value_totals = [], []
         change = []
         for number in rounds:
             run, original = self._at(version.name, number), self._at(VersionPlan.ORIGINAL, number)
@@ -422,20 +424,29 @@ class BenchReport:
                 continue
             kept.append(self._share(run.coverage.items, original.coverage.items))
             kept_values.append(self._share(run.values, original.values))
+            totals.append(len(original.coverage.items))
+            value_totals.append(len(original.values))
             change.append((run.seconds - original.seconds) / original.seconds)
         runtime = f"{statistics.median(seconds):.1f} s ({min(seconds):.1f} to {max(seconds):.1f})"
         versus = "" if version.name == VersionPlan.ORIGINAL else f"{statistics.median(change):+.1%}"
-        original_items = self._at(VersionPlan.ORIGINAL, rounds[0])
-        total = len(original_items.coverage.items) if original_items else 0
-        total_values = len(original_items.values) if original_items else 0
         cells = [version.name, str(len(version.tests)), f"{requests:g}", runtime, versus, f"{passed:g}"]
         cells += [
-            f"{statistics.median(kept):.1%} of {total}",
-            f"{statistics.median(kept_values):.1%} of {total_values}",
+            f"{statistics.median(kept):.1%} of {self._totals(totals)}",
+            f"{statistics.median(kept_values):.1%} of {self._totals(value_totals)}",
         ]
         if self._code is not None:
             cells += self._code_cells(self._code, version, rounds)
         return "| " + " | ".join(cells) + " |"
+
+    @staticmethod
+    def _totals(counts: list[int]) -> str:
+        """Show the range when the Original reached different totals across rounds.
+
+        Returns:
+            One total or the smallest and largest totals.
+        """
+        low, high = min(counts), max(counts)
+        return str(low) if low == high else f"{low} to {high}"
 
     def _significance(self, rounds: list[int]) -> list[str]:
         """Test with the paired Wilcoxon signed rank test whether a version is faster than another.
@@ -465,7 +476,9 @@ class BenchReport:
         ]
         if len(pairs) < 5:
             return f"{version} against {other}: too few rounds for a test."
-        pvalue = cast(float, wilcoxon([a - b for a, b in pairs], alternative="less")[1])
+        differences = [a - b for a, b in pairs]
+        # If every pair ties, every choice of signs gives the observed rank sum.
+        pvalue = cast(float, wilcoxon(differences, alternative="less")[1]) if any(differences) else 1.0
         change = statistics.median((a - b) / b for a, b in pairs)
         return (
             f"{version} against {other}: faster in {sum(a < b for a, b in pairs)} of {len(pairs)} rounds, "
