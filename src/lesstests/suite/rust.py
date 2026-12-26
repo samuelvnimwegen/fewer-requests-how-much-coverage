@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lesstests.privacy import private_file
+from lesstests.suite.control import Control
 
 
 @dataclass(frozen=True)
@@ -96,20 +97,7 @@ class RustTests:
                     return outcome
         raise ValueError(f"Rust did not finish exactly {name!r} with a consistent result. Discard this run.")
 
-    @staticmethod
-    def mark(port: int, event: str, test: str) -> None:
-        """Wait for the local control port to acknowledge a test boundary.
-
-        Raises:
-            ValueError: If the control port rejects the mark.
-        """
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        try:
-            connection.request("POST", f"/{event}", test.encode())
-            if connection.getresponse().status != 204:
-                raise ValueError(f"Control port rejected {event} for {test!r}. Discard this run.")
-        finally:
-            connection.close()
+    mark = staticmethod(Control.send)
 
     def run(self, port: int | None, selected: list[str] | None, report: Path | None) -> bool:
         """Run each requested test in order and publish only a complete report.

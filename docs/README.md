@@ -34,6 +34,7 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | pytest with containers on Linux | For an API in Docker Compose, set `API_PORT`, then `docker compose up -d --wait --no-build --pull never api` | [Containers](containers.md) |
 | Fixed HTTP address | `lesstests watch --listen 7700 --upstream 7701 --out run` | [Proxy settings](fixed-address.md) |
 | Changing HTTP ports on a trusted local machine | `lesstests watch --listen 7700 --upstream any-local --out run` | [Loopback proxy](fixed-address.md) |
+| Behave scenarios and example rows | `python -m lesstests.suite.behave --control 7702 -- features` after watch | [Small demo suites](behave.md) |
 | Hurl, Karate or a custom runner | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Hurl](hurl.md), [Karate](karate.md), [control port](control.md) |
 
 ## Where to read more

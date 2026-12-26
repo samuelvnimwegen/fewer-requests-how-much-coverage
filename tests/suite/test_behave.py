@@ -1,0 +1,109 @@
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from xml.etree import ElementTree
+
+import pytest
+
+from lesstests.suite import behave
+from lesstests.suite.behave import BehaveCases
+
+
+class Scenario:
+    def __init__(self, line: int) -> None:
+        self.filename = "features/test.feature"
+        self.line = line
+        self.skip = False
+        self.status = SimpleNamespace(name="passed")
+        self.runs = 0
+
+    def mark_skipped(self) -> None:
+        self.skip = True
+
+    def should_run(self, config: object) -> bool:
+        return not self.skip
+
+    def run(self, runner: object) -> bool:
+        if not self.skip:
+            self.runs += 1
+        return False
+
+
+def test_rows_built_during_feature_setup_are_selected_and_runner_is_restored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = SimpleNamespace(jobs=1, dry_run=False, runner="behave.runner:Runner")
+    original = Scenario.run
+
+    def run_behave(options: object) -> int:
+        assert options is config
+        first, second = Scenario(11), Scenario(12)
+        for case in (first, second):
+            case.run(SimpleNamespace(config=config, aborted=False))
+        assert first.runs == 0 and second.runs == 1
+        return 0
+
+    api = SimpleNamespace(Configuration=lambda _: config, Scenario=Scenario, run_behave=run_behave)
+    monkeypatch.setattr(behave, "import_module", lambda _: api)
+    cases = BehaveCases(None, ["behave/features/test.feature#12"])
+    code = cases.execute(["features"])
+    assert Scenario.run is original
+    report = tmp_path / "report.xml"
+    cases.finish(code, report)
+    (row,) = ElementTree.parse(report).getroot().findall("testcase")
+    assert row.attrib == {"classname": "behave/features/test.feature", "name": "12"}
+
+
+def test_final_attempt_and_duplicate_locations() -> None:
+    cases = BehaveCases(None, None)
+    case = Scenario(13)
+    runner = SimpleNamespace(config=None)
+    assert cases.attempt(case, runner, lambda *_: True)
+    assert not cases.attempt(case, runner, Scenario.run)
+    assert cases.results == {"behave/features/test.feature#13": "passed"}
+    with pytest.raises(ValueError, match="Duplicate"):
+        cases.attempt(Scenario(13), runner, Scenario.run)
+
+
+def test_failed_cleanup_and_skipped_scenarios() -> None:
+    cases = BehaveCases(None, None)
+    runner = SimpleNamespace(config=None)
+    skipped = Scenario(3)
+    skipped.status.name = "skipped"
+    cases.attempt(skipped, runner, Scenario.run)
+    cases.attempt(Scenario(4), runner, lambda *_: True)
+    assert list(cases.results.values()) == ["skipped", "failed"]
+
+
+def test_behavex_refused_before_importing_behave(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("BEHAVEX_PARALLEL_PROCESSES", "2")
+    monkeypatch.setattr(sys, "argv", ["behave", "--control", "7702", "--", "features"])
+    with pytest.raises(SystemExit) as stopped:
+        BehaveCases.main()
+    assert stopped.value.code == 2 and "BehaveX" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("aborted", "remaining"), [(True, False), (False, True), (False, False)])
+def test_stop_requires_every_selected_scenario(monkeypatch: pytest.MonkeyPatch, aborted: bool, remaining: bool) -> None:
+    config = SimpleNamespace(jobs=1, dry_run=False, runner="behave.runner:Runner", stop=True)
+    first, last = Scenario(1), Scenario(2)
+    last.status.name = "untested"
+    last.skip = not remaining
+    feature = SimpleNamespace(walk_scenarios=lambda: [first, last])
+    runner = SimpleNamespace(config=config, aborted=aborted, features=[feature])
+
+    def run_behave(options: object) -> int:
+        first.run(runner)
+        return 1
+
+    monkeypatch.setattr(Scenario, "run", lambda *_: True)
+    api = SimpleNamespace(Configuration=lambda _: config, Scenario=Scenario, run_behave=run_behave)
+    monkeypatch.setattr(behave, "import_module", lambda _: api)
+    cases = BehaveCases(None, None)
+    if aborted or remaining:
+        with pytest.raises(ValueError, match="Record the full suite again"):
+            cases.execute(["--stop", "features"])
+    else:
+        cases.finish(cases.execute(["--stop", "features"]), None)
