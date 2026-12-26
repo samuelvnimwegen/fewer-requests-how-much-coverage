@@ -1711,9 +1711,9 @@ class RepairCommand:
         """Read a list file.
 
         Returns:
-            The ids, without empty lines.
+            The exact ids, without blank lines.
         """
-        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def run(self, args: argparse.Namespace) -> None:
         """Write the repaired list and print what was added back.
