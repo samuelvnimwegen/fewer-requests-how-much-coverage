@@ -160,9 +160,18 @@ class CommandRunner:
             if self.before and self._shell(self.before, log) != 0:
                 raise RuntimeError(f"The reset command failed or ran out of time, see {run}")
 
-            # A runner exits with an error code when a test fails, so the code says nothing here.
-            if self._shell(command, log) is None:
+            # A nonzero exit can still leave a usable report for failed tests.
+            code = self._shell(command, log)
+            if code is None:
                 return None
+        return self.result(report, tests, code)
+
+    def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
+        """Read a completed run.
+
+        Returns:
+            The red tests or None for an unusable report.
+        """
         return JUnitReport(report).red(tests, self.ids)
 
     def _shell(self, command: str, log: IO[str]) -> int | None:

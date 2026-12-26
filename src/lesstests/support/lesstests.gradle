@@ -1,4 +1,4 @@
-// Use one Test task at a time. The listener jar sits next to the marks file.
+// Use one Test task at a time. Repair can point to the listener from recording.
 gradle.projectsEvaluated {
     gradle.rootProject.allprojects { project ->
         project.tasks.withType(Test).configureEach { task ->
@@ -8,7 +8,8 @@ gradle.projectsEvaluated {
             def tests = System.getenv('LESSTESTS_TESTS')
             def output = System.getenv('LESSTESTS_REPORTS')
             if (marks) {
-                task.classpath = task.classpath + project.files(new File(new File(marks).parentFile, 'lesstests.jar'))
+                def jar = System.getenv('LESSTESTS_JAR') ?: new File(new File(marks).parentFile, 'lesstests.jar')
+                task.classpath = task.classpath + project.files(jar)
             }
             if (tests) {
                 new File(tests).readLines('UTF-8').each { id ->

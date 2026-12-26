@@ -453,10 +453,12 @@ class AutoCommand:
     """Record a suite, pick tests and optionally check the pick."""
 
     name = "auto"
-    help = "record and reduce a pytest suite in one command, with optional repair"
+    help = "record and reduce an API suite in one command, with optional repair"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the proxy, runner and reduction options."""
+        from lesstests.suite.runners import RUNNERS
+
         parser.add_argument(
             "--listen", type=WatchCommand.address, default="0", help="proxy address, default a free port"
         )
@@ -468,7 +470,9 @@ class AutoCommand:
         parser.add_argument(
             "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
         )
-        parser.add_argument("--repair", nargs="?", const="", help="check the pick with pytest or a repair command")
+        parser.add_argument("--runner", choices=RUNNERS, help="override runner detection")
+        parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
+        parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
         parser.add_argument("--before", help="shell command to reset the API before each run")
         ReduceCommand.add_report(parser)
         parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
@@ -479,12 +483,13 @@ class AutoCommand:
         Raises:
             SystemExit: On interruption, a failed command or an unusable recording.
         """
-        from lesstests.suite.auto import AutoRun, PytestSuite
+        from lesstests.suite.auto import AutoRun
+        from lesstests.suite.runners import suite_for
 
         if len(args.suite) < 2 or args.suite[0] != "--":
             raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
         try:
-            suite = PytestSuite(args.suite[1:])
+            suite = suite_for(args.suite[1:], args.runner, args.classpath)
             run = AutoRun(
                 args.listen,
                 args.upstream,

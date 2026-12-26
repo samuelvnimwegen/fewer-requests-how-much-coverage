@@ -1,0 +1,329 @@
+"""Recognise a suite command and prepare its recording and repair runs."""
+
+import os
+import re
+import shlex
+import xml.etree.ElementTree as ET
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
+
+from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
+from lesstests.suite.jvm import Listener
+from lesstests.suite.watch import MARKS, SuiteJoin, Watch
+
+NODE = ("jest", "vitest", "mocha", "playwright")
+BUILDS = {"mvn": "maven", "mvnw": "maven", "gradle": "gradle", "gradlew": "gradle"}
+RUNNERS = ("pytest", *NODE, *Listener.SERVICES, "maven", "gradle")
+
+
+def _literal(arguments: list[str]) -> str:
+    """Quote literal arguments for a repair template.
+
+    Returns:
+        The arguments as shell words.
+
+    Raises:
+        ValueError: If a literal would turn into a repair placeholder.
+    """
+    command = shlex.join(arguments)
+    if re.search(r"\{(tests|file|reports?)\}", command):
+        raise ValueError("A runner argument contains a repair placeholder. Give an explicit --repair command.")
+    return command
+
+
+@dataclass(frozen=True)
+class Suite(ABC):
+    """The runner specific parts of an automatic reduction."""
+
+    command: list[str]
+    ids: ClassVar[IdStyle] = JUnitIds()
+    hint = "Check that the runner uses the marks helper and runs the tests."
+
+    @abstractmethod
+    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+        """Prepare the command and its private environment for recording.
+
+        Returns:
+            The arguments for the full suite.
+        """
+
+    @abstractmethod
+    def default_repair(self, out: Path) -> str:
+        """Build the command template for one selected list.
+
+        Returns:
+            The default repair command.
+        """
+
+    def runner(self, template: str, out: Path, environment: dict[str, str], before: str | None) -> CommandRunner:
+        """Choose the default repair or use a custom JUnit XML command.
+
+        Returns:
+            A runner that sends requests directly to the API.
+
+        Raises:
+            ValueError: If the command lacks a list or report placeholder.
+        """
+        if not template:
+            template = self.default_repair(out.resolve())
+        if not ("{report}" in template or "{reports}" in template) or not (
+            "{tests}" in template or "{file}" in template
+        ):
+            raise ValueError("The --repair command needs {report} or {reports} and either {tests} or {file}.")
+        return CommandRunner(template, out / "checked/runs", self.ids, before, environment=environment)
+
+    def test_failure(self, code: int) -> bool:
+        """Check whether the runner can return this code for failed tests.
+
+        Returns:
+            True for exit code one.
+        """
+        return code == 1
+
+
+class PytestSuite(Suite):
+    """The pytest command and its standalone marks plugin."""
+
+    ids = PytestIds()
+    hint = "Check that the command runs pytest and inherits PYTHONPATH and PYTEST_ADDOPTS."
+
+    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+        """Load the plugin through pytest options.
+
+        Returns:
+            The original command.
+        """
+        path = environment.get("PYTHONPATH")
+        plugin = str(Watch.plugin_folder().resolve())
+        environment["PYTHONPATH"] = plugin + os.pathsep + path if path else plugin
+        options = Watch.plugin_arguments(folder)
+        environment["PYTEST_ADDOPTS"] = f"{options} {environment.get('PYTEST_ADDOPTS', '')}"
+        return self.command
+
+    def default_repair(self, out: Path) -> str:
+        """Reuse the pytest launcher without the original test paths.
+
+        Returns:
+            The command for the selected node ids.
+
+        Raises:
+            ValueError: If a custom launcher needs an explicit repair command.
+        """
+        start = 2 if Path(self.command[0]).name == "uv" and self.command[1:2] == ["run"] else 0
+        if self.command[start + 1 : start + 3] == ["-m", "pytest"]:
+            launcher = self.command[: start + 3]
+        elif len(self.command) > start and Path(self.command[start]).name in {"pytest", "py.test"}:
+            launcher = self.command[: start + 1]
+        else:
+            raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
+        return _literal(launcher) + " {tests} --junitxml={report}"
+
+
+@dataclass(frozen=True)
+class NodeSuite(Suite):
+    """The Node helper uses the project's local runner and its original filters."""
+
+    name: str
+
+    def _launcher(self) -> list[str]:
+        return ["node", str(Watch.plugin_folder().resolve() / "run.cjs"), self.name]
+
+    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+        """Enable the reporter.
+
+        Returns:
+            The helper command with the original runner arguments.
+        """
+        return [*self._launcher(), "--marks", str(folder / MARKS), "--", *self.command]
+
+    def default_repair(self, out: Path) -> str:
+        """Keep the original files and options for collection.
+
+        Returns:
+            The helper command with a list and a report.
+        """
+        return _literal(self._launcher()) + " --file {file} --report {report} -- " + _literal(self.command)
+
+    def test_failure(self, code: int) -> bool:
+        """Allow Mocha to return the number of failures.
+
+        Returns:
+            Whether the code could be a test failure.
+        """
+        return code == 1 or (self.name == "mocha" and 1 < code <= 255)
+
+
+class MarkedRunner(CommandRunner):
+    """Read fresh JVM method outcomes across modules, without scanning old XML reports."""
+
+    def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
+        """Require exactly the selected methods and a usable build result.
+
+        Returns:
+            The red methods or None if the build failed outside the tests or the list was incomplete.
+        """
+        if code not in (0, 1):
+            return None
+        try:
+            outcomes = {mark.test: mark.outcome for mark in SuiteJoin.read(report / MARKS).marks}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        if outcomes.keys() != set(tests) or (code and "failed" not in outcomes.values()):
+            return None
+        return {test for test, outcome in outcomes.items() if outcome != "passed"}
+
+
+@dataclass(frozen=True)
+class JvmSuite(Suite):
+    """The same method listener for the original suite and each selected list."""
+
+    framework: str
+    classpath: str | None
+    hint = "Check --runner junit or --runner testng and that the build loads the listener."
+
+    @abstractmethod
+    def launch(self, out: Path) -> list[str]:
+        """Add the listener and serial execution options.
+
+        Returns:
+            The build command with the listener enabled.
+        """
+
+    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+        """Compile and enable the chosen listener.
+
+        Returns:
+            The instrumented build command.
+        """
+        Listener(self.framework).build(folder, self.classpath)
+        environment["LESSTESTS_MARKS"] = str(folder / MARKS)
+        return self.launch(folder)
+
+    def runner(self, template: str, out: Path, environment: dict[str, str], before: str | None) -> CommandRunner:
+        """Use listener results unless the user supplies a report command.
+
+        Returns:
+            The runner for the selected methods.
+        """
+        if template:
+            return super().runner(template, out, environment, before)
+        command = "LESSTESTS_MARKS={reports}/marks.jsonl " + self.default_repair(out.resolve())
+        return MarkedRunner(command, out / "checked/runs", self.ids, before, environment=environment)
+
+
+class MavenSuite(JvmSuite):
+    """Surefire selects methods by class and name."""
+
+    def launch(self, out: Path) -> list[str]:
+        """Enable the listener in the test fork.
+
+        Returns:
+            The Maven command.
+        """
+        return [
+            *self.command,
+            "-DforkCount=1",
+            f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}",
+            "-Djunit.jupiter.execution.parallel.enabled=false",
+        ]
+
+    def default_repair(self, out: Path) -> str:
+        """Allow modules without a selected test to finish.
+
+        Returns:
+            The Surefire filter command.
+        """
+        args = [arg for arg in self.launch(out) if not arg.startswith("-Dtest=")]
+        return _literal(args) + ' -Dsurefire.failIfNoSpecifiedTests=false -Dtest="$(paste -sd, {file})"'
+
+
+class GradleSuite(JvmSuite):
+    """Gradle uses an init script to filter the test task."""
+
+    def launch(self, out: Path) -> list[str]:
+        """Force the test task to run and load the listener.
+
+        Returns:
+            The Gradle command.
+        """
+        return [*self.command, "-I", str(out / "lesstests.gradle"), "--rerun-tasks", "--no-parallel"]
+
+    def default_repair(self, out: Path) -> str:
+        """Run with the selected methods.
+
+        Returns:
+            The filtered Gradle command.
+        """
+        jar = _literal([str(out / "lesstests.jar")])
+        return f"LESSTESTS_JAR={jar} LESSTESTS_TESTS={{file}} " + _literal(self.launch(out))
+
+
+def _framework(build: str) -> str:
+    """Look for a single framework in the root build file.
+
+    Returns:
+        The listener name.
+
+    Raises:
+        ValueError: If the build does not identify a single framework.
+    """
+    if build == "maven":
+        try:
+            root = ET.parse("pom.xml")
+            artifacts = {node.text or "" for node in root.findall(".//{*}dependency/{*}artifactId")}
+        except (FileNotFoundError, ET.ParseError):
+            artifacts = set()
+        junit = any(name.startswith("junit-") or name == "junit" for name in artifacts)
+        testng = "testng" in artifacts
+    else:
+        text = next((p.read_text("utf-8") for p in map(Path, ("build.gradle", "build.gradle.kts")) if p.is_file()), "")
+        junit, testng = "useJUnitPlatform" in text, "useTestNG" in text
+    if junit == testng:
+        raise ValueError("Cannot tell which JVM listener to use. Give --runner junit or --runner testng.")
+    return "junit" if junit else "testng"
+
+
+def suite_for(command: list[str], runner: str | None = None, classpath: str | None = None) -> Suite:
+    """Recognise the launcher once, before creating any output.
+
+    Returns:
+        The adapter for recording and checking this command.
+
+    Raises:
+        ValueError: If the command or JVM framework is unclear.
+    """
+    name = Path(command[0]).name
+    build = runner if runner in ("maven", "gradle") else BUILDS.get(name)
+    if runner in Listener.SERVICES or (build and runner in (None, "maven", "gradle")):
+        if not build:
+            raise ValueError("Give a Maven or Gradle command after --, for example -- ./mvnw test.")
+        framework = runner if runner in Listener.SERVICES else _framework(build)
+        adapter = MavenSuite if build == "maven" else GradleSuite
+        return adapter(command, framework, classpath)
+    if classpath:
+        raise ValueError("--classpath needs a Maven or Gradle command.")
+    python = command[2:] if name == "uv" and command[1:2] == ["run"] else command
+    python_name = Path(python[0]).name if python else ""
+    if runner == "pytest" or (
+        not runner and (python_name in {"pytest", "py.test"} or re.fullmatch(r"python[\d.]*", python_name))
+    ):
+        return PytestSuite(command)
+    args = command
+    if name in {"npx", "yarn", "pnpm"} or (name == "npm" and command[1:2] == ["exec"]):
+        args = command[1:]
+        if args[:1] == ["exec"]:
+            args = args[1:]
+        if args[:1] in (["--"], ["--no-install"]):
+            args = args[1:]
+    if args:
+        name = runner or Path(args[0]).name
+        if name in NODE:
+            args = args[1:]
+            if (name, args[:1]) in (("vitest", ["run"]), ("playwright", ["test"])):
+                args = args[1:]
+            return NodeSuite(args, name)
+    raise ValueError(
+        "Cannot recognise the suite command. Give --runner and a command, for example --runner jest -- jest."
+    )

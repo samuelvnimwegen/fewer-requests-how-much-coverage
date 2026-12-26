@@ -96,7 +96,7 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 ## auto
 
-Run a pytest suite once, record the traffic and pick tests. Add `--repair` to
+Run an API suite once, record the traffic and pick tests. Add `--repair` to
 run the pick and check it. See the [quick start](quick-start.md).
 
 ```bash
@@ -113,20 +113,54 @@ lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--repair` | Check with the same `pytest` or `python -m pytest` launcher, or supply a [repair command](#repair) |
+| `--runner` | Override detection with `pytest`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
+| `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
+| `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 
-Put the suite command after `--` and run tests in sequence from the pytest project root.
-The command gets the proxy address and the standalone marks plugin through
-`PYTHONPATH` and `PYTEST_ADDOPTS`. Its environment only needs pytest and the
-suite's own dependencies. Repair and resets get the real API address. For a
-custom launcher or extra flags, give the repair command explicitly, for example
-`--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
-The default launcher drops all original arguments, including test paths.
+Put the suite command after `--` and run tests in sequence from the project root.
+The original suite gets the proxy address. Repair and resets get the real API address.
+If the API keeps state, add `--before ./reset-api` to reset it before every run.
 
-When pytest reports failed tests (exit code 1), the command still picks from
-passing tests with requests and runs any requested repair. It returns 1 even
-if the repaired list passes. Higher exit codes stop the run without a pick.
-No requests in passing tests or a final list that fails a check also gives 1.
+| Suite | Example after `--` |
+|---|---|
+| pytest | `python -m pytest tests` |
+| Jest | `npx jest tests/api` |
+| Vitest | `npx vitest run tests/api` |
+| Mocha | `npx mocha test/api.js` |
+| Playwright Test | `npx playwright test api.spec.ts` |
+| Maven | `./mvnw test` or `mvn test` |
+| Gradle | `./gradlew test` or `gradle test` |
+
+For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
+`PYTEST_ADDOPTS`. Default repair keeps the launcher and drops the original options
+and test paths. For a custom launcher use `--runner pytest` and give the repair
+command, for example `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
+
+For [Node suites](any-suite.md#javascript-and-typescript-api-suites), install the
+runner locally. Give the runner name directly or through `npx`, `npm exec --`,
+`pnpm exec` or `yarn`. The Node helper runs the local package with the same
+filters for recording and repair. Give the underlying command for a package script.
+
+For [Java and Kotlin](any-suite.md#recording-a-java-or-kotlin-suite), run the tests
+normally once to cache the jars. The tool looks for JUnit or TestNG dependencies
+in the root POM, or `useJUnitPlatform` or `useTestNG` in the Gradle build file.
+Choose the listener explicitly if the build uses a parent or a separate module.
+
+```bash
+lesstests auto --upstream 8000 --out run --runner junit --before ./reset-api --repair --report -- mvn test
+```
+
+Use one framework per run and keep class and method names unique across Maven
+modules. Use one Gradle test task. Keep the output outside folders the build cleans.
+Repair reads fresh method results from the listener and requires exactly the selected
+methods. The build still decides their order.
+
+When tests fail, the command still picks from passing tests with requests and
+runs any requested repair. It returns 1 even if the launcher hid the failure or
+the repaired list passes. Mocha can return a count of failures. The tool treats
+that as 1 when the recording shows failures. A runner error without a recorded
+failure stops the run without a pick. No requests in passing tests or a final
+list that fails a check also gives 1.
 
 Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in

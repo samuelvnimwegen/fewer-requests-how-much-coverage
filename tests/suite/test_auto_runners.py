@@ -1,0 +1,223 @@
+import json
+import os
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+
+from lesstests import cli
+from lesstests.suite.jvm import Listener
+
+
+def test_unknown_runner_explains_override_before_creating_a_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "run"
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", "--upstream", "1", "--out", str(out), "--", "unknown-suite"])
+    assert stopped.value.code == 2
+    assert "--runner" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("npx jest", "jest"),
+        ("npm exec -- vitest run", "vitest"),
+        ("./node_modules/.bin/mocha", "mocha"),
+        ("pnpm exec playwright test", "playwright"),
+    ],
+)
+def test_node_recording_and_repair_share_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, name: str
+) -> None:
+    from lesstests.suite.runners import suite_for
+
+    monkeypatch.chdir(tmp_path)
+    filters = ["a ' file", "--grep=some $value"]
+    suite = suite_for([*shlex.split(command), *filters])
+    args = suite.recording(tmp_path, {})
+    assert args[:1] == ["node"]
+    assert Path(args[1]).name == "run.cjs"
+    assert args[2:] == [name, "--marks", str(tmp_path / "marks.jsonl"), "--", *filters]
+    runner = suite.runner("", tmp_path, {}, None)
+    assert shlex.split(runner.command) == [*args[:3], "--file", "{file}", "--report", "{report}", "--", *filters]
+
+
+@pytest.mark.parametrize(("build", "framework"), [("./mvnw", "testng"), ("./gradlew", "junit")])
+def test_jvm_reruns_only_accept_fresh_complete_marks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, build: str, framework: str
+) -> None:
+    from lesstests.suite.runners import suite_for
+
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "run ' now"
+    out.mkdir()
+    built = []
+    monkeypatch.setattr(Listener, "build", lambda self, folder, path: built.append((self.name, folder, path)))
+    if framework == "testng":
+        Path("pom.xml").write_text(
+            "<project><dependencies><dependency><artifactId>testng</artifactId></dependency></dependencies></project>"
+        )
+    else:
+        Path("build.gradle.kts").write_text("tasks.test { useJUnitPlatform() }")
+    suite = suite_for([build, "test"], classpath="runner.jar")
+    env = {}
+    args = suite.recording(out, env)
+    assert built == [(Listener(framework).name, out, "runner.jar")]
+    assert env["LESSTESTS_MARKS"] == str(out / "marks.jsonl")
+    assert args[:2] == [build, "test"]
+    script = Path(build)
+    script.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+assert os.environ["API_PORT"] == "9000"
+if "gradle" in sys.argv[0]:
+    assert "--rerun-tasks" in sys.argv
+    tests = Path(os.environ["LESSTESTS_TESTS"]).read_text().splitlines()
+else:
+    tests = next(x for x in sys.argv if x.startswith("-Dtest=")).split("=")[1].split(",")
+assert tests == ["A#one", "B#two"]
+if Path("stale").exists():
+    sys.exit(0)
+with Path(os.environ["LESSTESTS_MARKS"]).open("a") as f:
+    for i, test in enumerate(tests):
+        print(json.dumps(dict(test=test, start_ns=i, end_ns=i+1, outcome="failed" if i else "passed")), file=f)
+sys.exit(1)
+"""
+    )
+    script.chmod(0o755)
+    runner = suite.runner("", out, {**os.environ, "API_PORT": "9000"}, None)
+    assert runner(["A#one", "B#two"]) == {"B#two"}
+    Path("stale").touch()
+    assert runner(["A#one", "B#two"]) is None
+    assert not (out / "marks.jsonl").exists()
+
+
+def test_override_and_ambiguous_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.suite.runners import GradleSuite, MavenSuite, NodeSuite, PytestSuite, suite_for
+
+    monkeypatch.chdir(tmp_path)
+    for command in (["mvn", "test"], ["./gradlew", "test"]):
+        with pytest.raises(ValueError, match="--runner junit or --runner testng"):
+            suite_for(command)
+    assert suite_for(["./mvnw", "test"], "testng") == MavenSuite(["./mvnw", "test"], "testng", None)
+    Path("build.gradle").write_text("test { useTestNG() }")
+    assert suite_for(["gradle", "test"], "junit") == GradleSuite(["gradle", "test"], "junit", None)
+    assert suite_for(["npx", "jest", "api"], "mocha") == NodeSuite(["api"], "mocha")
+    assert suite_for(["./custom"], "pytest") == PytestSuite(["./custom"])
+    with pytest.raises(ValueError, match="--classpath"):
+        suite_for(["mocha"], classpath="runner.jar")
+
+
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("jest", 0),
+        ("vitest run", 0),
+        ("mocha", 0),
+        ("mocha", 2),
+        ("playwright test", 0),
+        ("mvn test", 0),
+        ("gradle test", 0),
+    ],
+)
+def test_recorded_failures_survive_the_launcher_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, code: int
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+    monkeypatch.delenv("LESSTESTS_MARKS", raising=False)
+    monkeypatch.setattr(Listener, "build", lambda *args: None)
+    executable = command.split()[0]
+    jvm = executable in ("mvn", "gradle")
+    script = Path(executable if jvm else "node")
+    script.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+assert os.environ["API_PORT"] != "1"
+path = Path(os.environ["LESSTESTS_MARKS"] if "LESSTESTS_MARKS" in os.environ else sys.argv[sys.argv.index("--marks")+1])
+with path.open("w") as file:
+    for i, outcome in enumerate(["passed", "failed", "failed"]):
+        print(json.dumps(dict(test="T#case"+str(i), outcome=outcome, start_ns=i, end_ns=i+1)), file=file)
+with path.with_name("exchanges.jsonl").open("a") as file:
+    print(json.dumps(dict(ns=0, method="GET", target="/test", status=200, request_body="", answer_body="")), file=file)
+sys.exit({code})
+"""
+    )
+    script.chmod(0o755)
+    options = ["--runner", "junit"] if jvm else []
+    args = ["auto", "--upstream", "1", "--report", "--out", "my run", *options, "--", *command.split()]
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(args)
+    assert stopped.value.code == 1
+    assert Path("my run/pick/cover.txt").read_text() == "T#case0\n"
+    assert Path("my run/pick/report.html").exists()
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "code", "expected"),
+    [
+        ({"A#a": "passed"}, 0, None),
+        ({"A#a": "passed", "B#b": "passed", "C#c": "passed"}, 0, None),
+        ({"A#a": "passed", "B#b": "passed"}, 1, None),
+        ({"A#a": "passed", "B#b": "failed"}, 0, {"B#b"}),
+        ({"A#a": "passed", "B#b": "skipped"}, 0, {"B#b"}),
+        ({"A#a": "passed", "B#b": "passed"}, 0, set()),
+    ],
+)
+def test_only_exact_method_results_can_be_green(tmp_path: Path, outcomes: dict[str, str], code: int, expected) -> None:
+    from lesstests.repair.runner import JUnitIds
+    from lesstests.suite.runners import MarkedRunner
+
+    with (tmp_path / "marks.jsonl").open("w") as marks:
+        for i, (test, outcome) in enumerate(outcomes.items()):
+            print(json.dumps(dict(test=test, outcome=outcome, start_ns=i, end_ns=i + 1)), file=marks)
+    assert MarkedRunner("", tmp_path, JUnitIds()).result(tmp_path, ["A#a", "B#b"], code) == expected
+
+
+@pytest.mark.parametrize("command", ["uv run pytest", "uv run python -m pytest", "python3 -m pytest"])
+def test_pytest_repair_reuses_the_launcher(command: str, tmp_path: Path) -> None:
+    from lesstests.suite.runners import suite_for
+
+    suite = suite_for([*command.split(), "tests"])
+    assert suite.runner("", tmp_path, {}, None).command == command + " {tests} --junitxml={report}"
+
+
+def test_a_custom_jvm_command_reads_xml_and_rejects_missing_inputs(tmp_path: Path) -> None:
+    from lesstests.suite.runners import suite_for
+
+    suite = suite_for(["mvn", "test"], "junit")
+    command = (
+        """echo '<testsuite><testcase classname="A" name="a"/></testsuite>' > {reports}/TEST-A.xml && cat {file}"""
+    )
+    assert suite.runner(command, tmp_path, {}, None)(["A#a"]) == set()
+    with pytest.raises(ValueError, match="--repair"):
+        suite.runner("run {file}", tmp_path, {}, None)
+    with pytest.raises(ValueError, match="placeholder"):
+        suite_for(["jest", "pattern{tests}"]).runner("", tmp_path, {}, None)
+
+
+def test_a_crashed_launcher_with_only_passing_marks_makes_no_pick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    script = """
+import os, shlex
+from pathlib import Path
+marks = Path(shlex.split(os.environ["PYTEST_ADDOPTS"])[-1])
+marks.write_text('{"test":"test.py::one","start_ns":0,"end_ns":2,"outcome":"passed"}')
+marks.with_name("exchanges.jsonl").write_text(
+    '{"ns":1,"method":"GET","target":"/","status":200,"request_body":"","answer_body":""}'
+)
+raise SystemExit(1)
+"""
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["auto", "--upstream", "1", "--out", "run", "--", sys.executable, "-c", script])
+    assert stopped.value.code == 1
+    assert not Path("run/pick").exists()

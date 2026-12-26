@@ -107,7 +107,16 @@ class Watch:
         Returns:
             Shell arguments for pytest in a separate environment.
         """
-        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((self.folder / MARKS).resolve()))}"
+        return self.plugin_arguments(self.folder)
+
+    @staticmethod
+    def plugin_arguments(folder: Path) -> str:
+        """Name the marks file for a standalone pytest plugin.
+
+        Returns:
+            The arguments for the given run folder.
+        """
+        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((folder / MARKS).resolve()))}"
 
     @property
     def installed_pytest(self) -> str:

@@ -2,63 +2,20 @@
 
 import os
 import re
-import shlex
 import socket
 import subprocess
 import sys
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 
 from lesstests.record.proxy import Address
-from lesstests.repair.runner import CommandRunner, PytestIds
+from lesstests.repair.runner import CommandRunner
 from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.pick import ReductionReport, SuitePicker
+from lesstests.suite.runners import Suite
 from lesstests.suite.watch import MARKS, SuiteJoin, Watch
-
-
-@dataclass(frozen=True)
-class PytestSuite:
-    """The pytest command, its standalone marks plugin and its repair command."""
-
-    command: list[str]
-
-    def record(self, watch: Watch, environment: dict[str, str]) -> int:
-        """Run the given arguments once with marks enabled only for this process.
-
-        Returns:
-            The runner exit code, using the shell convention for signals.
-        """
-        path = environment.get("PYTHONPATH")
-        folder = str(watch.plugin_folder().resolve())
-        environment["PYTHONPATH"] = folder + os.pathsep + path if path else folder
-        environment["PYTEST_ADDOPTS"] = f"{watch.pytest_arguments} {environment.get('PYTEST_ADDOPTS', '')}"
-        process = subprocess.Popen(self.command, env=environment, start_new_session=True)
-        CommandRunner.wait(process)
-        return process.returncode if process.returncode >= 0 else 128 - process.returncode
-
-    def runner(self, template: str, folder: Path, environment: dict[str, str], before: str | None) -> CommandRunner:
-        """Reuse the pytest launcher without the original test paths.
-
-        Returns:
-            The runner for the selected node ids.
-
-        Raises:
-            ValueError: If a custom launcher needs an explicit repair command.
-        """
-        if not template:
-            if self.command[1:3] == ["-m", "pytest"]:
-                launcher = self.command[:3]
-            elif Path(self.command[0]).name in {"pytest", "py.test"}:
-                launcher = self.command[:1]
-            else:
-                raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
-            template = shlex.join(launcher) + " {tests} --junitxml={report}"
-        if "{report}" not in template or not ("{tests}" in template or "{file}" in template):
-            raise ValueError("The --repair command needs {report} and either {tests} or {file}.")
-        return CommandRunner(template, folder, PytestIds(), before, environment=environment)
 
 
 @dataclass(frozen=True)
@@ -76,7 +33,7 @@ class AutoRun:
         value = f"http://{address.host}:{address.port}" if self.url else str(address.port)
         return {**os.environ, self.variable: value}
 
-    def run(self, suite: PytestSuite, budget: Budget | CoverBudget, repair: str | None, before: str | None) -> int:
+    def run(self, suite: Suite, budget: Budget | CoverBudget, repair: str | None, before: str | None) -> int:
         """Record once, then use the saved traffic to pick and optionally check tests.
 
         Returns:
@@ -92,7 +49,7 @@ class AutoRun:
             raise ValueError("Give a valid environment variable name for the API address.")
         direct = self._environment(self.upstream)
         checked = self.out / "checked"
-        runner = suite.runner(repair, checked / "runs", direct, before) if repair is not None else None
+        runner = suite.runner(repair, self.out, direct, before) if repair is not None else None
         try:
             self.out.mkdir(parents=True)
         except FileExistsError as error:
@@ -101,15 +58,17 @@ class AutoRun:
             ) from error
         code = self._record(suite, before)
         marks = self.out / MARKS
-        if code and (code != 1 or not marks.is_file()):
+        if code and (not suite.test_failure(code) or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code
-        recording = self._join(marks)
+        recording = self._join(marks, suite.hint)
         failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
-        if code or failed:
+        if code and not failed:
+            print(f"Suite exited with code {code} outside a failed test. No pick or repair was made.", file=sys.stderr)
+            return code
+        if failed:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
-        if failed:
             code = 1
         if not recording.calls:
             return 1
@@ -133,7 +92,7 @@ class AutoRun:
         print(f"Checked list saved in {checked / 'repaired.txt'}")
         return code if result["green"] else 1
 
-    def _record(self, suite: PytestSuite, before: str | None) -> int:
+    def _record(self, suite: Suite, before: str | None) -> int:
         """Run the full suite through the proxy.
 
         Returns:
@@ -157,9 +116,12 @@ class AutoRun:
                     raise RuntimeError("The --before command failed. The suite did not run.")
             environment = self._environment(proxy)
             print(f"Recording with {self.variable}={environment[self.variable]} into {self.out}", flush=True)
-            return suite.record(watch, environment)
+            command = suite.recording(self.out.resolve(), environment)
+            process = subprocess.Popen(command, env=environment, start_new_session=True)
+            CommandRunner.wait(process)
+            return process.returncode if process.returncode >= 0 else 128 - process.returncode
 
-    def _join(self, marks: Path) -> SuiteRecording:
+    def _join(self, marks: Path, hint: str) -> SuiteRecording:
         """Match responses to tests and explain missing traffic.
 
         Returns:
@@ -169,12 +131,8 @@ class AutoRun:
             ValueError: If the plugin did not write marks or the tests overlapped.
         """
         if not marks.is_file():
-            raise ValueError(
-                "No marks.jsonl. Check that the command runs pytest and inherits PYTHONPATH and PYTEST_ADDOPTS."
-            )
+            raise ValueError(f"No marks.jsonl. {hint}")
         join = SuiteJoin.read(marks)
-        if any(a.end_ns > b.start_ns for a, b in pairwise(join.marks)):
-            raise ValueError("Tests overlapped. Run them one at a time so requests have a single owner.")
         recording = join.run_folder(self.out)
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
         if not recording.calls:
