@@ -8,7 +8,7 @@ import sys
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import wraps
+from functools import partial, wraps
 from importlib import import_module
 from importlib.machinery import PathFinder, SourceFileLoader
 from io import BufferedRandom, BytesIO
@@ -924,6 +924,51 @@ class ClientImport:
                 self._attach(name, module)
 
         self.patch.setattr(loader, "exec_module", load)
+
+
+class WebSocketOpens:
+    """Note each WebSocket of a client that can go around a proxy. `join` compares them with the recorded ones."""
+
+    def __init__(self, config: Any, note: Callable[[str], None]) -> None:
+        """Watch the clients that ignore the proxy settings, always or by an option."""
+        self.note = note
+        clients = {
+            "aiohttp.client": ("ClientSession", "_ws_connect", self._aiohttp),
+            "tornado.websocket": ("WebSocketClientConnection", "__init__", lambda _, request, *__, **___: request.url),
+            "websockets.client": ("ClientProtocol", "__init__", self._websockets),
+            "websockets.legacy.client": ("WebSocketClientProtocol", "handshake", self._websockets),
+        }
+        ClientImport(config, {name: partial(self._observe, *place) for name, place in clients.items()})
+
+    @staticmethod
+    def _aiohttp(session: Any, url: Any, *_: Any, **options: Any) -> str:
+        url = session._build_url(url)
+        return str(url.extend_query(params) if (params := options.get("params")) else url)
+
+    @staticmethod
+    def _websockets(_: Any, uri: Any, *__: Any, **___: Any) -> str:
+        return uri.resource_name
+
+    def _observe(
+        self, name: str, method: str, address: Callable[..., str], patch: pytest.MonkeyPatch, module: Any
+    ) -> None:
+        owner = getattr(module, name, None)
+        if owner is None or not hasattr(owner, method):
+            return
+        connect = getattr(owner, method)
+
+        @wraps(connect)
+        def opened(*args: Any, **kwargs: Any) -> Any:
+            target = ""
+
+            # An address that cannot be read matches no recorded call, so its test stays in every pick.
+            with contextlib.suppress(Exception):
+                url = urlsplit(address(*args, **kwargs))
+                target = (url.path or "/") + (f"?{url.query}" if url.query else "")
+            self.note(target)
+            return connect(*args, **kwargs)
+
+        patch.setattr(owner, method, opened)
 
 
 def install(config: Any, output: str) -> None:

@@ -170,7 +170,7 @@ lesstests join --run runs/meili
 | File in the run folder | Written by | What it holds |
 |---|---|---|
 | `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
-| `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome |
+| `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome. `websockets` holds a hash of the path and query of each WebSocket the test opened with Tornado, aiohttp or `websockets`. |
 | `*.jsonl.status` | `watch`, pytest, the Node helper and the JVM listeners | A start line and, after a clean stop, the line count and checksum of the log |
 | `suite.jsonl` | `join` | [Recording layout](any-suite.md#the-layout) |
 

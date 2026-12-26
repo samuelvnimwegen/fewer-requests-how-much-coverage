@@ -190,7 +190,7 @@ class SuitePicker:
         self.checks = checks
         counts = self.traffic.counts
         self.incomplete = frozenset(self.traffic.incomplete_uploads) | frozenset(recording.incomplete_requests)
-        self.automatic = self.incomplete | frozenset(self.traffic.websockets)
+        self.automatic = self.incomplete | frozenset(self.traffic.websockets) | frozenset(recording.unseen_websockets)
         self.tests = sorted(t for t in recording.tests if recording.passed(t) and (counts[t] or t in self.automatic))
         self.no_requests = [
             t for t in recording.tests if recording.passed(t) and not counts[t] and t not in self.automatic
@@ -403,6 +403,8 @@ class SuitePicker:
             summary["incomplete_uploads"] = self.traffic.incomplete_uploads.total()
         if self.traffic.websockets:
             summary["websockets"] = self.traffic.websockets.total()
+        if self.recording.unseen_websockets:
+            summary["unseen_websockets"] = len(self.recording.unseen_websockets)
         if layout is not None and layout.is_file() and DailyItems.available(layout):
             summary["daily"] = DailyItems.evidence(layout, self, picks)
         self._replace_lists(out, picks, json.dumps(summary, indent=1))
@@ -482,6 +484,8 @@ class ReductionReport:
             lines.insert(1, f"Could not decode {sum(missed.values())} recorded bodies ({counts}).{hint}")
         if count := self.summary.get("websockets"):
             lines.insert(1, self.websocket_notice(count))
+        if count := self.summary.get("unseen_websockets"):
+            lines.insert(1, self.unseen_notice(count))
         if self.summary.get("incomplete_tests") or self.summary.get("incomplete_uploads"):
             lines.insert(
                 1, self.keep_notice(self.summary.get("incomplete_uploads", 0), self.summary.get("incomplete_tests", 0))
@@ -538,6 +542,17 @@ class ReductionReport:
         if count == 1:
             return "1 call opened a WebSocket. Its test is always kept."
         return f"{count} calls opened a WebSocket. Their tests are always kept."
+
+    @staticmethod
+    def unseen_notice(count: int) -> str:
+        """Explain why passing tests with an unrecorded WebSocket must stay.
+
+        Returns:
+            A summary without test names.
+        """
+        if count == 1:
+            return "1 test opened a WebSocket that went around the proxy. It is always kept."
+        return f"{count} tests opened a WebSocket that went around the proxy. They are always kept."
 
     @staticmethod
     def _share(part: int, whole: int) -> str:

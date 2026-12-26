@@ -479,6 +479,7 @@ class TestWindow:
     test: str
     start_ns: int = field(default_factory=time.time_ns)
     outcome: "str | None" = None
+    websockets: list[str] = field(default_factory=list)
 
     def report(self, report: Any) -> None:
         """Only a successful call can establish a pass. Worse outcomes take precedence."""
@@ -605,6 +606,12 @@ class MarkWriter:
         self._sources: dict[str, str | None] = {}
         self._running: dict[str, TestWindow] = {}
         self._remaining: set[str] = set()
+        self._before: list[str] = []
+
+    def websocket(self, target: str) -> None:
+        """Note a WebSocket that the suite opens. A hash keeps secrets in the address out of the marks."""
+        noted = next((mark.websockets for mark in self._running.values()), self._before)
+        noted.append(hashlib.sha256(target.encode()).hexdigest())
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
@@ -638,6 +645,10 @@ class MarkWriter:
             if fresh := list(self._opened.items())[self._written :]:
                 row["opened"] = dict(fresh)
                 self._written += len(fresh)
+            if mark.websockets:
+                row["websockets"] = mark.websockets
+            if self._before:
+                row["websockets_before"], self._before = self._before, []
             if self._status:
                 self._file.write(self._status.record(json.dumps(row) + "\n"))
                 return
@@ -745,3 +756,4 @@ def pytest_configure(config: Any) -> None:
         except OSError as error:
             raise UsageError(f"Cannot write {OPTION} file: {error}") from error
         config.pluginmanager.register(writer, "lesstests-mark-writer")
+        import_module(CLIENTS, __package__).WebSocketOpens(config, writer.websocket)

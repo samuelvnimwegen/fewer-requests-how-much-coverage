@@ -204,6 +204,8 @@ class PickReport:
             )
         if websockets := self.picker.traffic.websockets.total():
             doc.text(ReductionReport.websocket_notice(websockets))
+        if recording.unseen_websockets:
+            doc.text(ReductionReport.unseen_notice(len(recording.unseen_websockets)))
         if self.picker.incomplete:
             tests = len(self.picker.incomplete) if recording.incomplete_requests else 0
             doc.text(ReductionReport.keep_notice(self.picker.traffic.incomplete_uploads.total(), tests))
@@ -432,6 +434,8 @@ class PickExplanation:
             print("Every pick keeps this test because a request could not be recorded in full.")
         elif test in self.picker.incomplete:
             print("Every pick keeps this test because it has an incomplete upload.")
+        elif test in recording.unseen_websockets:
+            print("Every pick keeps this test because it opened a WebSocket that went around the proxy.")
         elif test in self.picker.automatic:
             print("Every pick keeps this test because it opened a WebSocket.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):

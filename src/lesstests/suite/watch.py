@@ -2,6 +2,7 @@
 
 import base64
 import bisect
+import hashlib
 import json
 import shlex
 import shutil
@@ -10,7 +11,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import zip_longest
@@ -139,13 +140,25 @@ class ArrivalLog(ExchangeLog):
         return coding(",".join(v for k, v in headers.pairs if k.lower() == "content-encoding"))
 
     @staticmethod
+    def _websocket(request: HttpRequest) -> dict[str, bool]:
+        """Mark a WebSocket request, since a refused one looks like any other.
+
+        Returns:
+            The extra field of the row, if any.
+        """
+        return {"websocket": True} if (request.headers.get("Upgrade") or "").strip().lower() == "websocket" else {}
+
+    @staticmethod
     def _prepare_error(row: dict[str, object]) -> None:
         """Replace the pending request with just its method, target and encoded body."""
         if isinstance(request := row.pop("request", None), HttpRequest):
             if label := ArrivalLog._coding(request.headers):
                 row["codings"] = [label, ""]
             row.update(
-                method=request.method, target=request.target, request_body=base64.b64encode(request.body.data).decode()
+                method=request.method,
+                target=request.target,
+                request_body=base64.b64encode(request.body.data).decode(),
+                **ArrivalLog._websocket(request),
             )
 
     def add(self, exchange: Exchange) -> None:
@@ -157,6 +170,7 @@ class ArrivalLog(ExchangeLog):
             "status": exchange.response.status,
             "request_body": base64.b64encode(exchange.request.body.data).decode("ascii"),
             "answer_body": base64.b64encode(exchange.response.body.data).decode("ascii"),
+            **self._websocket(exchange.request),
         }
         labels = [self._coding(exchange.request.headers), self._coding(exchange.response.headers)]
         if any(labels):
@@ -378,6 +392,8 @@ class Mark:
     worker: str | None = None
     source: str | None = None
     row: str | None = None
+    websockets: tuple[str, ...] = ()
+    websockets_before: tuple[str, ...] = ()
 
 
 class SuiteJoin:
@@ -414,6 +430,7 @@ class SuiteJoin:
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
         self._incomplete_requests: Counter[str] = Counter()
+        self._websockets: dict[int | None, Counter[str]] = {}
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
         for mark in self.marks:
@@ -455,6 +472,8 @@ class SuiteJoin:
                     row.get("worker"),
                     row.get("source"),
                     row.get("row"),
+                    tuple(row.get("websockets", ())),
+                    tuple(row.get("websockets_before", ())),
                 )
             )
         join = cls(marks)
@@ -492,11 +511,54 @@ class SuiteJoin:
         outcomes = {mark.test: mark.outcome for mark in self.marks}
         incomplete = {test: n for test, n in self._incomplete_requests.items() if outcomes[test] == "passed"}
         return SuiteRecording(
-            list(outcomes), outcomes, calls, self.unowned, self.unanswered, incomplete_requests=incomplete
+            list(outcomes),
+            outcomes,
+            calls,
+            self.unowned,
+            self.unanswered,
+            incomplete_requests=incomplete,
+            unseen_websockets=self._unseen(),
         )
+
+    def _missed(self, opened: Iterable[str], start_ns: int | None) -> int:
+        """Count the WebSockets that the proxy did not see in one window, or outside all of them.
+
+        Returns:
+            The number without a recorded request to the same address.
+        """
+        return (Counter(opened) - self._websockets.get(start_ns, Counter())).total()
+
+    def _unseen(self) -> dict[str, int]:
+        """Find the passing tests whose WebSocket went around the proxy.
+
+        Returns:
+            The number of such WebSockets per test.
+        """
+        found: Counter[str] = Counter()
+        for mark in self.marks:
+            if mark.websockets and mark.outcome == "passed" and self._final(mark):
+                found[mark.test] += self._missed(mark.websockets, mark.start_ns)
+        return dict(+found)
+
+    def websocket_notices(self, recording: SuiteRecording) -> Iterator[str]:
+        """Say which WebSockets went around the proxy.
+
+        Yields:
+            One line for the tests and one for the time outside them, if any.
+        """
+        if found := recording.unseen_websockets:
+            tests = "1 passing test" if len(found) == 1 else f"{len(found)} passing tests"
+            yield (
+                f"{tests} opened a WebSocket that went around the proxy, such as {safe_message(next(iter(found)))!r}. "
+                f"Every pick keeps {'it' if len(found) == 1 else 'them'}. See docs/fixed-address.md."
+            )
+        if count := self._missed((target for mark in self.marks for target in mark.websockets_before), None):
+            subject = "1 WebSocket" if count == 1 else f"{count} WebSockets"
+            yield f"{subject} opened outside every test went around the proxy."
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self._incomplete_requests.clear()
+        self._websockets.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
         self.unnamed.clear()
         for row in LogStatus.rows(exchanges):
@@ -507,6 +569,9 @@ class SuiteJoin:
                 raise ValueError(row["unsupported"])
             sent = int(row.get("sent_ns", row["ns"]))
             mark = self._window(sent, row.get("worker"))
+            if "target" in row and (row.get("websocket") or row.get("status") == 101):
+                seen = self._websockets.setdefault(mark and mark.start_ns, Counter())
+                seen[hashlib.sha256(row["target"].encode()).hexdigest()] += 1
             if mark is None:
                 self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
             if "error" in row:
@@ -544,7 +609,8 @@ class SuiteJoin:
                 return False
             both = (suite, self._calls(folder / EXCHANGES))
             old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
-            return all(before == after for before, after in zip_longest(old, new))
+            same = all(before == after for before, after in zip_longest(old, new))
+            return same and suite.head.unseen_websockets == self._unseen()
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
@@ -561,7 +627,7 @@ class SuiteJoin:
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
-            self.with_requests.update(recording.incomplete_requests)
+            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets)
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT

@@ -813,6 +813,8 @@ class JoinCommand:
             print("No HTTP requests recorded.", self._advice(args.run / "lesstests.jar"), file=sys.stderr)
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
+        for notice in join.websocket_notices(recording):
+            print(notice)
         if join.retried:
             print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
         passed = sum(recording.passed(test) for test in recording.tests)
