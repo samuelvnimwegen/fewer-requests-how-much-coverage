@@ -12,6 +12,8 @@ How the tool gets between the tests and the API differs per API.
 
 PetStore runs in a local container that restarts before each test. The tests call it on a fixed port, so the tool listens on that port and passes each request on.
 
+A restart takes a few seconds, and many tests only read. `rerun` can therefore reset only when the proxy saw a request since the last reset that may have changed the data, such as an accepted POST. The rest of the run is the same as Record, so two runs can be compared test by test with `compare`.
+
 ### Fineract
 
 * **Reset.** Fineract keeps its data in Postgres, so it runs in a local container next to a Postgres container. After the first start the tool copies each database to a template. A reset stops Fineract, makes each database again from its template and starts Fineract, which takes about 48 seconds.

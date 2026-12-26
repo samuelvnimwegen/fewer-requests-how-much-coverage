@@ -12,6 +12,8 @@ This workflow runs on the PetStore, VAmPI, Restful Booker and Google Drive suite
 flowchart LR
     suite[Test suite] --> record[Record]
     record --> coverage[Coverage]
+    record --> rerun[Rerun]
+    rerun --> compare[Compare]
     coverage --> select[Select]
     select --> known[Known bugs]
     coverage --> merge[Merge]
@@ -29,6 +31,8 @@ flowchart LR
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
 | Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
+| Rerun | `lesstests rerun` | Runs the tests again in a chosen order, resetting the service only when a policy says so. | `rerun/`, `record/policies.py` |
+| Compare | `lesstests compare` | Compares two runs test by test. | `rerun/compare.py` |
 
 `record --code-coverage` adds server code coverage with JaCoCo to every step after it.
 
