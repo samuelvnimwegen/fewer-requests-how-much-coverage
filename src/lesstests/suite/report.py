@@ -164,8 +164,8 @@ class PickReport:
             f"Only passing tests with requests enter the pool ({pool} tests, {requests} requests)."
         )
         doc.text(
-            "A smaller suite can miss bugs even if it keeps every item. Tests with the same traffic can check "
-            "different things. The tool infers routes and can group different paths together."
+            "A smaller suite can miss bugs even if it keeps all recorded traffic items. "
+            "Tests with the same traffic can have different assertions. Inferred routes can group different paths."
         )
         doc.text(
             "Counts compare each pick with the pool before any repair. "

@@ -42,7 +42,10 @@ requested scenarios in order before writing the JUnit report.
 ```sh
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --before 'curl -fsS -X POST http://127.0.0.1:7701/reset' \
-    --run 'java -Dkarate.port=7701 -cp karate.jar:. KarateCases features {file} {report}'
+    --run 'java -Dkarate.port=7701 -cp karate.jar:. KarateCases features {file} {report}' &&
+python -c 'import json, sys
+sys.exit(not json.load(open("checked/repair.json"))["green"])' &&
+cat checked/repaired.txt
 ```
 
 Check `green` in `checked/repair.json`. A failed assertion fails its case.

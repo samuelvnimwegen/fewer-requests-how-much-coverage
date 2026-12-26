@@ -1,5 +1,67 @@
 # Fewer Requests, How Much Coverage?
 
+[Choose your runner](#what-do-you-use) or try the [pytest quick start](docs/quick-start.md).
+
+`lesstests` records HTTP requests from REST API tests and chooses a smaller set
+of passing tests. It can run that set and restore tests it needs. It leaves
+your tests in place. **A pick can keep 100% of recorded traffic items and still miss bugs.**
+Two tests can get the same response and make different assertions.
+
+Decide before recording. To try the tool **once**, stop after `auto`. For
+**every push**, set `LESSTESTS_SOURCES=1` on the recording command for a
+[supported daily runner](docs/daily.md). Keep a full run at night.
+
+## Try it with four tests
+
+Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
+[Build the wheel from this checkout](docs/quick-start.md#install). The original
+1.0.0 release lacks `auto`. Put only the wheel and [test_counter.py](examples/test_counter.py)
+in an empty directory. This example includes the daily run.
+
+```bash
+uv venv
+. .venv/bin/activate
+uv pip install ./lesstests-*.whl pytest
+export COUNTER_PORT=$(python -c 'import socket
+s = socket.socket()
+s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])')
+LESSTESTS_SOURCES=1 lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python -m pytest -q test_counter.py &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
+python -m pytest -q test_counter.py -p lesstests.suite.plugin --lesstests-daily daily.json
+```
+
+Four tests make five requests. The pick keeps two tests. One needs an earlier
+increment, so repair restores it. The daily run should pass three tests and
+leave one out. Keep the run folder private. URLs and bodies can contain secrets.
+
+## What do you use?
+
+Start in your test project with the wheel installed. Follow the linked guide for
+setup and replace example paths and ports. Use a fresh private folder for each run.
+
+| What do you use? | First step | Guide |
+|---|---|---|
+| pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](docs/pytest.md#local-http-server) |
+| FastAPI, Flask, Django or aiohttp with pytest | `python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl` | [Python clients](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](docs/javascript.md#jest-and-supertest-in-one-process) |
+| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
+| Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](docs/jvm.md#spring-boot-without-a-proxy) |
+| JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](docs/jvm.md) |
+| Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](docs/postman.md) |
+| PHPUnit with Laravel or Symfony, Pest with Laravel | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature`. For Pest use a build with `--pest` | [PHP](docs/php.md) |
+| Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](docs/rails.md) |
+| ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](docs/dotnet.md) |
+| Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](docs/control.md#go-run-with-go-12612) |
+| Fixed HTTP address | `lesstests watch --listen 7700 --upstream 7701 --out run` | [Proxy settings](docs/fixed-address.md) |
+| Hurl, Karate or a custom runner | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Hurl](docs/hurl.md), [Karate](docs/karate.md), [control port](docs/control.md) |
+
+For [commands and output](docs/README.md), use the docs in this checkout.
+[Release 1.0.0](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/releases/tag/lesstests-v1.0.0)
+has its own [quick start](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/docs/quick-start.md).
+
+## Thesis
+
 I keep every version of the scope description for my master's thesis here. I'm doing the thesis at the University of Antwerp in the LORE research group. My promotor is Prof. Serge Demeyer and my daily supervisor is Tolgahan Bardakci.
 
 ## Versions
@@ -45,10 +107,6 @@ I rewrote the scope after the first review and went through every comment in the
 * I measure less. Black box coverage is the only measure, and every metric says what it counts and which research question it answers.
 * The text says "we" instead of "I", "assertion" instead of "check", and uses concrete words instead of vague ones.
 * The title has a more concrete subtitle, and a footnote lists four alternative titles for discussion.
-
-## The tool
-
-[`lesstests` 1.0.0](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/releases/tag/lesstests-v1.0.0) records the HTTP requests of a REST API test suite and picks a smaller set of tests. The [quick start](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/docs/quick-start.md) shows how to record a pytest suite, make a pick and check that it runs on its own.
 
 ## Data and replication
 

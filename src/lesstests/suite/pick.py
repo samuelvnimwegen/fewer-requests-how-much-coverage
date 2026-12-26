@@ -311,6 +311,8 @@ class ReductionReport:
                 "",
                 f"Every pick keeps all {self.summary['observed_checks']} observed checks. See looks.md for gaps.",
             ]
+        else:
+            lines.insert(1, "Even 100% of recorded traffic items can miss assertions.")
         if unowned := self.summary.get("unowned"):
             subject = "request belongs" if unowned == 1 else "requests belong"
             lines.insert(1, f"{unowned} {subject} to no test. Requests from suite setup run again with every pick.")

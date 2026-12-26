@@ -288,7 +288,8 @@ def test_reduce_only_mentions_requests_outside_tests_when_recorded(
     extra = f"{note} to no test. Requests from suite setup run again with every pick.\n" if count else ""
     assert output == (
         "5 recorded tests, 3 in the pool with 5 requests and 4 items.\n"
-        f"{extra}\n"
+        f"{extra}"
+        "Even 100% of recorded traffic items can miss assertions.\n\n"
         "| Budget | Tests | Requests | Items |\n"
         "|---|---|---|---|\n"
         "| cover | 1 of 3 (33.3%) | 3 of 5 (60.0%) | 4 of 4 (100.0%) |\n\n"
