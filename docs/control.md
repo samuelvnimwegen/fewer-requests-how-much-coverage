@@ -128,6 +128,7 @@ API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/co
 ```
 
 The ids are `go#` followed by `t.Name()`. Keep names and table order stable.
+Tests with the same title are told apart by their number, so record again after adding or moving one.
 The wrapper anchors each part of the `-run` pattern. Go can also match siblings
 with slashes in their names, so the hook checks membership before each body.
 The wrapper refuses a different list or order. It reads outcomes from

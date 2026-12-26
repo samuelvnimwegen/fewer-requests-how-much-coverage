@@ -182,6 +182,7 @@ lesstests join --run runs/meili
 * Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
 * With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](any-suite.md#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
 * A test's outcome is the worst of its setup, call and teardown.
+* Rows of `parametrize` with the same id are told apart by their number, so record again after adding or moving one.
 * Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
 * If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
 * For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.

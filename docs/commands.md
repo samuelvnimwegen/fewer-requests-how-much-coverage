@@ -798,8 +798,9 @@ the server. The address given to the tests leads through the proxy.
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-An XML error, skip or unexpected test makes the result unusable. A failure can still come from setup,
-parsing or a flaky test. Even a passing test can check something the change missed.
+An XML error, skip, unexpected test or missing report makes the run unusable. The command then still
+writes both files, but it ends with exit code 1 and says how many changes had no usable run.
+A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
 ### Compiled JUnit Jupiter tests

@@ -327,3 +327,36 @@ def test_run_limit_counts_repeated_answers_and_head_without_retaining_probes(
     study.run(path, tmp_path / "out")
     assert [row.remaining for row in captured] == [6, 5]
     assert all(row.reason == "run limit" and not row.groups for row in captured)
+
+
+@pytest.mark.parametrize(
+    ("writes", "missing"),
+    [("answer.status == 200 and data['a'] == 1", 3), ("False", 3), ("True", 0)],
+)
+def test_a_change_without_a_usable_run_fails_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], writes: str, missing: int
+) -> None:
+    """Requirement: A lost report can hide a check, so the command must not end as if all changes were judged."""
+    (tmp_path / "runner.py").write_text(f"""
+import os, sys, json, pathlib, http.client
+c = http.client.HTTPConnection('127.0.0.1', int(os.environ['API_PORT']))
+c.request('GET', '/x')
+answer = c.getresponse()
+data = json.load(answer)
+if {writes}:
+    pathlib.Path(sys.argv[1]).write_text('<testcase classname="T" name="one"/>')
+""")
+    path, out = tmp_path / "suite.jsonl", tmp_path / "out"
+    SuiteRecording(["T#one"], {"T#one": "passed"}, [Call("T#one", "GET", "/x", 200, answer_body=b'{"a":1}')]).save(path)
+    command = shlex.quote(sys.executable) + " runner.py {report} {file}"
+    arguments = ["looks", "--run", command, "--cwd", str(tmp_path), "--recording", str(path), "--out", str(out)]
+    arguments += ["--ids", "junit"]
+    if not missing:
+        main(arguments)
+        assert "no usable run" not in capsys.readouterr().out + (out / "looks.md").read_text()
+        return
+    with pytest.raises(SystemExit) as stopped:
+        main(arguments)
+    text = f"{missing} changes had no usable run"
+    assert str(stopped.value.code).startswith(text) and text in (out / "looks.md").read_text()
+    assert json.loads((out / "looks.json").read_text())["tests"]
