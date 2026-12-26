@@ -1,0 +1,36 @@
+const Marks = require("./marks.cjs");
+const { TestEnvironment } = require(require.resolve("jest-environment-node", { paths: [process.cwd()] }));
+
+module.exports = class extends TestEnvironment {
+  marks = new Marks();
+  failed = new Set();
+
+  constructor(config, context) {
+    super(config, context);
+    this.file = context.testPath;
+  }
+
+  collect(suite, titles) {
+    for (const child of suite.children) {
+      const names = [...titles, child.name];
+      if (child.type === "describeBlock") this.collect(child, names);
+      else if (!this.marks.select(child, this.file, names)) child.mode = "skip";
+    }
+  }
+
+  handleTestEvent({ name, test, describeBlock, hook }, state) {
+    switch (name) {
+      case "run_start": this.collect(state.rootDescribeBlock, []); break;
+      case "run_describe_start": this.marks.enter(describeBlock); break;
+      case "test_started": this.marks.start(test); break;
+      case "test_skip":
+      case "test_todo": this.marks.end(test, "skipped"); break;
+      case "test_done": this.marks.end(test, test.errors.length ? "failed" : "passed"); break;
+      case "hook_failure":
+        if (hook.type === "afterAll") this.failed.add(hook.parent);
+        break;
+      case "run_describe_finish": this.marks.leave(describeBlock, this.failed.has(describeBlock)); break;
+      case "run_finish": this.marks.write(); break;
+    }
+  }
+};

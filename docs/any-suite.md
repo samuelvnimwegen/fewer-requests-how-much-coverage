@@ -52,6 +52,53 @@ lesstests join --run runs/meili
 * A test's outcome is the worst of its setup, call and teardown.
 * For another runner, write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
 
+## JavaScript and TypeScript API suites
+
+Install the runner in your project and use Node 22. From the project folder, start
+the proxy as above with `--runner jest` or `--runner vitest`. Point the suite at the
+proxy and run the printed command in another terminal. It uses the project's runner
+and TypeScript setup. No extra npm package is needed.
+
+### Jest
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
+```
+
+Use Jest 30 with its default test runner. The helper supplies a Node environment,
+runs in one process and limits concurrent tests to one. Leave out custom test
+environments, including per file overrides.
+
+### Vitest
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
+```
+
+Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
+each worker, disables parallel files and limits concurrency to one.
+
+### Check the pick
+
+Stop the proxy. Use the same folder and runner for every step. Set `JS` to the
+absolute path of `run.cjs` that `watch` printed. Set `RUNNER` to the name you used.
+Point the suite directly at the API and replace `./reset-api` with your reset command.
+
+```bash
+export JS=/path/to/run.cjs RUNNER=jest
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --before './reset-api' --run 'node "$JS" "$RUNNER" --file {file} --report {report}'
+./reset-api
+node "$JS" "$RUNNER" --file checked/repaired.txt
+```
+
+* To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Use one project per run and keep the order fixed. Avoid shuffle, watch mode and options that override the helper.
+* The id holds the runner, file, nested titles and occurrence number. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
+* Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. Retries keep all their requests and the last outcome. Skipped and pending tests stay out of the pool.
+* Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows. A request outside all tests, such as a call during collection, stays unowned.
+
 ## The items
 
 Every item starts with the name of its family.

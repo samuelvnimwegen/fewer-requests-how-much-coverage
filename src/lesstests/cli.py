@@ -397,6 +397,7 @@ class WatchCommand:
         )
         parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
+        parser.add_argument("--runner", choices=("pytest", "jest", "vitest"), default="pytest", help="show its command")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -404,7 +405,7 @@ class WatchCommand:
         Raises:
             SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
         """
-        from lesstests.suite.watch import Watch
+        from lesstests.suite.watch import MARKS, Watch
 
         if not args.upstream.port:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
@@ -414,6 +415,11 @@ class WatchCommand:
 
         def ready() -> None:
             print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if args.runner != "pytest":
+                script = str(watch.plugin_folder() / "run.cjs")
+                marks = str((args.out / MARKS).resolve())
+                print(shlex.join(["node", script, args.runner, "--marks", marks]), flush=True)
+                return
             print(f"With lesstests installed:\n{watch.installed_pytest}")
             folder = shlex.quote(str(watch.plugin_folder()))
             print("Without lesstests in the suite environment:")
