@@ -33,6 +33,7 @@ For FastAPI, you can save `/openapi.json` from your app first.
 | Phoenix ConnTest with ExUnit | Add the hook to ConnCase, then run `python -m lesstests.suite.elixir --out run test/api_web` | [Phoenix](phoenix.md) |
 | Rails with Minitest | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` | [Integration tests](rails.md#minitest) |
 | Rails RSpec request specs through ActionDispatch | `python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb` | [Request specs and limits](rails.md#rspec) |
+| Sinatra, Grape or another Rack app with Rack::Test | `python -m lesstests.suite.ruby --rack --rspec --out run spec/api/*_spec.rb` | [Rack apps](rails.md#sinatra-grape-and-other-rack-apps) |
 | ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](dotnet.md) |
 | ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](dotnet.md#nunit-and-mstest) |
 | ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](dotnet.md#nunit-and-mstest) |
