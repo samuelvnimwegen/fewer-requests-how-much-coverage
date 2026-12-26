@@ -12,7 +12,8 @@ After this, [one `auto` command](commands.md#suite-wrappers) can replace the ste
 The Python helper loads the hook, which records every request sent through
 `Phoenix.ConnTest`, also one from a helper module or a test file with its own
 `@endpoint`. An ordinary `mix test` does not load it. Choose files that use
-this ConnCase and the usual ConnTest verbs.
+this ConnCase and the usual ConnTest verbs. Tests without the line may stand
+in the same folder as long as they send no requests. They stay out of the pick.
 
 ```sh
 python -m lesstests.suite.elixir --out run test/api_web/gatekeeper_test.exs
@@ -22,8 +23,8 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 ```
 
 The recorder sets one case at a time and seed zero. A call needs the owner
-set in the test process. A request from another process, a missing
-owner or an unfinished request invalidates the run. An exception that leaves
+set in the test process. A request from another process or from a
+test without the line, or an unfinished request, invalidates the run. An exception that leaves
 the endpoint, as in `assert_error_sent`, is kept as a request without an
 answer. A call straight to the endpoint or a real port is not recorded. A
 request by controller action, such as `get(conn, :index)`, has no route and is

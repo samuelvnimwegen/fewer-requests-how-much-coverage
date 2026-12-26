@@ -38,7 +38,6 @@ def write_events(path: Path, events: list[object]) -> Path:
         ([*PASS, "unknown", "done"], 0),
         ([*PASS, "request", "done"], 0),
         ([*PASS, *PASS, "done"], 0),
-        ([["passed", ONE], "done"], 0),
         ([["owner", ONE], "request", POST.to_dict(), ["passed", ONE], "done"], 0),
         ([["owner", ONE], ["owner", TWO], "request", CALL.to_dict(), ["passed", ONE], ["passed", TWO], "done"], 0),
         ([["owner", ONE], "request", ["owner", TWO], "done"], 0),
@@ -48,6 +47,23 @@ def write_events(path: Path, events: list[object]) -> Path:
 def test_incomplete_or_uncertain_recording(tmp_path: Path, events: list[object], code: int) -> None:
     with pytest.raises(ValueError):
         PhoenixTests.read(write_events(tmp_path / "events", events), code)
+
+
+def test_a_test_without_the_hook_and_without_requests_may_run_along(tmp_path: Path) -> None:
+    plain = "test/name_test.exs:3#NameTest.test plain"
+    log = write_events(tmp_path / "events", [["passed", plain], *PASS, "done"])
+    suite = PhoenixTests.read(log, 0)
+    assert suite.tests == [plain, ONE]
+    assert suite.calls == [CALL]
+    with pytest.raises(ValueError, match="ConnCase hook"):
+        PhoenixTests.read(log, 0, strict=True)
+
+
+def test_a_request_without_an_owner_names_the_test(tmp_path: Path) -> None:
+    log = write_events(tmp_path / "events", [*PASS, "unknown", ["failed", TWO], "done"])
+    with pytest.raises(ValueError) as error:
+        PhoenixTests.read(log, 2)
+    assert TWO in str(error.value) and "without the LessTests line" in str(error.value)
 
 
 def fake_mix(monkeypatch: pytest.MonkeyPatch, *, wrong: bool = False) -> list[str]:
