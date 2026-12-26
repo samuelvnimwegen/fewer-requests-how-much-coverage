@@ -7,21 +7,12 @@ import select
 import selectors
 import socket
 import ssl
-import struct
 import threading
 import time
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
-from email.errors import (
-    FirstHeaderLineIsContinuationDefect,
-    MisplacedEnvelopeHeaderDefect,
-    MissingHeaderBodySeparatorDefect,
-)
-from email.message import Message
 from functools import partial
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from io import BufferedReader
-from ipaddress import ip_address
 from pathlib import Path
 from types import TracebackType
 from typing import Self, cast
@@ -30,6 +21,10 @@ from urllib.parse import urlsplit
 from lesstests.faults.faults import ProxyFault
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import message as safe_message
+from lesstests.record.address import Address
+from lesstests.record.connection import CONNECT_SECONDS, HOP_BY_HOP, _Answer, _broken, _HttpConnection, _HttpsConnection
+from lesstests.record.log import ExchangeLog, Redactor
+from lesstests.record.server import _RESET, _LoggingServer, _Stream
 from lesstests.record.tls import CertificateAuthority
 from lesstests.record.upload import Upload
 from lesstests.record.upstream import HttpsUpstream, LocalLinks
@@ -37,264 +32,22 @@ from lesstests.record.websocket import WebSocketPipe
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.wire.session import WireSession
 
-# Linger for zero seconds, which turns a close into a reset.
-_RESET = struct.pack("ii", 1, 0)
-CONNECT_SECONDS = 60.0
-HOP_BY_HOP = (
-    "connection",
-    "http2-settings",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-)
-
-
-@dataclass(frozen=True, slots=True)
-class Address:
-    """A host and port on this machine."""
-
-    host: str
-    port: int
-
-    def loopback(self) -> "Address":
-        """Validate a local address without looking up any host name.
-
-        Returns:
-            The numeric address to bind or connect to.
-
-        Raises:
-            ValueError: If the host is outside the loopback range.
-        """
-        if self.host.lower() == "localhost":
-            return Address("127.0.0.1", self.port)
-        with contextlib.suppress(ValueError):
-            ip = ip_address(self.host)
-            if (ip.version == 4 and ip.is_loopback) or str(ip) == "::1":
-                return Address(str(ip), self.port)
-        raise ValueError("any-local requires a loopback address (localhost, 127.x.x.x or ::1).")
-
-
-@dataclass(frozen=True, slots=True)
-class Redactor:
-    """Hide the configured header values in the exchange log."""
-
-    names: frozenset[str]
-
-    def apply(self, exchange: Exchange) -> Exchange:
-        """Replace the values of the secret headers by `<redacted>`, in the request and in the answer.
-
-        Returns:
-            The exchange as it may be stored.
-        """
-        request, response = exchange.request, exchange.response
-        return Exchange(
-            HttpRequest(request.method, request.target, self._hide(request.headers), request.body),
-            HttpResponse(response.status, response.reason, self._hide(response.headers), response.body),
-            exchange.sent_ns,
-        )
-
-    def _hide(self, headers: Headers) -> Headers:
-        return Headers(
-            tuple((key, "<redacted>" if key.lower() in self.names else value) for key, value in headers.pairs)
-        )
-
-
-class _Stream:
-    """Let the server interrupt a blocked response read when a client leaves or recording stops."""
-
-    def __init__(self, client: socket.socket, answer: http.client.HTTPResponse) -> None:
-        self.deadline: float | None = None
-        self.cut = False
-        # The response may already own the only open reference to the upstream socket.
-        self.upstream = socket.fromfd(answer.fp.fileno(), client.family, socket.SOCK_STREAM)
-        self.client = socket.fromfd(client.fileno(), client.family, socket.SOCK_STREAM)
-
-        # A client may stop sending right after its request and still read. Only a failed write shows that it left.
-        self.failed = False
-        self._half_closed = self._silent()
-
-    def _silent(self) -> bool:
-        """Look for the end of what the client sends.
-
-        Returns:
-            True if nothing more can arrive from the client.
-        """
-        try:
-            return not self.client.recv(1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
-        except BlockingIOError:
-            return False
-        except OSError:
-            return True
-
-    def check(self) -> None:
-        """Allow one second to finish a finite reply after the client disconnects."""
-        if self.deadline is None:
-            if self.failed or (not self._half_closed and self._silent()):
-                self.deadline = time.monotonic() + 1
-        elif time.monotonic() >= self.deadline:
-            self.stop()
-
-    def stop(self) -> None:
-        """Wake a blocked read or write without closing a descriptor in another thread."""
-        self.cut = True
-        for connection in (self.upstream, self.client):
-            with contextlib.suppress(OSError):
-                connection.shutdown(socket.SHUT_RDWR)
-
-    def close(self) -> None:
-        """Release both extra socket references."""
-        self.upstream.close()
-        self.client.close()
-
-
-class _LoggingServer(ThreadingHTTPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-    # The standard queue of 5 makes a burst of test clients wait for seconds or fail. The system may lower this.
-    request_queue_size = 1024
-
-    def __init__(self, listen: Address, handler: type[BaseHTTPRequestHandler], log: "ExchangeLog") -> None:
-        if ":" in listen.host:
-            self.address_family = socket.AF_INET6
-        super().__init__((listen.host, listen.port), handler)
-        self.log = log
-        self.streams: set[_Stream | WebSocketPipe] = set()
-        self.changed = threading.Condition()
-        self.stopping = False
-        self.fault: ProxyFault | None = None
-        self.wire: WireSession | None = None
-
-    def service_actions(self) -> None:
-        """Check for client disconnects even when an event stream is silent."""
-        with self.changed:
-            for stream in self.streams:
-                stream.check()
-
-    def shutdown_request(self, request: socket.socket | tuple[bytes, socket.socket]) -> None:
-        """Skip the normal goodbye for a connection that a handler marked to end with a reset."""
-        # A tunnel already closed its socket.
-        with contextlib.suppress(OSError):
-            if (
-                isinstance(request, socket.socket)
-                and request.getsockopt(socket.SOL_SOCKET, socket.SO_LINGER, 8) == _RESET
-            ):
-                self.close_request(request)
-                return
-        super().shutdown_request(request)
-
-    def stop_streams(self) -> None:
-        """Give active handlers time to log the received bytes before the recording closes."""
-        with self.changed:
-            self.stopping = True
-            for stream in self.streams:
-                stream.stop()
-            self.changed.wait_for(lambda: not self.streams, timeout=2)
-
-    @property
-    def buffer_response(self) -> bool:
-        """Whether the proxy needs the whole answer before it can reply to the test."""
-        return self.fault is not None or self.wire is not None
-
-    def response(self, exchange: Exchange) -> HttpResponse:
-        """Apply the configured fault.
-
-        Returns:
-            The response the client receives, including any requested edit.
-        """
-        fault = self.fault
-        return fault.apply(exchange) if fault is not None else exchange.response
-
-
-class _Answer(http.client.HTTPResponse):
-    """Reads the final answer and forwards the informational replies before it on the same buffered stream."""
-
-    def __init__(
-        self,
-        trailers: bytearray,
-        forward: Callable[[HttpResponse, None], None] | None,
-        connection: socket.socket,
-        *,
-        asked: bool,
-        method: str | None = None,
-    ) -> None:
-        """Forward nothing without `forward`, and a 100 only if the client asked for it."""
-        super().__init__(connection, method=method)
-        self._trailers = trailers
-        self._forward = forward
-        self._asked = asked
-
-    def begin(self) -> None:
-        """Read up to the headers of the final answer.
-
-        Raises:
-            HTTPException: If the service keeps sending informational replies or sends a broken header line.
-        """
-        initial = self.headers
-        for count in range(101):
-            super().begin()
-            if _broken(self.headers):
-                raise http.client.HTTPException("The API sent a broken header line")
-
-            # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
-            if self.status == 101 or not 100 <= self.status < 200:
-                return
-            if count == 100:
-                raise http.client.HTTPException("Too many informational replies")
-            if self._forward is not None:
-                self._forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
-            self.headers = initial
-
-    def _read_status(self) -> tuple[str, int, str]:
-        version, status, reason = super()._read_status()  # pyright: ignore[reportAttributeAccessIssue]
-        if status == 100 and self._asked and self._forward is not None:
-            self._forward(HttpResponse(status, reason.strip(), Headers(), Body()), None)
-        return version, status, reason
-
-    def _read_and_discard_trailer(self) -> None:
-        # Keep the trailer fields that http.client normally discards after the last chunk.
-        for name, value in http.client.parse_headers(self.fp).items():
-            self._trailers.extend(f"{name}: {value}\r\n".encode("latin-1"))
-
-
-class _HttpConnection(http.client.HTTPConnection):
-    """Keep the target bytes, and use the time limit for connecting only if the answer has none."""
-
-    def limit(self, seconds: float | None) -> Self:
-        """Choose how long each read of the answer may take. None waits as long as the client does.
-
-        Returns:
-            This connection.
-        """
-        self._limit = seconds
-        self.timeout = CONNECT_SECONDS if seconds is None else seconds
-        return self
-
-    def connect(self) -> None:
-        """Open the connection and set the limit for the answer."""
-        super().connect()
-        self.sock.settimeout(self._limit)
-
-    def _encode_request(self, request: str) -> bytes:
-        # Undo the handler's one to one decoding when writing the request line upstream.
-        return request.encode("latin-1")
-
-
-class _HttpsConnection(_HttpConnection, http.client.HTTPSConnection):
-    pass
-
-
-def _broken(headers: Message) -> bool:
-    """Check for a line that ends the parsing early, which would drop all headers after it.
-
-    Returns:
-        True if a header line has no name and colon in the right place.
-    """
-    lost = (MissingHeaderBodySeparatorDefect, FirstHeaderLineIsContinuationDefect, MisplacedEnvelopeHeaderDefect)
-    return any(isinstance(defect, lost) for defect in headers.defects)
+# Other modules and tests import these names from here.
+__all__ = [
+    "Address",
+    "CONNECT_SECONDS",
+    "ExchangeLog",
+    "HOP_BY_HOP",
+    "InterceptingProxy",
+    "LoopbackProxy",
+    "Proxy",
+    "RecordingProxy",
+    "Redactor",
+    "_ForwardingHandler",
+    "_LoggingServer",
+    "_ProxyServer",
+    "_TunnelHandler",
+]
 
 
 class _ForwardingHandler(BaseHTTPRequestHandler):
@@ -1158,48 +911,6 @@ class _ConnectHandler(BaseHTTPRequestHandler):
         self.send_error(501, "Only CONNECT tunnels are supported")
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _refuse  # noqa: N815
-
-
-class ExchangeLog:
-    """The exchanges and errors the proxy saw since the last `take`."""
-
-    def __init__(self) -> None:
-        """Start empty."""
-        self._lock = threading.Lock()
-        self._exchanges: list[Exchange] = []
-        self._errors: list[str] = []
-
-    def request_time(self) -> int:
-        """Read the clock used for this recording.
-
-        Returns:
-            The time the proxy received the request, in nanoseconds.
-        """
-        return time.time_ns()
-
-    def sent(self, request: HttpRequest) -> None:
-        """Let a recorder keep a request until the service answers."""
-
-    def add(self, exchange: Exchange) -> None:
-        """Store one exchange."""
-        with self._lock:
-            self._exchanges.append(exchange)
-
-    def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
-        """Store a request or delivery error."""
-        with self._lock:
-            self._errors.append(safe_message(message))
-
-    def take(self) -> tuple[list[Exchange], list[str]]:
-        """Hand over everything seen so far and start empty again.
-
-        Returns:
-            The exchanges in arrival order and the error messages.
-        """
-        with self._lock:
-            taken = (self._exchanges, self._errors)
-            self._exchanges, self._errors = [], []
-            return taken
 
 
 class Proxy:
