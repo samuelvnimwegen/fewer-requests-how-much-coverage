@@ -860,7 +860,9 @@ def pytest_sessionstart(session):
         ]
     )
     assert not (out / "marks.jsonl").exists()
-    assert len(SuiteRecording.load(out / "suite.jsonl").calls) == 4
+
+    # A request without an answer still counts.
+    assert len(SuiteRecording.load(out / "suite.jsonl").calls) == 5
     assert (out / "pick/report.md").is_file()
     assert (out / "checked/repaired.txt").read_bytes() == (out / "pick/cover.txt").read_bytes()
     assert json.loads((out / "checked/repair.json").read_text())["final_runs"] == [[], []]
