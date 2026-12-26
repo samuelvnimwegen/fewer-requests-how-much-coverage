@@ -31,6 +31,8 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 Run one module and test task at a time. Keep tests, data rows and forks serial.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
 Each serial fork checks the earlier logs and reads them again at the end.
+If a fork starts while another still owns the log, join refuses the whole run.
+Use one fork and a fresh folder even if the build reports some passing tests.
 Use the full command from `watch`, including the part that saves the exit code in `build.status`.
 Keep it with `lesstests.jar`. A stop between plans can leave valid logs. With the exit code, `join`
 accepts 0 or 1 and refuses other codes. If the file is missing, check that the whole build finished.
