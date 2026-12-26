@@ -4,6 +4,11 @@ A fixed list of kept tests misses tomorrow's tests. Let the runner discover
 the suite on every push. Leave out a test only when its id and test file
 still match and the same is true of every kept test that covers it.
 
+**A daily run can miss a bug that only a left out test finds.** This also holds for a bug
+that you fixed before. Tests that look alike in their traffic can still check different
+things, such as the limit of a value or one field of the answer. Keep the full run at night
+and before a release.
+
 ## Make the plan locally
 
 For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
