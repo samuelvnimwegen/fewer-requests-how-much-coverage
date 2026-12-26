@@ -15,6 +15,7 @@ class Marks {
   rows = [];
 
   constructor() {
+    if (process.env.LESSTESTS_EXCHANGES) this.stop = require("./in-process.cjs").start(now);
     if (process.env.LESSTESTS_FILE) {
       this.pick = new Set(fs.readFileSync(process.env.LESSTESTS_FILE, "utf8").split(/\r?\n/).filter(Boolean));
     }
@@ -64,6 +65,7 @@ class Marks {
   }
 
   write() {
+    this.stop?.();
     // Some runners never start the children of a skipped suite.
     const seen = new Set(this.rows.map(row => row.test));
     for (const [test, id] of this.ids) {

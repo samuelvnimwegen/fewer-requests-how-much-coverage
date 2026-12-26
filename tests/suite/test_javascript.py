@@ -196,3 +196,121 @@ reporter.onEnd();
     runner = CommandRunner(command, tmp_path / "saved runs", JUnitIds(), cwd=tmp_path)
     test = "playwright#api.ts/case%0A%23@selected-id"
     assert runner([test]) == {test}
+
+
+def test_local_http_tracks_the_sender_and_preserves_binary_streams(node: str, tmp_path: Path) -> None:
+    version = subprocess.check_output([node, "-p", "process.versions.node"], text=True)
+    if tuple(map(int, version.split(".")[:2])) < (22, 23):
+        pytest.skip("Needs Node with HTTP creation events")
+    script = r"""
+const http = require("node:http");
+const assert = require("node:assert/strict");
+const Marks = require(process.argv[1]);
+const m = new Marks();
+const data = Buffer.alloc(125000, 255);
+const bytes = async stream => {
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return Buffer.concat(chunks);
+};
+const server = http.createServer(async (req, res) => {
+  if (req.url === "/internal") return res.end("ignore");
+  if (req.url === "/reject") return res.writeHead(415).end();
+  if (req.url === "/abort") return res.destroy();
+  if (req.method === "HEAD") return res.end("not sent");
+  const body = await bytes(req);
+  await (await fetch(url + "/internal")).text();
+  await new Promise(resolve => http.get(url + "/internal", r => r.resume().on("end", resolve)));
+  assert.deepEqual(body, data);
+  res.writeHead(201);
+  res.write(body.subarray(0, 100000));
+  res.end(body.subarray(100000));
+});
+let url;
+server.listen(0, "127.0.0.1", async () => {
+  url = "http://127.0.0.1:" + server.address().port;
+  m.select(1, "api.js", ["one"]);
+  m.select(2, "api.js", ["two"]);
+  m.start(1);
+  const answer = new Promise(resolve => {
+    const req = http.request(url + "/a?b=%2F", {method:"POST"}, resolve);
+    req.write(data.subarray(0, 1));
+    req.end(data.subarray(1));
+  });
+  m.end(1, "passed");
+  m.start(2);
+  assert.deepEqual(await bytes(await answer), data);
+  assert.equal((await fetch(url + "/b", {method:"HEAD"})).status, 200);
+  await new Promise(resolve => {
+    const req = http.request(url + "/reject", {method:"POST"}, r => r.resume().on("end", resolve));
+    req.end("ff", "hex");
+  });
+  await assert.rejects(fetch(url + "/abort", {method:"POST"}));
+  m.end(2, "passed");
+  m.write();
+  server.close();
+});
+"""
+    env = dict(
+        os.environ,
+        LESSTESTS_MARKS=str(tmp_path / "marks.jsonl"),
+        LESSTESTS_EXCHANGES=str(tmp_path / "exchanges.jsonl"),
+        LESSTESTS_RUNNER="mocha",
+        LESSTESTS_FILE="",
+    )
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "marks.cjs"], env=env, check=True, timeout=15)
+    join = SuiteJoin.read(tmp_path / "marks.jsonl")
+    recording = join.run_folder(tmp_path)
+    assert join.unanswered == 1
+    first, second, rejected = recording.calls
+    assert (rejected.status, rejected.request_body) == (415, b"\xff")
+    assert (first.test, first.target, first.status) == ("mocha#api.js/one@1", "/a?b=%2F", 201)
+    assert first.request_body == first.answer_body == b"\xff" * 125000
+    assert (second.test, second.method, second.answer_body) == ("mocha#api.js/two@1", "HEAD", b"")
+
+
+def test_direct_runner_sees_injected_calls_once_and_leaves_existing_files(node: str, tmp_path: Path) -> None:
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text(r"""
+const runner = new (require("node:events").EventEmitter)();
+const test = {file: "api.js", titlePath: () => ["case"], retriedTest: () => null};
+const suite = runner.suite = { tests: [test], suites: [] };
+const dc = require("node:diagnostics_channel");
+require(process.argv[process.argv.indexOf("--require") + 1]);
+let handler;
+const fastify = {
+  addHook(name, fn) { handler = fn; },
+  inject(options, callback) {
+    const request = { method: "POST", url: options, isLightMyRequest: true, _lightMyRequest: { payload: "hi" } };
+    const response = new (require("node:events").EventEmitter)();
+    Object.assign(response, { write() {}, statusCode: 202, _hasBody: true });
+    dc.channel("http.server.response.created").publish({ request, response });
+    handler({raw: request}, null, () => {
+      if (options === "/test") fastify.inject("/internal", () => {});
+      response.write("one");
+      response.write(Buffer.from("two"));
+      response.emit("finish");
+      response.emit("close");
+      process.nextTick(callback);
+    });
+  }
+};
+dc.channel("fastify.initialization").publish({fastify});
+new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+runner.emit("test", test);
+fastify.inject("/test", () => fastify.inject("/again", () => {
+  runner.emit("pass", test);
+  runner.emit("suite end", suite);
+  runner.emit("end");
+}));
+""")
+    command = [node, Watch.plugin_folder() / "run.cjs", "mocha", "--in-process", "run"]
+    subprocess.run(command, cwd=tmp_path, check=True)
+    folder = tmp_path / "run"
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode
+    recording = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder)
+    assert [call.target for call in recording.calls] == ["/test", "/again"]
+    assert all(call.request_body == b"hi" and call.answer_body == b"onetwo" for call in recording.calls)

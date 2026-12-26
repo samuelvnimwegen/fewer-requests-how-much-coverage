@@ -25,7 +25,8 @@ async function run(runner, args) {
       return process.exitCode || 0;
     }
     case "mocha":
-      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")]);
+      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+        process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./in-process.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
       if (process.env.LESSTESTS_FILE) {
@@ -64,17 +65,31 @@ function report(marks, file, xml, status) {
 }
 
 async function main() {
-  const { positionals: [runner, ...args], values: { marks, file, report: xml } } = parseArgs({
-    allowPositionals: true, options: { marks: { type: "string" }, file: { type: "string" }, report: { type: "string" } },
+  const { positionals: [runner, ...args], values: { marks, file, report: xml, "in-process": direct } } = parseArgs({
+    allowPositionals: true,
+    options: {
+      "in-process": { type: "string" }, marks: { type: "string" },
+      file: { type: "string" }, report: { type: "string" },
+    },
   });
-  if (!!marks === !!file || (xml && !file)) throw new Error("Use --marks PATH or --file PATH [--report PATH]");
+  if ([marks, file, direct].filter(Boolean).length !== 1 || (xml && !file)) {
+    throw new Error("Use --in-process DIR, --marks PATH or --file PATH [--report PATH]");
+  }
+  process.env.LESSTESTS_EXCHANGES = "";
+  if (direct) {
+    if (!["mocha", "jest", "vitest"].includes(runner)) throw new Error("Use mocha, jest or vitest in process");
+    fs.mkdirSync(direct, { recursive: true });
+    const log = path.resolve(direct, "exchanges.jsonl");
+    fs.writeFileSync(log, "", { flag: "wx" });
+    process.env.LESSTESTS_EXCHANGES = log;
+  }
   const temp = file && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
-    const output = marks ? path.resolve(marks) : path.join(temp, "marks.jsonl");
+    const output = marks ? path.resolve(marks) : path.resolve(direct || temp, "marks.jsonl");
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
     process.env.LESSTESTS_RUNNER = runner;
-    fs.writeFileSync(output, "");
+    fs.writeFileSync(output, "", { flag: direct ? "wx" : "w" });
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
     const status = await run(runner, args);
     if (file) report(output, file, xml, status);
