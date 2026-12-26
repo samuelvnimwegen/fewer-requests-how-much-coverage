@@ -15,6 +15,7 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
     private static final Map<String, String> METHODS = Map.of(
             "org/springframework/test/web/servlet/MockMvc", "applyDefaultResultActions",
             "org/springframework/test/web/reactive/server/WiretapConnector", "getExchangeResult",
+            "org/springframework/test/web/reactive/server/WiretapConnector$WiretapRecorder", "<init>",
             "org/apache/http/protocol/HttpRequestExecutor", "execute");
 
     public static void premain(String args, Instrumentation instrumentation) {
@@ -58,6 +59,16 @@ public final class SpringAgent implements ClassFileTransformer, Opcodes {
                             visitVarInsn(ALOAD, 1);
                             hook("mvc", "(Ljava/lang/Object;)V");
                         }
+                    }
+
+                    @Override
+                    public void visitMethodInsn(int opcode, String owner, String method, String desc, boolean itf) {
+                        if (target.equals("<init>") && method.equals("doOnCancel")
+                                && desc.startsWith("(Ljava/lang/Runnable;)")) {
+                            visitVarInsn(ALOAD, 0);
+                            hook("onCancel", "(Ljava/lang/Runnable;Ljava/lang/Object;)Ljava/lang/Runnable;");
+                        }
+                        super.visitMethodInsn(opcode, owner, method, desc, itf);
                     }
 
                     @Override

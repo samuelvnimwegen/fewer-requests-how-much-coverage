@@ -11,14 +11,18 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.StringJoiner;
+import java.util.WeakHashMap;
 import java.util.concurrent.CompletableFuture;
 
 /** Keep client data until the test finishes consuming its response. No optional client is required at compile time. */
 public final class SpringCalls {
     private static final Map<Object, SpringCalls> calls = new LinkedHashMap<>();
+    private static final Set<Object> cancelled = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private final long time = SuiteMark.now();
     private String method;
     private String target;
@@ -92,9 +96,18 @@ public final class SpringCalls {
         }
     }
 
+    // Spring saves a cancelled prefix with the same callback it uses for a complete body.
+    public static Runnable onCancel(Runnable finish, Object recorder) {
+        return () -> {
+            cancelled.add(recorder);
+            finish.run();
+        };
+    }
+
     private byte[] recorded(String side) throws ReflectiveOperationException {
         // Calling getResponseBodyContent can subscribe to an unread stream. Only ask the existing sink.
         Object recorder = get(field(exchange, side), "getRecorder");
+        incomplete |= cancelled.contains(recorder);
         Object mono = get(field(recorder, "content"), "asMono");
         CompletableFuture<?> future = (CompletableFuture<?>) get(mono, "toFuture");
         if (!future.isDone()) {

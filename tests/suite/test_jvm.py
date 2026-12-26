@@ -178,6 +178,11 @@ public class Clients {
         web.request.data.complete(null);
         web.response.data.complete("done".getBytes());
         SpringCalls.web(new Web());
+        Web partial = new Web();
+        SpringCalls.web(partial);
+        partial.request.data.complete(null);
+        Runnable finish = () -> partial.response.data.complete("prefix".getBytes());
+        SpringCalls.onCancel(finish, partial.response).run();
         SuiteMark.afterTest = SpringCalls::flush;
         mark.end = SuiteMark.now();
         mark.write();
@@ -196,10 +201,11 @@ public class Clients {
         capture_output=True,
         check=True,
     )
-    assert result.stderr.count(b"incomplete HTTP body") == 1
+    assert result.stderr.count(b"incomplete HTTP body") == 2
     join = SuiteJoin.read(path)
-    mvc, web, unread = join.run_folder(tmp_path).calls
-    assert join.incomplete == 1
+    mvc, web, unread, partial = join.run_folder(tmp_path).calls
+    assert join.incomplete == 2
     assert (mvc.target, mvc.request_body, mvc.answer_body) == ("/a?v=%2F", b"\xff", b"\xff")
     assert (web.target, web.status, web.answer_body) == ("/b?x=1", 200, b"done")
     assert unread.answer_body == b""
+    assert partial.answer_body == b"prefix"
