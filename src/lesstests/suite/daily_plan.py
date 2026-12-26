@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import unquote
 
-from .plugin.lesstests_marks import PytestSources
+from .plugin.lesstests_marks import OpenedFiles, PytestSources
 
 
 class DailyPlan:
@@ -42,6 +42,7 @@ class DailyPlan:
             self.recorded: int = plan["recorded"]
             self.sources: dict[str, str | None] = plan["sources"]
             self.dropped: dict[str, list[str]] = plan["dropped"]
+            self.opened: dict[str, str] = plan.get("opened", {})
             if (
                 type(plan["version"]) is not int
                 or plan["version"] != 1
@@ -50,6 +51,8 @@ class DailyPlan:
                 or not isinstance(self.sources, dict)
                 or not self.sources
                 or not isinstance(self.dropped, dict)
+                or not isinstance(self.opened, dict)
+                or any(not re.fullmatch("[a-f0-9]{64}", value) for value in self.opened.values())
                 or any(value is not None and not re.fullmatch("[a-f0-9]{64}", value) for value in self.sources.values())
                 or any(
                     not self.sources.get(test)
@@ -62,6 +65,14 @@ class DailyPlan:
                 raise ValueError(f"Invalid daily plan {path}")
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"Invalid daily plan {path}. Make the plan again.") from error
+
+    def edited(self, root: Path) -> list[str]:
+        """Compare what the recorded suite read as data.
+
+        Returns:
+            The files and folders that differ now.
+        """
+        return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
 
     @staticmethod
     def _file(test: str) -> Path:
@@ -92,6 +103,7 @@ class DailyPlan:
         """
         tests = {self._file(test).absolute() for test in self.sources if "::" in test}
         inputs = PytestSources(Path.cwd(), tests) if tests else None
+        edited = self.edited(Path.cwd())
         files: dict[Path, str | None] = {}
         gone = set()
         missing = set()
@@ -108,7 +120,7 @@ class DailyPlan:
                 missing.add(test)
             elif expected is None:
                 unknown.add(test)
-            elif files[path] != expected:
+            elif files[path] != expected or edited:
                 changed.add(test)
         unavailable = gone | missing | changed | unknown
         lost = {test for test, owners in self.dropped.items() if not unavailable.isdisjoint([test, *owners])}

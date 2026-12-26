@@ -58,7 +58,8 @@ Review `daily.json` before committing it. A checksum catches accidental edits.
 If a merge changes the file or an earlier plan has no checksum, make a new plan
 with `lesstests daily` as shown above. Use plans only from a trusted source.
 It holds the recording time, test ids,
-SHA256 hashes of test files and a list of covering ids for each dropped test.
+SHA256 hashes of test files, a list of covering ids for each dropped test and the
+relative paths of Python files that the suite read as data.
 Even an id can expose a secret in a parameter. Never commit or upload the run
 folder, logs, reports or credentials. Ignore them in Git.
 
@@ -285,6 +286,8 @@ In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
 and CSV files count for the whole folder. Files matching pytest's `python_files`
 count when the test, a fixture or a helper imports them. Star imports and dynamic
 imports can bring back extra tests. Root tests also check Python files at the root.
+If the recorded suite read a project's Python file as data, or listed a folder below `test/` or `tests/`, a change of that
+file or of the Python file names in that folder brings back every test. Reads by other programs go unseen.
 For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
 files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
 application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that

@@ -348,6 +348,109 @@ def sources(items: list[Any]) -> dict[str, str | None]:
     return found
 
 
+class OpenedFiles:
+    """Note the project's Python files that the suite reads as data and the test folders it lists."""
+
+    _events = frozenset({"open", "os.listdir", "os.scandir"})
+    _library = Path(os.__file__).parent.as_posix()
+    # An import is no data. Python reads through updatecache to show the source of code that it already loaded.
+    _code = frozenset({"get_code", "_fill_cache", "updatecache"})
+    # Looking up a package version lists every folder that Python imports from.
+    _tools = ("/_pytest/", "/coverage/", "/importlib/metadata/", Path(__file__).parent.as_posix() + "/")
+
+    def __init__(self, root: Path) -> None:
+        """Start before the first conftest. Python cannot remove an audit hook, so it goes quiet at the end."""
+        self.root = os.path.realpath(root)
+        self.found: dict[str, str] = {}
+        self._seen: set[str] = set()
+        self._watched = self._events
+        sys.addaudithook(self._note)
+
+    @classmethod
+    def start(cls, config: Any) -> None:
+        """Watch only recordings that can become a daily plan."""
+        if os.getenv("LESSTESTS_SOURCES") == "1":
+            config.pluginmanager.register(cls(config.rootpath), "lesstests-opened")
+
+    @classmethod
+    def of(cls, config: Any) -> dict[str, str]:
+        """Give the live table of this process.
+
+        Returns:
+            The noted paths with their hashes.
+        """
+        opened = config.pluginmanager.getplugin("lesstests-opened")
+        return opened.found if opened else {}
+
+    @staticmethod
+    def digest(root: str | Path, name: str) -> str:
+        """Hash a file, or the names of the Python files in a folder.
+
+        Returns:
+            The hash. A missing or outside path has one of its own.
+        """
+        path = os.path.realpath(os.path.join(root, name))
+        data = b"missing"
+        with contextlib.suppress(OSError):
+            if not path.startswith(os.path.join(os.path.realpath(root), "")):
+                pass
+            elif name.endswith("/"):
+                data = "\0".join(sorted(n for n in os.listdir(path) if n.endswith(".py"))).encode()
+            else:
+                data = b"file\0" + Path(path).read_bytes()
+        return hashlib.sha256(data).hexdigest()
+
+    @staticmethod
+    def merge(found: dict[str, str], other: dict[str, str]) -> None:
+        """Add the files of another worker. A file that changed in between never matches again."""
+        for name, digest in other.items():
+            known = found.setdefault(name, digest)
+            if known != digest:
+                found[name] = hashlib.sha256(f"{known}{digest}".encode()).hexdigest()
+
+    def pytest_sessionfinish(self) -> None:
+        """Ignore reports that read the sources after the last test."""
+        self._watched = frozenset()
+
+    def _note(self, event: str, args: tuple[Any, ...]) -> None:
+        if event not in self._watched:
+            return
+        # An error in a hook would reach the suite, for example after it removed its working directory.
+        with contextlib.suppress(OSError, TypeError, ValueError):
+            path = os.fsdecode("." if args[0] is None else args[0])
+            if event != "open":
+                self._add(path, "/", 0)
+            elif path.endswith(".py"):
+                self._add(path, "", args[2])
+
+    def _add(self, path: str, end: str, flags: int) -> None:
+        path = os.path.realpath(path)
+        name = path[len(self.root) + 1 :].replace(os.sep, "/") + end
+        if not path.startswith(self.root + os.sep) or name in self._seen:
+            return
+        if flags & (os.O_TRUNC | os.O_EXCL):
+            # The suite made this content itself.
+            self._seen.add(name)
+            return
+        if flags & os.O_WRONLY or (end and not {"test", "tests"} & set(name.split("/"))) or self._loads_code():
+            return
+        self._seen.add(name)
+        self.found[name] = self.digest(self.root, name)
+
+    def _loads_code(self) -> bool:
+        frame = sys._getframe(3)
+        while frame:
+            file = frame.f_code.co_filename.replace(os.sep, "/")
+            if any(part in file for part in self._tools):
+                return True
+            if not file.startswith((self._library, "<frozen ")) or "/site-packages/" in file:
+                return False
+            if frame.f_code.co_name in self._code:
+                return True
+            frame = frame.f_back
+        return False
+
+
 @dataclass
 class TestWindow:
     """Track one attempt from fixture setup through cleanup."""
@@ -469,8 +572,9 @@ class WorkerLog:
 class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
-    def __init__(self, path: str, worker: str | None = None) -> None:
+    def __init__(self, path: str, worker: str | None = None, opened: dict[str, str] | None = None) -> None:
         """Open the marks file, line buffered so a killed run still leaves the finished tests."""
+        self._opened, self._written = {} if opened is None else opened, 0
         self._status = LogStatus(Path(path)) if worker is None else None
         if self._status:
             self._status.start()
@@ -510,6 +614,9 @@ class MarkWriter:
             }
             if nodeid in self._sources:
                 row["source"] = self._sources[nodeid]
+            if fresh := list(self._opened.items())[self._written :]:
+                row["opened"] = dict(fresh)
+                self._written += len(fresh)
             if self._status:
                 self._file.write(self._status.record(json.dumps(row) + "\n"))
                 return
@@ -550,6 +657,8 @@ def pytest_load_initial_conftests(early_config: Any) -> None:
         UsageError: If the worker has no dedicated proxy.
     """
     options = early_config.known_args_namespace
+    if options.lesstests_in_process or options.lesstests_marks:
+        OpenedFiles.start(early_config)
     if direct := options.lesstests_in_process:
         import_module(CLIENTS, __package__).observe(early_config, Path(direct))
     if not options.lesstests_marks or not options.lesstests_urls:
@@ -607,7 +716,7 @@ def pytest_configure(config: Any) -> None:
                 # Only the controller truncates the file. It also receives copies of worker events.
                 config.pluginmanager.register(WorkerLog(Path(path)), "lesstests-worker-log")
                 return
-            writer = MarkWriter(path, worker)
+            writer = MarkWriter(path, worker, OpenedFiles.of(config))
         except OSError as error:
             raise UsageError(f"Cannot write {OPTION} file: {error}") from error
         config.pluginmanager.register(writer, "lesstests-mark-writer")

@@ -128,6 +128,7 @@ class DailyPick:
         if head := DailyItems.direct(folder / LAYOUT):
             self.recorded = head["recorded"]
             sources = head["sources"]
+            self.opened = head.get("opened", {})
         else:
             if not (folder / MARKS).is_file():
                 raise ValueError("Missing marks or in process hashes. Record again with LESSTESTS_SOURCES=1.")
@@ -136,6 +137,7 @@ class DailyPick:
             except (TypeError, KeyError) as error:
                 raise ValueError("Invalid marks. Record again.") from error
             marks = join.marks
+            self.opened = join.opened
             counts = Counter(mark.test for mark in marks)
             sources = {mark.test: mark.source if counts[mark.test] == 1 else None for mark in marks}
             self.recorded = marks[0].start_ns // 10**9 if marks else 0
@@ -164,5 +166,7 @@ class DailyPick:
     def save(self, path: Path) -> None:
         """Write a new file without overwriting an earlier pick."""
         plan = {"version": 1, "recorded": self.recorded, "sources": self.sources, "dropped": self.dropped}
+        if self.opened:
+            plan["opened"] = self.opened
         with private_file(path, exclusive=True) as file:
             print(DailyPlan.encode(plan), file=file)
