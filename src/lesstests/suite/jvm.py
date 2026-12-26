@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 from zipfile import ZipFile
 
 from lesstests.privacy import private_file
@@ -16,11 +17,24 @@ SERIAL = ("-DforkCount=1", "-Djunit.jupiter.execution.parallel.enabled=false")
 
 
 class Listener:
-    """A service provider for the JUnit Platform or TestNG."""
+    """A service provider for the JUnit Platform or TestNG, or an agent for ScalaTest."""
 
     SERVICES = {
         "junit": ("JUnitMarks", "org.junit.platform.launcher.TestExecutionListener"),
         "testng": ("TestNGMarks", "org.testng.ITestNGListener"),
+        "scalatest": ("ScalaCalls", ""),
+    }
+    AGENTS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "": (),
+        "spring": ("SpringAgent", "SpringCalls"),
+        "ktor": ("KtorAgent", "SpringCalls", "KtorCalls"),
+        "scalatest": ("ScalaAgent", "SpringCalls"),
+    }
+
+    # The compiler jar that holds ASM and the package it has there. These test JVMs have no ASM of their own.
+    COMPILERS: ClassVar[dict[str, tuple[str, str, str]]] = {
+        "ktor": ("Kotlin", r"kotlin-compiler(-embeddable)?-[\d.]+\.jar", "org/jetbrains/org/objectweb/asm"),
+        "scalatest": ("Scala", r"scala-(compiler|asm)-[\d.]+(-scala-\d+)?\.jar", "scala/tools/asm"),
     }
 
     def __init__(self, framework: str) -> None:
@@ -36,6 +50,9 @@ class Listener:
         Raises:
             ValueError: If no runner jars were found.
         """
+        if self.name == "ScalaCalls":
+            cache = Path(os.getenv("COURSIER_CACHE", Path.home() / ".cache/coursier/v1"))
+            return os.pathsep.join(map(str, cache.glob("**/org/scala-lang/**/scala-*.jar")))
         group = "org.junit.platform" if self.name == "JUnitMarks" else "org.testng"
         maven = Path.home() / ".m2/repository"
         gradle = Path(os.getenv("GRADLE_USER_HOME", Path.home() / ".gradle")) / "caches/modules-2/files-2.1"
@@ -68,12 +85,12 @@ class Listener:
         if client and (folder / "exchanges.jsonl").exists():
             raise ValueError("The recorder appends to exchanges.jsonl. Use a fresh run folder.")
         folder.mkdir(parents=True, exist_ok=True)
-        agent = f"{client.title()}Agent"
-        names = [agent, "SpringCalls", "KtorCalls"][: {"": 0, "spring": 2, "ktor": 3}[client]]
+        kind = client if self.service else "scalatest"
+        names = self.AGENTS[kind]
         classpath = classpath or self.classpath(client)
         with TemporaryDirectory() as temporary:
-            if client == "ktor":
-                self._extract_asm(classpath, Path(temporary))
+            if kind in self.COMPILERS:
+                self._extract_asm(kind, classpath, Path(temporary))
             result = subprocess.run(
                 [
                     "javac",
@@ -93,8 +110,9 @@ class Listener:
             if result.returncode:
                 raise ValueError("Cannot compile the listener. Check javac and --classpath for your runner.")
             with ZipFile(folder / "lesstests.jar", "w") as jar:
-                if client:
-                    jar.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\nPremain-Class: lesstests.{agent}\n\n")
+                if names:
+                    manifest = f"Manifest-Version: 1.0\nPremain-Class: lesstests.{names[0]}\n\n"
+                    jar.writestr("META-INF/MANIFEST.MF", manifest)
                 for file in Path(temporary).rglob("*.class"):
                     jar.write(file, file.relative_to(temporary))
                 services = f"lesstests.{self.name}\n"
@@ -106,24 +124,24 @@ class Listener:
                         )
                     else:
                         services += "lesstests.TestNGMarks$Daily\n"
-                jar.writestr(f"META-INF/services/{self.service}", services)
+                if self.service:
+                    jar.writestr(f"META-INF/services/{self.service}", services)
         if client:
             private_file(folder / "exchanges.jsonl", exclusive=True).close()
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")
 
-    @staticmethod
-    def _extract_asm(classpath: str, folder: Path) -> None:
-        """Take ASM from the newest Kotlin compiler. A Ktor test JVM has none of its own.
+    def _extract_asm(self, kind: str, classpath: str, folder: Path) -> None:
+        """Take ASM from the newest compiler.
 
         Raises:
-            ValueError: If the classpath holds no Kotlin compiler.
+            ValueError: If the classpath holds no such compiler.
         """
-        found = re.compile(r"kotlin-compiler(-embeddable)?-[\d.]+\.jar")
-        jars = [Path(entry) for entry in classpath.split(os.pathsep) if found.fullmatch(Path(entry).name)]
+        language, name, package = self.COMPILERS[kind]
+        jars = [Path(entry) for entry in classpath.split(os.pathsep) if re.fullmatch(name, Path(entry).name)]
         if not jars:
-            raise ValueError("No Kotlin compiler jar found. Run your suite first or add it to --classpath.")
+            raise ValueError(f"No {language} compiler jar found. Run your suite first or add it to --classpath.")
         with ZipFile(max(jars, key=lambda path: [int(part) for part in re.findall(r"\d+", path.name)])) as compiler:
-            asm = re.compile(r"org/jetbrains/org/objectweb/asm/[^/]+\.class")
+            asm = re.compile(rf"{package}/[^/]+\.class")
             compiler.extractall(folder, filter(asm.fullmatch, compiler.namelist()))
 
 

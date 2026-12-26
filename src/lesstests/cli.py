@@ -407,21 +407,43 @@ class WatchCommand:
         return Address(host or "127.0.0.1", int(port))
 
     @staticmethod
-    def _show_builds(folder: Path, *agent: str) -> None:
-        """Print both builds and save their exit code even in a shell with errexit enabled."""
-        from lesstests.suite.jvm import SERIAL
+    def _build_result(folder: Path) -> str:
+        """Save the build exit code even in a shell with errexit enabled.
 
+        Returns:
+            The shell commands to append to the build.
+        """
         status = folder / "build.status"
         status.unlink(missing_ok=True)
-        result = (
+        return (
             " && lesstests_code=0 || lesstests_code=$?; "
             f'(umask 077 && echo "$lesstests_code" > {shlex.quote(str(status))} && exit "$lesstests_code")'
         )
+
+    @classmethod
+    def _show_builds(cls, folder: Path, *agent: str) -> None:
+        """Print both builds with the command that saves their exit code."""
+        from lesstests.suite.jvm import SERIAL
+
+        result = cls._build_result(folder)
         fork, serial = SERIAL
         jar = f"-Dmaven.test.additionalClasspath={shlex.quote(str(folder / 'lesstests.jar'))}"
         script = shlex.quote(str(folder / "lesstests.gradle"))
         for build in (["mvn", "test", fork, *agent, jar, serial], ["./gradlew", "-I", script, "test", "--rerun-tasks"]):
             print(f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} {' '.join(build)}{result}", flush=True)
+
+    @classmethod
+    def _sbt(cls, folder: Path, options: str = "") -> str:
+        """Run ScalaTest in JVMs of its own, one after another, so that each loads the agent.
+
+        Returns:
+            The recording command for sbt.
+        """
+        agent = shlex.quote(f'-javaagent:"{folder / "lesstests.jar"}"{options}')
+        return (
+            f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} JAVA_TOOL_OPTIONS={agent} "
+            "sbt 'set every fork := true' 'set every testForkedParallel := false' test" + cls._build_result(folder)
+        )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
@@ -442,7 +464,7 @@ class WatchCommand:
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
             "--runner",
-            choices=("pytest", "jest", "vitest", "mocha", "playwright", "node", "junit", "testng"),
+            choices=("pytest", "jest", "vitest", "mocha", "playwright", "node", "junit", "testng", "scalatest"),
             default="pytest",
             help="show its command",
         )
@@ -470,10 +492,14 @@ class WatchCommand:
             from lesstests.suite.jvm import Listener
 
             proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
-            if args.runner not in ("junit", "testng") or any(value is not None for value in proxy_options):
-                raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
+            jvm = ("junit", "testng", "scalatest")
+            if args.runner not in jvm or any(value is not None for value in proxy_options):
+                raise SystemExit("Use --in-process with --runner junit, testng or scalatest and no proxy addresses.")
             Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
             folder = args.out.resolve()
+            if args.runner == "scalatest":
+                print(self._sbt(folder, "=calls"), flush=True)
+                return
             self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
@@ -524,7 +550,7 @@ class WatchCommand:
             raise SystemExit("Set --workers to a positive number that leaves a port for the main process.")
         if args.url_env is not None and (not args.workers or not re.fullmatch(r"[a-zA-Z_]\w*", args.url_env)):
             raise SystemExit("Use --url-env with --workers and a variable name such as API_URL.")
-        if args.runner in ("junit", "testng"):
+        if args.runner in ("junit", "testng", "scalatest"):
             from lesstests.suite.jvm import Listener
 
             Listener(args.runner).build(args.out, args.classpath)
@@ -555,6 +581,9 @@ class WatchCommand:
                     f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
                     flush=True,
                 )
+                return
+            if args.runner == "scalatest":
+                print(self._sbt(args.out.resolve()), flush=True)
                 return
             if args.runner in ("junit", "testng"):
                 self._show_builds(args.out.resolve())
