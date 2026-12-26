@@ -370,6 +370,9 @@ A gap shows missing traffic. It says nothing about what the tests assert.
 lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --budgets cover 50 25
 ```
 
+For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
+`0.6` still means 0.6 percent. The tool prints a reminder and keeps that budget.
+
 | Option | What it does |
 |---|---|
 | `--recording` | A suite recording in the layout above |

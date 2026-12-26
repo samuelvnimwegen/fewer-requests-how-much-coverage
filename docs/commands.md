@@ -251,6 +251,9 @@ Only the new budgets appear in the current selection folder.
 Repeating `coverage` moves the previous measurements and parameter counts into a `previous-*` folder.
 The recording and server coverage dumps stay in place.
 
+For `--budgets`, both `60` and `60%` mean 60 percent. A budget of `0.6` means
+0.6 percent. The tool prints a reminder for percentages below 1.
+
 | Option | What it does |
 |---|---|
 | `--budgets` | The percentages of the suite to keep (default `75 50 25`), or `cover` for the smallest size that covers every RESTCov item the pool can reach |
