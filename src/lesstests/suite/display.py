@@ -6,13 +6,13 @@ from typing import Any
 from urllib.parse import parse_qsl, unquote
 
 from lesstests.privacy import CREDENTIAL, message
-from lesstests.suite.layout import Call, SuiteFile, SuiteRecording
+from lesstests.suite.layout import Call, SuiteRecording, SuiteSource
 
 
 class Display:
     """Remember values that may turn up again as a command, mode, path or test id."""
 
-    def __init__(self, recording: SuiteRecording | None = None, source: SuiteFile | None = None) -> None:
+    def __init__(self, recording: SuiteRecording | None = None, source: SuiteSource | None = None) -> None:
         """Read the recorded fields without changing the items or the runner ids."""
         self.values: set[str] = set()
         calls = recording.calls if recording is not None else []

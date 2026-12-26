@@ -272,6 +272,7 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     assert head.head == expected.head
     assert json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])["request_count"] == count
     assert (count, head.calls, head.unowned, join.unanswered, join.retried) == (1, [], 2, 1, 1)
+    assert SuiteRecording.load(layout).unanswered == 1
 
 
 def test_join_refuses_overlapping_windows_before_writing(tmp_path: Path) -> None:

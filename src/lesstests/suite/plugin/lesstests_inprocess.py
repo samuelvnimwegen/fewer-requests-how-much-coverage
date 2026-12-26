@@ -183,6 +183,8 @@ class Recorder:
         if self.sources and not self.running and session.exitstatus in (0, 1):
             head["sources"] = {test: self.sources.get(test) for test in outcomes}
             head["recorded"] = self.recorded
+        if self.unanswered:
+            head["unanswered"] = self.unanswered
         with private_file(self.path) as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)

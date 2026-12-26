@@ -407,7 +407,7 @@ class SuiteJoin:
 
     def _recording(self, calls: list[Call]) -> SuiteRecording:
         outcomes = {mark.test: mark.outcome for mark in self.marks}
-        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
+        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned, self.unanswered)
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self.unowned = self.unanswered = self.incomplete = self.retried = 0

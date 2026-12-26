@@ -11,7 +11,7 @@ from urllib.parse import unquote, urlsplit
 import yaml
 
 from lesstests.http.api import ApiDescription
-from lesstests.suite.layout import Call, SuiteFile
+from lesstests.suite.layout import Call, SuiteSource
 from lesstests.suite.routes import RouteShapes
 
 _PARAMETER = re.compile(r"\{[^/{}]+\}")
@@ -71,7 +71,7 @@ class OpenApiRoutes:
     """Resolve each recorded call once. Keep distinct services separate even when their paths are identical."""
 
     def __init__(
-        self, routes: list[_Route], calls: list[Call] | SuiteFile, document: dict[str, Any] | None = None
+        self, routes: list[_Route], calls: list[Call] | SuiteSource, document: dict[str, Any] | None = None
     ) -> None:
         """Prefer literal paths over templates, even if the literal path does not know this method.
 
@@ -137,7 +137,7 @@ class OpenApiRoutes:
 
     @classmethod
     def load(
-        cls, path: Path, calls: list[Call] | SuiteFile, base_path: str | None = None, *, with_sources: bool = False
+        cls, path: Path, calls: list[Call] | SuiteSource, base_path: str | None = None, *, with_sources: bool = False
     ) -> Self:
         """Read a local OpenAPI 3 or Swagger 2 file, optionally replacing its server path.
 

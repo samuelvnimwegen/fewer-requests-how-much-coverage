@@ -303,6 +303,21 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
 | `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
 
+### Reduce parts together
+
+```bash
+lesstests reduce --recording first/suite.jsonl --recording second/suite.jsonl --same-api --out picks
+```
+
+Repeat `--recording` in part order and use a new or empty folder. Each test id must be unique across all parts.
+The tool learns routes and applies each budget to the whole pool. Give each runner its own `part-1/cover.txt`,
+`part-2/cover.txt` and so on under `picks`. Each folder also has its own order and requested budgets.
+Skip the runner for an empty list. Rerun the others to check that no setup was lost.
+For unnamed calls, use `--same-api` only if all parts test one API. The files usually omit the host.
+For different APIs, record every call with a service name and use the same name for the same API in every part.
+Outside and unanswered counts add up. Older files omit unanswered counts and contribute zero.
+Observed checks (`--looks`) and daily plans need a single recording.
+
 If no passing test has a request, `reduce` exits with an error and writes no pick.
 It removes pick lists named in the previous `reduction.json`, the order, the summary
 and the tool's report. Check the proxy address and the test marks.
