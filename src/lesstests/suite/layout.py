@@ -16,6 +16,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import private_file
+from lesstests.suite.plugin.lesstests_marks import valid_id
 
 PASSED = "passed"
 SERVICE = re.compile(r"[A-Za-z0-9_-]+")
@@ -251,9 +252,7 @@ class SuiteFile:
             raise ValueError(f"{file.name} needs a recording head object")
         self._raw_head = raw
         tests = raw["tests"]
-        if not isinstance(tests, list) or any(
-            not isinstance(test, str) or not test.strip() or test.splitlines() != [test] for test in tests
-        ):
+        if not isinstance(tests, list) or not all(map(valid_id, tests)):
             raise ValueError(f"{file.name} needs a list of test ids, each on one line")
         if len(set(tests)) != len(tests):
             raise ValueError(f"{file.name} has duplicate test ids in the head")

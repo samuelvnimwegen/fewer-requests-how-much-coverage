@@ -308,3 +308,8 @@ func check(other *T) {
     assert list(changed) == [str(helper)]
     assert Path(changed[str(helper)]).read_text() == source.replace("    other.Parallel()\n}", "\n}")
     assert helper.read_text() == source
+
+
+def test_go_rejects_a_multiline_test_name() -> None:
+    with pytest.raises(ValueError):
+        GoTests(["go#TestPets/one\ntwo"])

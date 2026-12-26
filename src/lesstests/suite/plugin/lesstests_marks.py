@@ -22,6 +22,15 @@ DIRECT = "--lesstests-in-process"
 DAILY = "--lesstests-daily"
 
 
+def valid_id(test: object) -> bool:
+    """Check that the test can occupy one line in a saved list.
+
+    Returns:
+        True for a nonblank string without a line break.
+    """
+    return isinstance(test, str) and bool(test.strip()) and test.splitlines() == [test]
+
+
 def private_file(path: Path, *, append: bool = False) -> TextIO:
     """Open a private log even when only the standalone plugin is installed.
 
@@ -61,7 +70,6 @@ class TestWindow:
     test: str
     start_ns: int = field(default_factory=time.time_ns)
     outcome: "str | None" = None
-    finished: bool = False
 
     def report(self, report: Any) -> None:
         """Only a successful call can establish a pass. Worse outcomes take precedence."""

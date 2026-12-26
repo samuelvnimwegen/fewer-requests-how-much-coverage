@@ -437,3 +437,11 @@ def test_join_warns_if_a_finished_watch_has_no_matching_requests(
     (tmp_path / "exchanges.jsonl.status").unlink()
     cli.main(["join", "--run", str(tmp_path)])
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("test", ["one\ntwo", "one\r", "one\u2028two", " "])
+def test_join_refuses_ids_that_reduce_cannot_read(tmp_path: Path, test: str) -> None:
+    path = tmp_path / "marks.jsonl"
+    path.write_text(json.dumps({"test": test, "start_ns": 1, "end_ns": 2, "outcome": "passed"}) + "\n")
+    with pytest.raises(ValueError, match="one line"):
+        SuiteJoin.read(path)
