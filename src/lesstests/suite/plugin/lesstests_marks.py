@@ -1,17 +1,21 @@
 """A pytest plugin that writes when every test started and ended, and how it ended.
 
 Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, add this folder to
-`PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`.
+`PYTHONPATH` and use `-p lesstests_marks`. Use `--lesstests-marks marks.jsonl` for the proxy
+or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 """
 
 import hashlib
 import json
 import os
 import time
+from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
 OPTION = "--lesstests-marks"
+DIRECT = "--lesstests-in-process"
 DAILY = "--lesstests-daily"
 
 
@@ -33,6 +37,25 @@ def sources(items: list[Any]) -> dict[str, str | None]:
     return found
 
 
+@dataclass
+class TestWindow:
+    """Track one attempt from fixture setup through cleanup."""
+
+    test: str
+    start_ns: int = field(default_factory=time.time_ns)
+    outcome: "str | None" = None
+    finished: bool = False
+
+    def report(self, report: Any) -> None:
+        """Only a successful call can establish a pass. Worse outcomes take precedence."""
+        if report.failed:
+            self.outcome = "failed"
+        elif report.skipped and self.outcome != "failed":
+            self.outcome = "skipped"
+        elif self.outcome is None and report.when == "call" and report.passed:
+            self.outcome = "passed"
+
+
 class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
@@ -41,7 +64,7 @@ class MarkWriter:
         self._worker = worker
         self._file = open(path, "a" if worker else "w", buffering=1, encoding="utf-8")  # noqa: SIM115
         self._sources: dict[str, str | None] = {}
-        self._running: dict[str, dict[str, Any]] = {}
+        self._running: dict[str, TestWindow] = {}
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
@@ -49,34 +72,34 @@ class MarkWriter:
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Note the start, before the first fixture of the test is set up."""
-        self._running[nodeid] = {"test": nodeid, "start_ns": time.time_ns(), "outcome": "passed"}
-        if nodeid in self._sources:
-            self._running[nodeid]["source"] = self._sources[nodeid]
+        self._running[nodeid] = TestWindow(nodeid)
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome of setup, call and teardown."""
-        mark = self._running.get(report.nodeid)
-        if mark is None:
-            return
-        if report.failed:
-            mark["outcome"] = "failed"
-        elif report.skipped and mark["outcome"] != "failed":
-            mark["outcome"] = "skipped"
+        if mark := self._running.get(report.nodeid):
+            mark.report(report)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
         mark = self._running.pop(nodeid, None)
-        if mark is not None:
-            mark["end_ns"] = time.time_ns()
+        if mark is not None and mark.outcome is not None:
+            row: dict[str, Any] = {
+                "test": nodeid,
+                "start_ns": mark.start_ns,
+                "outcome": mark.outcome,
+                "end_ns": time.time_ns(),
+            }
+            if nodeid in self._sources:
+                row["source"] = self._sources[nodeid]
             if self._worker is None:
-                self._file.write(json.dumps(mark) + "\n")
+                self._file.write(json.dumps(row) + "\n")
                 return
             import fcntl
 
-            mark["worker"] = self._worker
+            row["worker"] = self._worker
             fcntl.flock(self._file, fcntl.LOCK_EX)
             try:
-                self._file.write(json.dumps(mark) + "\n")
+                self._file.write(json.dumps(row) + "\n")
             finally:
                 fcntl.flock(self._file, fcntl.LOCK_UN)
 
@@ -88,6 +111,7 @@ class MarkWriter:
 def pytest_addoption(parser: Any) -> None:
     """Declare the recording and daily options."""
     parser.addoption(DAILY, help="leave out unchanged covered tests from a lesstests daily file")
+    parser.addoption(DIRECT, help="record direct HTTP test client calls in this suite file")
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
     parser.addoption("--lesstests-urls", help="proxy URLs for the controller and each local xdist worker")
     parser.addoption("--lesstests-url-env", default="API_URL", help="variable the suite reads for its API URL")
@@ -120,6 +144,10 @@ def pytest_configure(config: Any) -> None:
     """
     path = config.getoption(OPTION)
     daily = config.getoption(DAILY)
+    direct = config.getoption(DIRECT)
+    if direct:
+        name = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
+        import_module(name, __package__).install(config, direct)
     if path or daily:
         from pytest import UsageError
 

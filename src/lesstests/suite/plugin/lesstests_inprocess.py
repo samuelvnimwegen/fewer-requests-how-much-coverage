@@ -1,0 +1,381 @@
+"""Record HTTP calls in the test process. This module also runs without the rest of lesstests."""
+
+import base64
+import contextlib
+import json
+import os
+import sys
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, field
+from functools import wraps
+from importlib import import_module
+from io import BufferedRandom, BytesIO
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+from urllib.parse import quote_from_bytes, urlsplit
+
+import pytest
+
+if TYPE_CHECKING or __package__:
+    from .lesstests_marks import TestWindow
+else:
+    TestWindow = import_module("lesstests_marks").TestWindow
+
+
+@dataclass
+class Request:
+    """A request in dispatch order, including only bytes already available to the client."""
+
+    owner: TestWindow | None
+    method: str
+    target: str
+    body: bytes = b""
+    status: int | None = None
+    answer: bytearray = field(default_factory=bytearray)
+    complete: bool = False
+
+    def row(self) -> dict[str, Any]:
+        """Encode the same fields as a joined call.
+
+        Returns:
+            The call as a JSON object.
+        """
+        return {
+            "test": self.owner.test if self.owner else None,
+            "method": self.method,
+            "target": self.target,
+            "status": self.status,
+            "request_body": base64.b64encode(self.body).decode("ascii"),
+            "answer_body": base64.b64encode(self.answer).decode("ascii"),
+        }
+
+    def chunks(self, source: Any) -> Iterator[bytes]:
+        """Copy the bytes the client reads without advancing or closing the stream early.
+
+        Yields:
+            Each original chunk.
+        """
+        for data in source:
+            self.answer.extend(data)
+            yield data
+        self.complete = True
+
+    async def async_chunks(self, source: Any) -> AsyncIterator[bytes]:
+        """Observe the chunks of an asynchronous response.
+
+        Yields:
+            Each original chunk.
+        """
+        async for data in source:
+            self.answer.extend(data)
+            yield data
+        self.complete = True
+
+
+class Recorder:
+    """Track test boundaries on each worker and combine the workers on the controller."""
+
+    def __init__(self, config: Any, path: Path) -> None:
+        """Keep requests in dispatch order until the clients finish reading their streams."""
+        self.config = config
+        self.path = path
+        self.current: TestWindow | None = None
+        self.running: dict[str, TestWindow] = {}
+        self.outcomes: dict[str, str | None] = {}
+        self.pending: set[str] = set()
+        self.requests: list[Request] = []
+        self.rows: list[dict[str, Any]] = []
+        self.unowned = self.unanswered = self.incomplete = 0
+
+    def pytest_runtest_logstart(self, nodeid: str) -> None:
+        """Include fixture setup in this test."""
+        self.running[nodeid] = TestWindow(nodeid)
+        self.outcomes.setdefault(nodeid, None)
+        # A controller also receives every worker's start and finish events.
+        if hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no":
+            self.current = self.running[nodeid]
+
+    def pytest_runtest_logreport(self, report: Any) -> None:
+        """Keep the worst outcome across all phases."""
+        if window := self.running.get(report.nodeid):
+            window.report(report)
+
+    def pytest_runtest_logfinish(self, nodeid: str) -> None:
+        """Only count attempts that finished and reported a result."""
+        self.current = None
+        window = self.running.pop(nodeid, None)
+        if window is not None and window.outcome is not None:
+            window.finished = True
+            self.outcomes[nodeid] = window.outcome
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_configure_node(self, node: Any) -> None:
+        """Expect one recording even from workers that are later replaced."""
+        self.pending.add(node.gateway.id)
+
+    @pytest.hookimpl(optionalhook=True)
+    def pytest_testnodedown(self, node: Any) -> None:
+        """Collect the rows sent by a finished xdist worker."""
+        if data := (getattr(node, "workeroutput", None) or {}).get("lesstests"):
+            self.pending.discard(node.gateway.id)
+            self.rows.extend(data["rows"])
+            self.unowned += data["unowned"]
+            self.unanswered += data["unanswered"]
+            self.incomplete += data["incomplete"]
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self) -> None:
+        """Send worker rows or write the single recording only when every worker reported."""
+        if self.pending:
+            workers = ", ".join(sorted(self.pending))
+            print(
+                f"lesstests received no recording from worker {workers}. Output left empty. Rerun pytest.",
+                file=sys.stderr,
+            )
+            return
+        for request in self.requests:
+            if request.status is None:
+                self.unanswered += 1
+            elif request.owner is None or not request.owner.finished:
+                self.unowned += 1
+            else:
+                self.incomplete += not request.complete
+                self.rows.append(request.row())
+        if hasattr(self.config, "workeroutput"):
+            self.config.workeroutput["lesstests"] = {
+                "rows": self.rows,
+                "unowned": self.unowned,
+                "unanswered": self.unanswered,
+                "incomplete": self.incomplete,
+            }
+            return
+        outcomes = {test: status for test, status in self.outcomes.items() if status is not None}
+        head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned}
+        with self.path.open("w", encoding="utf-8") as file:
+            file.write(json.dumps(head) + "\n")
+            file.writelines(json.dumps(row) + "\n" for row in self.rows)
+
+    def pytest_terminal_summary(self, terminalreporter: Any) -> None:
+        """Show requests that could not be recorded in full."""
+        if self.pending:
+            return
+        terminalreporter.write_line(
+            f"lesstests: {len(self.rows)} requests, {self.unowned} outside tests, {self.unanswered} unanswered, "
+            f"{self.incomplete} streams not read to the end. See {self.path}"
+        )
+
+    def start(self, method: str, target: str, body: bytes = b"") -> Request:
+        """Remember the owner now, even if another test reads the response later.
+
+        Returns:
+            The request to fill in as the answer arrives.
+        """
+        request = Request(self.current, method, target, body)
+        self.requests.append(request)
+        return request
+
+    def httpx(self, patch: pytest.MonkeyPatch, httpx: Any) -> None:
+        """Observe HTTPX and Starlette once per transport dispatch, including each redirect."""
+        handle_async = httpx.ASGITransport.handle_async_request
+
+        @wraps(handle_async)
+        async def asgi(transport: Any, request: Any) -> Any:
+            call = self.start(request.method, request.url.raw_path.decode("ascii"))
+            stream = request.stream
+            sent = bytearray()
+
+            class Upload(httpx.AsyncByteStream):
+                async def __aiter__(self) -> AsyncIterator[bytes]:
+                    async for data in stream:
+                        sent.extend(data)
+                        yield data
+
+            if not hasattr(request, "_content") and isinstance(stream, httpx.AsyncByteStream):
+                request.stream = Upload()
+            try:
+                response = await handle_async(transport, request)
+            finally:
+                request.stream = stream
+            call.body = getattr(request, "_content", bytes(sent))
+            call.status = response.status_code
+            # This transport has already buffered the response. Leave HTTPX's stream flags untouched.
+            source = response.stream
+            if isinstance(parts := getattr(source, "_body", None), (list, tuple)):
+                call.answer.extend(b"".join(parts))
+                call.complete = True
+            else:
+
+                class AsyncDownload(httpx.AsyncByteStream):
+                    def __aiter__(self) -> AsyncIterator[bytes]:
+                        return call.async_chunks(source)
+
+                    async def aclose(self) -> None:
+                        await source.aclose()
+
+                response.stream = AsyncDownload()
+            return response
+
+        patch.setattr(httpx.ASGITransport, "handle_async_request", asgi)
+
+        def sync(client: Any) -> None:
+            handle = client.handle_request
+
+            @wraps(handle)
+            def dispatch(transport: Any, request: Any) -> Any:
+                if request.url.scheme in ("ws", "wss"):
+                    return handle(transport, request)
+                call = self.start(request.method, request.url.raw_path.decode("ascii"))
+                response = handle(transport, request)
+                call.body = getattr(request, "_content", b"")
+                call.status = response.status_code
+                stream = response.stream
+                if isinstance(data := getattr(stream, "_stream", None), bytes):
+                    call.answer.extend(data)
+                    call.complete = True
+                else:
+
+                    class Download(httpx.SyncByteStream):
+                        def __iter__(self) -> Iterator[bytes]:
+                            return call.chunks(stream)
+
+                        def close(self) -> None:
+                            stream.close()
+
+                    response.stream = Download()
+                return response
+
+            patch.setattr(client, "handle_request", dispatch)
+
+        sync(httpx.WSGITransport)
+        starlette = _optional("starlette.testclient")
+        if getattr(starlette, "httpx", None) is httpx and hasattr(starlette, "_TestClientTransport"):
+            sync(starlette._TestClientTransport)
+
+    def environ(self, env: Any) -> Request:
+        """Read a test client's prepared WSGI environment or Django ASGI scope.
+
+        Returns:
+            The request with its original query and any buffered upload.
+        """
+        raw = env.get("RAW_URI", "").partition("?")[0]
+        if "://" in raw and not raw.startswith("/"):
+            raw = urlsplit(raw).path
+        if raw and not raw.startswith("/"):
+            raw = "/" + raw
+        if not raw:
+            path = env.get("SCRIPT_NAME", "") + env.get("PATH_INFO", env.get("path", "/"))
+            try:
+                encoded = path.encode("latin-1")
+            except UnicodeEncodeError:
+                encoded = path.encode()
+            raw = quote_from_bytes(encoded, safe="/:@!$&'()*+,;=")
+        query = env.get("QUERY_STRING", env.get("query_string", ""))
+        if isinstance(query, bytes):
+            query = query.decode("latin-1")
+        target = raw + ("?" + query if query else "")
+        stream = env.get("wsgi.input", env.get("_body_file"))
+        body = b""
+        if isinstance(stream, BytesIO):
+            body = stream.getvalue()[stream.tell() :]
+        elif isinstance(stream, BufferedRandom):
+            # Werkzeug stores large multipart uploads in a temporary file.
+            with contextlib.suppress(OSError, ValueError):
+                body = os.pread(stream.fileno(), os.fstat(stream.fileno()).st_size, stream.tell())
+        elif isinstance(payload := getattr(stream, "_FakePayload__content", None), BytesIO):
+            # Django's FakePayload starts at the end and rewinds on its first read.
+            body = payload.getvalue()
+        return self.start(env.get("REQUEST_METHOD", env.get("method", "GET")), target, body)
+
+    def werkzeug(self, patch: pytest.MonkeyPatch, client: Any) -> None:
+        """Observe each Flask or Werkzeug dispatch without forcing a response to buffer."""
+        handle = client.run_wsgi_app
+
+        @wraps(handle)
+        def dispatch(instance: Any, environ: Any, buffered: bool = False) -> Any:
+            call = self.environ(environ)
+            source, status, headers = handle(instance, environ, buffered=buffered)
+            call.status = int(status.split()[0])
+            if isinstance(source, (list, tuple)):
+                call.answer.extend(b"".join(source))
+                call.complete = True
+                return source, status, headers
+
+            class Download:
+                def __init__(self) -> None:
+                    self.parts = call.chunks(source)
+                    if hasattr(source, "close"):
+                        self.close = source.close
+
+                def __iter__(self) -> Iterator[bytes]:
+                    return self
+
+                def __next__(self) -> bytes:
+                    return next(self.parts)
+
+            return Download(), status, headers
+
+        patch.setattr(client, "run_wsgi_app", dispatch)
+
+    def django(self, patch: pytest.MonkeyPatch, client: Any) -> None:
+        """Observe Django and REST framework at the handler, before redirect processing."""
+        handle = client.ClientHandler.__call__
+
+        def observe(call: Request, response: Any) -> Any:
+            call.status = response.status_code
+            if response.streaming:
+                wrap = call.async_chunks if getattr(response, "is_async", False) else call.chunks
+                response.streaming_content = wrap(response.streaming_content)
+            else:
+                call.answer.extend(response.content)
+                call.complete = True
+            return response
+
+        @wraps(handle)
+        def dispatch(handler: Any, environ: Any) -> Any:
+            return observe(self.environ(environ), handle(handler, environ))
+
+        patch.setattr(client.ClientHandler, "__call__", dispatch)
+        if hasattr(client, "AsyncClientHandler"):
+            handle_async = client.AsyncClientHandler.__call__
+
+            @wraps(handle_async)
+            async def dispatch_async(handler: Any, scope: Any) -> Any:
+                return observe(self.environ(scope), await handle_async(handler, scope))
+
+            patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
+
+
+def _optional(name: str) -> Any:
+    try:
+        return import_module(name)
+    except ImportError:
+        return None
+
+
+def install(config: Any, output: str) -> None:
+    """Install only the optional clients present in this test environment.
+
+    Raises:
+        UsageError: If the output paths conflict or the suite file cannot be created.
+    """
+    path = Path(output).resolve()
+    marks = config.getoption("--lesstests-marks")
+    if marks and Path(marks).resolve() == path:
+        raise pytest.UsageError("Choose different files for --lesstests-marks and --lesstests-in-process.")
+    recorder = Recorder(config, path)
+    if not hasattr(config, "workerinput"):
+        try:
+            recorder.path.parent.mkdir(parents=True, exist_ok=True)
+            recorder.path.write_bytes(b"")
+        except OSError as error:
+            raise pytest.UsageError(f"Cannot write --lesstests-in-process file: {error}") from error
+    patch = pytest.MonkeyPatch()
+    config.add_cleanup(patch.undo)
+    for name in ("httpx", "httpx2"):
+        if (httpx := _optional(name)) and hasattr(httpx, "ASGITransport"):
+            recorder.httpx(patch, httpx)
+    if werkzeug := _optional("werkzeug.test"):
+        recorder.werkzeug(patch, werkzeug.Client)
+    if django := _optional("django.test.client"):
+        recorder.django(patch, django)
+    config.pluginmanager.register(recorder, "lesstests-in-process")

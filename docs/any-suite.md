@@ -56,6 +56,40 @@ can change the answers and the tests that pass.
 
 ## Recording a pytest suite
 
+### When the client calls the app directly
+
+If the tests call a Python app without opening a socket, record them in the pytest process.
+This works with Starlette and FastAPI `TestClient`, HTTPX `ASGITransport` and `WSGITransport`,
+Flask and Werkzeug test clients, Django `Client` and `AsyncClient`, and Django REST framework `APIClient`.
+
+```bash
+python -m pytest -p lesstests.suite.plugin --lesstests-in-process run/suite.jsonl
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+This writes the joined layout directly. You can also put the plugin folder on `PYTHONPATH` and
+use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folder together.
+Use a fresh output file and keep it private. URLs and bodies can hold secrets.
+
+* The test running when the client sends the request owns it, including setup and cleanup.
+  Concurrent requests started by one test all belong to it. Wait for background tasks and threads
+  before the test ends. A thread that starts a request during the next test gives it to that next test.
+  A followed redirect gives another request. Network clients and websockets are outside this recording.
+* Both recording modes only list tests that finished with a result. An interrupted attempt leaves
+  its answered requests outside all tests. If the process exits abruptly, the direct file stays empty.
+* With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  If a worker crashes before sending its recording, the controller names it and leaves the file empty.
+  The test list follows the starts seen by the controller. Calls stay in order within a worker.
+  A shared fixture can run once per worker. Rerunning the pick in one process can change its requests.
+* The plugin keeps calls in memory until the session ends. It copies buffered bodies and observes
+  streams as they are read. Unread streams can leave an empty or partial body. A custom upload stream
+  that the client never buffers may also be missing. Django can lose the original path escaping.
+* Check the pytest summary for unfinished response streams and requests without an answer.
+  A client exception before a response is returned counts as unanswered and leaves no row.
+  If several apps share a method and path, the layout cannot tell them apart.
+
+### When the client uses a network port
+
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
 
 ```bash
