@@ -198,3 +198,12 @@ def test_auto_in_process_stops_on_zero_calls(project: list[str], capsys: pytest.
     assert "No HTTP requests recorded" in capsys.readouterr().err
     assert not Path("run/pick").exists()
     assert not Path("run/checked").exists()
+
+
+def test_auto_respects_an_explicit_repair_scope(project: list[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--repair", "--scope", "^.*$", *PYTEST, "test counter.py"])
+    assert stopped.value.code == 1
+    summary = json.loads(Path("my run/checked/repair.json").read_text())
+    assert not summary["green"]
+    assert summary["repairs"][0]["candidates"] == []

@@ -602,6 +602,7 @@ class AutoCommand:
         parser.add_argument("--runner", choices=RUNNERS, help="override runner detection")
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
+        parser.add_argument("--scope", help="regular expression that names the server a test uses during repair")
         parser.add_argument("--before", help="shell command to reset the API before each run")
         ReduceCommand.add_pick_options(parser)
         parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
@@ -613,6 +614,7 @@ class AutoCommand:
             ValueError: If in process recording is combined with proxy options.
             SystemExit: On interruption, a failed command or an unusable recording.
         """
+        from lesstests.repair.study import Scope
         from lesstests.suite.auto import AutoRun
         from lesstests.suite.runners import suite_for
 
@@ -622,6 +624,8 @@ class AutoCommand:
             if args.in_process and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
                 raise ValueError("Use --in-process without --listen, --port-env or --url-env.")
             suite = suite_for(args.suite[1:], args.runner, args.classpath)
+            if args.scope is not None and args.repair is None:
+                raise ValueError("Use --scope with --repair.")
             run = AutoRun(
                 args.listen or WatchCommand.address("0"),
                 args.upstream,
@@ -631,8 +635,11 @@ class AutoCommand:
                 args.report,
                 args.openapi,
                 args.base_path,
+                Scope(re.compile(args.scope) if args.scope is not None else None),
             )
             code = run.run(suite, args.budget, args.repair, args.before)
+        except re.error as error:
+            raise SystemExit(f"Invalid --scope pattern: {error}") from error
         except KeyboardInterrupt:
             raise SystemExit(130) from None
         except RuntimeError as error:
@@ -1969,7 +1976,7 @@ class RepairCommand:
         from lesstests.repair.study import AloneStudy, RepairReport, Scope
 
         try:
-            scope = Scope(re.compile(args.scope) if args.scope else None)
+            scope = Scope(re.compile(args.scope) if args.scope is not None else None)
         except re.error as error:
             raise SystemExit(f"Invalid --scope pattern: {error}") from error
         order, kept = self.ids(args.order), self.ids(args.kept)

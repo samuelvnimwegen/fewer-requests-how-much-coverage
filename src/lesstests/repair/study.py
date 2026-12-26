@@ -92,7 +92,8 @@ class AloneStudy:
             raise RuntimeError(f"The picked list did not run alone {self.repeats} times with a usable report")
         red = set.intersection(*first)
         flaky = set.union(*first) - red
-        loop = RepairLoop(self.order, {test: self.scope.of(test) for test in self.order}, self.kept, self.run)
+        scopes = {test: self.scope.of(test) for test in self.order}
+        loop = RepairLoop(self.order, scopes, self.kept, self.run, file_first=self.scope.pattern is None)
         repairs = loop.repair_all(red, flaky=flaky)
         repaired = loop.repaired_list()
         final = self._alone(repaired) if repaired != self.kept else [*first]

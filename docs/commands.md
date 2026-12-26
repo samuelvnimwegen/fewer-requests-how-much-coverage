@@ -177,6 +177,7 @@ Only the original run records HTTP calls. Playwright needs a proxy.
 | `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
 | `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
+| `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
 
 Put the suite command after `--` and run tests in sequence from the project root.
 With a proxy, the original suite gets the proxy address. Repair and resets get the real API address.
@@ -774,7 +775,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 What it does:
 
 1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that fails only some initial runs does not block a repair trial. It still counts in the final checks.
-2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test passes, it tries smaller groups by halves. It only keeps a group when the target, every added test and the previously passing tests still pass. This can miss a smaller alternative.
+2. For each red test, in run order, it considers the dropped tests that ran before it. With `--scope` it tries all earlier candidates in that scope. Otherwise `repair` and `auto --repair` first try the candidates from the same file or class when the id names one. The trial still runs the entire pick. If that group does not work, repair tries all earlier candidates. This can cost one extra run when the dependency is in another file. Repair tries smaller groups by halves and only keeps a group when the target, every added test and the previously passing tests pass. It can miss a smaller alternative.
 3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
 4. If the list changed, it runs the repaired list twice. Otherwise it uses the first checks again. If the checks are incomplete and none showed a failure, the verdict is unverified.
 

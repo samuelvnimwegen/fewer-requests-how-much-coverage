@@ -135,3 +135,88 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
     assert summary["final_runs"] == [["t.py::last"], ["t.py::last"]]
     assert not summary["green"]
     assert "still count in the final checks" in RepairReport(summary).markdown()
+
+
+@pytest.mark.parametrize(
+    ("other", "setup", "red"),
+    [
+        ("other.py::seed", "a.py::TestA::setup", "a.py::TestB::red[x::y#1]"),
+        ("A#seed", "B#setup", "B#red"),
+        ("App.Other#Seed", "App.Tests#Create", "App.Tests#Read(12)"),
+        ("Tests.Other#seed", "Tests.Api#testAdd", "Tests.Api#testGet with data set #0"),
+        ("robot/a.robot#Seed", "robot/b.robot#Add", "robot/b.robot#Read *?"),
+        ("A::Test#seed", "B::Test#setup", "B::Test#red"),
+        ("rspec#./a.rb[1:1]", "rspec#./b.rb[1:1]", "rspec#./b.rb[1:2]"),
+        *[
+            (f"{r}#a/seed@1", f"{r}#b/prepare@1", f"{r}#b/red@1")
+            for r in ("jest", "mocha", "vitest", "node", "playwright")
+        ],
+    ],
+)
+def test_try_same_file_or_class_first_then_verify_the_whole_pick(
+    tmp_path: Path, other: str, setup: str, red: str
+) -> None:
+    runs: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        if len(runs) == 5:
+            raise OutOfRuns
+        runs.append(tests)
+        return set() if setup in tests else {red}
+
+    plan = [other, "kept", setup, red]
+    result = AloneStudy(plan, ["kept", red], Scope(), run).repair(tmp_path)
+    assert result["green"]
+    assert result["repairs"][0]["added"] == [setup]
+    assert runs == [["kept", red]] * 2 + [["kept", setup, red]] * 3
+
+
+@pytest.mark.parametrize("reason", ["missing", "no_report", "other_failure"])
+def test_widen_when_a_local_trial_cannot_fix_the_pick(tmp_path: Path, reason: str) -> None:
+    order = ["A#seed", "B#setup", "B#red", "A#kept"]
+    runs: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str] | None:
+        runs.append(tests)
+        if "A#seed" in tests:
+            return set()
+        if "B#setup" in tests:
+            return {"A#kept"} if reason == "other_failure" else None if reason == "no_report" else {"B#red"}
+        return {"B#red"}
+
+    result = AloneStudy(order, order[2:], Scope(), run).repair(tmp_path)
+    assert runs[2:4] == [order[1:], order]
+    assert result["green"] and result["repairs"][0]["added"] == ["A#seed"]
+
+
+def test_explicit_scope_wins_over_the_file_preference(tmp_path: Path) -> None:
+    order = ["A#seed", "B#setup", "B#red"]
+    runs: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        runs.append(tests)
+        return set() if "B#setup" in tests else {"B#red"}
+
+    result = AloneStudy(order, ["B#red"], Scope(re.compile(".*?")), run).repair(tmp_path)
+    assert result["green"] and runs[2] == order
+
+
+@pytest.mark.parametrize(
+    ("other", "setup", "red"),
+    [
+        ("go#TestOther", "go#TestApi/seed", "go#TestApi/read#01"),
+        ("postman#/1:Other", "postman#/2:Pets/1:Add", "postman#/2:Pets/2:Read"),
+        ("test/a.exs:8#A.test seed", "test/b.exs:9#B.test add", "test/b.exs:12#B.test read # pets"),
+    ],
+)
+def test_repair_uses_all_candidates_when_no_file_matches(tmp_path: Path, other: str, setup: str, red: str) -> None:
+    runs: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        runs.append(tests)
+        return set() if setup in tests else {red}
+
+    order = [other, setup, red]
+    result = AloneStudy(order, [red], Scope(), run).repair(tmp_path)
+    assert runs[2] == order
+    assert result["green"] and result["repairs"][0]["added"] == [setup]
