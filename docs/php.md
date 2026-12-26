@@ -64,12 +64,13 @@ In `config/services_test.yaml`, under `services`, add
 ```yaml
     App\Tests\RequestListener:
         tags:
-            - { name: kernel.event_listener, event: kernel.request, method: request, priority: 4096 }
+            - { name: kernel.event_listener, event: kernel.request, method: request, priority: !php/const PHP_INT_MAX }
             - { name: kernel.event_listener, event: kernel.terminate, method: terminate }
 ```
 
 If you already listen to `kernel.terminate`, update the class and register both events.
-Start the request listener before other listeners that can throw or return a response.
+The highest priority puts the request listener before others that can throw or return a response.
+With a lower one, a request that ends in an earlier listener is not recorded.
 A main request without a matching termination at the end of the test counts as unanswered.
 This includes an exception that reaches the test after `catchExceptions(false)`.
 
