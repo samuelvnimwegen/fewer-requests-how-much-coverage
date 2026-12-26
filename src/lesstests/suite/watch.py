@@ -3,11 +3,15 @@
 import base64
 import bisect
 import json
+import shlex
+import shutil
 import signal
 import threading
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryFile
 from typing import Self
 
 from lesstests.http.exchange import Exchange
@@ -93,8 +97,22 @@ class Watch:
 
     @property
     def pytest_arguments(self) -> str:
-        """What to put on the pytest command line so the suite writes its marks into the same folder."""
-        return f"-p lesstests_marks --lesstests-marks {(self.folder / MARKS).resolve()}"
+        """Load the standalone file from the plugin folder on PYTHONPATH.
+
+        Returns:
+            Shell arguments for pytest in a separate environment.
+        """
+        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((self.folder / MARKS).resolve()))}"
+
+    @property
+    def installed_pytest(self) -> str:
+        """Load the plugin from the installed package.
+
+        Returns:
+            A shell command for the suite's environment.
+        """
+        marks = str((self.folder / MARKS).resolve())
+        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", "--lesstests-marks", marks])
 
     @staticmethod
     def plugin_folder() -> Path:
@@ -105,7 +123,7 @@ class Watch:
         """
         return Path(plugin.__path__[0])
 
-    def serve(self) -> None:
+    def serve(self, ready: Callable[[], None] | None = None) -> None:
         """Run until the process gets an interrupt or a terminate signal."""
         signals = {signal.SIGINT, signal.SIGTERM}
 
@@ -113,6 +131,8 @@ class Watch:
         signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             with self:
+                if ready:
+                    ready()
                 signal.sigwait(signals)
         finally:
             signal.pthread_sigmask(signal.SIG_UNBLOCK, signals)
@@ -138,7 +158,7 @@ class SuiteJoin:
     def __init__(self, marks: list[Mark]) -> None:
         """Keep the marks in the order the tests started."""
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
-        self.unanswered = 0
+        self.unowned = self.unanswered = 0
         self._starts = [mark.start_ns for mark in self.marks]
 
     @classmethod
@@ -149,8 +169,8 @@ class SuiteJoin:
             The join.
         """
         with path.open(encoding="utf-8") as file:
-            rows = [json.loads(line) for line in file if line.strip()]
-        return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
+            rows = (json.loads(line) for line in file if line.strip())
+            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
 
     def owner(self, ns: int) -> str | None:
         """Find the test that was running at a time.
@@ -170,8 +190,14 @@ class SuiteJoin:
             The recording. A test that ran more than once keeps its last outcome. Requests that got no
             answer are left out and counted in `unanswered`.
         """
-        calls: list[Call] = []
-        unowned = self.unanswered = 0
+        return self._recording(list(self._calls(exchanges)))
+
+    def _recording(self, calls: list[Call]) -> SuiteRecording:
+        outcomes = {mark.test: mark.outcome for mark in self.marks}
+        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
+
+    def _calls(self, exchanges: Path) -> Iterator[Call]:
+        self.unowned = self.unanswered = 0
         with exchanges.open(encoding="utf-8") as file:
             for line in file:
                 if not line.strip():
@@ -181,11 +207,29 @@ class SuiteJoin:
                 if "error" in row:
                     self.unanswered += 1
                 elif test is None:
-                    unowned += 1
+                    self.unowned += 1
                 else:
-                    calls.append(Call.from_dict({**row, "test": test}))
-        outcomes = {mark.test: mark.outcome for mark in self.marks}
-        return SuiteRecording(list(outcomes), outcomes, calls, unowned)
+                    row["test"] = test
+                    yield Call.from_dict(row)
+
+    def write(self, folder: Path) -> tuple[SuiteRecording, int]:
+        """Write the joined file without keeping the calls in memory.
+
+        Returns:
+            The head of the recording and the number of owned requests.
+        """
+        count = 0
+        # The head needs the final unowned count, so spool the calls until all exchanges have been read.
+        with TemporaryFile(mode="w+", encoding="utf-8", dir=folder) as calls:
+            for call in self._calls(folder / EXCHANGES):
+                calls.write(json.dumps(call.to_dict()) + "\n")
+                count += 1
+            recording = self._recording([])
+            calls.seek(0)
+            with (folder / LAYOUT).open("w", encoding="utf-8") as file:
+                file.write(json.dumps(recording.head) + "\n")
+                shutil.copyfileobj(calls, file)
+        return recording, count
 
     def run_folder(self, folder: Path) -> SuiteRecording:
         """Join the exchanges of a run folder and write `suite.jsonl` next to them.

@@ -161,3 +161,20 @@ def test_a_rejected_update_keeps_the_readback_and_another_host_gives_none() -> N
     a = _record("a", on("a.example", create), on("a.example", rejected), on("a.example", read))
     b = _record("b", on("a.example", create), on("b.example", read))
     assert _traffic([a, b], "readbacks").witnesses == {"readbacks": {("/orders", "colour"): {a.test}}}
+
+
+def test_fields_and_readbacks_share_decoded_bodies_within_one_exchange(monkeypatch: pytest.MonkeyPatch) -> None:
+    create = _exchange("POST", "/orders", {"x": 1}, {"resourceId": 2})
+    read = _exchange("GET", "/orders/2", result={"x": 1, "id": 2})
+    decoded: list[bytes] = []
+    loads = json.loads
+
+    def counted(data: bytes) -> object:
+        decoded.append(data)
+        return loads(data)
+
+    monkeypatch.setattr(json, "loads", counted)
+    result = _traffic([_record("a", create, read)], "fields", "readbacks")
+    assert set(result.witnesses["readbacks"]) == {("/orders", "x")}
+    assert decoded.count(create.request.body.data) == 1
+    assert decoded.count(read.response.body.data) == 1
