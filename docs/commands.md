@@ -103,6 +103,14 @@ uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
 uv run lesstests join --run runs/meili
 ```
 
+## postman
+
+[Record and check a Postman collection](postman.md) with Newman, then export a smaller collection.
+
+```bash
+lesstests postman --collection pets.json --out run
+```
+
 ## select
 
 `select` reuses the saved coverage until the recording changes.

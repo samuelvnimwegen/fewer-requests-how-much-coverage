@@ -13,6 +13,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from lesstests.suite.postman import PostmanCommand
+
 if TYPE_CHECKING:
     from lesstests.bench.benchmark import BenchRun
     from lesstests.cases.run import RecordingCases
@@ -1281,6 +1283,7 @@ COMMANDS: tuple[Command, ...] = (
     CompareCommand(),
     WatchCommand(),
     JoinCommand(),
+    PostmanCommand(),
     CoverageCommand(),
     SelectCommand(),
     ReduceCommand(),
@@ -1312,7 +1315,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"watch", "join", "reduce", "repair"}:
+    if args.command not in {"watch", "join", "reduce", "repair", "postman"}:
         command.run(args)
         return
     try:
