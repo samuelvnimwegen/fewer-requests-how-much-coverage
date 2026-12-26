@@ -854,14 +854,17 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 
 Use `&&` as above to take the next step only if every final check passed.
 A red or unverified list gives exit code 1. You can still inspect the list and the summary.
-If the initial runs gave no usable result, only the run logs are available.
+If no initial run gives a usable report, for example because a test ended the whole process,
+the tool adds all dropped tests back once. If that run has a report, it looks for the few
+dropped tests that the pick needs. If not, it stops and only the run logs are available.
+A test without a result in the report never counts as passed.
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
 | File in `--out` | What it holds |
 |---|---|
 | `repaired.txt` | The picked list with every added test, in run order |
-| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. After a search for a report, `no_report_without` names the tests it added. |
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
