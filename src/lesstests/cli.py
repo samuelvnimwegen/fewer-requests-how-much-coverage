@@ -507,12 +507,18 @@ class CoverageCommand(RecordingCommand):
         """Measure and save the coverage."""
         from lesstests.coverage.restcov import SuiteCoverage
         from lesstests.coverage.values import ParameterValues
+        from lesstests.previous import PreviousResults
         from lesstests.record.recording import Recording
 
         recording = Recording(args.recording.resolve())
         restcov = RestCovOption.restcov(args, recording.meta())
-        coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
-        coverage.save(recording.folder / "coverage" / "coverage.json")
+        out = recording.folder / "coverage"
+        if (out / "coverage.json").is_file() or (out / ParameterValues.FILE).is_file():
+            previous = PreviousResults(out)
+            for name in ("coverage.json", ParameterValues.FILE, "suite", "tests"):
+                previous.keep(out / name)
+        coverage = SuiteCoverage.measure(recording, restcov, out)
+        coverage.save(out / "coverage.json")
         counter = ParameterValues.for_recording(recording)
         if counter is None:
             print("No API description at the path the recording names, so parameter values are not counted")
@@ -869,7 +875,7 @@ class BenchCommand:
         if code is not None:
             kept = BenchCode.count(code, Benchmark.dumps(out, runs), VersionPlan.ORIGINAL)
             (out / "code-coverage.json").write_text(json.dumps(kept.to_dict(), indent=1), encoding="utf-8")
-        report = BenchReport(plan, runs, Benchmark.repeated(out), kept).markdown()
+        report = BenchReport(plan, runs, Benchmark.repeated(out, args.rounds), kept).markdown()
         (out / "report.md").write_text(report, encoding="utf-8")
         print(report)
 

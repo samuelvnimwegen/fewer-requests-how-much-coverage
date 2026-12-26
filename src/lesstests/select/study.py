@@ -16,6 +16,7 @@ from lesstests.coverage.jacoco import CodeKept
 from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.api import ApiDescription
+from lesstests.previous import PreviousResults
 from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
@@ -34,6 +35,14 @@ from lesstests.subject.java import JavaTest, Outcome
 
 class SelectionLogs:
     """Keep the exact input of each successful RESTCov check in one file."""
+
+    @staticmethod
+    def prepare(out: Path) -> None:
+        """Keep older budgets and their reports separate from the current selection."""
+        if (out / "selection.json").is_file():
+            previous = PreviousResults(out)
+            for name in ("selection.json", "report.md", "code-lost.md", "logs", "restcov"):
+                previous.keep(out / name)
 
     @staticmethod
     def pack(logs: Path) -> None:
@@ -197,6 +206,7 @@ class SelectionStudy:
         Returns:
             The smaller suites.
         """
+        SelectionLogs.prepare(out)
         records = self._recording.records()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
@@ -358,6 +368,7 @@ class CoverStudy:
         original = (self._coverage, self._recording.records())
         plan = VersionPlanner(api, original, self._recording.failures()).plan(options, passing_only)
         selected = plan.versions[1]
+        SelectionLogs.prepare(out)
         logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
         if selected.tests and self._restcov.measure(logs, out / "restcov" / "cover").items() != selected.coverage:
             raise ValueError("RESTCov and the joined items differ for Select")

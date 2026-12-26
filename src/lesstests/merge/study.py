@@ -304,8 +304,38 @@ class PlanStudy:
         if self._code is not None:
             self._code.annotate(plan)
         recording = str(self._recording.folder)
-        folder.save_meta({**meta, "recording": recording, "copy": str(self._recording.project_folder)})
+        facts = {**meta, "recording": recording, "copy": str(self._recording.project_folder)}
+        self._check_previous(folder, plan, facts)
+        folder.save_meta(facts)
         single = sum(record.requests == 1 for record in records)
         note = f"{single} of {len(records)} tests sent exactly one request."
         folder.save_plan(plan, note)
         return (folder.folder / "plan.md").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _check_previous(folder: MergeFolder, plan: VersionPlan, facts: dict[str, Any]) -> None:
+        """Protect real merge and benchmark results before replacing the plan.
+
+        Raises:
+            ValueError: If the folder has a merge or measurements of a different plan.
+        """
+        out = folder.folder
+        if any((out / name).exists() for name in ("merges.json", "merged", "rounds")):
+            raise ValueError(f"{out} holds merge results. Pick another --out folder.")
+        bench = out / "bench"
+        if not bench.is_dir() or not any(bench.iterdir()):
+            return
+        schedule = {version.name: [test.id for test in version.tests] for version in plan.versions}
+        saved = bench / "runs" / "plan.json"
+        try:
+            previous = folder.plan()
+            if (
+                json.loads(saved.read_text(encoding="utf-8")) == schedule
+                and folder.meta() == facts
+                and previous.versions == plan.versions
+                and previous.settings() == plan.settings()
+            ):
+                return
+        except (OSError, KeyError, TypeError, ValueError):
+            pass
+        raise ValueError(f"{out} holds benchmark results for another or unknown plan. Pick another --out folder.")

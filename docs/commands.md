@@ -105,7 +105,12 @@ uv run lesstests join --run runs/meili
 
 ## select
 
+Repeating `select` moves the previous selection, report and measured logs into a `previous-*` folder.
+Only the new budgets appear in the current selection folder.
+
 `select` reuses the saved coverage until the recording changes.
+Repeating `coverage` moves the previous measurements and parameter counts into a `previous-*` folder.
+The recording and server coverage dumps stay in place.
 
 | Option | What it does |
 |---|---|
@@ -317,9 +322,15 @@ The file is checked when it is read. The command stops and names what is wrong w
 
 ## plan
 
+Use another output folder if it already holds merge results or a benchmark of another plan.
+You can repeat the same plan over a matching benchmark.
+
 `plan` takes `--out` and writes the folder `bench` reads, with Original and Select only.
 
 ## bench
+
+When you resume, the old report moves to a `previous-*` folder. Saved runs and coverage dumps
+stay in place. The report counts failed attempts only for the rounds you requested.
 
 `bench --plan` reads a folder of `merge` or `plan`. `--merge` still works.
 

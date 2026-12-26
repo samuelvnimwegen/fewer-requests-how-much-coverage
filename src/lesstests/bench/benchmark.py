@@ -17,6 +17,7 @@ from lesstests.coverage.jacoco import CodeKept, NoServerCoverage, ServerCoverage
 from lesstests.coverage.restcov import CoverageSet, RestCov
 from lesstests.http.api import ApiDescription, ValueItem
 from lesstests.http.exchange import Exchange
+from lesstests.previous import PreviousResults
 from lesstests.record.recording import RestCovLogFolder
 from lesstests.subject.java import JavaTest, SuiteRun
 from lesstests.subject.service import Service
@@ -145,7 +146,12 @@ class Benchmark:
         Returns:
             Every counted run.
         """
+        existing = (out / "runs" / "plan.json").is_file()
         self._claim(out)
+        if existing:
+            previous = PreviousResults(out)
+            for name in ("report.md", "code-coverage.json"):
+                previous.keep(out / name)
         schedule: list[tuple[SuiteVersion, int, int, Path, BenchRun | None]] = []
         for number in range(1, rounds + 1):
             for position, version in enumerate(self._order(number), start=1):
@@ -200,13 +206,17 @@ class Benchmark:
         agent.write_text(json.dumps({"code_coverage": self._code.on}), encoding="utf-8")
 
     @staticmethod
-    def repeated(out: Path) -> int:
+    def repeated(out: Path, rounds: int | None = None) -> int:
         """Count the runs that had to be repeated because their suite never started.
 
         Returns:
             The number of failed attempts on disk.
         """
-        return len(list((out / "runs" / "failed").glob("*.json")))
+        failed = (out / "runs" / "failed").glob("*.json")
+        if rounds is None:
+            return sum(1 for _ in failed)
+        prefixes = tuple(f"round-{number}-" for number in range(1, rounds + 1))
+        return sum(path.name.startswith(prefixes) for path in failed)
 
     def _started(self, version: SuiteVersion, number: int, position: int, out: Path) -> BenchRun:
         """Run a version until its suite really starts, keeping every failed attempt.

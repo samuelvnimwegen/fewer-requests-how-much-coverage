@@ -390,3 +390,32 @@ def test_a_failed_warmup_stops_the_service(tmp_path: Path) -> None:
     with pytest.raises(RuntimeError, match="warmup failed"):
         benchmark.run(tmp_path, rounds=1)
     benchmark._service.stop.assert_called_once()
+
+
+def test_shorter_benchmark_counts_only_its_rounds_and_retains_later_evidence(tmp_path: Path) -> None:
+    benchmark, _, _ = _bench(tmp_path)
+    benchmark.run(tmp_path, 2, warmup=0)
+    failed = tmp_path / "runs" / "failed"
+    failed.mkdir()
+    for number in (1, 2, 10):
+        (failed / f"round-{number}-original-attempt-1.json").write_text("{}")
+    saved = tmp_path / "runs" / "round-2-original.json"
+    previous = saved.read_bytes()
+    benchmark.run(tmp_path, 1, warmup=0)
+    assert Benchmark.repeated(tmp_path, 1) == 1
+    assert Benchmark.repeated(tmp_path, 2) == 2
+    assert Benchmark.repeated(tmp_path) == 3
+    assert saved.read_bytes() == previous
+
+
+def test_broken_extension_leaves_no_current_benchmark_report(tmp_path: Path) -> None:
+    benchmark, _, _ = _bench(tmp_path)
+    benchmark.run(tmp_path, 1, warmup=0)
+    report = tmp_path / "report.md"
+    report.write_text("# Benchmark\n")
+    benchmark._runner = Mock()
+    benchmark._runner.run_suite.side_effect = RuntimeError("stopped")
+    with pytest.raises(RuntimeError, match="stopped"):
+        benchmark.run(tmp_path, 2, warmup=0)
+    assert not report.exists()
+    assert (tmp_path / "runs/round-1-original.json").is_file()
