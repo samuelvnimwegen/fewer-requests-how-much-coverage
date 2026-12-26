@@ -65,9 +65,11 @@ final class SuiteMark {
         mark.test = id;
         mark.end = mark.start;
         mark.outcome = Outcome.omitted;
-        // JUnit discovery can write omitted rows before the plan starts.
-        if (!active) begin();
+        // Surefire can discover methods in a process that never starts a test plan.
+        boolean discovery = !active;
+        if (discovery) begin();
         mark.write();
+        if (discovery) finish();
         return true;
     }
 
