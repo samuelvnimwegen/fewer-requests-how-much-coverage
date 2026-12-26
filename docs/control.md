@@ -101,6 +101,7 @@ test that makes calls. For table tests put it inside each `t.Run` callback,
 leaving the parent unmarked. Keep the final parentheses. The hook starts
 immediately, catches and rethrows a panic in the test body and marks the outcome
 after later `t.Cleanup` functions. It does nothing in a normal run.
+Use an installed Go 1.17 or newer. The `go` line in `go.mod` can be older.
 
 ```go
 func TestPets(t *testing.T) {
