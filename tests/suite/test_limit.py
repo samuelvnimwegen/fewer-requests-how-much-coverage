@@ -33,6 +33,10 @@ def test_limited_cover_is_verified_and_labelled_everywhere(
         return _result(1, [1, 1, 0])
 
     args = _args(tmp_path)
+    # The smaller cover needs an extra request, so the timed list must stay.
+    recording = SuiteRecording.load(tmp_path / "suite.jsonl")
+    recording.calls.append(Call("c", "GET", "/b", 200))
+    recording.save(tmp_path / "suite.jsonl")
     with monkeypatch.context() as patch:
         patch.setattr(selection, "milp", stop)
         cli.main([*args, "--solver-seconds", "0.5"])
@@ -204,3 +208,76 @@ def test_request_timeout_does_not_certify_an_expensive_incumbent(
     cli.main([*args, "--solver-seconds", "1"])
     assert (tmp_path / "out" / "cover.txt").read_text() == "b\n"
     assert "The request count may still improve." in capsys.readouterr().out
+
+
+def test_smaller_timed_cover_is_still_unproven(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: _result(1, [1, 1, 0]))
+    cli.main([*_args(tmp_path), "--solver-seconds", "1"])
+    out = tmp_path / "out"
+    assert (out / "cover.txt").read_text() == "c\n"
+    pick = json.loads((out / "reduction.json").read_text())["picks"]["cover"]
+    assert pick["tests"] == 1 and pick["requests"] == 2
+    assert pick["proven"] is False
+    assert "not proven smallest" in (out / "report.md").read_text()
+
+
+@pytest.mark.parametrize(
+    ("fields", "incumbent", "expected", "greedy_size"),
+    [
+        (["1234", "125", "346"], [1, 1, 1], ["c", "b"], 2),  # The first greedy choice becomes redundant.
+        (["03456", "01356", "01346", "02567", "1235"], [0, 0, 1, 1, 0], ["d", "c"], 3),
+        (["12", "12", "34"], [0, 1, 1], ["c", "b"], 2),  # Keep the incumbent on a tie.
+    ],
+)
+def test_timed_cover_respects_run_order_and_never_takes_a_worse_list(
+    fields: list[str], incumbent: list[float], expected: list[str], greedy_size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite.pick import SuitePicker
+
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: _result(1, incumbent))
+    tests = list("abcde"[: len(fields)])
+    calls = [
+        Call(t, "GET", "/x", 200, answer_body=json.dumps(dict.fromkeys(names, 1)).encode())
+        for t, names in zip(tests, fields, strict=True)
+    ]
+    recording = SuiteRecording(tests[::-1], dict.fromkeys(tests, "passed"), calls)
+    picker = SuitePicker(recording, solver_seconds=1)
+    assert len(picker.remaining.greedy(picker.requests)) == greedy_size
+    pick = picker.pick(selection.CoverBudget())
+    assert pick.tests == expected
+    assert "not proven smallest" in pick.warning
+
+
+def test_keep_counts_against_the_improved_timed_cover(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    keep = tmp_path / "must.txt"
+    keep.write_text("a\n")
+    answers = iter([_result(1, [1, 0]), _result(1, [1, 1, 0])])
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: next(answers))
+    cli.main([*_args(tmp_path), "--keep", str(keep), "--solver-seconds", "1"])
+    pick = json.loads((tmp_path / "out" / "reduction.json").read_text())["picks"]["cover"]
+    assert pick["only_keep"] == 1
+    assert (tmp_path / "out" / "cover.txt").read_text() == "b\na\n"
+
+
+def test_no_greedy_pass_when_the_solver_proves_the_count(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.suite.pick import RemainingItems
+
+    def unexpected(*args: Any) -> None:
+        pytest.fail("A proven count needs no greedy pass")
+
+    monkeypatch.setattr(RemainingItems, "greedy", unexpected)
+    cli.main(_args(tmp_path))
+    answers = iter([_result(0, [0, 0, 1]), _result(1)])
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: next(answers))
+    cli.main([*_args(tmp_path), "--solver-seconds", "1"])
+
+
+def test_greedy_cannot_hide_an_invalid_timed_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args = _args(tmp_path)
+    recording = SuiteRecording.load(tmp_path / "suite.jsonl")
+    recording.calls.append(Call("c", "GET", "/missing", 200))
+    recording.save(tmp_path / "suite.jsonl")
+    monkeypatch.setattr(selection, "milp", lambda *a, **kw: _result(1, [1, 1, 0]))
+    with pytest.raises(SystemExit, match="cover every item"):
+        cli.main([*args, "--solver-seconds", "1"])
+    assert not (tmp_path / "out" / "cover.txt").exists()

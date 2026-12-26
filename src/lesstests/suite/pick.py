@@ -1,13 +1,15 @@
 """Pick the tests of a smaller suite from a recording of any framework."""
 
+import heapq
 import json
 import math
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lesstests.coverage.traffic import Item
 from lesstests.privacy import write_private
 from lesstests.select.selection import (
     Budget,
@@ -78,6 +80,42 @@ class RemainingItems:
     per_test: dict[str, ItemSet]
     tests: list[str]
 
+    def greedy(self, requests: dict[str, int]) -> list[str]:
+        """Take the largest gain first, then remove redundant tests in reverse order.
+
+        Returns:
+            A cover in selection order, breaking ties by request count and test id.
+        """
+        witnesses: dict[Item, list[str]] = defaultdict(list)
+        gains = {test: len(reached.items) for test, reached in self.per_test.items()}
+        for test, reached in self.per_test.items():
+            for item in reached.items:
+                witnesses[item].append(test)
+        queue = [(-gain, requests[test], test) for test, gain in gains.items()]
+        heapq.heapify(queue)
+        chosen = []
+        while witnesses:
+            previous, cost, test = heapq.heappop(queue)
+            # Gains only fall. Refresh a stale upper bound when it reaches the front.
+            if gains[test] != -previous:
+                if gains[test]:
+                    heapq.heappush(queue, (-gains[test], cost, test))
+                continue
+            chosen.append(test)
+            for item in self.per_test[test].items:
+                for other in witnesses.pop(item, ()):
+                    gains[other] -= 1
+
+        counts = Counter(item for test in chosen for item in self.per_test[test].items)
+        keep = []
+        for test in reversed(chosen):
+            items = self.per_test[test].items
+            if all(counts[item] > 1 for item in items):
+                counts.subtract(items)
+            else:
+                keep.append(test)
+        return keep[::-1]
+
     def choose(
         self, budget: Budget | CoverBudget, requests: dict[str, int], fixed: int, seconds: float | None
     ) -> CoverSolution[str]:
@@ -91,7 +129,19 @@ class RemainingItems:
         """
         if isinstance(budget, CoverBudget):
             target = ItemSet(frozenset(item for reached in self.per_test.values() for item in reached.items))
-            return SmallestCover().solve(self.per_test, requests, target, seconds=seconds)
+            solution = SmallestCover().solve(self.per_test, requests, target, seconds=seconds)
+            bound = solution.lower_bound
+            if bound is None or bound >= len(solution.tests):
+                return solution
+            # A different cover must never hide an invalid solver result.
+            if {item for t in solution.tests for item in self.per_test[t].items} != target.items:
+                return solution
+            alternative = self.greedy(requests)
+            if not bound <= len(alternative) < len(solution.tests):
+                return solution
+            if sum(requests[t] for t in alternative) > sum(requests[t] for t in solution.tests):
+                return solution
+            return CoverSolution(alternative, bound)
         size = budget.size(len(self.tests) + fixed)
         if fixed > size:
             raise ValueError(
