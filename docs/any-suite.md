@@ -15,6 +15,7 @@ Review `report.md`, `report.html` and `looks.md` before sharing. A cell marked `
 a labelled credential or repeats a value from a named query, JSON or form field in this recording.
 The tool recognises Authorization, Proxy-Authorization, Cookie, Set-Cookie, API-Key, X-API-Key,
 password, passwd, secret, clientSecret, token, accessToken, refreshToken, idToken and authToken.
+Nested names such as `user[password]`, `token[0]` and `user.password` count too.
 Values with fewer than eight characters, numbers, booleans and credential names only match
 a whole command, mode, test id or path segment. Longer values can match inside text.
 Case does not matter for field names. Word separators can be hyphens or underscores. Messages also hide labelled

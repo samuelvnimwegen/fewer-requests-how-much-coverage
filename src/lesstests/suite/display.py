@@ -5,13 +5,16 @@ import re
 from typing import Any
 from urllib import parse
 
-from lesstests.privacy import CREDENTIAL, message
+from lesstests.privacy import CREDENTIAL, NESTED_CREDENTIAL, message
 from lesstests.suite.forms import PartHeader
 from lesstests.suite.layout import Call, SuiteRecording, SuiteSource
 
 
 class Display:
     """Remember values that may turn up again as a command, mode, path or test id."""
+
+    # A script or page with a `=` is no form, and its words would hide ordinary text.
+    _code = re.compile(rb"[\r\n;<>(){}\"']")
 
     def __init__(self, recording: SuiteRecording | None = None, source: SuiteSource | None = None) -> None:
         """Read the recorded fields without changing the items or the runner ids."""
@@ -36,7 +39,7 @@ class Display:
 
     def _pairs(self, pairs: list[tuple[str, str]]) -> None:
         for name, value in pairs:
-            if CREDENTIAL.fullmatch(name) and value:
+            if value and NESTED_CREDENTIAL.search(name):
                 self._remember(value)
 
     def _multipart(self, data: bytes) -> None:
@@ -48,7 +51,7 @@ class Display:
                 if end < 0:
                     continue
                 names = PartHeader.read(header[0].rstrip(b"\r") + b"\r\n\r\n").possible_names
-                if any(map(CREDENTIAL.fullmatch, names)):
+                if any(map(NESTED_CREDENTIAL.search, names)):
                     start, limit = end + 2 * len(line), end
                     stop = data.find(line + b"--", start)
                     self._remember(data[start : stop if stop >= 0 else None].decode("utf-8", "replace"))
@@ -59,14 +62,9 @@ class Display:
         # ASCII separators cannot split a UTF-8 character. Decode only values with a credential name.
         for field in data.split(b"&"):
             name, _, value = field.partition(b"=")
-            if not value:
+            if not value or self._code.search(name):
                 continue
-            try:
-                label = name.decode("utf-8")
-            except UnicodeDecodeError:
-                # The replacement character in the decoded name cannot match CREDENTIAL.
-                continue
-            if CREDENTIAL.fullmatch(parse.unquote_plus(label)):
+            if NESTED_CREDENTIAL.search(parse.unquote_plus(name.decode("utf-8", "replace"))):
                 self._remember(parse.unquote_plus(value.decode("utf-8", "replace")))
 
     def _json(self, root: Any) -> None:
@@ -77,7 +75,7 @@ class Display:
                 for name, child in value.items():
                     if hidden:
                         self._remember(name)
-                    pending.append((child, hidden or bool(CREDENTIAL.fullmatch(name))))
+                    pending.append((child, hidden or bool(NESTED_CREDENTIAL.search(name))))
             elif isinstance(value, list):
                 pending.extend((child, hidden) for child in value)
             elif hidden and value is not None:
