@@ -171,7 +171,9 @@ def test_the_connection_stays_usable_after_a_slow_upload() -> None:
         assert _until(client, b"no").startswith(b"HTTP/1.1 200")
         assert _rows(log) == [(200, b"verylate")]
         client.sendall(b"BAD\r\n\r\n")
-        assert client.recv(4096).startswith(b"HTTP/1.1 400")
+
+        # Python 3.12 answers a line without a version in the HTTP/0.9 form, so there is no status line.
+        assert b"400" in client.recv(4096)
 
 
 @pytest.mark.parametrize("rest", [b"", b"zz\r\n"])
