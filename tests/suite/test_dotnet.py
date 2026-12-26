@@ -91,6 +91,21 @@ def test_dotnet_rejects_a_capture_error_even_if_all_the_tests_passed(tmp_path: P
         Dotnet(events, _results(tmp_path), 0)
 
 
+def test_a_caught_call_error_keeps_its_test_and_the_other_calls(tmp_path: Path) -> None:
+    events = _events(tmp_path)
+    rows = events.read_text().splitlines(keepends=True)
+    rows.insert(4, '{"ns":5,"method":"POST","target":"/q","request_body":"YWJj","error":"No HTTP response"}\n')
+    events.write_text("".join(rows).replace('"ns":5}', '"ns":6}'))
+    Dotnet(events, _results(tmp_path), 0).save(tmp_path / "run")
+    join = SuiteJoin.read(tmp_path / "run/marks.jsonl")
+    calls = join.run_folder(tmp_path / "run").calls
+    assert [(call.method, call.target, call.status, call.request_body) for call in calls] == [
+        ("GET", "/p", 200, b""),
+        ("POST", "/q", None, b"abc"),
+    ]
+    assert join.unanswered == 1
+
+
 def test_existing_recording_is_refused_before_running_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import sys
 

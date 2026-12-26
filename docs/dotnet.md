@@ -28,7 +28,9 @@ Use a new folder. To record part of the project, add a VSTest filter such as
 `--filter FullyQualifiedName~Conduit.IntegrationTests.ApiTests`. Wait for every
 call in its test method. Calls from constructors and fixture cleanup are outside
 the marks. Overlapping tests and inconsistent TRX results stop the recording.
-Only clients you changed record calls. Keep the files private.
+Only clients you changed record calls. Keep the files private. A call that ends in an
+exception, a timeout or a cancellation is kept without an answer and counts as unanswered.
+Run `--install` again in a project with an older `LessTests.cs`, after you remove the old file.
 
 In xUnit, one id covers every row of a theory. A failure in any row excludes the method.
 Skipped cases leave no mark. Use ordinary namespace, class and method names.

@@ -116,9 +116,10 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
                 if (!active) { Write(new { error = "HTTP outside a test method." }); }
                 pending++;
             }
+            byte[] upload = null!;
             try
             {
-                var upload = request.Content == null ? [] : await request.Content.ReadAsByteArrayAsync(token);
+                upload = request.Content == null ? [] : await request.Content.ReadAsByteArrayAsync(token);
                 var response = await base.SendAsync(request, token);
                 var answer = await response.Content.ReadAsByteArrayAsync(token);
                 lock (Gate) { Write(new {
@@ -129,7 +130,11 @@ public sealed class MarkAttribute : BeforeAfterTestAttribute
             }
             catch
             {
-                lock (Gate) { Write(new { error = "HTTP recording failed. Check the test log." }); }
+                // A test can expect the exception of the API or its own timeout. Keep the call without an answer.
+                lock (Gate) { Write(new {
+                    ns = Now(), method = request.Method.Method, target = request.RequestUri!.PathAndQuery,
+                    error = "No HTTP response", request_body = upload, incomplete_upload = upload == null
+                }); }
                 throw;
             }
             finally
