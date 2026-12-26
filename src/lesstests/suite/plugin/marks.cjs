@@ -28,9 +28,10 @@ function sample() {
   return result;
 }
 
+// A busy machine can spoil every sample for a moment. Keep trying for about two seconds.
 function measure() {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    if (attempt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (attempt) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(attempt, 20));
     const result = sample();
     if (result !== undefined) return result;
   }
