@@ -13,6 +13,12 @@ from lesstests.suite.watch import Watch
 # Reproduce Deno's parent and step reports without installing a runtime or a service.
 DENO = r"""#!/usr/bin/env node
 const fs = require("node:fs");
+// Deno's Node compatibility layer also applies the append mode to an existing file.
+const append = fs.appendFileSync;
+fs.appendFileSync = (path, data, options) => {
+  append(path, data, options);
+  if (path === process.env.LESSTESTS_EXCHANGES) fs.chmodSync(path, options?.mode ?? 0o666);
+};
 const args = process.argv;
 const file = args.at(-1);
 const tests = [];
@@ -26,6 +32,10 @@ let attempt = 0;
 Deno.test(title, {retry: 1}, async t => {
   fs.appendFileSync("ran", "first\n");
   if (!(attempt++)) throw Error("retry");
+  if (process.env.LESSTESTS_FETCH) {
+    const handle = require(process.env.LESSTESTS_FETCH)(() => new Response("ok"));
+    await handle(new Request("http://localhost/pets"));
+  }
   await t.step("child", () => {});
 });
 Deno.test({name: title, fn() { fs.appendFileSync("ran", "second\n") }});
@@ -68,6 +78,8 @@ def deno(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def test_deno_selects_one_duplicate_and_keeps_steps_inside_parent(deno: list[str]) -> None:
     subprocess.run([*deno, "--in-process", "run", "--", "api.ts"], check=True, timeout=10)
+    assert Path("run/exchanges.jsonl").stat().st_size > 0
+    assert stat.S_IMODE(Path("run/exchanges.jsonl").stat().st_mode) == 0o600
     rows = [json.loads(line) for line in Path("run/marks.jsonl").read_text().splitlines()]
     first, second = [f"deno#api.ts/same%20%3E%20name@{n}" for n in (1, 2)]
     assert [row["test"] for row in rows] == [first, first, second]

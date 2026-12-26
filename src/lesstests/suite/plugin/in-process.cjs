@@ -83,7 +83,7 @@ exports.start = function (now) {
         if (row.incomplete_upload) row.incomplete = true;
         else row.error = error || "Incomplete fetch answer";
       }
-      fs.appendFileSync(output, JSON.stringify(row) + "\n");
+      fs.appendFileSync(output, JSON.stringify(row) + "\n", { mode: 0o600 });
     }
     async function body(message) {
       if (!message.body) return "";
@@ -193,7 +193,7 @@ exports.start = function (now) {
         row.status = response.statusCode;
         row.answer_body = response._hasBody ? Buffer.concat(answer).toString("base64") : "";
       }
-      fs.appendFileSync(output, JSON.stringify(row) + "\n");
+      fs.appendFileSync(output, JSON.stringify(row) + "\n", { mode: 0o600 });
     }
     pending.add(finish);
     response.once("close", () => finish("Response closed early"));
