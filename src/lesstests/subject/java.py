@@ -119,10 +119,10 @@ class JavaSuite:
     """The TestNG tests in one package of a Maven project, such as `generations.single_agent`."""
 
     _PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
-    _TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([\w$]+)\b[^;{}]*\{")
+    _TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([\w$]+)(?![\w$])[^;{}]*\{")
     TEST_METHOD = re.compile(
         r"@Test\b(?P<args>\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*"
-        r"public\s+(?:final\s+)?void\s+(?P<name>\w+)\s*\("
+        r"public\s+(?:final\s+)?void\s+(?P<name>[\w$]+)\s*\("
     )
     _CLASS_TEST = re.compile(
         r"@Test\b(?:\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*(?:public\s+)?(?:(?:final|abstract)\s+)*class\b"

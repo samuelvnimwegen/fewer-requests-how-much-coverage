@@ -86,3 +86,23 @@ def test_unrequested_nested_test_does_not_count_as_traffic_of_its_parent(tmp_pat
     with pytest.raises(ValueError, match=r"sample.Api\$Nested.extra"):
         launcher.outcomes(tmp_path, [outer])
     assert launcher.outcomes(tmp_path, [outer, inner]) == {outer: Outcome.PASSED, inner: Outcome.PASSED}
+
+
+def test_dollar_sign_is_part_of_a_java_identifier(tmp_path: Path) -> None:
+    suite, _ = _source(
+        tmp_path,
+        """
+        public class Api {
+            public static class Nested { @Test public void fetch() {} }
+            public static class Nested$ {
+                @Test public void fetch() {}
+                @Test public void fetch$more() {}
+            }
+        }
+        """,
+    )
+    assert suite.tests() == [
+        JavaTest("sample.Api$Nested", "fetch"),
+        JavaTest("sample.Api$Nested$", "fetch"),
+        JavaTest("sample.Api$Nested$", "fetch$more"),
+    ]
