@@ -148,9 +148,9 @@ class Marks {
     this.stop?.();
     // Some runners never start the children of a skipped suite.
     const seen = new Set();
-    for (const { test } of this.rows) {
-      if (seen.has(test)) this.sources.delete(test);
-      seen.add(test);
+    for (const row of this.rows) {
+      if (seen.has(row.test)) this.sources.delete(row.test);
+      seen.add(row.test);
     }
     for (const [test, id] of this.ids) {
       if (!seen.has(id)) this.end(test, "skipped");
