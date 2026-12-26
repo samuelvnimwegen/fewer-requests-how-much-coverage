@@ -552,6 +552,12 @@ produce another pick. This comparison takes an extra selection per budget.
 The minimum loss and tests needed for full coverage in the report include
 the required tests.
 
+### How stable is a pick?
+
+A second recording can keep different tests even when the item counts stay the same.
+For example, an optional answer field may appear in a different test. To check a pick,
+record twice from the same starting state and compare the test ids in both `cover.txt` files.
+
 ## Reading the report
 
 ```bash
