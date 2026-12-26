@@ -6,7 +6,7 @@ See [the full run](commands.md#a-full-run) for the commands after setup.
 
 ## Workflow
 
-This workflow runs on the PetStore, VAmPI, Restful Booker and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract.
+This workflow runs on the PetStore, VAmPI, Restful Booker and Google Drive suites of Besjes et al. and on the integration tests of Apache Fineract. PetStore, VAmPI and Restful Booker also support [EvoMaster suites](commands.md#record) with JUnit 5 under Maven.
 
 ```mermaid
 flowchart LR

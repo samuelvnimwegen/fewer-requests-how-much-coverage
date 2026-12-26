@@ -8,7 +8,7 @@ from lesstests.record.proxy import RecordingProxy
 from lesstests.subject.java import JvmSettings, MavenProject
 from lesstests.subject.lane import Lane
 from lesstests.subject.service import DatabaseService, DockerService
-from lesstests.subject.subjects import FINERACT, GOOGLE_DRIVE, PETSTORE, Runners
+from lesstests.subject.subjects import FINERACT, GOOGLE_DRIVE, PETSTORE, Runners, SuiteCatalog
 
 
 @pytest.mark.parametrize("number", [0, 1, 2])
@@ -109,3 +109,9 @@ def test_default_lane_keeps_original_resources(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.delenv("LESSTESTS_LANE", raising=False)
     assert Lane.current().port(8092) == 8092
     assert Lane.current().name("lesstests-fineract") == "lesstests-fineract"
+
+
+def test_evomaster_refuses_a_lane_that_needs_the_testng_listener(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LESSTESTS_LANE", "1")
+    with pytest.raises(ValueError, match="LESSTESTS_LANE=0"):
+        SuiteCatalog.subject("petstore", "evomaster").connect({})

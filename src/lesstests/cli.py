@@ -140,9 +140,9 @@ class JaCoCoOption:
         if not recording.has_code_coverage:
             return None
         from lesstests.coverage.code import RecordingCode
-        from lesstests.subject.subjects import SUBJECTS
+        from lesstests.subject.subjects import SuiteCatalog
 
-        subject = SUBJECTS[recording.meta()["subject"]]
+        subject = SuiteCatalog.recorded(recording.meta())
         code = RecordingCode.of(recording, cls.jacoco(args), subject.server_code)
         if check and code is not None:
             code.check()
@@ -195,9 +195,9 @@ class RecordCommand:
             SystemExit: If code coverage was asked for a subject without a server the tool runs.
         """
         from lesstests.record.recording import Recorder, Recording
-        from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
+        from lesstests.subject.subjects import Runners, SuiteCatalog
 
-        subject = SUBJECTS[args.subject]
+        subject = SuiteCatalog.subject(args.subject, args.suite)
         jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
         if jacoco is not None and subject.server_code is None:
             raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
@@ -700,14 +700,14 @@ class BenchCommand:
         from lesstests.http.api import ApiDescription
         from lesstests.merge.study import MergeFolder
         from lesstests.record.recording import Recording
-        from lesstests.subject.subjects import SUBJECTS, Runners
+        from lesstests.subject.subjects import Runners, SuiteCatalog
 
         folder = MergeFolder(args.plan.resolve())
         out = (args.out or folder.folder / "bench").resolve()
         meta = folder.meta()
         restcov = RestCovOption.restcov(args, meta)
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        subject = SUBJECTS[meta["subject"]]
+        subject = SuiteCatalog.recorded(meta)
         code = None
         if meta.get("code_coverage") and not args.no_code_coverage:
             code = JaCoCoOption.recording_code(args, Recording(Path(meta["recording"])))
@@ -875,14 +875,14 @@ class CasesCommand:
         from lesstests.cases.origins import RunIds
         from lesstests.cases.run import LostCases, RecordingCases
         from lesstests.record.recording import Recording
-        from lesstests.subject.subjects import SUBJECTS
+        from lesstests.subject.subjects import SUBJECTS, SuiteCatalog
 
         recordings = [Recording(path.resolve()) for path in (args.original, args.new)]
         for recording in recordings:
             if not recording.has_meta and not recording.tests_folder.is_dir():
                 raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
         name = args.subject or self.subject(recordings[0])
-        origins = SUBJECTS[name].case_origins if name in SUBJECTS else RunIds
+        origins = SuiteCatalog.subject(name, None).case_origins if name in SUBJECTS else RunIds
         try:
             original, new = (RecordingCases.read(recording, origins) for recording in recordings)
         except ValueError as error:
