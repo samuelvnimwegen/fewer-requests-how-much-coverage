@@ -474,6 +474,12 @@ class SmallestCover:
         if not cheapest.success:
             if seconds is not None and getattr(cheapest, "status", None) == 1:
                 values = cheapest.x if cheapest.x is not None else fewest_tests.x
-                return CoverSolution(chosen(values), size)
+                kept = chosen(values)
+                # The count is proven. No cover of that size can beat the cheapest test in every place.
+                floor = size * min(requests[test] for test in tests)
+                first = chosen(fewest_tests.x)
+                if all(len(pick) == size and sum(requests[t] for t in pick) == floor for pick in (first, kept)):
+                    return CoverSolution(kept)
+                return CoverSolution(kept, size)
             raise RuntimeError(f"The request program failed: {cheapest.message}")
         return CoverSolution(chosen(cheapest.x))
