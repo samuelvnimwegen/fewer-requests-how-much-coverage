@@ -1,0 +1,7 @@
+# Licence scope
+
+Copyright 2026 Samuel van Nimwegen.
+
+The study's own code is under the [MIT License](notices/MIT.txt). This includes the study scripts and the study changes in the Booker patch. The study's own data, masked recordings and text are under [Creative Commons Attribution 4.0 International](notices/CC_BY_4.txt). Use the attribution in that notice.
+
+Third party suite sources, text fixtures, notices and dependencies retain their own terms. See [Component notices](NOTICE.md). Where a file contains both study changes and upstream material, the study grant covers only the study's contribution.

@@ -1,0 +1,1097 @@
+"""The `lesstests` command line: one class per subcommand."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import sys
+import traceback
+from importlib.metadata import version
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from lesstests.bench.benchmark import BenchRun
+    from lesstests.cases.run import RecordingCases
+    from lesstests.coverage.code import RecordingCode
+    from lesstests.coverage.jacoco import JaCoCo
+    from lesstests.coverage.restcov import RestCov, SuiteCoverage
+    from lesstests.record.proxy import Address
+    from lesstests.record.recording import RecordedTest, Recording
+    from lesstests.select.selection import Budget, CoverBudget, CoverOptions
+
+
+class Command(Protocol):
+    """One subcommand of the command line."""
+
+    name: str
+    help: str
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the command's arguments."""
+        ...
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Do the work."""
+        ...
+
+
+class EnvFile:
+    """A file of `NAME=value` lines, such as the OAuth credentials a live suite reads. It never lands in a recording."""
+
+    @staticmethod
+    def add_argument(parser: argparse.ArgumentParser) -> None:
+        """Declare `--env-file`."""
+        parser.add_argument("--env-file", type=Path, help="NAME=value lines the tests read, such as OAuth credentials")
+
+    @staticmethod
+    def read(path: Path | None) -> dict[str, str]:
+        """Read the file. Blank lines and lines that start with `#` count for nothing.
+
+        Returns:
+            The variables, or none when no file was given.
+        """
+        if path is None:
+            return {}
+        found = {}
+        # An editor may save a byte order mark, and a shell file may write `export NAME=value`.
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            stripped = line.strip().removeprefix("export ")
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                name, value = stripped.split("=", 1)
+                found[name.strip()] = value.strip().strip('"').strip("'")
+        return found
+
+
+class RestCovOption:
+    """The `--restcov` argument, and RESTCov pointed at the API description a recording's facts name."""
+
+    @staticmethod
+    def add_argument(parser: argparse.ArgumentParser) -> None:
+        """Declare `--restcov`, which falls back to `LESSTESTS_RESTCOV`."""
+        parser.add_argument(
+            "--restcov",
+            type=Path,
+            default=os.environ.get("LESSTESTS_RESTCOV"),
+            help="path to RESTCov's restcov.py, or set LESSTESTS_RESTCOV",
+        )
+
+    @staticmethod
+    def restcov(args: argparse.Namespace, meta: dict[str, Any]) -> RestCov:
+        """Build RESTCov for the description and base path in the facts.
+
+        Returns:
+            RESTCov, ready to measure.
+
+        Raises:
+            SystemExit: If no path to RESTCov was given.
+        """
+        from lesstests.coverage.restcov import RestCov
+
+        if args.restcov is None:
+            raise SystemExit("Give --restcov or set LESSTESTS_RESTCOV to the path of RESTCov's restcov.py")
+        return RestCov(Path(args.restcov).resolve(), Path(meta["spec"]), base_path=meta.get("restcov_base_path"))
+
+
+class JaCoCoOption:
+    """The `--jacoco` argument: the lib folder of a JaCoCo release, for server code coverage."""
+
+    @staticmethod
+    def add_argument(parser: argparse.ArgumentParser) -> None:
+        """Declare `--jacoco`, which falls back to `LESSTESTS_JACOCO`."""
+        parser.add_argument(
+            "--jacoco",
+            type=Path,
+            default=os.environ.get("LESSTESTS_JACOCO"),
+            help="the folder with jacocoagent.jar and jacococli.jar, or set LESSTESTS_JACOCO",
+        )
+
+    @staticmethod
+    def jacoco(args: argparse.Namespace) -> JaCoCo:
+        """Find JaCoCo.
+
+        Returns:
+            JaCoCo, ready to use.
+
+        Raises:
+            SystemExit: If no folder was given or a jar is missing.
+        """
+        from lesstests.coverage.jacoco import JaCoCo
+
+        if args.jacoco is None:
+            raise SystemExit("Give --jacoco or set LESSTESTS_JACOCO to the lib folder of a JaCoCo release")
+        try:
+            return JaCoCo.at(Path(args.jacoco))
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+
+    @classmethod
+    def recording_code(
+        cls, args: argparse.Namespace, recording: Recording, *, check: bool = True
+    ) -> RecordingCode | None:
+        """Build the code coverage of a recording and optionally check it against JaCoCo.
+
+        Returns:
+            The code coverage, or None when the recording has none.
+        """
+        if not recording.has_code_coverage:
+            return None
+        from lesstests.coverage.code import RecordingCode
+        from lesstests.subject.subjects import SUBJECTS
+
+        subject = SUBJECTS[recording.meta()["subject"]]
+        code = RecordingCode.of(recording, cls.jacoco(args), subject.server_code)
+        if check and code is not None:
+            code.check()
+        return code
+
+
+class Progress:
+    """Console lines for the long running steps."""
+
+    @staticmethod
+    def recorded(number: int, total: int, record: RecordedTest) -> None:
+        """Print one recorded test."""
+        print(f"[{number}/{total}] {record.outcome.value:7} {record.requests:3} requests  {record.test.id}", flush=True)
+
+    @staticmethod
+    def benched(run: BenchRun) -> None:
+        """Print one benchmark run."""
+        print(
+            f"round {run.round:2} {run.version:15} {run.seconds:7.1f} s  {run.requests:4} requests  "
+            f"{len(run.coverage)} items",
+            flush=True,
+        )
+
+
+class RecordCommand:
+    """Runs every test of a suite alone through the proxy and stores the exchanges."""
+
+    name = "record"
+    help = "record every test of a suite alone, through the proxy"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the project, suite and output folder."""
+        from lesstests.subject.subjects import SUBJECTS
+
+        parser.add_argument("--subject", default="petstore", choices=sorted(SUBJECTS))
+        parser.add_argument("--project", type=Path, required=True, help="the Maven or Gradle project of the subject")
+        parser.add_argument("--suite", required=True, help="suite name, like single-agent or multi-agent")
+        parser.add_argument("--out", type=Path, required=True, help="the recording folder")
+        parser.add_argument("--only", help="record only the tests whose id matches this regular expression")
+        parser.add_argument(
+            "--code-coverage", action="store_true", help="run the server with the JaCoCo agent and keep a dump per test"
+        )
+        JaCoCoOption.add_argument(parser)
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Prepare the project, start the service and record.
+
+        Raises:
+            SystemExit: If code coverage was asked for a subject without a server the tool runs.
+        """
+        from lesstests.record.recording import Recorder, Recording
+        from lesstests.subject.subjects import SUBJECTS, Runners, SuiteCatalog
+
+        subject = SUBJECTS[args.subject]
+        jacoco = JaCoCoOption.jacoco(args) if args.code_coverage else None
+        if jacoco is not None and subject.server_code is None:
+            raise SystemExit(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
+        project = args.project.resolve()
+        recording = Recording(args.out.resolve())
+        built = subject.toolchain.project(project, recording.project_folder, subject.overlays(project, args.suite))
+        print(f"Compiling a copy of {project} ...", flush=True)
+        built.prepare()
+        connection = subject.connect(EnvFile.read(args.env_file), jacoco)
+        package = SuiteCatalog.source(subject, args.suite).package
+        suite = subject.toolchain.suite(built, package, connection.settings)
+        runner = Runners.of(subject, built, recording.folder / "testng", connection.settings)
+        reset = subject.reset_policy
+        recorder = Recorder(
+            suite, runner, connection.service, connection.proxy, recording, reset, connection.code, subject.redo_skipped
+        )
+        meta = {
+            "subject": subject.name,
+            "suite": args.suite,
+            "package": package,
+            "project": str(project),
+            "spec": str(subject.spec_path(project, built.workdir)),
+            "restcov_base_path": subject.restcov_base_path,
+            **subject.meta(),
+        }
+        tests = None
+        if args.only is not None:
+            pattern = re.compile(args.only)
+            tests = [test for test in suite.tests() if pattern.search(test.id)]
+            meta["only"] = args.only
+        recorder.run(meta, Progress.recorded, tests)
+        skipped = recording.skipped()
+        if skipped:
+            print(f"{len(skipped)} tests are still skipped:", *(test.id for test in skipped), sep="\n  ", flush=True)
+
+        # Only counting needs the class files, so they come out of the image once the tests ran.
+        connection.code.classes(recording.classes_folder)
+
+
+class WatchCommand:
+    """Record the traffic of a whole suite run of any framework."""
+
+    name = "watch"
+    help = "run a proxy in front of the API and write every request and answer of a suite run"
+
+    @staticmethod
+    def address(text: str) -> Address:
+        """Read `host:port`, or a port alone for this machine.
+
+        Returns:
+            The address.
+
+        Raises:
+            argparse.ArgumentTypeError: If the address lacks a valid port.
+        """
+        from lesstests.record.proxy import Address
+
+        host, _, port = text.rpartition(":")
+        if not port.isdecimal() or int(port) > 65535 or "/" in host or ":" in host:
+            raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
+        return Address(host or "127.0.0.1", int(port))
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the two addresses and the run folder."""
+        parser.add_argument(
+            "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
+        )
+        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument("--out", type=Path, required=True, help="the run folder")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Say how to start the tests once the proxy is listening.
+
+        Raises:
+            SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
+        """
+        from lesstests.suite.watch import Watch
+
+        if not args.upstream.port:
+            raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
+        if args.listen == args.upstream:
+            raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
+        watch = Watch(args.listen, args.upstream, args.out)
+
+        def ready() -> None:
+            print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            print(f"With lesstests installed:\n{watch.installed_pytest}")
+            folder = shlex.quote(str(watch.plugin_folder()))
+            print("Without lesstests in the suite environment:")
+            print(f"PYTHONPATH={folder} python -m pytest {watch.pytest_arguments}", flush=True)
+
+        watch.serve(ready)
+
+
+class JoinCommand:
+    """Join the traffic of a suite run with the times of its tests."""
+
+    name = "join"
+    help = "give every recorded request its test and write the suite recording that `reduce` reads"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the run folder."""
+        parser.add_argument("--run", type=Path, required=True, help="a run folder written by `watch` and the suite")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write `suite.jsonl` and print what it holds.
+
+        Raises:
+            SystemExit: If the suite left no marks file or a required field is invalid.
+        """
+        from lesstests.suite.watch import MARKS, SuiteJoin
+
+        if not (args.run / MARKS).exists():
+            raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
+        try:
+            join = SuiteJoin.read(args.run / MARKS)
+            recording, owned = join.write(args.run)
+        except (KeyError, TypeError) as error:
+            raise SystemExit(
+                f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
+            ) from error
+        passed = sum(recording.passed(test) for test in recording.tests)
+        print(
+            f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
+            f"{recording.unowned} outside every test, {join.unanswered} with no answer."
+        )
+
+
+class RecordingCommand:
+    """A command that works on a finished recording and needs RESTCov."""
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording and RESTCov."""
+        parser.add_argument("--recording", type=Path, required=True, help="a folder made by `lesstests record`")
+        RestCovOption.add_argument(parser)
+        JaCoCoOption.add_argument(parser)
+
+    @staticmethod
+    def coverage(recording: Recording, restcov: RestCov) -> SuiteCoverage:
+        """Reuse the saved coverage while it still belongs to the recording, or measure it again.
+
+        Returns:
+            The coverage.
+        """
+        from lesstests.coverage.restcov import SuiteCoverage
+
+        saved = recording.folder / "coverage" / "coverage.json"
+        coverage = SuiteCoverage.load_if_current(saved, recording)
+        if coverage is None:
+            coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
+            coverage.save(saved)
+        return coverage
+
+
+class CoverageCommand(RecordingCommand):
+    """Measures the coverage of every recorded test with RESTCov."""
+
+    name = "coverage"
+    help = "measure the coverage of every recorded test with RESTCov"
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Measure and save the coverage."""
+        from lesstests.coverage.restcov import SuiteCoverage
+        from lesstests.record.recording import Recording
+
+        recording = Recording(args.recording.resolve())
+        restcov = RestCovOption.restcov(args, recording.meta())
+        coverage = SuiteCoverage.measure(recording, restcov, recording.folder / "coverage")
+        coverage.save(recording.folder / "coverage" / "coverage.json")
+        print(f"Full suite: {len(coverage.full)} items, {coverage.full.counts()}")
+        code = JaCoCoOption.recording_code(args, recording)
+        if code is not None:
+            checked = code.check()
+            print(f"Server code without the idle mask, the same in JaCoCo's report: {checked.covered.to_dict()}")
+            if checked.missing:
+                print(f"{len(checked.missing)} of the classes ran without a class file, such as {checked.missing[0]}")
+
+
+class CoverCommand(RecordingCommand):
+    """Options shared by the two commands that can select a minimum cover."""
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the minimum cover and its traffic constraints."""
+        super().add_arguments(parser)
+        parser.add_argument("--objective", choices=["tests"], help="keep the fewest tests, then the fewest requests")
+        parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks")
+        parser.add_argument("--traffic-share", type=float, help="minimum share of enabled traffic items, default 1")
+
+    @staticmethod
+    def options(args: argparse.Namespace) -> CoverOptions | None:
+        """Read the settings only when minimum cover selection was requested.
+
+        Returns:
+            The cover settings or None for the original command.
+
+        Raises:
+            SystemExit: If a family or share is invalid.
+        """
+        from lesstests.select.selection import CoverOptions
+
+        if args.objective is None and args.traffic is None and args.traffic_share is None:
+            return None
+        names = (
+            tuple(dict.fromkeys(name.strip() for name in args.traffic.split(","))) if args.traffic is not None else ()
+        )
+        try:
+            return CoverOptions(names, 1 if args.traffic_share is None else args.traffic_share)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+
+
+class SelectCommand(CoverCommand):
+    """Builds the Selected and Random versions of the suite at each budget and reports the coverage they lose."""
+
+    name = "select"
+    help = "compare Selected with Random at each budget, from the recording alone"
+
+    @staticmethod
+    def budget(value: str) -> Budget | CoverBudget:
+        """Read a percentage or the smallest cover budget.
+
+        Returns:
+            The requested budget.
+        """
+        from lesstests.select.selection import Budget, CoverBudget
+
+        return CoverBudget() if value == "cover" else Budget(float(value) / 100)
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, RESTCov, the budgets and the draws."""
+        from lesstests.select.filling import FILLING_RULES, FewestRequests
+
+        super().add_arguments(parser)
+        parser.add_argument("--budgets", nargs="+", type=self.budget, help="percentages to keep or cover")
+        parser.add_argument("--filling-rule", choices=FILLING_RULES, default=FewestRequests.name)
+        parser.add_argument("--draws", type=int, help="random draws per budget")
+        parser.add_argument("--seed", type=int)
+        parser.add_argument("--passing-only", action="store_true", help="only pick tests that passed alone")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the study and print the report.
+
+        Raises:
+            SystemExit: If a budget study option is used with the minimum cover.
+        """
+        from lesstests.record.recording import Recording
+        from lesstests.select.filling import FILLING_RULES
+        from lesstests.select.selection import Budget
+        from lesstests.select.study import CoverStudy, SelectionStudy
+
+        options = self.options(args)
+        if options and any(value is not None for value in (args.budgets, args.draws, args.seed)):
+            raise SystemExit("Budgets, draws and seed apply only to the fixed budget study")
+        recording = Recording(args.recording.resolve())
+        restcov = RestCovOption.restcov(args, recording.meta())
+        coverage = self.coverage(recording, restcov)
+        out = recording.folder / "selection"
+        code = JaCoCoOption.recording_code(args, recording)
+        if options is not None:
+            CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
+        else:
+            rule = FILLING_RULES[args.filling_rule]
+            study = SelectionStudy(
+                recording,
+                coverage,
+                restcov,
+                args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
+                30 if args.draws is None else args.draws,
+                1 if args.seed is None else args.seed,
+                args.passing_only,
+                code,
+                filling_rule=rule,
+            )
+            study.run(out)
+        print((out / "report.md").read_text(encoding="utf-8"))
+
+
+class ReduceCommand:
+    """Pick a smaller suite from a recording of any framework."""
+
+    name = "reduce"
+    help = "pick the tests to keep from a suite recording of any framework, with no API description"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording file, the output folder and the budgets."""
+        parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument(
+            "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
+        )
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write one list of test ids per budget and print the summary.
+
+        Raises:
+            SystemExit: If the input is missing fields from the joined recording.
+        """
+        from lesstests.select.selection import CoverBudget
+        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.pick import ReductionReport, SuitePicker
+
+        try:
+            recording = SuiteRecording.load(args.recording)
+        except (KeyError, TypeError) as error:
+            raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        picker = SuitePicker(recording)
+        if not picker.tests:
+            print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
+        summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
+        print(ReductionReport(summary).markdown())
+
+
+class CodeCeilingCommand:
+    """Compare a saved selection study with a white box yardstick."""
+
+    name = "code-ceiling"
+    help = "measure the best server line coverage at each size in a saved selection study"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, solver limit and target shares."""
+        parser.add_argument("--recording", required=True, type=Path)
+        parser.add_argument("--out", type=Path, help="output folder, defaults to the code-ceiling folder")
+        parser.add_argument("--plan", type=Path, help="also compare the Select suite in this plan.json")
+        parser.add_argument("--seconds", type=float, default=60, help="time limit for each program")
+        parser.add_argument("--shares", type=float, nargs="+", default=[1.0], help="line shares for minimum covers")
+        JaCoCoOption.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Add the yardstick to the study report and save each suite and its solver bound.
+
+        Raises:
+            ValueError: If the recording has no server coverage.
+        """
+        from lesstests.bench.versions import VersionPlan
+        from lesstests.record.recording import Recording
+        from lesstests.select.code_ceiling import CeilingStudy
+        from lesstests.select.study import StudyReport
+        from lesstests.subject.java import Outcome
+
+        recording = Recording(args.recording.resolve())
+
+        # Checking can write check.json into the source recording.
+        code = JaCoCoOption.recording_code(args, recording, check=False)
+        if code is None:
+            raise ValueError("The code ceiling needs a recording with server code coverage")
+        folder = recording.folder / "selection"
+        result = json.loads((folder / "selection.json").read_text(encoding="utf-8"))
+        records = recording.records()
+        pool = [r.test for r in records if not result["passing_only"] or r.outcome is Outcome.PASSED]
+        study = CeilingStudy(code.lines([r.test for r in records]), pool, args.seconds)
+        study.measure(result, args.shares, VersionPlan.load(args.plan) if args.plan else None)
+        out = args.out or recording.folder / "code-ceiling"
+        out.mkdir(parents=True, exist_ok=True)
+        report = StudyReport(result)
+        (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+        (out / "code-lost.md").write_text(report.code_lost(), encoding="utf-8")
+        print(report.markdown())
+
+
+class MergeCommand(RecordingCommand):
+    """Merges tests that hit the same operation and status, then plans the Select and Select + Merge versions."""
+
+    name = "merge"
+    help = "merge tests with the same operation and status, check each merge live, and plan the versions"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, RESTCov, the output folder and the credentials."""
+        super().add_arguments(parser)
+        parser.add_argument("--out", type=Path, required=True, help="the merge folder")
+        parser.add_argument("--rounds", type=int, default=4, help="how often a failed merge may be split")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the Merge step and print the plan."""
+        from lesstests.merge.study import MergeStudy
+        from lesstests.record.recording import Recording
+
+        recording = Recording(args.recording.resolve())
+        restcov = RestCovOption.restcov(args, recording.meta())
+        coverage = self.coverage(recording, restcov)
+        env, code = EnvFile.read(args.env_file), JaCoCoOption.recording_code(args, recording)
+        study = MergeStudy(recording, restcov, coverage, env, args.rounds, Progress.recorded, code)
+        print(study.run(args.out.resolve()).markdown())
+
+
+class PlanCommand(CoverCommand):
+    """Plans Original and Select without the Merge step, for a suite Merge can't rewrite."""
+
+    name = "plan"
+    help = "plan the Original and Select versions for the benchmark, without Merge"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, RESTCov and the output folder."""
+        super().add_arguments(parser)
+        parser.add_argument("--out", type=Path, required=True, help="the plan folder that `bench --plan` reads")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Pick Select's tests and write the folder the benchmark reads."""
+        from lesstests.merge.study import PlanStudy
+        from lesstests.record.recording import Recording
+
+        options = self.options(args)
+        recording = Recording(args.recording.resolve())
+        coverage = self.coverage(recording, RestCovOption.restcov(args, recording.meta()))
+        code = JaCoCoOption.recording_code(args, recording)
+        print(PlanStudy(recording, coverage, code).run(args.out.resolve(), options))
+
+
+class BenchCommand:
+    """Runs Original, Select and Select + Merge as whole suites in rounds and reports runtime and kept coverage."""
+
+    name = "bench"
+    help = "run every planned version as a whole suite, in rounds, and report runtime and kept coverage"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the merge folder, the rounds, RESTCov and the credentials."""
+        parser.add_argument(
+            "--plan", "--merge", dest="plan", type=Path, required=True, help="a folder made by `merge` or `plan`"
+        )
+        parser.add_argument("--rounds", type=self.at_least_one, default=10)
+        parser.add_argument("--warmup", type=int, default=1, help="Original runs before the counted rounds")
+        parser.add_argument("--out", type=Path, help="the benchmark folder, by default `bench` in the merge folder")
+        parser.add_argument(
+            "--no-code-coverage",
+            action="store_true",
+            help="run without the JaCoCo agent even when the recording has code coverage, such as to time its cost",
+        )
+        RestCovOption.add_argument(parser)
+        JaCoCoOption.add_argument(parser)
+        EnvFile.add_argument(parser)
+
+    @staticmethod
+    def at_least_one(text: str) -> int:
+        """Read a number of rounds, since a report needs at least one.
+
+        Returns:
+            The number.
+
+        Raises:
+            argparse.ArgumentTypeError: If it's below 1.
+        """
+        number = int(text)
+        if number < 1:
+            raise argparse.ArgumentTypeError("needs at least 1")
+        return number
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the benchmark and print the report."""
+        from lesstests.bench.benchmark import Benchmark, BenchReport
+        from lesstests.bench.versions import VersionPlan
+        from lesstests.coverage.code import BenchCode
+        from lesstests.http.api import ApiDescription
+        from lesstests.merge.study import MergeFolder
+        from lesstests.record.recording import Recording
+        from lesstests.subject.subjects import SUBJECTS, Runners
+
+        folder = MergeFolder(args.plan.resolve())
+        out = (args.out or folder.folder / "bench").resolve()
+        meta = folder.meta()
+        restcov = RestCovOption.restcov(args, meta)
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        subject = SUBJECTS[meta["subject"]]
+        code = None
+        if meta.get("code_coverage") and not args.no_code_coverage:
+            code = JaCoCoOption.recording_code(args, Recording(Path(meta["recording"])))
+        connection = subject.connect(EnvFile.read(args.env_file), code.jacoco if code else None)
+
+        # Merge or Record already compiled this copy, and every version runs from it.
+        project = subject.toolchain.project(Path(meta["project"]), folder.project, ())
+        runner = Runners.of(subject, project, out, connection.settings)
+        plan = folder.plan()
+        service = connection.service
+        benchmark = Benchmark(
+            plan, runner, connection.proxy, connection.proxy.log, service, (restcov, api), connection.code
+        )
+        runs = benchmark.run(out, args.rounds, args.warmup, Progress.benched)
+        kept = None
+        if code is not None:
+            kept = BenchCode.count(code, Benchmark.dumps(out, runs), VersionPlan.ORIGINAL)
+            (out / "code-coverage.json").write_text(json.dumps(kept.to_dict(), indent=1), encoding="utf-8")
+        report = BenchReport(plan, runs, Benchmark.repeated(out), kept).markdown()
+        (out / "report.md").write_text(report, encoding="utf-8")
+        print(report)
+
+
+class FaultsCommand:
+    """List the response faults received by recorded tests."""
+
+    name = "faults"
+    help = "list response fault families and count their receivers"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, output file and optional kept test ids."""
+        parser.add_argument("--recording", type=Path, required=True, help="folder containing the recorded tests")
+        parser.add_argument("--out", type=Path, required=True, help="write the families to this JSON file")
+        parser.add_argument("--kept", type=Path, help="text file with one kept test id per line")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Save the inventory and print its counts."""
+        from lesstests.faults.inventory import FaultInventory
+        from lesstests.http.api import ApiDescription
+        from lesstests.record.recording import Recording
+
+        recording = Recording(args.recording)
+        meta = recording.meta()
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        inventory = FaultInventory.build(recording, api)
+        kept = (
+            {line.strip() for line in args.kept.read_text(encoding="utf-8").splitlines() if line.strip()}
+            if args.kept
+            else None
+        )
+        report = inventory.report(kept)
+        inventory.save(args.out)
+        print(json.dumps(report, indent=2))
+
+
+class FaultPlanCommand:
+    """Draw response faults offline."""
+
+    name = "fault-plan"
+    help = "sample response faults and estimate their run time"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the sampling frame and size."""
+        parser.add_argument("--recording", type=Path, required=True, help="folder containing the recorded tests")
+        parser.add_argument("--out", type=Path, required=True, help="write the sampled schedule to this JSON file")
+        parser.add_argument("--size", type=BenchCommand.at_least_one, required=True, help="maximum families to sample")
+        parser.add_argument("--seed", type=int, default=25, help="seed for family and receiver draws (default 25)")
+        parser.add_argument(
+            "--test-limit", type=BenchCommand.at_least_one, default=3, help="maximum tests per family (default 3)"
+        )
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Save the reproducible plan and print its costs."""
+        from lesstests.faults.plan import FaultPlan
+        from lesstests.record.recording import Recording
+
+        plan = FaultPlan.build(Recording(args.recording), args.size, args.seed, args.test_limit)
+        plan.save(args.out)
+        print(json.dumps(plan.report(), indent=2))
+
+
+class FaultRunCommand:
+    """Execute a saved plan with explicit permission."""
+
+    name = "fault-run"
+    help = "run isolated tests against the planned faults"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Choose the saved plan, results folder and early gate."""
+        parser.add_argument("--plan", type=Path, required=True, help="saved fault plan JSON file")
+        parser.add_argument(
+            "--out", type=Path, required=True, help="results folder outside the recording, also used to resume"
+        )
+        parser.allow_abbrev = False
+        parser.add_argument("--live", action="store_true", help="start the service and run the tests")
+        parser.add_argument("--gate", action="store_true", help="check the verdict mix after 20 families")
+        EnvFile.add_argument(parser)
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the cost before connecting to the service.
+
+        Raises:
+            SystemExit: If the run lacks explicit consent or would write into the recording.
+        """
+        from lesstests.faults.plan import FaultPlan
+        from lesstests.faults.run import FaultRun, FaultSession
+
+        plan = FaultPlan.load(args.plan)
+        print(f"Recording: {plan.recording}\n{json.dumps(plan.report(), indent=2)}", flush=True)
+        if not args.live:
+            raise SystemExit("Pass --live to start this fault run")
+        folder = args.out.resolve()
+        if folder.is_relative_to(Path(plan.recording)):
+            raise SystemExit("Choose a results folder outside the recording")
+        experiment = FaultRun(plan, folder)
+        env = EnvFile.read(args.env_file)
+        experiment.run(lambda: FaultSession.open(plan, folder, env), args.gate, experiment.identity(env))
+
+
+class CasesCommand:
+    """List the request cases of one recording that another recording never sends."""
+
+    name = "cases"
+    help = "list the request cases of the original recording that the new recording never sends"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the two recordings."""
+        from lesstests.subject.subjects import SUBJECTS
+
+        parser.add_argument("--original", type=Path, required=True, help="the recording whose cases must stay")
+        parser.add_argument("--new", type=Path, required=True, help="the recording that should still send them")
+        parser.add_argument(
+            "--removal", action="store_true", help="compare with removal of whole tests at the new request count"
+        )
+        parser.add_argument("--draws", type=BenchCommand.at_least_one, default=30, help="random fills (default 30)")
+        parser.add_argument("--seed", type=int, default=1, help="seed of the random fills (default 1)")
+        parser.add_argument(
+            "--subject", choices=sorted(SUBJECTS), help="whose origins to use, by default the recording's"
+        )
+
+    @staticmethod
+    def subject(recording: Recording) -> str | None:
+        """Read the subject of the original recording. Both recordings get its origins.
+
+        Returns:
+            The subject name, or None when the facts name none the tool knows, with a word on stderr.
+        """
+        from lesstests.subject.subjects import SUBJECTS
+
+        try:
+            name = recording.meta().get("subject") if recording.has_meta else None
+        except (ValueError, OSError, AttributeError):
+            name = "unreadable"
+        if name is not None and (not isinstance(name, str) or name not in SUBJECTS):
+            print(f"The recording names no known subject ({name!r}), so the default origins apply", file=sys.stderr)
+            return None
+        return name
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print one line per lost case and a count.
+
+        Raises:
+            SystemExit: With code 1 when a case is lost, or with a message when a path is no recording.
+        """
+        from lesstests.cases.origins import RunIds
+        from lesstests.cases.run import LostCases, RecordingCases
+        from lesstests.record.recording import Recording
+        from lesstests.subject.subjects import SUBJECTS
+
+        recordings = [Recording(path.resolve()) for path in (args.original, args.new)]
+        for recording in recordings:
+            if not recording.has_meta and not recording.tests_folder.is_dir():
+                raise SystemExit(f"{recording.folder} is no recording: it has neither meta.json nor tests/")
+        name = args.subject or self.subject(recordings[0])
+        origins = SUBJECTS[name].case_origins if name in SUBJECTS else RunIds
+        try:
+            original, new = (RecordingCases.read(recording, origins) for recording in recordings)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        for name, cases in (("original", original), ("new", new)):
+            if cases.failed:
+                print(f"The {name} recording has {len(cases.failed)} tests that did not pass", file=sys.stderr)
+        report = LostCases(original, new)
+        for line in report.lines():
+            print(line)
+        print(report.summary())
+        if args.removal:
+            self.removal(original, new, args.draws, args.seed)
+        if report.lost:
+            raise SystemExit(1)
+
+    @staticmethod
+    def removal(original: RecordingCases, new: RecordingCases, draws: int, seed: int) -> None:
+        """Print what removal of whole original tests keeps at the new request count."""
+        from lesstests.select.removal import CaseRemoval
+
+        budget = sum(new.requests.values())
+        removal = CaseRemoval(original.by_test, original.requests)
+        best = removal.best(budget)
+        fills = removal.random_fills(budget, draws, seed)
+        kept = len(original.all & new.all)
+        print(f"At {budget} requests the new recording keeps {kept} of {len(original.all)} original cases.")
+        print(
+            f"Most cases that whole original tests keep within {budget} requests: "
+            f"{best.cases} cases with {len(best.tests)} tests and {best.requests} requests"
+        )
+
+        # A median of an even number of draws can end in a half, and `:g` would turn a big one into 1e+06.
+        median = f"{fills.median:.1f}".removesuffix(".0")
+        print(f"{draws} random fills within {budget} requests: median {median} cases, best {fills.best}")
+
+
+class HooksCommand:
+    """Say where the requests of a recording come from, without running anything."""
+
+    name = "hooks"
+    help = "split the requests of a recording by test body, hook around a test and shared fixture"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, its frame file, the edge margin and the JSON file."""
+        parser.add_argument("--recording", type=Path, required=True, help="a recording whose exchanges have times")
+        parser.add_argument("--frames", type=Path, help="the frame file (default frames.jsonl in the recording)")
+        parser.add_argument("--margin-ms", type=self.margin, default=5.0, help="how close to a frame edge is near")
+        parser.add_argument("--out", type=Path, help="also write the split to this JSON file")
+
+    @staticmethod
+    def margin(text: str) -> float:
+        """Read a margin in milliseconds.
+
+        Returns:
+            The margin.
+
+        Raises:
+            ArgumentTypeError: If it is not between 0 and one hour, which also catches `nan` and `inf`.
+        """
+        value = float(text)
+        if not 0 <= value <= 3_600_000:
+            raise argparse.ArgumentTypeError(f"{text} is not a number of milliseconds from 0 to one hour")
+        return value
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the split and save it when asked.
+
+        Raises:
+            SystemExit: If an input is missing or broken, or the output can't be written.
+        """
+        from lesstests.hooks.frames import FrameFile
+        from lesstests.hooks.split import HookSplit
+        from lesstests.record.recording import Recording
+
+        recording = Recording(args.recording)
+        frames_path = args.frames or recording.folder / "frames.jsonl"
+        if not recording.tests_folder.is_dir():
+            raise SystemExit(f"{recording.folder} holds no recorded tests")
+        if args.out:
+            self.check_out(args.out, recording, frames_path)
+        try:
+            frames = FrameFile(frames_path).read()
+            exchanges = [exchange for record in recording.records() for exchange in record.exchanges]
+            split = HookSplit.join(frames, exchanges, round(args.margin_ms * 1e6))
+        except (OSError, ValueError) as error:
+            raise SystemExit(str(error)) from error
+        print(split.report())
+        if args.out:
+            try:
+                args.out.write_text(json.dumps(split.to_dict(), indent=1) + "\n", encoding="utf-8")
+            except OSError as error:
+                raise SystemExit(f"{args.out}: {error}") from error
+
+    @staticmethod
+    def check_out(out: Path, recording: Recording, frames: Path) -> None:
+        """Refuse an output that is an input of the recording by path or by file identity, or would become a record.
+
+        Raises:
+            SystemExit: If the output is an input, a new record or a folder, or its folder can't be reached.
+        """
+        inputs = [frames, recording.folder / "meta.json", *recording.tests_folder.glob("*.json")]
+        try:
+            target = out.resolve()
+            named = target in {path.resolve() for path in inputs}
+            same = out.exists() and any(path.exists() and path.samefile(out) for path in inputs)
+            record = target.parent == recording.tests_folder.resolve() and target.suffix == ".json"
+            usable = target.parent.is_dir() and not target.is_dir()
+        except (OSError, RuntimeError) as error:
+            raise SystemExit(f"{out}: {error}") from error
+        if named or same or record:
+            raise SystemExit(f"{out} is an input of the recording")
+        if not usable:
+            raise SystemExit(f"{out} is a folder or its folder does not exist")
+
+
+class AnswersCommand:
+    """Compare stable answers in saved recordings."""
+
+    name = "answers"
+    help = "compare a run with stable answers from reference recordings"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recordings, match mode, report format and exit policy."""
+        from lesstests.answers import MATCHING
+
+        parser.add_argument("--reference", type=Path, action="extend", nargs="+", required=True)
+        parser.add_argument("--run", type=Path, required=True)
+        parser.add_argument("--fail-on-unjudged", action="store_true", help="exit 3 for unjudged exchanges alone")
+        parser.add_argument("--match", choices=MATCHING, default="literal")
+        parser.add_argument("--format", choices=("text", "json"), default="text")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Print the report.
+
+        Raises:
+            SystemExit: With code one for changes, two for bad input, three for gaps on request or four for a crash.
+        """
+        from lesstests.answers import AnswerInputError, AnswerReport
+
+        try:
+            report = AnswerReport.compare(args.reference, args.run, args.match)
+            print(json.dumps(report.json()) if args.format == "json" else "\n".join(report.lines()))
+        except AnswerInputError as error:
+            print(f"Cannot compare recordings: {error}", file=sys.stderr)
+            raise SystemExit(2) from error
+        except Exception as error:
+            traceback.print_exc()
+            raise SystemExit(4) from error
+        if report.changes:
+            raise SystemExit(1)
+        if args.fail_on_unjudged and (report.unjudged_references or report.extra_run_exchanges):
+            raise SystemExit(3)
+
+
+class RepairCommand:
+    """Run a picked list alone and add back the dropped tests it needs."""
+
+    name = "repair"
+    help = "run a picked list alone with the suite's own runner and add back the tests it needs"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the lists, the run command and the limits."""
+        from lesstests.repair.runner import ID_STYLES
+
+        parser.add_argument("--order", type=Path, required=True, help="every test id of the suite, one per line")
+        parser.add_argument("--kept", type=Path, required=True, help="the picked test ids, one per line")
+        parser.add_argument("--out", type=Path, required=True, help="the folder for the repaired list and the runs")
+        parser.add_argument(
+            "--run", required=True, help="shell command that runs {tests} or the ids in {file} and writes {report}"
+        )
+        parser.add_argument("--before", help="shell command that gives every run a fresh server")
+        parser.add_argument("--cwd", type=Path, help="the folder both commands run in")
+        parser.add_argument("--scope", help="regular expression that names the server a test uses")
+        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest", help="how the report names a test")
+        parser.add_argument("--repeats", type=BenchCommand.at_least_one, default=2, help="runs of each full list")
+        parser.add_argument("--max-runs", type=BenchCommand.at_least_one, help="stop starting runs after this many")
+        parser.add_argument("--timeout", type=float, help="seconds one run may take")
+
+    @staticmethod
+    def ids(path: Path) -> list[str]:
+        """Read a list file.
+
+        Returns:
+            The ids, without empty lines.
+        """
+        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the repaired list and print what was added back.
+
+        Raises:
+            SystemExit: If the scope is invalid, the pick is empty or the runner could not check it.
+        """
+        from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.repair.study import AloneStudy, RepairReport, Scope
+
+        try:
+            scope = Scope(re.compile(args.scope) if args.scope else None)
+        except re.error as error:
+            raise SystemExit(f"Invalid --scope pattern: {error}") from error
+        order, kept = self.ids(args.order), self.ids(args.kept)
+        if not kept:
+            raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")
+        runner = CommandRunner(
+            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+        )
+        study = AloneStudy(order, kept, scope, runner, args.repeats)
+        try:
+            print(RepairReport(study.repair(args.out)).markdown())
+        except RuntimeError as error:
+            raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
+
+
+COMMANDS: tuple[Command, ...] = (
+    RecordCommand(),
+    WatchCommand(),
+    JoinCommand(),
+    CoverageCommand(),
+    SelectCommand(),
+    ReduceCommand(),
+    CodeCeilingCommand(),
+    MergeCommand(),
+    PlanCommand(),
+    BenchCommand(),
+    FaultsCommand(),
+    FaultPlanCommand(),
+    FaultRunCommand(),
+    CasesCommand(),
+    HooksCommand(),
+    AnswersCommand(),
+    RepairCommand(),
+)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Parse the command line and run the chosen command."""
+    parser = argparse.ArgumentParser(prog="lesstests", description="Record REST API test suites and cut them down.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('lesstests')}")
+    commands = parser.add_subparsers(dest="command", required=True)
+    arguments = sys.argv[1:] if argv is None else argv
+    selected = next((arg for arg in arguments if not arg.startswith("-")), None)
+    for command in COMMANDS:
+        subparser = commands.add_parser(command.name, help=command.help)
+        if command.name == selected:
+            command.add_arguments(subparser)
+    args = parser.parse_args(arguments)
+    command = next(command for command in COMMANDS if command.name == args.command)
+    if args.command not in {"watch", "join", "reduce", "repair"}:
+        command.run(args)
+        return
+    try:
+        command.run(args)
+    except (OSError, ValueError) as error:
+        parser.error(f"{args.command}: {error}")
+
+
+if __name__ == "__main__":
+    main()

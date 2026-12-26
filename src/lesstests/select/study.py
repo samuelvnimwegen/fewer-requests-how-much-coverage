@@ -1,0 +1,468 @@
+"""Compares the Selected suites with Random ones on a recording and writes the report."""
+
+import json
+import statistics
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from lesstests.bench.versions import VersionPlanner
+from lesstests.coverage.code import RecordingCode
+from lesstests.coverage.jacoco import CodeKept
+from lesstests.coverage.restcov import CoverageSet, Criterion, RestCov, SuiteCoverage
+from lesstests.http.api import ApiDescription
+from lesstests.record.recording import Recording
+from lesstests.select.baselines import DEFAULT_BASELINES, Baseline
+from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
+from lesstests.select.selection import (
+    Budget,
+    CoverageMatrix,
+    CoverageSelector,
+    CoverBudget,
+    CoverOptions,
+    RandomSelector,
+)
+from lesstests.subject.java import JavaTest, Outcome
+
+
+@dataclass(frozen=True, slots=True)
+class SmallerSuite:
+    """One smaller version of a suite and what it lost against the full suite."""
+
+    version: str
+    budget: Budget | CoverBudget
+    draw: int
+    tests: list[JavaTest]
+    coverage: CoverageSet
+    requests: int
+    code: CodeKept | None = None
+    floor_size: int | None = None
+
+    @property
+    def name(self) -> str:
+        """Name the version for its folders, like `selected-75-0` or `random-50-12`."""
+        return f"{self.version}-{self.budget.label.rstrip('%')}-{self.draw}"
+
+    def lost(self, full: CoverageSet) -> dict[str, int]:
+        """Count the items the full suite reaches and this version misses, per criterion and in total.
+
+        Returns:
+            The lost items per criterion, plus `all`.
+        """
+        missing = full - self.coverage
+        return {**missing.counts(), "all": len(missing)}
+
+    def to_dict(self, full: CoverageSet) -> dict[str, Any]:
+        """Turn the version into JSON friendly data.
+
+        Returns:
+            The version as a dict.
+        """
+        return {
+            "version": self.version,
+            "budget": self.budget.share,
+            "draw": self.draw,
+            "kept": len(self.tests),
+            "requests": self.requests,
+            "covered": {**self.coverage.counts(), "all": len(self.coverage)},
+            "lost": self.lost(full),
+            **({"code": self.code.to_dict()} if self.code else {}),
+            **(
+                {"floor_size": self.floor_size, "applied_rule": FewestRequests.name}
+                if self.floor_size is not None
+                else {}
+            ),
+            "tests": [test.id for test in self.tests],
+        }
+
+
+class SelectionStudy:
+    """The RQ2 comparison without new runs. Random and Selected only drop tests, so the recording is enough.
+
+    Every smaller suite is measured twice: by joining the items of its tests, and by RESTCov on its joined logs.
+    The study stops if the two ever differ.
+    """
+
+    def __init__(
+        self,
+        recording: Recording,
+        coverage: SuiteCoverage,
+        restcov: RestCov,
+        budgets: Sequence[Budget | CoverBudget],
+        draws: int,
+        seed: int,
+        passing_only: bool = False,
+        code: RecordingCode | None = None,
+        baselines: Sequence[Baseline] = DEFAULT_BASELINES,
+        filling_rule: type[FillingRule] = FewestRequests,
+    ) -> None:
+        """Set up the study. With `passing_only`, every suite uses tests that passed alone.
+
+        With `code`, every smaller suite also gets the server code it keeps, and Selected the methods it lost.
+
+        Raises:
+            ValueError: If budgets share a label, baselines share a name or a baseline uses the reserved name selected.
+        """
+        labels = [budget.label for budget in budgets]
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"Every budget needs its own label, got {', '.join(labels)}")
+        names = [baseline.name for baseline in baselines]
+        if "selected" in names or len(set(names)) != len(names):
+            raise ValueError("Baseline names must be unique and cannot be selected")
+        self._recording = recording
+        self._coverage = coverage
+        self._restcov = restcov
+        self._budgets = budgets
+        self._draws = draws
+        self._seed = seed
+        self._passing_only = passing_only
+        self._code = code
+        self._filling_rule = filling_rule
+        self._baselines = tuple(baselines)
+
+    def run(self, out: Path) -> list[SmallerSuite]:
+        """Build every smaller suite, measure it and write the results to `out`.
+
+        Returns:
+            The smaller suites.
+        """
+        records = self._recording.records()
+        requests = {record.test: record.requests for record in records}
+        pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
+        matrix = CoverageMatrix(self._coverage, requests, pool)
+        rule = self._filling_rule(
+            FillPool(matrix, self._coverage, requests, {r.test: r for r in records}, self._recording, self._seed)
+        )
+        suites: list[SmallerSuite] = []
+        for budget in self._budgets:
+            if isinstance(budget, Budget):
+                selected = budget.pick(matrix, self._coverage, requests, rule.select)
+            else:
+                selected = budget.pick(matrix, self._coverage, requests)
+            suite = self._build("selected", selected, budget, 0, requests, out)
+            if isinstance(budget, Budget) and isinstance(rule, FloorFill) and len(selected) < len(rule.floor):
+                suite = replace(suite, floor_size=len(rule.floor))
+            suites.append(suite)
+            for draw in range(1, self._draws + 1):
+                seed = RandomSelector.seed_for(self._seed, budget, draw)
+                for baseline in self._baselines:
+                    tests = baseline.draw(matrix, selected, seed)
+                    suites.append(self._build(baseline.name, tests, budget, draw, requests, out))
+        if self._code is not None:
+            suites = self._with_code(self._code, [record.test for record in records], suites)
+        self._write(out, len(records), sum(requests.values()), len(pool), suites)
+        return suites
+
+    @staticmethod
+    def _with_code(code: RecordingCode, full: list[JavaTest], suites: list[SmallerSuite]) -> list[SmallerSuite]:
+        """Count the server code of every smaller suite in one go, and list what Selected lost.
+
+        Returns:
+            The suites with their code.
+        """
+        listed = frozenset(suite.name for suite in suites if suite.version == CoverageSelector().name)
+        kept = code.kept({suite.name: suite.tests for suite in suites}, full, listed)
+        return [replace(suite, code=kept[suite.name]) for suite in suites]
+
+    def _build(
+        self,
+        name: str,
+        tests: list[JavaTest],
+        budget: Budget | CoverBudget,
+        draw: int,
+        requests: dict[JavaTest, int],
+        out: Path,
+    ) -> SmallerSuite:
+        joined = self._coverage.of(tests)
+        suite = SmallerSuite(name, budget, draw, tests, joined, sum(requests[test] for test in tests))
+        logs = self._recording.gather_logs(tests, out / "logs" / suite.name)
+        measured = self._restcov.measure(logs, out / "restcov" / suite.name).items()
+        if measured != joined:
+            raise ValueError(f"RESTCov and the joined items differ for {suite.name}")
+        return suite
+
+    def _write(self, out: Path, records_count: int, requests: int, pool: int, suites: list[SmallerSuite]) -> None:
+        full = self._coverage.full
+        result = {
+            "tests": records_count,
+            "requests": requests,
+            "pool": pool,
+            "passing_only": self._passing_only,
+            "seed": self._seed,
+            "filling_rule": self._filling_rule.name,
+            "draws": self._draws,
+            "totals": self._coverage.totals,
+            "full": {**full.counts(), "all": len(full)},
+            "versions": [suite.to_dict(full) for suite in suites],
+        }
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        report = StudyReport(result)
+        (out / "report.md").write_text(report.markdown(), encoding="utf-8")
+        lost = out / "code-lost.md"
+        lost.unlink(missing_ok=True)
+        if report.has_code:
+            lost.write_text(report.code_lost(), encoding="utf-8")
+
+
+class CoverStudy:
+    """Measure the minimum cover against the full recording."""
+
+    def __init__(
+        self, recording: Recording, coverage: SuiteCoverage, restcov: RestCov, code: RecordingCode | None
+    ) -> None:
+        """Keep the inputs used for selection and independent measurement."""
+        self._recording = recording
+        self._coverage = coverage
+        self._restcov = restcov
+        self._code = code
+
+    def run(self, out: Path, options: CoverOptions, passing_only: bool) -> None:
+        """Write the chosen tests and verify their joined coverage against RESTCov.
+
+        Raises:
+            ValueError: If RESTCov disagrees with the predicted cover.
+        """
+        meta = self._recording.meta()
+        api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
+        plan = VersionPlanner(api, (self._coverage, self._recording.records())).plan(options, passing_only)
+        selected = plan.versions[1]
+        logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
+        if selected.tests and self._restcov.measure(logs, out / "restcov" / "cover").items() != selected.coverage:
+            raise ValueError("RESTCov and the joined items differ for Select")
+        if self._code is not None:
+            self._code.annotate(plan)
+        groups = {version.name: version.to_dict() for version in plan.versions}
+        result = {**plan.settings(), "passing_only": passing_only, "groups": groups}
+        (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        (out / "report.md").write_text(plan.markdown(), encoding="utf-8")
+        (out / "code-lost.md").unlink(missing_ok=True)
+
+
+class StudyReport:
+    """Turns `selection.json` into a short Markdown table of coverage lost per budget."""
+
+    _LABELS = {
+        Criterion.PATH: "Paths",
+        Criterion.OPERATION: "Operations",
+        Criterion.PARAMETER: "Parameters",
+        Criterion.REQUEST_TYPE: "Request types",
+        Criterion.RESPONSE_TYPE: "Response types",
+        Criterion.STATUS: "Status codes",
+        Criterion.STATUS_CLASS: "Status classes",
+    }
+
+    def __init__(self, result: dict[str, Any]) -> None:
+        """Keep the parsed results."""
+        self._result = result
+
+    def markdown(self) -> str:
+        """Write the report.
+
+        Returns:
+            The report as Markdown.
+        """
+        columns = [*self._LABELS.values(), "All", "Requests"]
+        keys = [*(criterion.value for criterion in self._LABELS), "all"]
+        full = [str(self._result["full"][key]) for key in keys] + [str(self._result["requests"])]
+        lines = [
+            "# Coverage lost per budget",
+            "",
+            f"{self._result['tests']} tests, of which {self._result['pool']} could be picked. "
+            "The full suite row counts the items the suite covers. Every other row counts the items that version "
+            "loses against the full suite. Requests counts what the kept tests send. "
+            f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
+            "Length matched random keeps the same number of tests at each exact request count as Selected.",
+            "",
+            f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}.",
+            "",
+            "| Budget | Kept | Version | " + " | ".join(columns) + " |",
+            "|---|---:|---|" + "---:|" * len(columns),
+            f"| 100% | {self._result['tests']} | Full suite | " + " | ".join(full) + " |",
+        ]
+        for label, selected, baselines in self._by_budget():
+            lost = [str(selected["lost"][key]) for key in keys] + [str(selected["requests"])]
+            name = "Selected"
+            if "floor_size" in selected:
+                name += f" ({selected['applied_rule']}, eligible pool cover needs {selected['floor_size']} tests)"
+            lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(lost) + " |")
+            for baseline, drawn in baselines.items():
+                name = self._baseline_label(baseline)
+                spread = [self._spread([version["lost"][key] for version in drawn]) for key in keys]
+                spread.append(self._spread([version["requests"] for version in drawn]))
+                lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
+        if self.has_code:
+            lines += ["", *self._code_table()]
+        return "\n".join(lines) + "\n"
+
+    @property
+    def has_code(self) -> bool:
+        """Whether the versions carry server code coverage."""
+        return any("code" in version for version in self._result["versions"])
+
+    def _code_table(self) -> list[str]:
+        """Write the server code each version keeps of the full suite.
+
+        Returns:
+            The table lines.
+        """
+        versions = self._result["versions"]
+        reference = CodeKept.from_dict(versions[0]["code"]).reference
+        full = [str(reference.of(kind)) for kind in CodeKept.KINDS]
+        yardstick = any("code_ceiling" in version for version in versions)
+        extra = " Ceiling lines | Gap closed | Solver |" if yardstick else ""
+        blanks = "  |  |  |" if yardstick else ""
+        lines = [
+            "## Server code kept per budget",
+            "",
+            "Counted by JaCoCo on the server, without the code the server runs on its own when no test runs. The full "
+            "suite row counts what all tests cover. Every other row gives the share of that the version keeps. "
+            "Classes lost counts the classes where Selected reaches none of the methods the full suite reached, and "
+            "`code-lost.md` names them and every lost method. Rank counts Selected and all draws. "
+            "Rank 1 keeps the most code. Ties share the better rank.",
+            "",
+            "| Budget | Kept | Version | Lines | Branches | Methods | Classes lost | Methods lost |" + extra,
+            "|---|---:|---|---:|---:|---:|---:|---:|" + ("---:|---:|---|" if yardstick else ""),
+            f"| 100% | {self._result['tests']} | Full suite | " + " | ".join(full) + " |  |  |" + blanks,
+        ]
+        for label, selected, baselines in self._by_budget():
+            code = CodeKept.from_dict(selected["code"])
+            kept = [f"{code.share(kind):.1%}" for kind in CodeKept.KINDS]
+            kept += [str(len(code.lost_classes)), str(len(code.lost_methods))]
+            if yardstick:
+                kept += self._ceiling_cells(selected)
+            lines.append(f"| {label} | {selected['kept']} | Selected | " + " | ".join(kept) + " |")
+            for baseline, drawn in baselines.items():
+                name = self._baseline_label(baseline)
+                codes = [CodeKept.from_dict(version["code"]) for version in drawn]
+                spread = [
+                    self._share_spread([draw.share(kind) for draw in codes], code.share(kind))
+                    for kind in CodeKept.KINDS
+                ]
+                lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |  |  |" + blanks)
+        if yardstick:
+            lines += [
+                "",
+                "The ceiling picks on server lines. It is a white box yardstick and never part of the method. "
+                "Gap closed is `(Selected - Random) / (Ceiling - Random)`, using line counts and the Random mean. "
+                "At a time limit the range uses the best suite found and the whole line upper bound. "
+                "With no draws or no gap it is n/a. "
+                "The solver bounds, gaps, times and minimum covers are in selection.json.",
+            ]
+        if plan := self._result.get("plan_select"):
+            mean = plan["random_mean"]
+            cells = [str(len(plan["tests"])), str(plan["selected_lines"]), "n/a" if mean is None else f"{mean:.1f}"]
+            lines += [
+                "",
+                "## Select from the saved plan",
+                "",
+                "| Tests | Selected lines | Random mean | Ceiling lines | Gap closed | Solver |",
+                "|---:|---:|---:|---:|---:|---|",
+                "| " + " | ".join(cells + self._ceiling_cells(plan)) + " |",
+            ]
+        if covers := self._result.get("minimum_code_covers"):
+            lines += [
+                "",
+                "## Fewest tests for each line target",
+                "",
+                "| Target | Tests | Lines | Solver | Lower bound in tests |",
+                "|---:|---:|---:|---|---:|",
+            ]
+            for share, cover in covers.items():
+                lines.append(
+                    f"| {100 * float(share):g}% | {len(cover['tests'])} | {cover['lines']} | "
+                    f"{cover['status']} | {cover['bound']} |"
+                )
+        return lines
+
+    @staticmethod
+    def _ceiling_cells(row: dict[str, Any]) -> list[str]:
+        """Format the feasible line count and the proof available.
+
+        Returns:
+            The ceiling, gap closed and solver cells.
+        """
+        ceiling = row["code_ceiling"]
+        gap = row["gap_closed"]
+        text = "n/a" if gap is None else f"{gap:.1%}"
+        status = ceiling["status"]
+        if status.startswith("time limit") or status == "feasible fallback":
+            status += f" (upper bound {ceiling['bound']:g}, gap {ceiling['gap']:.1%})"
+            endpoint = row["gap_closed_at_bound"]
+            if endpoint is not None and gap is not None:
+                text = f"{min(endpoint, gap):.1%} to {max(endpoint, gap):.1%}"
+            elif endpoint is not None:
+                text = f"n/a at incumbent, {endpoint:.1%} at bound"
+        return [str(ceiling["lines"]), text, status]
+
+    def code_lost(self) -> str:
+        """List the classes and methods each Selected version lost against the full suite.
+
+        Returns:
+            The list as Markdown.
+        """
+        lines = ["# Server code Selected lost", ""]
+        for label, selected, _ in self._by_budget():
+            code = CodeKept.from_dict(selected["code"])
+            lines += [
+                f"## {label}, {selected['kept']} tests",
+                "",
+                f"Classes that lost every method the full suite reached: {len(code.lost_classes)}. "
+                f"Methods no longer reached: {len(code.lost_methods)}.",
+                "",
+                "### Classes",
+                "",
+                *(f"* `{name}`" for name in code.lost_classes),
+                "",
+                "### Methods",
+                "",
+                *(f"* `{name}`" for name in code.lost_methods),
+                "",
+            ]
+        return "\n".join(lines)
+
+    def _by_budget(self) -> list[tuple[str, dict[str, Any], dict[str, list[dict[str, Any]]]]]:
+        """Group each Selected suite with the comparison draws at its budget.
+
+        Returns:
+            Budget labels and versions in order of decreasing suite size.
+        """
+        versions = self._result["versions"]
+        found = []
+        for selected in sorted(
+            (v for v in versions if v["version"] == "selected"),
+            key=lambda v: (v["kept"], 0 if v["budget"] == "cover" else v["budget"]),
+            reverse=True,
+        ):
+            budget = selected["budget"]
+            label = "cover" if budget == "cover" else Budget(budget).label
+            baselines: dict[str, list[dict[str, Any]]] = {}
+            for version in versions:
+                if version["budget"] == budget and version["version"] != "selected":
+                    baselines.setdefault(version["version"], []).append(version)
+            found.append((label, selected, baselines))
+        return found
+
+    @staticmethod
+    def _baseline_label(name: str) -> str:
+        """Keep custom names recognisable in the report.
+
+        Returns:
+            The display name of the baseline.
+        """
+        return {"random": "Random", "length-matched-random": "Length matched random"}.get(name, name)
+
+    @staticmethod
+    def _share_spread(values: list[float], selected: float) -> str:
+        """Compare the unrounded shares so close draws keep their true rank.
+
+        Returns:
+            The mean, extremes and rank of Selected within this baseline.
+        """
+        rank = 1 + sum(value > selected for value in values)
+        return f"{statistics.mean(values):.1%} ({min(values):.1%}, {max(values):.1%}), rank {rank}/{len(values) + 1}"
+
+    @staticmethod
+    def _spread(values: list[int]) -> str:
+        return f"{statistics.mean(values):.1f} ({min(values)}, {max(values)})"

@@ -45,3 +45,15 @@ I rewrote the scope after the first review and went through every comment in the
 * I measure less. Black box coverage is the only measure, and every metric says what it counts and which research question it answers.
 * The text says "we" instead of "I", "assertion" instead of "check", and uses concrete words instead of vague ones.
 * The title has a more concrete subtitle, and a footnote lists four alternative titles for discussion.
+
+## The tool
+
+[`lesstests` 1.0.0](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/releases/tag/lesstests-v1.0.0) records the HTTP requests of a REST API test suite and picks a smaller set of tests. The [quick start](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/docs/quick-start.md) shows how to record a pytest suite, make a pick and check that it runs on its own.
+
+## Data and replication
+
+Use the Python environment in the [replication guide](replication/README.md) to count the local suites.
+
+```bash
+python replication/scripts/audit.py scope
+```

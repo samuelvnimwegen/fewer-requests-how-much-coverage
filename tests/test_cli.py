@@ -1,0 +1,775 @@
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fake_restcov import FakeRestCov
+
+from lesstests import cli
+from lesstests.bench import benchmark
+from lesstests.coverage import code, jacoco
+from lesstests.coverage import restcov as restcov_module
+from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record import recording as recording_module
+from lesstests.record.recording import RecordedTest, Recording
+from lesstests.subject import subjects
+from lesstests.subject.java import JavaTest, MavenProject, Outcome
+
+
+def _recording(folder: Path) -> Recording:
+    recording = Recording(folder)
+    for name in ("a", "b", "c", "d"):
+        request = HttpRequest("GET", f"/v2/{name}", Headers(), Body())
+        exchange = Exchange(request, HttpResponse(200, "OK", Headers(), Body()))
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, [exchange]))
+    recording.write_meta({"spec": str(folder / "spec.json")})
+    return recording
+
+
+@pytest.fixture
+def restcov(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeRestCov, list[tuple[Path, Path]]]:
+    fake = FakeRestCov()
+    made: list[tuple[Path, Path]] = []
+
+    def build(script: Path, spec: Path, base_path: str | None = None) -> FakeRestCov:
+        made.append((script, spec))
+        return fake
+
+    monkeypatch.setattr(restcov_module, "RestCov", build)
+    return fake, made
+
+
+def test_select_measures_the_suite_once_then_reuses_the_saved_coverage(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: A second study reuses current coverage."""
+    fake, _ = restcov
+    recording = _recording(tmp_path / "rec")
+    args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
+    args += ["--draws", "2"]
+
+    # A cache miss measures 4 single tests and the whole suite, then Selected and 2 draws of each baseline.
+    cli.main(args)
+    assert len(fake.measured) == 10
+    assert (recording.folder / "coverage" / "coverage.json").exists()
+    result = json.loads((recording.folder / "selection" / "selection.json").read_text())
+    assert {version["budget"] for version in result["versions"]} == {0.5}
+    assert {version["kept"] for version in result["versions"]} == {2}
+
+    # A cache hit only measures the 5 smaller versions again.
+    fake.measured.clear()
+    cli.main(args)
+    assert all(recording.folder / "selection" in logs.parents for logs in fake.measured)
+    assert len(fake.measured) == 5
+
+
+def test_select_measures_again_when_the_recording_changed(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Changing a recording replaces its saved coverage."""
+    fake, _ = restcov
+    recording = _recording(tmp_path / "rec")
+    args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--budgets", "50"]
+    args += ["--draws", "2"]
+    cli.main(args)
+    saved = recording.folder / "coverage" / "coverage.json"
+
+    # A new test: 5 single tests, the whole suite and 5 versions.
+    exchange = Exchange(HttpRequest("GET", "/v2/e", Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+    recording.save(RecordedTest(JavaTest("suite.Api", "e"), Outcome.PASSED, 1.0, [exchange]))
+    fake.measured.clear()
+    cli.main(args)
+    assert len(fake.measured) == 11
+    assert json.loads((recording.folder / "selection" / "selection.json").read_text())["tests"] == 5
+
+    # The same test recorded again. The saved file is pushed back in time, so the order doesn't hang on the clock.
+    recording.save(RecordedTest(JavaTest("suite.Api", "a"), Outcome.PASSED, 1.0, [exchange]))
+    os.utime(saved, (0, 0))
+    fake.measured.clear()
+    cli.main(args)
+    assert len(fake.measured) == 11
+    assert json.loads(saved.read_text())["tests"]["suite.Api.a"] == [["path", "GET /v2/e HTTP/1.1"]]
+
+
+def test_coverage_takes_restcov_from_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    _, made = restcov
+    recording = _recording(tmp_path / "rec")
+    monkeypatch.setenv("LESSTESTS_RESTCOV", str(tmp_path / "from-env" / "restcov.py"))
+    cli.main(["coverage", "--recording", str(recording.folder)])
+    assert made == [((tmp_path / "from-env" / "restcov.py").resolve(), tmp_path / "rec" / "spec.json")]
+    assert (recording.folder / "coverage" / "coverage.json").exists()
+
+
+def test_coverage_without_restcov_stops_with_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LESSTESTS_RESTCOV", raising=False)
+    recording = _recording(tmp_path / "rec")
+    with pytest.raises(SystemExit, match="LESSTESTS_RESTCOV"):
+        cli.main(["coverage", "--recording", str(recording.folder)])
+
+
+class FakeMaven:
+    support_overlay = staticmethod(MavenProject.support_overlay)
+
+    def __init__(self, source: Path, workdir: Path, overlays: tuple[Any, ...] = ()) -> None:
+        self.source = source
+        self.workdir = workdir
+        self.overlays = overlays
+
+    def prepare(self) -> None:
+        pass
+
+
+class FakeRecorder:
+    made: list["FakeRecorder"] = []
+    skip: tuple[JavaTest, ...] = ()
+
+    def __init__(
+        self,
+        suite: Any,
+        runner: Any,
+        service: Any,
+        proxy: Any,
+        recording: Recording,
+        reset: Any = None,
+        code: Any = None,
+        redo_skipped: int = 0,
+    ) -> None:
+        self.suite = suite
+        self.service = service
+        self.recording = recording
+        self.reset = reset
+        self.code = code
+        self.redo_skipped = redo_skipped
+        self.meta: dict[str, Any] = {}
+        self.tests: list[Any] | None = None
+        FakeRecorder.made.append(self)
+
+    def run(self, meta: dict[str, Any], progress: Any = None, tests: list[Any] | None = None) -> None:
+        self.meta = meta
+        self.tests = tests
+        for test in FakeRecorder.skip:
+            self.recording.save(RecordedTest(test, Outcome.SKIPPED, 1.0))
+
+
+def test_record_wires_the_subject_and_suite_into_the_recorder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    out = tmp_path / "rec"
+    cli.main(["record", "--project", str(tmp_path / "petstore"), "--suite", "multi-agent", "--out", str(out)])
+
+    recorder = FakeRecorder.made[0]
+    assert recorder.suite.package == "generations.multi_agent_chain"
+    assert recorder.suite.project == out.resolve() / "project"
+    assert recorder.recording.folder == out.resolve()
+    assert recorder.service.address.port == 8082
+    assert recorder.meta["suite"] == "multi-agent"
+    assert recorder.meta["spec"] == str((tmp_path / "petstore").resolve() / "specification-petstore.json")
+
+
+@pytest.mark.parametrize(("name", "redo"), [("vampi", 3), ("restful-booker", 0)])
+def test_record_wires_vampi_and_restful_booker_like_petstore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, redo: int
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    project = tmp_path / name
+    args = ["record", "--subject", name, "--project", str(project), "--suite", "single-agent"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+
+    recorder = FakeRecorder.made[0]
+    subject = subjects.SUBJECTS[name]
+    assert isinstance(subject, subjects.LocalSubject)
+    assert recorder.suite.package == "generations"
+    assert recorder.service.address.port == subject.service_port
+    assert recorder.redo_skipped == redo
+    assert recorder.meta["subject"] == name
+    assert recorder.meta["spec"] == str(project.resolve() / "specification.json")
+    assert recorder.meta["image"].split("@")[1].startswith("sha256:")
+
+
+def test_record_names_the_tests_that_are_still_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    monkeypatch.setattr(FakeRecorder, "skip", (JavaTest("generations.Me", "b"), JavaTest("generations.Home", "a")))
+    args = ["record", "--subject", "vampi", "--project", str(tmp_path / "vampi"), "--suite", "multi-agent"]
+    cli.main([*args, "--out", str(tmp_path / "rec")])
+    assert "2 tests are still skipped:\n  generations.Home.a\n  generations.Me.b\n" in capsys.readouterr().out
+
+
+def test_env_file_skips_comments_and_strips_quotes(tmp_path: Path) -> None:
+    path = tmp_path / "drive.env"
+    path.write_text('# Drive\nGOOGLE_CLIENT_ID="abc"\n\nGOOGLE_REFRESH_TOKEN = x=y\nbroken line\n')
+    assert cli.EnvFile.read(path) == {"GOOGLE_CLIENT_ID": "abc", "GOOGLE_REFRESH_TOKEN": "x=y"}
+    assert cli.EnvFile.read(None) == {}
+
+
+def test_env_file_reads_a_byte_order_mark_and_export_lines(tmp_path: Path) -> None:
+    path = tmp_path / "drive.env"
+    path.write_bytes(b"\xef\xbb\xbfGOOGLE_CLIENT_ID=abc\r\nexport GOOGLE_CLIENT_SECRET=def\r\n")
+    assert cli.EnvFile.read(path) == {"GOOGLE_CLIENT_ID": "abc", "GOOGLE_CLIENT_SECRET": "def"}
+
+
+def test_record_on_google_drive_stops_without_the_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    args = ["record", "--subject", "google-drive", "--project", str(tmp_path / "drive"), "--suite", "single-agent"]
+    with pytest.raises(ValueError, match="GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN"):
+        cli.main([*args, "--out", str(tmp_path / "rec")])
+
+
+class TrackedMaven(FakeMaven):
+    made: list["TrackedMaven"] = []
+
+    def __init__(self, source: Path, workdir: Path, overlays: tuple[Any, ...] = ()) -> None:
+        super().__init__(source, workdir, overlays)
+        TrackedMaven.made.append(self)
+
+
+def _merge_ready_recording(tmp_path: Path) -> Recording:
+    recording = _recording(tmp_path / "rec")
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "petstore", "suite": "single-agent", "package": "generations.single_agent"}
+    recording.write_meta({**meta, "project": str(tmp_path / "petstore"), "spec": str(tmp_path / "spec.json")})
+    return recording
+
+
+def test_merge_without_merges_still_compiles_the_project_and_plans_three_versions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", TrackedMaven)
+    TrackedMaven.made.clear()
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "merge"
+    cli.main(["merge", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)])
+
+    merges = json.loads((out / "merges.json").read_text())
+    assert (merges["accepted"], merges["attempts"]) == ([], [])
+
+    # The description documents no operation, so every one-request test is listed with that reason.
+    assert {entry["reason"] for entry in merges["skipped"]} == {"its request matched no documented operation"}
+    assert len(merges["skipped"]) == 4
+    assert json.loads((out / "meta.json").read_text())["recording"] == str(recording.folder.resolve())
+    assert [maven.workdir for maven in TrackedMaven.made] == [out.resolve() / "project"]
+    versions = json.loads((out / "plan.json").read_text())["versions"]
+    assert [(version["name"], len(version["tests"])) for version in versions] == [
+        ("Original", 4),
+        ("Select", 4),
+        ("Select + Merge", 4),
+    ]
+
+
+class FakeBenchmark:
+    made: list["FakeBenchmark"] = []
+
+    def __init__(
+        self, plan: Any, runner: Any, proxy: Any, log: Any, service: Any, measure: Any, code: Any = None
+    ) -> None:
+        self.plan = plan
+        self.runner = runner
+        self.service = service
+        self.code = code
+        self.args: tuple[Any, ...] = ()
+        FakeBenchmark.made.append(self)
+
+    def run(self, out: Path, rounds: int, warmup: int = 1, progress: Any = None) -> list[Any]:
+        self.args = (out, rounds, warmup)
+        out.mkdir(parents=True, exist_ok=True)
+        return []
+
+    @staticmethod
+    def repeated(out: Path) -> int:
+        return 0
+
+    @staticmethod
+    def dumps(out: Path, runs: list[Any]) -> dict[Any, Path]:
+        return {}
+
+
+class FakeBenchReport:
+    def __init__(self, plan: Any, runs: list[Any], repeated: int = 0, code: Any = None) -> None:
+        pass
+
+    def markdown(self) -> str:
+        return "report\n"
+
+
+@dataclass
+class FakeRunner:
+    project: Any
+    output: Path
+    timeout: float = 300.0
+    settings: Any = None
+    launcher: Any = None
+    suite_timeout: float = 1800.0
+
+
+def test_bench_runs_the_merge_projects_copy_with_the_recordings_base_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "merge"
+    folder.mkdir()
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "petstore", "spec": str(tmp_path / "spec.json"), "restcov_base_path": "/v2"}
+    (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path / "petstore")}))
+    (folder / "plan.json").write_text(json.dumps({"versions": []}))
+    base_paths: list[str | None] = []
+
+    def build(script: Path, spec: Path, base_path: str | None = None) -> FakeRestCov:
+        base_paths.append(base_path)
+        return FakeRestCov()
+
+    monkeypatch.setattr(restcov_module, "RestCov", build)
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
+    FakeBenchmark.made.clear()
+    cli.main(["bench", "--merge", str(folder), "--rounds", "3", "--restcov", "restcov.py"])
+
+    bench = FakeBenchmark.made[0]
+    assert base_paths == ["/v2"]
+    assert bench.runner.project.workdir == folder.resolve() / "project"
+    assert bench.runner.output == folder.resolve() / "bench"
+    assert bench.args == (folder.resolve() / "bench", 3, 1)
+    assert (folder / "bench" / "report.md").read_text() == "report\n"
+
+
+def test_merge_stops_when_its_matching_differs_from_restcov(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", TrackedMaven)
+    recording = _merge_ready_recording(tmp_path)
+
+    # The tool matches GET /v2/a to an operation, but the fake RESTCov only ever reports path items.
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {"/v2/a": {"get": {}}}}))
+    args = ["merge", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(tmp_path / "m")]
+    with pytest.raises(ValueError, match="match 1 tests to other operations, such as suite.Api.a"):
+        cli.main(args)
+
+
+def test_merge_refuses_an_out_folder_inside_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", TrackedMaven)
+    recording = _merge_ready_recording(tmp_path)
+    args = ["merge", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(recording.folder)]
+    with pytest.raises(ValueError, match="sits inside the recording"):
+        cli.main(args)
+
+
+def test_bench_needs_at_least_one_round(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["bench", "--merge", str(tmp_path), "--rounds", "0"])
+    assert "needs at least 1" in capsys.readouterr().err
+
+
+class FakeGradle(FakeMaven):
+    def __init__(
+        self,
+        source: Path,
+        workdir: Path,
+        module: str,
+        overlays: tuple[Any, ...] = (),
+        env: Any = None,
+        helpers: tuple[Path, ...] = (),
+    ) -> None:
+        super().__init__(source, workdir, overlays)
+        self.module = module
+        self.helpers = helpers
+
+
+class FakeJUnitSuite:
+    def __init__(self, project: Any, package: str, settings: Any = None) -> None:
+        self.project = project
+        self.package = package
+        self.settings = settings
+
+    def tests(self) -> list[JavaTest]:
+        prefix = "org.apache.fineract.integrationtests"
+        return [JavaTest(f"{prefix}.GroupTest", "a"), JavaTest(f"{prefix}.LoanTest", "b")]
+
+
+def test_record_on_fineract_uses_gradle_junit_and_a_per_class_reset_and_only_records_the_match(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: Fineract records selected JUnit methods with its compiled listeners and class reset."""
+    monkeypatch.setattr(subjects, "GradleProject", FakeGradle)
+    monkeypatch.setattr(subjects, "JUnitSuite", FakeJUnitSuite)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    out = tmp_path / "rec"
+    args = ["record", "--subject", "fineract", "--project", str(tmp_path / "fineract"), "--suite", "integration-tests"]
+    cli.main([*args, "--out", str(out), "--only", r"\.GroupTest\."])
+
+    recorder = FakeRecorder.made[0]
+    assert recorder.suite.project.module == ":integration-tests"
+    assert [helper.name for helper in recorder.suite.project.helpers] == ["LesstestsJUnit.java", "FaultEvidence.java"]
+    assert recorder.suite.settings.public_env["BACKEND_PORT"] == "8091"
+
+    # The address is no secret, so the console logs keep it.
+    assert recorder.suite.settings.hide_secrets("127.0.0.1:8091") == "127.0.0.1:8091"
+    assert recorder.service.address.port == 8092
+    assert recorder.reset.facts() == {"reset": "every class"}
+    assert recorder.tests is not None
+    assert [test.method for test in recorder.tests] == ["a"]
+    assert recorder.meta["only"] == r"\.GroupTest\."
+    assert recorder.meta["database_image"] == "postgres:18.3"
+
+    # The build makes the description, so it sits in the copy and not in the source.
+    assert recorder.meta["spec"] == str(out.resolve() / "project" / subjects.FINERACT.spec_file)
+
+
+def test_merge_refuses_a_suite_it_cannot_rewrite(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _recording(tmp_path / "rec")
+    recording.write_meta({"subject": "fineract", "spec": str(tmp_path / "spec.json")})
+    args = ["merge", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(tmp_path / "m")]
+    with pytest.raises(ValueError, match="not fineract. Use `lesstests plan`"):
+        cli.main(args)
+    assert not (tmp_path / "m").exists()
+
+
+def test_plan_refuses_an_out_folder_inside_the_recording(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    before = (recording.folder / "meta.json").read_text()
+    args = ["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(recording.folder)]
+    with pytest.raises(ValueError, match="sits inside the recording"):
+        cli.main(args)
+    assert (recording.folder / "meta.json").read_text() == before
+
+
+def test_plan_writes_original_and_select_and_points_bench_at_the_recordings_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "plan"
+    cli.main(["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)])
+
+    versions = json.loads((out / "plan.json").read_text())["versions"]
+    assert [version["name"] for version in versions] == ["Original", "Select"]
+    assert "4 of 4 tests sent exactly one request." in (out / "plan.md").read_text()
+    meta = json.loads((out / "meta.json").read_text())
+    assert meta["copy"] == str(recording.folder.resolve() / "project")
+
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
+    FakeBenchmark.made.clear()
+    cli.main(["bench", "--plan", str(out), "--rounds", "3", "--restcov", "restcov.py"])
+    assert FakeBenchmark.made[0].runner.project.workdir == recording.folder.resolve() / "project"
+
+
+def _jacoco_folder(tmp_path: Path) -> Path:
+    folder = tmp_path / "jacoco"
+    folder.mkdir()
+    (folder / "jacocoagent.jar").write_text("")
+    (folder / "jacococli.jar").write_text("")
+    return folder
+
+
+def test_record_with_code_coverage_runs_the_agent_copies_the_classes_and_says_so_in_the_facts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    copied: list[Path] = []
+    monkeypatch.setattr(jacoco.AgentCoverage, "classes", lambda self, target: copied.append(target))
+    FakeRecorder.made.clear()
+    out = tmp_path / "rec"
+    args = ["record", "--project", str(tmp_path / "petstore"), "--suite", "multi-agent", "--out", str(out)]
+    cli.main([*args, "--code-coverage", "--jacoco", str(_jacoco_folder(tmp_path))])
+
+    recorder = FakeRecorder.made[0]
+    assert recorder.code.facts() == {"code_coverage": True}
+    assert copied == [out.resolve() / "code-coverage" / "classes"]
+
+
+def test_record_without_the_flag_keeps_the_facts_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subjects, "MavenProject", FakeMaven)
+    monkeypatch.setattr(recording_module, "Recorder", FakeRecorder)
+    FakeRecorder.made.clear()
+    cli.main(["record", "--project", str(tmp_path / "p"), "--suite", "multi-agent", "--out", str(tmp_path / "rec")])
+    assert "code_coverage" not in FakeRecorder.made[0].meta
+    assert not FakeRecorder.made[0].code.on
+
+
+def test_record_with_code_coverage_on_a_live_api_stops_with_a_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = ["record", "--subject", "google-drive", "--project", str(tmp_path), "--suite", "multi-agent"]
+    with pytest.raises(SystemExit, match="google-drive has no JVM server"):
+        cli.main([*args, "--out", str(tmp_path / "rec"), "--code-coverage", "--jacoco", str(_jacoco_folder(tmp_path))])
+
+
+def test_record_with_code_coverage_needs_jacoco(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LESSTESTS_JACOCO", raising=False)
+    args = ["record", "--project", str(tmp_path), "--suite", "multi-agent", "--out", str(tmp_path / "rec")]
+    with pytest.raises(SystemExit, match="LESSTESTS_JACOCO"):
+        cli.main([*args, "--code-coverage"])
+
+
+class FakeRecordingCode:
+    jacoco = jacoco.JaCoCo(Path("/j"))
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_bench_runs_the_agent_for_a_recording_with_code_coverage_unless_told_not_to(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: bool
+) -> None:
+    folder = tmp_path / "plan"
+    folder.mkdir()
+    (tmp_path / "spec.json").write_text(json.dumps({"openapi": "3.0.0", "paths": {}}))
+    meta = {"subject": "petstore", "spec": str(tmp_path / "spec.json"), "code_coverage": True}
+    (folder / "meta.json").write_text(json.dumps({**meta, "project": str(tmp_path), "recording": str(tmp_path / "r")}))
+    (folder / "plan.json").write_text(json.dumps({"versions": []}))
+    monkeypatch.setattr(restcov_module, "RestCov", lambda *args, **kwargs: FakeRestCov())
+    monkeypatch.setattr(subjects, "JvmRunner", FakeRunner)
+    monkeypatch.setattr(benchmark, "Benchmark", FakeBenchmark)
+    monkeypatch.setattr(benchmark, "BenchReport", FakeBenchReport)
+    monkeypatch.setattr(
+        cli.JaCoCoOption, "recording_code", classmethod(lambda cls, args, recording: FakeRecordingCode())
+    )
+    monkeypatch.setattr(
+        code.BenchCode, "count", classmethod(lambda cls, _code, dumps, original: code.BenchCode({}, {}))
+    )
+    FakeBenchmark.made.clear()
+    args = ["bench", "--plan", str(folder), "--rounds", "1", "--restcov", "r.py"]
+    cli.main([*args, "--no-code-coverage"] if flag else args)
+    assert FakeBenchmark.made[0].code.on is not flag
+
+
+def test_every_command_on_a_recording_with_code_coverage_checks_the_helper_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    recording = Recording(tmp_path / "rec")
+    recording.write_meta({"subject": "petstore", "code_coverage": True})
+    checked: list[bool] = []
+    monkeypatch.setattr(code.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
+    monkeypatch.setattr(code.RecordingCode, "check", lambda self: checked.append(True))
+    args = cli.argparse.Namespace(jacoco=_jacoco_folder(tmp_path))
+    assert cli.JaCoCoOption.recording_code(args, recording) is not None
+    assert checked == [True]
+
+
+def test_cover_commands_agree_on_the_minimum_and_report_each_enabled_family(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Select and plan report the same cover and count the traffic it keeps."""
+    (tmp_path / "spec.json").write_text(json.dumps({"paths": {"/orders": {"post": {}}}}))
+    recording = Recording(tmp_path / "cover")
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    for name, values in [("cheap", [True]), ("both", [True, False]), ("costly", [False, True, True])]:
+        exchanges = [
+            Exchange(
+                HttpRequest("POST", "/orders?command=open", Headers(), Body(json.dumps({"ok": v}).encode())),
+                HttpResponse(200, "OK", Headers(), Body()),
+            )
+            for v in values
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1, exchanges))
+    common = [
+        "--recording",
+        str(recording.folder),
+        "--restcov",
+        "fake",
+        "--objective",
+        "tests",
+        "--traffic",
+        "commands,modes,fields,readbacks",
+    ]
+    out = tmp_path / "plan"
+    cli.main(["plan", *common, "--out", str(out)])
+    cli.main(["select", *common])
+    selected = json.loads((recording.folder / "selection" / "selection.json").read_text())["groups"]["Select"]
+    planned = json.loads((out / "plan.json").read_text())["versions"][1]
+    assert selected["tests"] == planned["tests"] == ["suite.Api.both"]
+    assert selected["requests"] == planned["requests"] == 2
+    assert selected["traffic"] == planned["traffic"] == {"commands": 1, "modes": 2, "fields": 1, "readbacks": 0}
+    for report in [out / "plan.md", recording.folder / "selection" / "report.md"]:
+        assert "| modes | 2 | 2 |" in report.read_text()
+        assert "| readbacks | 0 | 0 |" in report.read_text()
+
+
+@pytest.mark.parametrize("options", [["--traffic", "other"], ["--traffic-share", "nan"], ["--traffic-share", "1.01"]])
+def test_invalid_traffic_options_fail_before_reading_the_recording(options: list[str]) -> None:
+    """Requirement: Both commands reject invalid families and shares before measuring coverage."""
+    for command in [["select"], ["plan", "--out", "unused"]]:
+        with pytest.raises(SystemExit, match="Unknown traffic families|Traffic share must be"):
+            cli.main([*command, "--recording", "missing", *options])
+
+
+def test_cover_and_percentage_use_the_same_passing_pool(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    """Requirement: Cover keeps the fewest eligible tests for all reachable items alongside percentage budgets."""
+    recording = _recording(tmp_path / "rec")
+    first = recording.records()[0]
+    recording.save(RecordedTest(JavaTest("suite.Api", "duplicate"), Outcome.PASSED, 1.0, first.exchanges))
+    failed = Exchange(HttpRequest("GET", "/failed", Headers(), Body()), HttpResponse(500, "", Headers(), Body()))
+    recording.save(RecordedTest(JavaTest("suite.Api", "failed"), Outcome.FAILED, 1.0, [failed]))
+    cli.main(
+        [
+            "select",
+            "--recording",
+            str(recording.folder),
+            "--restcov",
+            "restcov.py",
+            "--passing-only",
+            "--budgets",
+            "cover",
+            "50",
+            "--draws",
+            "2",
+        ]
+    )
+    versions = json.loads((recording.folder / "selection" / "selection.json").read_text())["versions"]
+    assert [(v["budget"], v["kept"], v["lost"]["all"]) for v in versions if v["version"] == "selected"] == [
+        ("cover", 4, 1),
+        (0.5, 3, 2),
+    ]
+    assert all(v["kept"] == (4 if v["budget"] == "cover" else 3) for v in versions)
+
+
+@pytest.mark.parametrize("budgets", [[], ["--budgets", "75", "50", "25"], ["--budgets", "cover", "75", "50", "25"]])
+def test_percentage_budgets_keep_their_selected_and_random_tests(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], budgets: list[str]
+) -> None:
+    """Requirement: Percentage budgets keep the same Selected and random test IDs when cover is added."""
+    recording = Recording(tmp_path / "rec")
+    recording.write_meta({"spec": str(tmp_path / "spec.json")})
+    for name, paths in (("d", 1), ("c", 2), ("b", 3), ("a", 4)):
+        exchanges = [
+            Exchange(HttpRequest("GET", f"/{name}/{i}", Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for i in range(paths)
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    cli.main(["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--draws", "2", *budgets])
+    versions = json.loads((recording.folder / "selection" / "selection.json").read_text())["versions"]
+    rows = [
+        (v["budget"], v["version"], v["draw"], v["tests"])
+        for v in versions
+        if v["budget"] != "cover" and v["version"] in ("selected", "random")
+    ]
+    expected = [
+        (0.75, "selected", 0, "abc"),
+        (0.75, "random", 1, "bcd"),
+        (0.75, "random", 2, "acd"),
+        (0.5, "selected", 0, "ab"),
+        (0.5, "random", 1, "cd"),
+        (0.5, "random", 2, "bc"),
+        (0.25, "selected", 0, "a"),
+        (0.25, "random", 1, "a"),
+        (0.25, "random", 2, "a"),
+    ]
+    assert rows == [
+        (share, kind, draw, [f"suite.Api.{name}" for name in names]) for share, kind, draw, names in expected
+    ]
+
+
+@pytest.mark.parametrize("rule", ["random-fill", "cover-twice", "most-new-values", "most-different"])
+def test_named_filling_rule_uses_the_cover_when_it_fits(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], rule: str
+) -> None:
+    """Requirement: A named rule fills a feasible budget and honours a budget smaller than the cover."""
+    recording = _recording(tmp_path / "rec")
+    recording.write_meta({"spec": str(tmp_path / "spec.json"), "restcov_base_path": "/v2"})
+    first = recording.records()[0]
+    for name in ("e", "f", "g", "h"):
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1, first.exchanges))
+    extra = Exchange(first.exchanges[0].request, HttpResponse(201, "", Headers(), Body(b'{"created":true}')))
+    recording.save(RecordedTest(JavaTest("suite.Api", "h"), Outcome.PASSED, 1, [*first.exchanges, extra]))
+    cli.main(
+        [
+            "select",
+            "--recording",
+            str(recording.folder),
+            "--restcov",
+            "fake.py",
+            "--budgets",
+            "cover",
+            "62.5",
+            "25",
+            "--draws",
+            "0",
+            "--filling-rule",
+            rule,
+        ]
+    )
+    folder = recording.folder / "selection"
+    saved = json.loads((folder / "selection.json").read_text())
+    assert saved["filling_rule"] == rule
+    assert rule in (folder / "report.md").read_text()
+    floor, large, small = saved["versions"]
+    assert len(floor["tests"]) == 4
+    assert set(floor["tests"]) < set(large["tests"])
+    assert (large["kept"], large["lost"]["all"]) == (5, 0)
+    assert small["kept"] == 2 and small["lost"]["all"] > 0
+    assert small["applied_rule"] == "fewest-requests" and small["floor_size"] == 4
+    assert "eligible pool cover needs 4 tests" in (folder / "report.md").read_text()
+    if rule in ("most-new-values", "most-different"):
+        assert set(large["tests"]) - set(floor["tests"]) == {"suite.Api.h"}
+
+
+def test_the_ceiling_uses_only_passing_tests_and_preserves_the_saved_study(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default output keeps the saved study and its eligible pool."""
+    recording = _recording(tmp_path / "rec")
+    failed = JavaTest("suite.Api", "failed")
+    recording.save(RecordedTest(failed, Outcome.FAILED, 1.0))
+    args = ["--recording", str(recording.folder)]
+    cli.main(["select", *args, "--passing-only", "--restcov", "restcov.py", "--budgets", "25", "--draws", "1"])
+    path = recording.folder / "selection" / "selection.json"
+    saved = json.loads(path.read_text())
+    for row in saved["versions"]:
+        row["code"] = jacoco.CodeKept(jacoco.CodeCounts(1), jacoco.CodeCounts(3)).to_dict()
+    original = json.dumps(saved)
+    path.write_text(original)
+    recording.write_meta({"subject": "petstore", "code_coverage": True})
+    monkeypatch.setattr(code.RecordingCode, "__init__", lambda self, recordings, jacoco, code: None)
+    monkeypatch.setattr(
+        code.RecordingCode, "lines", lambda self, tests: {t: ({2, 3} if t == failed else {1}) for t in tests}
+    )
+    plan = tmp_path / "plan.json"
+    select = dict(name="Select", tests=["suite.Api.a", "suite.Api.b"], coverage=[], values=[], requests=2)
+    plan.write_text(json.dumps({"versions": [select]}))
+    cli.main(["code-ceiling", *args, "--plan", str(plan), "--jacoco", str(_jacoco_folder(tmp_path))])
+    result = json.loads((recording.folder / "code-ceiling" / "selection.json").read_text())
+    assert result["versions"][0]["code_ceiling"]["lines"] == 1
+    assert result["plan_select"]["random_mean"] == 1
+    assert len(result["plan_select"]["code_ceiling"]["tests"]) == 2
+    assert path.read_text() == original
+
+
+def test_help_and_reduce_load_only_their_dependencies(tmp_path: Path) -> None:
+    recording = tmp_path / "suite.jsonl"
+    recording.write_text(
+        '{"tests":["a"],"outcomes":{"a":"passed"}}\n{"test":"a","method":"GET","target":"/","status":200}\n'
+    )
+    script = """
+import sys
+from lesstests.cli import main
+
+try:
+    main(["--help"])
+except SystemExit as error:
+    assert error.code == 0
+assert not {"numpy", "scipy", "lesstests.suite.pick", "lesstests.record.proxy"} & sys.modules.keys()
+main(["reduce", "--recording", sys.argv[1], "--out", sys.argv[2]])
+unused = {"scipy.stats", "lesstests.answers", "lesstests.bench.benchmark", "lesstests.merge.study"}
+assert unused.isdisjoint(sys.modules)
+"""
+    subprocess.run([sys.executable, "-c", script, recording, tmp_path / "out"], check=True)
+    assert (tmp_path / "out" / "cover.txt").read_text() == "a\n"

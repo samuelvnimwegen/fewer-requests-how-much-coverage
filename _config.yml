@@ -3,6 +3,12 @@
 exclude:
   - src/
   - tests/
+  - docs/
+  - examples/
+  - CHANGELOG.md
+  - LICENSE
+  - pyproject.toml
+  - uv.lock
   - Gemfile
   - Gemfile.lock
   - node_modules/

@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.idea/
+dist/
+build/
+runs/
+/replication/out/
+/replication/suites/petstore_single/src/test/java/data/largeImage.jpg
