@@ -307,6 +307,8 @@ def test_shrink_finds_three_required_tests_within_the_run_budget() -> None:
 
     def run(tests: list[str]) -> set[str]:
         nonlocal attempts
+
+        # The search finds this set in run 19. Needing one more run means that it got slower.
         if attempts == 19:
             raise OutOfRuns
         attempts += 1
