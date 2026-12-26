@@ -90,6 +90,7 @@ async function run(runner, args, workers) {
       } finally { await ctx.close(); }
       return process.exitCode || 0;
     }
+    case "deno": return require("./deno-run.cjs").run(args);
     case "mocha":
       return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
@@ -197,6 +198,9 @@ async function main() {
     throw new Error("Use --in-process DIR, --marks PATH, --daily PATH or --file PATH [--report PATH]");
   }
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
+  if (runner === "deno" && (daily || urls)) throw Error("Use Deno without --daily or --urls.");
+  const empty = file && !fs.readFileSync(file, "utf8").trim();
+  const inputs = runner === "deno" && !empty ? require("./deno-run.cjs").inputs(args) : args;
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = daily ? path.resolve(daily) : "";
   const proxies = urls ? urls.split(",") : [];
@@ -208,7 +212,7 @@ async function main() {
   if (urls) process.env[variable] = proxies[0];
   process.env.LESSTESTS_EXCHANGES = "";
   if (direct) {
-    if (!["mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use mocha, jest, vitest or node in process");
+    if (!["deno", "mocha", "jest", "vitest", "node"].includes(runner)) throw new Error("Use deno, mocha, jest, vitest or node in process");
     fs.mkdirSync(direct, { recursive: true });
     const log = path.resolve(direct, "exchanges.jsonl");
     begin(log, true);
@@ -223,8 +227,8 @@ async function main() {
     process.env.LESSTESTS_RUNNER = runner;
     if (file || daily) writePrivate(output, "");
     else begin(output, !!direct);
-    if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
-    const status = await run(runner, args, urls ? proxies.length - 1 : 0);
+    if (empty) return report(output, file, xml, 0);
+    const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
     if (file) report(output, file, xml, status);
     else if (plan) dailySummary(plan, output);
     else {
