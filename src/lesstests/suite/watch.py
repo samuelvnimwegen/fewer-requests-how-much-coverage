@@ -28,7 +28,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import SERVICE, Call, SuiteFile, SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
+from lesstests.suite.plugin.lesstests_marks import LogStatus, OpenedFiles, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -395,6 +395,7 @@ class SuiteJoin:
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
         self.nameless: list[tuple[int, int, str]] = []
+        self.opened: dict[str, str] = {}
         self.unnamed: set[str] = set()
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
@@ -435,6 +436,7 @@ class SuiteJoin:
         """
         marks = []
         nameless = []
+        opened = {}
         for row in LogStatus.rows(path):
             if "error" in row:
                 raise ValueError(row["error"])
@@ -443,6 +445,7 @@ class SuiteJoin:
             if "nameless" in row:
                 nameless.append((int(row["start_ns"]), int(row["end_ns"]), row["nameless"]))
                 continue
+            OpenedFiles.merge(opened, row.get("opened", {}))
             marks.append(
                 Mark(
                     row["test"],
@@ -456,6 +459,7 @@ class SuiteJoin:
             )
         join = cls(marks)
         join.nameless = nameless
+        join.opened = opened
         return join
 
     def _window(self, ns: int, worker: str | None) -> Mark | None:

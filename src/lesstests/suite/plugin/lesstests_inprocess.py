@@ -20,12 +20,13 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import TestWindow, coding, private_file, sources, valid_id
+    from .lesstests_marks import OpenedFiles, TestWindow, coding, private_file, sources, valid_id
 else:
     valid_id = import_module("lesstests_marks").valid_id
     coding = import_module("lesstests_marks").coding
     sources = import_module("lesstests_marks").sources
     TestWindow = import_module("lesstests_marks").TestWindow
+    OpenedFiles = import_module("lesstests_marks").OpenedFiles
     private_file = import_module("lesstests_marks").private_file
 
 
@@ -92,6 +93,7 @@ class Recorder:
         self.apps: dict[int, Any] = {}
         self.path = path
         self.sources: dict[str, str | None] = {}
+        self.opened: dict[str, str] = {}
         self._received_sources = False
         self.recorded = 0
         self.current: TestWindow | None = None
@@ -176,6 +178,7 @@ class Recorder:
             self.incomplete += data["incomplete"]
             # Every worker collects the whole suite. Keep only hashes all workers agree on.
             hashes = data.get("sources", {})
+            OpenedFiles.merge(self.opened, data.get("opened", {}))
             if not self._received_sources:
                 self.sources = hashes.copy()
                 self._received_sources = True
@@ -217,6 +220,7 @@ class Recorder:
             self.config.workeroutput["lesstests"] = {
                 "rows": self.rows,
                 "sources": self.sources,
+                "opened": self.opened,
                 "unowned": self.unowned,
                 "unanswered": self.unanswered,
                 "incomplete": self.incomplete,
@@ -233,6 +237,8 @@ class Recorder:
         elif self.sources and session.exitstatus in (0, 1):
             head["sources"] = {test: self.sources.get(test) for test in outcomes}
             head["recorded"] = self.recorded
+            if self.opened:
+                head["opened"] = self.opened
         if self.unanswered:
             head["unanswered"] = self.unanswered
         with private_file(self.path) as file:
@@ -937,4 +943,5 @@ def install(config: Any, output: str) -> None:
 def observe(config: Any, path: Path) -> None:
     """Attach the client hooks without opening the shared output file."""
     recorder = Recorder(config, path)
+    recorder.opened = OpenedFiles.of(config)
     config.pluginmanager.register(recorder, "lesstests-in-process")

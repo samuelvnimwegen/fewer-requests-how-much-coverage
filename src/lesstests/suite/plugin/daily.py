@@ -31,7 +31,10 @@ class Daily:
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
         """Use only witnesses that survived other collection filters."""
-        current = sources(items)
+        edited = self.plan.edited(config.rootpath)
+        if edited:
+            print(f"All tests run, since the recorded suite read {edited[0]} and it changed.")
+        current = {} if edited else sources(items)
         same = {test for test, digest in current.items() if digest and digest == self.plan.sources.get(test)}
         self.changed = sum(item.nodeid not in same for item in items)
         if items and not same:
