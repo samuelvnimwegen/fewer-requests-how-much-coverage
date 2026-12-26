@@ -267,3 +267,24 @@ emit("run_finish");
     runner.command += " -- retry"
     assert runner([test]) == set()
     assert runner(["jest#api.test.js/unknown@1"]) is None
+
+
+def test_failed_retry_cannot_hide_a_runner_error(node: str, tmp_path: Path) -> None:
+    jest = tmp_path / "node_modules/jest/bin/jest.js"
+    jest.parent.mkdir(parents=True)
+    jest.write_text(r"""
+const fs = require("node:fs");
+const row = { test: "jest#file/test@1", start_ns: 1, end_ns: 1 };
+for (const outcome of ["failed", process.argv.includes("retry") ? "passed" : "failed"]) {
+  fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ ...row, outcome }) + "\n");
+}
+process.exitCode = 1;
+""")
+    marks = tmp_path / "marks.jsonl"
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "jest", "--marks", str(marks)]
+    failed = subprocess.run(command, cwd=tmp_path, capture_output=True, timeout=5)
+    assert failed.returncode == 1 and SuiteJoin.read(marks).marks[-1].outcome == "failed"
+    retry = subprocess.run([*command, "--", "retry"], cwd=tmp_path, capture_output=True, timeout=5)
+    assert retry.returncode == 1 and b"outside a test" in retry.stderr
+    with pytest.raises((OSError, ValueError)):
+        SuiteJoin.read(marks)

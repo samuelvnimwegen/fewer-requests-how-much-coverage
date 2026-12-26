@@ -22,24 +22,32 @@ async function run(runner, args) {
         runner: require.resolve("./vitest.mjs"),
       });
       await ctx.close();
+      if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
+        throw new Error("Vitest failed outside a test. Check its output and record again.");
+      }
       return process.exitCode || 0;
     }
     default: throw new Error("Unknown runner " + runner);
   }
 }
 
-function report(marks, file, xml, status) {
+function results(marks, status) {
   const cases = new Map();
   for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
     const { test, outcome } = JSON.parse(line);
     cases.set(test, outcome);
   }
+  // An error outside a test must never give repair a green report.
+  if (status && ![...cases.values()].includes("failed")) throw new Error("The runner failed outside a test.");
+  return cases;
+}
+
+function report(marks, file, xml, status) {
+  const cases = results(marks, status);
   const picked = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
   if (picked.length !== cases.size || picked.some(test => !cases.has(test))) {
     throw new Error("The runner did not report exactly the picked tests. Check the suite and runner options.");
   }
-  // An error outside a test must never give repair a green report.
-  if (status && ![...cases.values()].includes("failed")) throw new Error("The runner failed outside a test.");
   if (!xml) return;
   const rows = [...cases].map(([test, outcome]) => {
     const [runner, name] = test.split("#");
@@ -62,9 +70,15 @@ async function main() {
     process.env.LESSTESTS_RUNNER = runner;
     fs.writeFileSync(output, "");
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
-    const status = await run(runner, args);
-    if (file) report(output, file, xml, status);
-    process.exitCode = status;
+    try {
+      const status = await run(runner, args);
+      if (file) report(output, file, xml, status);
+      else results(output, status);
+      process.exitCode = status;
+    } catch (error) {
+      if (marks) fs.writeFileSync(output, "Incomplete recording. Record again.\n");
+      throw error;
+    }
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
   }
