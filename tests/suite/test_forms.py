@@ -73,7 +73,8 @@ def test_multipart_files_only_contribute_a_field_and_file_presence() -> None:
         b'{"field": "a=b"} broken',
         _part(b"type", b"abc"),
         _part(b"type", b"abc") + b"--wrong--\r\n",
-        _part(b"type", b"abc") * 1025 + b"--xyz--\r\n",
+        pytest.param(_part(b"type", b"abc") * 1025 + b"--xyz--\r\n", id="more than 1024 parts"),
+        pytest.param(b"q=" + b"x" * (8 * 1024 * 1024 - 1), id="over 8 MiB"),
     ],
 )
 def test_other_or_incomplete_bodies_give_no_partial_form_items(body: bytes) -> None:
@@ -101,7 +102,7 @@ def test_multipart_can_start_after_a_short_preamble(preamble: bytes) -> None:
 
 def test_multipart_requires_a_boundary_line_near_the_start() -> None:
     body = _part(b"photo", b"binary", True) + b"--xyz--\r\n"
-    for prefix in (b"text", b"x" * 1024 + b"\r\n"):
+    for prefix in (b"text", b"x" * 1023 + b"\r\n"):
         assert _pick(prefix + body).families(["0"]) == {"operation": 1, "status": 1}
 
 
