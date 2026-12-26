@@ -6,6 +6,7 @@ import re
 import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, Self
 from urllib.parse import parse_qsl, urlsplit
 
@@ -43,7 +44,7 @@ class Call:
 
 
 class AnswerFields:
-    """The leaves of an answer body as JSON text by their path, like `$.tags[0].name`. Other bodies are one leaf."""
+    """The leaves of an answer by path, with exact decimals and JSON text for other JSON values."""
 
     _INDEX = re.compile(r"\[\d+\]")
 
@@ -59,8 +60,8 @@ class AnswerFields:
         try:
             if "gzip" in (response.headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return dict(cls._leaves(json.loads(data), "$"))
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return dict(cls._leaves(json.loads(data, parse_float=Decimal), "$"))
+        except (ValueError, InvalidOperation, OSError, EOFError, zlib.error, RecursionError):
             return {"$": data}
 
     @classmethod
@@ -93,7 +94,7 @@ class AnswerFields:
                 yield from cls._leaves(item, f"{path}[{number}]")
         else:
             # The JSON text keeps `true` apart from `1`, which Python counts as equal.
-            yield path, json.dumps(value)
+            yield path, value if isinstance(value, Decimal) else json.dumps(value)
 
 
 @dataclass(slots=True)

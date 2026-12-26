@@ -1,5 +1,6 @@
 import gzip
 import json
+from decimal import Decimal
 
 import pytest
 
@@ -243,9 +244,9 @@ def test_fields_and_readbacks_share_decoded_bodies_within_one_exchange(monkeypat
     decoded: list[bytes] = []
     loads = json.loads
 
-    def counted(data: bytes) -> object:
+    def counted(data: bytes, *, parse_float: type[Decimal]) -> object:
         decoded.append(data)
-        return loads(data)
+        return loads(data, parse_float=parse_float)
 
     monkeypatch.setattr(json, "loads", counted)
     result = _traffic([_record("a", create, read)], "fields", "readbacks")
