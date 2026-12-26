@@ -308,7 +308,7 @@ def test_declared_request_trailers_reach_the_service(api: Address, monkeypatch: 
     ):
         client.sendall(
             b"GET /upload HTTP/1.1\r\nHost: local\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n"
-            b"Trailer: X-Count\r\n\r\n5\r\nhello\r\n0\r\nX-Count: 1\r\n\r\n"
+            b"Trailer: Host, X-Count\r\n\r\n5\r\nhello\r\n0\r\nHost: other\r\nX-Count: 1\r\n\r\n"
         )
         assert stream.read().partition(b"\r\n\r\n")[2] == b"5\r\nhello\r\n0\r\nX-Count: 1\r\n"
         exchanges, errors = proxy.log.take()

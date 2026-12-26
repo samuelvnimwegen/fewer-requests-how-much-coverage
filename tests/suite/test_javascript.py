@@ -766,6 +766,11 @@ test.after(() => { throw Error("cleanup failed"); });
     run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
     assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)([row.test]) == {row.test}
 
+    # A file can also report trouble that belongs to no test.
+    (tmp_path / "api.cjs").write_text('require("node:test")("passed", () => { process.exitCode = 1; });')
+    result = subprocess.run([*command, "--marks", marks, "--", "api.cjs"], cwd=tmp_path, capture_output=True)
+    assert result.returncode and b"failed outside a test" in result.stderr
+
 
 def test_node_failed_suite_setup_fails_only_its_own_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
