@@ -250,19 +250,41 @@ Every item starts with the name of its family.
 |---|---|
 | `operation` | A test called one operation, like `GET /pets/{id}` |
 | `status` | An operation answered with one status code |
-| `parameter` | An operation got one query parameter name |
-| `answer` | An answer of an operation held one JSON field. Array positions count as the same path. |
-| `commands`, `modes`, `fields`, `readbacks` | The four traffic families of `select --traffic`, read the same way |
+| `parameter` | One query name per operation, even for a missing or empty value, counted once across repeats. |
+| `answer` | One JSON leaf path per operation in the answer body. |
+| `commands` | Each distinct nonempty value of the exact query name `command` on an operation, including repeated parameters. |
+| `modes` | Each qualifying request value at a JSON path on an operation with 2 to 12 distinct qualifying values at that path across the recording. |
+| `fields` | One JSON leaf path per operation in the request body. |
+| `readbacks` | One field per collection when a successful POST returns an integer `resourceId` and a later successful GET of that child in the same test returns the same top level field as the POST request, with the same type and value. |
 
 The first four stand in for what RESTCov reads from an API description.
+The last four also appear in [select with traffic](commands.md#selecting-the-fewest-tests).
+
+A leaf is a scalar, including null, or an empty array or object. The root alone never counts.
+Array positions share a path. For example, `{"rows":[{"id":1},{"id":2}]}` adds only `.rows[].id`.
+
+A boolean qualifies as a mode at any field. All integers and strings of at most 63 characters
+also qualify for names ending in `type`, `method`, `strategy`, `strategyCode`, `rule`,
+`frequency`, `calculation` or `enabled`, ignoring case.
+
+For a readback, both statuses must be in the 200s. The POST path must not end in a numeric id.
+The GET path must be the collection path followed by the returned id. A successful POST, PUT,
+PATCH or DELETE on that child before the GET ends the match. Null, objects and arrays
+do not match. Integers and decimals count as different types, so `1` does not match `1.0`.
 
 ### Operations without a description
 
 An operation is the method plus a route shape learned from the whole recording. A path segment becomes a variable when one of these holds:
 
-1. It is a whole number, a uuid or a mixed token of ten or more characters.
-2. Its text was sent or answered as a string value of three or more characters somewhere in the recording. A value that sits under three or more different parents stays a word of the API, like `search`.
+1. It is an integer (including negative numbers), a UUID or a token of ten or more ASCII letters, digits, hyphens or underscores with at least one letter and one digit. These three kinds have separate shapes, distinct from learned names.
+2. Its text occurred as a query value or JSON string value of at least three characters in a request or answer. This evidence does not count if the text occurs under three different prefixes that have the same learned shape.
 3. It shares an inner child with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`. The shared child must be a word. An id under both, as in `/pets/1/tags` and `/owners/2/pets`, does not count.
+
+For rule 2, the tool groups integers, UUIDs and mixed tokens before it counts prefixes,
+but counts different names separately before replacing them with `{name}`.
+For example, `/a/search`, `/b/search` and `/c/search` have different parent shapes.
+If the answers contain both `search` and `blue` as values, `/a/search` and `/a/blue`
+can therefore become the same operation and the pick can drop the search test.
 
 A word stays fixed if at least two of its inner child words occur under no
 sibling and those words outnumber the ones it shares. For example, `/books`
