@@ -31,7 +31,7 @@ class AutoRun:
     variable: str
     url: bool
     report: bool = False
-    openapi: Path | None = None
+    openapi: str | Path | None = None
     base_path: str | None = None
     scope: Scope = Scope()
 
@@ -69,6 +69,9 @@ class AutoRun:
             raise ValueError(
                 f"{self.out} already exists. Choose a new --out folder to keep the previous run."
             ) from error
+        spec = (
+            OpenApiRoutes.source(self.openapi, self.out / LAYOUT, self.upstream) if self.openapi is not None else None
+        )
         code = self._record(suite, before)
         joined = self.upstream is None and isinstance(suite, PytestSuite)
         marks = self.out / (LAYOUT if joined else MARKS)
@@ -90,7 +93,7 @@ class AutoRun:
             if not self.upstream:
                 print("No HTTP requests recorded for the tests.", file=sys.stderr)
             return 1
-        routes = OpenApiRoutes.load(self.openapi, recording.calls, self.base_path) if self.openapi else None
+        routes = OpenApiRoutes.load(spec, recording.calls, self.base_path) if spec else None
         picker = SuitePicker(recording, openapi=routes)
         if not picker.tests:
             source = " through the proxy" if self.upstream else ""

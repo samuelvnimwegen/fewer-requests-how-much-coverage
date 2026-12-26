@@ -1059,7 +1059,7 @@ class GapsCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording, description and private output file."""
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording from join")
-        parser.add_argument("--openapi", type=Path, required=True, help="OpenAPI 3 or Swagger 2 file in JSON or YAML")
+        parser.add_argument("--openapi", required=True, help="OpenAPI 3 or Swagger 2 file or loopback URL")
         parser.add_argument("--base-path", help="replace the server path in --openapi")
         parser.add_argument("--out", type=Path, help="new JSON file, by default gaps.json beside the recording")
         parser.add_argument("--show", action="store_true", help="print up to 40 missed items from the description")
@@ -1078,7 +1078,8 @@ class GapsCommand:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path, with_sources=True)
+        path = OpenApiRoutes.source(args.openapi, args.recording)
+        routes = OpenApiRoutes.load(path, recording.calls, args.base_path, with_sources=True)
         GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
 
 
@@ -1125,7 +1126,7 @@ class ReduceCommand:
     @staticmethod
     def add_pick_options(parser: argparse.ArgumentParser) -> None:
         """Offer documented routes and a detailed report for the pick lists."""
-        parser.add_argument("--openapi", type=Path, help="OpenAPI 3 or Swagger 2 routes in JSON or YAML")
+        parser.add_argument("--openapi", help="OpenAPI or Swagger file, loopback URL or upstream path with auto")
         parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
@@ -1163,7 +1164,8 @@ class ReduceCommand:
                 if isinstance(source, SuiteParts):
                     raise ValueError("--looks needs one recording")
                 checks = CheckedAnswers.read(args.looks, args.recording, recording, source)
-            routes = OpenApiRoutes.load(args.openapi, calls, args.base_path) if args.openapi else None
+            spec = OpenApiRoutes.source(args.openapi, paths[0]) if args.openapi is not None else None
+            routes = OpenApiRoutes.load(spec, calls, args.base_path) if spec else None
             return SuitePicker(
                 recording,
                 source,
@@ -1223,7 +1225,7 @@ class WhyCommand:
         parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl used for reduce")
         parser.add_argument("--pick", type=Path, required=True, help="pick folder or a list like pick/50.txt")
         parser.add_argument("--looks", type=Path, help="same looks.json as for reduce")
-        parser.add_argument("--openapi", type=Path, help="same API description as for reduce")
+        parser.add_argument("--openapi", help="same description file or loopback URL as for reduce")
         parser.add_argument("--base-path", help="same base path as for reduce")
 
     def run(self, args: argparse.Namespace) -> None:
@@ -1258,7 +1260,8 @@ class WhyCommand:
                 source = SuiteFile(file, remember=True)
                 head = source.head
                 checks = CheckedAnswers.read(args.looks, args.recording, head, source) if args.looks else None
-                routes = OpenApiRoutes.load(args.openapi, source, args.base_path) if args.openapi else None
+                spec = OpenApiRoutes.source(args.openapi, args.recording) if args.openapi is not None else None
+                routes = OpenApiRoutes.load(spec, source, args.base_path) if spec else None
                 picker = SuitePicker(head, source, checks=checks, openapi=routes)
                 if (
                     head.tests != RepairCommand.ids(path.parent / "order.txt")
