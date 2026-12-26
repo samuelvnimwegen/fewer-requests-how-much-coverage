@@ -107,8 +107,11 @@ class Marks {
 
   applyDaily(omit) {
     if (!process.env.LESSTESTS_DAILY) return;
-    const { sources, dropped } = JSON.parse(fs.readFileSync(process.env.LESSTESTS_DAILY, "utf8"));
-    const same = id => this.sources.get(id) && this.sources.get(id) === sources[id];
+    const { sources, dropped, unchanged } = JSON.parse(fs.readFileSync(process.env.LESSTESTS_DAILY, "utf8"));
+    const file = id => id.split("/")[0];
+    const own = new Set([...this.ids.values()].map(file));
+    const others = new Set(unchanged.filter(name => !own.has(name)));
+    const same = id => sources[id] && (this.sources.has(id) ? this.sources.get(id) === sources[id] : others.has(file(id)));
     for (const [test, id] of this.ids) {
       if (same(id) && dropped[id]?.every(same)) {
         omit(test);
@@ -155,7 +158,8 @@ class Marks {
     // Some runners never start the children of a skipped suite.
     const seen = new Set();
     for (const row of this.rows) {
-      if (seen.has(row.test)) this.sources.delete(row.test);
+      // A retried test cannot support a plan. During the daily run its file still needs a check.
+      if (seen.has(row.test) && !process.env.LESSTESTS_DAILY) this.sources.delete(row.test);
       seen.add(row.test);
     }
     for (const [test, id] of this.ids) {

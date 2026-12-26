@@ -36,6 +36,30 @@ function writePrivate(path, text, flag = "w") {
   }
 }
 
+// A worker sees only its own test file. Tell it which files of the covering tests also run and did not change.
+function shareFiles(files) {
+  const plan = JSON.parse(fs.readFileSync(process.env.LESSTESTS_DAILY, "utf8"));
+  const running = new Set(files.map(file => encodeURIComponent(path.relative(process.cwd(), file))));
+  const covering = new Map(Object.values(plan.dropped).flat().map(id => [id.split("/")[0], plan.sources[id]]));
+  plan.unchanged = [...covering].filter(([name, source]) => {
+    const file = name.slice(name.indexOf("#") + 1);
+    if (!source || !running.has(file)) return false;
+    try {
+      const text = fs.readFileSync(decodeURIComponent(file));
+      return require("node:crypto").createHash("sha256").update(text).digest("hex") === source;
+    } catch {
+      return false;
+    }
+  }).map(([name]) => name);
+  writePrivate(process.env.LESSTESTS_DAILY, JSON.stringify(plan));
+}
+
+function listJest(args) {
+  const command = [local.resolve("jest/bin/jest"), ...args, "--listTests", "--json"];
+  const { stdout } = spawnSync(process.execPath, command, { encoding: "utf8", maxBuffer: 2 ** 28 });
+  try { return JSON.parse(stdout.trim().split("\n").at(-1)); } catch { return []; }
+}
+
 async function run(runner, args, workers) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
@@ -62,6 +86,7 @@ async function run(runner, args, workers) {
       // A minimum for the whole suite says nothing about a part of it.
       if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
       if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
+      if (process.env.LESSTESTS_DAILY) shareFiles(listJest(args));
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
         const output = path.join(dir, "results.json");
@@ -94,6 +119,12 @@ async function run(runner, args, workers) {
 
         // A minimum for the whole suite says nothing about a part of it.
         if (ctx.config?.coverage && !options.coverage?.thresholds) delete ctx.config.coverage.thresholds;
+
+        // Vitest splits shards after this list. In a shard each file keeps to itself.
+        if (process.env.LESSTESTS_DAILY && !ctx.config?.shard) {
+          const files = await ctx.getRelevantTestSpecifications?.(filter).catch(() => []);
+          shareFiles((files || []).map(file => file.moduleId));
+        }
         await ctx.start(filter);
         if (ctx.isCancelling) throw Error("Vitest stopped early. Record again without bail.");
         if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
@@ -171,6 +202,22 @@ function readDaily(file) {
   return plan;
 }
 
+// Every test that was left out needs its covering tests to pass in this very run.
+function checkCovers(plan, cases) {
+  const missing = new Map();
+  for (const { test, outcome } of cases.values()) {
+    for (const id of outcome === "omitted" ? plan.dropped[test] : []) {
+      const row = cases.get(id);
+      if (row?.outcome !== "passed") missing.set(id, row?.outcome || "did not run");
+      else if (row.source !== plan.sources[id]) missing.set(id, "changed during the run");
+    }
+  }
+  if (missing.size) {
+    const names = [...missing].map(([id, reason]) => `\n  ${decodeURIComponent(id)} ${reason}`).join("");
+    throw new Error(`A covering test did not pass. Run the full suite without --daily.${names}`);
+  }
+}
+
 function dailySummary(plan, cases) {
   const rows = [...cases.values()];
   const ran = rows.filter(row => ["passed", "failed"].includes(row.outcome));
@@ -180,9 +227,7 @@ function dailySummary(plan, cases) {
   console.log(`lesstests: ${ran.length} ran, ${omitted.length} left out, ${changed.length} new or changed, ` +
     `recording ${Math.floor(hours / 24)}d ${hours % 24}h old`);
   if (!rows.length) throw new Error("No tests reported. Check the runner configuration.");
-  if (omitted.some(row => plan.dropped[row.test].some(id => cases.get(id)?.outcome !== "passed"))) {
-    throw new Error("A covering test did not pass. Run the full suite without --daily.");
-  }
+  checkCovers(plan, cases);
 }
 
 function begin(log, fresh) {
@@ -228,6 +273,9 @@ async function main() {
   if (!empty && runner === "deno") inputs = require("./deno-run.cjs").inputs(args, distinct);
   if (["bun", "deno"].includes(runner) && (daily || urls)) throw Error("Use " + runner + " without --daily or --urls.");
   if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
+  if (daily && args.some(arg => /^--watch(All)?(=true)?$/.test(arg) || arg === "-w" && runner !== "jest")) {
+    throw Error("Remove --watch because a daily run must see every covering test pass.");
+  }
   const plan = daily && readDaily(daily);
   process.env.LESSTESTS_DAILY = "";
   const proxies = urls ? urls.split(",") : [];
@@ -259,7 +307,7 @@ async function main() {
 
       // Workers must use the exact plan we checked, even if the original file changes.
       process.env.LESSTESTS_DAILY = path.join(temp, "daily.json");
-      writePrivate(process.env.LESSTESTS_DAILY, JSON.stringify(plan));
+      writePrivate(process.env.LESSTESTS_DAILY, JSON.stringify({ ...plan, unchanged: [] }));
     }
     process.env.LESSTESTS_MARKS = output;
     process.env.LESSTESTS_FILE = file ? path.resolve(file) : "";
@@ -269,7 +317,13 @@ async function main() {
     if (empty) return report(new Map(), file, xml);
     const helpers = !file && !daily && process.env.LESSTESTS_SOURCES === "1" && ["mocha", "jest", "vitest"].includes(runner) &&
       new (require("./helpers.cjs").Helpers)(runner, args);
-    const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
+    let status;
+    try {
+      status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
+    } catch (cause) {
+      if (plan) try { checkCovers(plan, results(output)); } catch (error) { throw Error(error.message, { cause }); }
+      throw cause;
+    }
     const cases = results(output);
     const failed = [...cases.values()].some(row => row.outcome === "failed");
     if (status && !failed) {

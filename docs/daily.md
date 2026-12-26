@@ -244,8 +244,13 @@ uses the selected run id and read access to Actions.
 For Mocha, Jest and Vitest, use the [JavaScript helper](javascript.md).
 Set `LESSTESTS_SOURCES=1` on the Node recording command. After export run
 `node "$JS" "$RUNNER" --daily daily.json` with the same runner arguments.
-Only tests collected together can cover one another. With Jest and Vitest
-this can mean one file at a time. **Run the full Playwright suite.** Its helper
+A test stays out only while its own file and the files of its covering tests are
+unchanged and part of the run. With Jest and Vitest those can be different files. The
+helper asks the runner for its list of files first. In a Vitest shard, or without that
+list, only tests in the same file can cover one another.
+When the run ends, every covering test must have passed in it. If one failed, was skipped
+or did not run, the command fails and names it. A name filter such as `-t` can cause this.
+Leave out watch mode. **Run the full Playwright suite.** Its helper
 can replay a list of selected ids but cannot safely exclude individual tests
 while still discovering new ones.
 
