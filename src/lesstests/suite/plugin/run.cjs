@@ -4,6 +4,19 @@ const { spawnSync } = require("node:child_process");
 const { parseArgs } = require("node:util");
 const local = require("node:module").createRequire(path.resolve("package.json"));
 
+function checkFiles(files) {
+  const starts = new Set();
+  for (const line of fs.readFileSync(process.env.LESSTESTS_MARKS, "utf8").split("\n").filter(Boolean)) {
+    const row = JSON.parse(line);
+    if (row.start_ns != null) starts.add(row.test.split("#")[1].split("/")[0]);
+  }
+  for (const file of files) {
+    if (!starts.has(encodeURIComponent(path.relative(process.cwd(), file)))) {
+      throw Error("No test marks for " + file + ". Check the runner setup and environment overrides.");
+    }
+  }
+}
+
 async function run(runner, args) {
   function launch(bin, flags, prefix = []) {
     const result = spawnSync(process.execPath, [local.resolve(bin), ...prefix, ...args, ...flags], { stdio: "inherit" });
@@ -12,17 +25,38 @@ async function run(runner, args) {
     return result.status ?? 1;
   }
   switch (runner) {
-    case "jest":
-      return launch("jest/bin/jest", ["--runInBand", "--maxConcurrency=1", "--no-cache",
-        "--env=" + require.resolve("./jest.cjs")]);
+    case "jest": {
+      const flags = ["--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
+      if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
+      const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
+      try {
+        const output = path.join(dir, "results.json");
+        const status = launch("jest/bin/jest", [...flags, "--json", "--outputFile=" + output]);
+        checkFiles(JSON.parse(fs.readFileSync(output, "utf8")).testResults.map(result => result.name));
+        return status;
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
     case "vitest": {
-      const { parseCLI, startVitest } = await import(local.resolve("vitest/node"));
+      const { parseCLI, createVitest } = await import(local.resolve("vitest/node"));
       const { filter, options } = parseCLI(["vitest", "run", ...args]);
-      const ctx = await startVitest("test", filter, {
+      process.env.TEST = process.env.VITEST = "true";
+      process.env.NODE_ENV ??= "test";
+      const ctx = await createVitest("test", {
         ...options, watch: false, fileParallelism: false, maxConcurrency: 1, cache: false,
-        runner: require.resolve("./vitest.mjs"),
       });
-      await ctx.close();
+      try {
+        // Inline projects and workspace files can discard root runner options.
+        for (const project of ctx.projects) {
+          project.config.runner = require.resolve("./vitest.mjs");
+          project.config.maxConcurrency = 1;
+        }
+        await ctx.start(filter);
+        if (!process.env.LESSTESTS_FILE) checkFiles(ctx.state.getFiles().map(file => file.filepath));
+      } finally {
+        await ctx.close();
+      }
       return process.exitCode || 0;
     }
     case "mocha":
@@ -116,6 +150,7 @@ async function main() {
       if (status && !fs.readFileSync(output, "utf8").split("\n").some(line => line && JSON.parse(line).outcome === "failed")) {
         throw new Error("The runner failed outside a test. Record again after checking its output.");
       }
+      if (!fs.statSync(output).size) throw Error("No test marks. Check the runner setup and test paths.");
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
     }
