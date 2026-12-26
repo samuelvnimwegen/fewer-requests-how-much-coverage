@@ -22,6 +22,8 @@ class RouteShapes:
 
     variable: set[tuple[str, str]] = field(default_factory=set)
 
+    services: dict[str, "RouteShapes"] = field(default_factory=dict)
+
     @staticmethod
     def _strings(value: Any, out: set[str]) -> None:
         """Collect the string values of a JSON value, not its keys."""
@@ -42,6 +44,15 @@ class RouteShapes:
         Returns:
             The shapes.
         """
+        groups: dict[str, list[Call]] = defaultdict(list)
+        for call in calls:
+            groups[call.service].append(call)
+        shapes = cls._learn(groups.pop("", []))
+        shapes.services = {name: cls._learn(group) for name, group in groups.items()}
+        return shapes
+
+    @classmethod
+    def _learn(cls, calls: list[Call]) -> Self:
         seen: set[str] = set()
         for call in calls:
             cls._strings(call.request_json, seen)
@@ -88,4 +99,6 @@ class RouteShapes:
         Returns:
             The method and route shape, like `GET /indexes/{name}/documents/{id}`.
         """
-        return f"{call.method} /{'/'.join(self.shaped(Traffic.segments(call.path)))}"
+        shapes = self.services.get(call.service, self)
+        prefix = call.service + ":" if call.service else ""
+        return f"{call.method} {prefix}/{'/'.join(shapes.shaped(Traffic.segments(call.path)))}"

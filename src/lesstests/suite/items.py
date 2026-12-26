@@ -99,14 +99,19 @@ class TrafficItems:
         found: dict[str, set[Item]] = {}
         modes: dict[Item, set[str]] = defaultdict(set)
         for test, calls in self.recording.by_test.items():
-            requests = [Request(call.exchange, self.shapes.operation(call)) for call in calls]
+            groups: dict[str, list[Request]] = defaultdict(list)
+            for call in calls:
+                groups[call.service].append(Request(call.exchange, self.shapes.operation(call)))
             found[test] = set()
-            for name, family in (STAND_INS | FAMILIES).items():
-                for item in family.items(requests):
-                    if name == "modes":
-                        modes[name, *item].add(test)
-                    else:
-                        found[test].add((name, *item))
+            for service, requests in groups.items():
+                for name, family in (STAND_INS | FAMILIES).items():
+                    for item in family.items(requests):
+                        if name == "modes":
+                            modes[name, *item].add(test)
+                        elif name == "readbacks" and service:
+                            found[test].add((name, f"{service}:{item[0]}", *item[1:]))
+                        else:
+                            found[test].add((name, *item))
         for item in Modes.bounded(modes):
             for test in modes[item]:
                 found[test].add(item)

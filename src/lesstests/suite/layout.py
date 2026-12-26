@@ -3,6 +3,7 @@
 import base64
 import gzip
 import json
+import re
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
@@ -13,6 +14,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 
 PASSED = "passed"
+SERVICE = re.compile(r"[A-Za-z0-9_-]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +30,16 @@ class Call:
     status: int
     request_body: bytes = b""
     answer_body: bytes = b""
+    service: str = ""
+
+    def __post_init__(self) -> None:
+        """Check the service label before using it in an operation name.
+
+        Raises:
+            ValueError: If the label contains a separator or unexpected character.
+        """
+        if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
+            raise ValueError("Invalid service name.")
 
     @property
     def path(self) -> str:
@@ -87,6 +99,7 @@ class Call:
             The fields, with both bodies in base64.
         """
         return {
+            **({"service": self.service} if self.service else {}),
             "test": self.test,
             "method": self.method,
             "target": self.target,
@@ -109,6 +122,7 @@ class Call:
             int(raw["status"]),
             base64.b64decode(raw.get("request_body") or ""),
             base64.b64decode(raw.get("answer_body") or ""),
+            raw.get("service", ""),
         )
 
 

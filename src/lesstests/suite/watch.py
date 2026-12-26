@@ -6,24 +6,31 @@ import json
 import shlex
 import shutil
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Self
+from typing import Self, TextIO
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
-from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.layout import SERVICE, Call, SuiteRecording
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
 LAYOUT = "suite.jsonl"
+
+
+def _empty(name: str) -> None:
+    if not isinstance(name, str) or not SERVICE.fullmatch(name):
+        raise ValueError("Invalid service name.")
+    print(f"Warning: No requests recorded for service {name}. Check the test client URL.", file=sys.stderr)
 
 
 class ArrivalLog(ExchangeLog):
@@ -33,13 +40,14 @@ class ArrivalLog(ExchangeLog):
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, path: Path, control: Control | None = None) -> None:
-        """Start a new file."""
+    def __init__(self, file: TextIO, lock: threading.Lock, control: Control | None = None) -> None:
+        """Share one file and lock across all proxy ports."""
         super().__init__()
         self._control = control
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = path.open("w", buffering=1, encoding="utf-8")
-        self._write = threading.Lock()
+        self._file = file
+        self._write = lock
+        self.service = ""
+        self.received = False
 
     def request_time(self) -> int:
         """Use the same clock for incoming requests and control calls.
@@ -47,6 +55,7 @@ class ArrivalLog(ExchangeLog):
         Returns:
             The request time in nanoseconds.
         """
+        self.received = True
         return self._control.now() if self._control else super().request_time()
 
     def add(self, exchange: Exchange) -> None:
@@ -73,7 +82,16 @@ class ArrivalLog(ExchangeLog):
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
+                if self.service:
+                    row["service"] = self.service
+                    self.received = True
                 self._file.write(json.dumps(row) + "\n")
+
+    def finish_service(self) -> None:
+        """Keep empty services in the log so join can repeat the warning."""
+        if self.service and not self.received:
+            self._line({"empty_service": True})
+            _empty(self.service)
 
     def close(self) -> None:
         """Close the file."""
@@ -85,14 +103,39 @@ class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
     def __init__(
-        self, listen: Address, upstream: Address | HttpsUpstream, folder: Path, control: int | None = None
+        self,
+        listen: Address,
+        upstream: Address | HttpsUpstream,
+        folder: Path,
+        control: int | None = None,
+        *,
+        service: str = "",
     ) -> None:
         """Set up the proxy without opening the port yet."""
         self.folder = folder
         self._control = Control(folder / MARKS, control) if control is not None else None
-        self._log = ArrivalLog(folder / EXCHANGES, self._control)
-        self._proxy = RecordingProxy(listen, upstream)
-        self._proxy.log = self._log
+        folder.mkdir(parents=True, exist_ok=True)
+        self._file = (folder / EXCHANGES).open("w", buffering=1, encoding="utf-8")
+        self._lock = threading.Lock()
+        self._log = ArrivalLog(self._file, self._lock, self._control)
+        self._services: list[tuple[Address, RecordingProxy, ArrivalLog]] = []
+        self.add_service(service, listen, upstream)
+
+    def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream) -> None:
+        """Give each proxy its own label and share the log file, clock and lock."""
+        proxy = RecordingProxy(listen, upstream)
+        log = ArrivalLog(self._file, self._lock, self._control) if self._services else self._log
+        log.service = name
+        proxy.log = log
+        self._services.append((listen, proxy, log))
+
+    @property
+    def service_urls(self) -> dict[str, str]:
+        """The URL for each test client."""
+        return {
+            log.service: f"http://{('[' + addr.host + ']') if ':' in addr.host else addr.host}:{proxy.port}"
+            for addr, proxy, log in self._services
+        }
 
     def __enter__(self) -> Self:
         """Open the port.
@@ -101,18 +144,22 @@ class Watch:
             The running watch.
         """
         try:
-            self._proxy.start()
+            for _, proxy, _ in self._services:
+                proxy.start()
             if self._control:
                 self._control.start()
         except BaseException:
-            self._proxy.stop()
+            for _, proxy, _ in self._services:
+                proxy.stop()
             self._log.close()
             raise
         return self
 
     def __exit__(self, *error: object) -> None:
         """Close the port and the file."""
-        self._proxy.stop()
+        for _, proxy, log in self._services:
+            proxy.stop()
+            log.finish_service()
         self._log.close()
         if self._control:
             self._control.stop()
@@ -125,7 +172,7 @@ class Watch:
     @property
     def port(self) -> int:
         """The port the proxy listens on."""
-        return self._proxy.port
+        return self._services[0][1].port
 
     @property
     def pytest_arguments(self) -> str:
@@ -242,6 +289,9 @@ class SuiteJoin:
                 if not line.strip():
                     continue
                 row = json.loads(line)
+                if row.get("empty_service"):
+                    _empty(row["service"])
+                    continue
                 test = self.owner(int(row["ns"]))
                 if "error" in row:
                     self.unanswered += 1
