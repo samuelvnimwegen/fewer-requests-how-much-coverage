@@ -3,6 +3,7 @@
 Start with the [pytest quick start](quick-start.md). It takes a small REST API suite from four tests to a checked list of three.
 
 * [Record your own suite](any-suite.md) with `watch` and `join`, then choose tests with `reduce`.
+* [Record Phoenix ConnTest requests](phoenix.md) inside the test process.
 * [Check the pick with `repair`](commands.md#repair) and see which dropped tests it needs.
 * [Java suites and thesis subjects](setup.md) have a separate setup and workflow.
 

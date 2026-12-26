@@ -1,0 +1,74 @@
+defmodule LessTests do
+  @compile {:no_warn_undefined, Phoenix}
+
+  def install(mod) do
+    endpoint = Module.get_attribute(mod, :endpoint)
+
+    Module.eval_quoted(mod, quote do
+      import ExUnit.Callbacks
+      @endpoint LessTests
+      setup context do
+        LessTests.owner(context, unquote(endpoint))
+      end
+    end)
+  end
+
+  def id(tags) do
+    "#{Path.relative_to_cwd(tags.file)}:#{tags.line}##{inspect(tags.module)}.#{tags.test}"
+  end
+
+  def owner(context, endpoint) do
+    name = id(context)
+    if System.get_env("LESSTESTS_EXPECT", name) != name, do: raise("Unexpected Phoenix test")
+    Process.put(__MODULE__, {name, endpoint})
+    write(["owner", name])
+    :ok
+  end
+
+  def write(event) do
+    File.write!(System.fetch_env!("LESSTESTS_EVENTS"), [Phoenix.json_library().encode!(event), "\n"], [:append])
+  end
+
+  def init(opts), do: opts
+
+  def call(conn, opts) do
+    case Process.get(__MODULE__) do
+      nil ->
+        write("unknown")
+        raise "ConnTest dispatch outside the test process"
+
+      {name, endpoint} ->
+        write("request")
+        {_, %{req_body: raw}} = conn.adapter
+        body = if is_struct(conn.body_params), do: raw, else: Phoenix.json_library().encode!(conn.body_params)
+        url = conn.request_path <> if(conn.query_string == "", do: "", else: "?" <> conn.query_string)
+        reply = endpoint.call(conn, endpoint.init(opts))
+        write(%{test: name, method: conn.method, target: url, status: reply.status,
+                request_body: Base.encode64(body), answer_body: Base.encode64(reply.resp_body)})
+        reply
+    end
+  end
+end
+
+defmodule LessTests.Formatter do
+  use GenServer
+
+  def init(_), do: {:ok, nil}
+
+  def handle_cast({:test_finished, test}, state) do
+    case test.state do
+      {:excluded, _} -> :ok
+      {:skipped, _} -> LessTests.write(["skipped", LessTests.id(test.tags)])
+      nil -> LessTests.write(["passed", LessTests.id(test.tags)])
+      _ -> LessTests.write(["failed", LessTests.id(test.tags)])
+    end
+    {:noreply, state}
+  end
+
+  def handle_cast({:suite_finished, _}, state) do
+    LessTests.write("done")
+    {:noreply, state}
+  end
+
+  def handle_cast(_, state), do: {:noreply, state}
+end
