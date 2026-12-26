@@ -3,7 +3,8 @@
 import math
 import re
 import string
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 from enum import StrEnum
 from fractions import Fraction
 from random import Random
@@ -114,6 +115,16 @@ class ValueDomain:
         if self.kind is Kind.STRING:
             if not isinstance(value, str) or any(0xD800 <= ord(c) <= 0xDFFF for c in value):
                 return False
+            if limits.calendar:
+                pattern = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+                if limits.calendar == "date-time":
+                    pattern += r"T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+                if not re.fullmatch(pattern, value):
+                    return False
+                try:
+                    datetime.fromisoformat(value)
+                except ValueError:
+                    return False
             return len(value) >= (limits.shortest or 0) and (limits.longest is None or len(value) <= limits.longest)
         if type(value) not in (int, float) or isinstance(value, float) and not math.isfinite(value):
             return False
@@ -161,6 +172,20 @@ class ValueDomain:
         except OverflowError:
             return None
 
+    def for_path(self) -> Self:
+        """Require one nonempty path segment.
+
+        Returns:
+            The domain with the additional length constraint.
+        """
+        if self.kind is Kind.STRING and not self.limits.listed and not self.limits.calendar:
+            return replace(self, limits=replace(self.limits, shortest=max(1, self.limits.shortest or 0)))
+        return self
+
+    def _date(self, days: int) -> str:
+        value = (date(1970, 1, 1) + timedelta(days=days)).isoformat()
+        return value if self.limits.calendar == "date" else value + "T00:00:00Z"
+
     def edges(self) -> list[Edge]:
         """Find the valid values on the limits.
 
@@ -199,6 +224,9 @@ class ValueDomain:
             for name, bound, opened, sign in self._bounds():
                 if bound is not None:
                     found.append(Edge(name, self._near(bound, opened, sign, inside)))
+        elif limits.calendar:
+            if inside and not limits.listed:
+                found.append(Edge("fallback", self._date(0)))
         elif self.kind is Kind.STRING:
             sent = self.sent if isinstance(self.sent, str) else ""
             for name, length, delta in (("shortest", limits.shortest, -1), ("longest", limits.longest, 1)):
@@ -234,6 +262,8 @@ class ValueDomain:
         if not limits.listed:
             if self._numeric:
                 value = self._draw_number(rng)
+            elif limits.calendar:
+                value = self._date(rng.randrange(36525))
             elif self.kind is Kind.BOOLEAN:
                 value = rng.choice((False, True))
             else:

@@ -62,3 +62,17 @@ compiled project. Its result includes the test outcome, the traffic and the wire
 The store keeps separate runs by test, plan and repeat number. A proxy or JVM error can be retried.
 The command checks a digest of the recording metadata, test files and API description before reuse.
 Use a fresh store when the server, compiled tests or environment change.
+
+## Choosing a value
+
+The study tries only documented scalar values of tests that passed without proxy errors.
+It skips a candidate when its constraints cannot be checked and records why. Both `float`
+and `double` use the numeric limits in the description. Date probes use calendar dates,
+with midnight UTC for `date-time`. The unseeded date probe starts at 1970-01-01.
+A string in a path needs at least one character. Empty segments, dot segments and
+replacements that match a different operation are skipped.
+
+Each replacement runs alone. A value stays if the proxy applied it and the test still passed.
+The first kept value for each place goes into a combined plan. The study checks each kept test
+again with its plan and flags differences in outcome or answer statuses and missed edits.
+A passing trial does not guarantee that all its changes work together.
