@@ -148,7 +148,11 @@ class Dotnet:
 
 
 def main() -> None:
-    """Run in the folder of one test project."""
+    """Run in the folder of one test project.
+
+    Raises:
+        SystemExit: If the suite failed or its results cannot be verified.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runner", choices=("xunit", "mstest", "nunit"), default="xunit")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -198,6 +202,8 @@ def main() -> None:
                 run.report(ids, args.report)
             else:
                 run.save(args.record)
+            if code:
+                raise SystemExit(code)
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
         parser.error(str(error))
 

@@ -186,3 +186,32 @@ def test_installed_runner_uses_native_filter_settings(
     monkeypatch.setattr(subprocess, "run", inspect)
     with pytest.raises(RuntimeError, match="checked settings"):
         main()
+
+
+@pytest.mark.parametrize("record", [False, True])
+def test_failed_dotnet_suite_publishes_evidence_but_exits_red(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: bool
+) -> None:
+    import subprocess
+    import sys
+
+    from lesstests.suite.dotnet import main
+
+    def failed(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess:
+        folder = Path(command[command.index("--results-directory") + 1])
+        _events(folder)
+        _results(folder, "Failed").rename(folder / "r.trx")
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.chdir(tmp_path)
+    Path("pick").write_text("App.Tests#List\n")
+    args = ["--record", "run"] if record else ["--file", "pick", "--report", "report.xml"]
+    monkeypatch.setattr(sys, "argv", ["dotnet", *args])
+    monkeypatch.setattr(subprocess, "run", failed)
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    if record:
+        assert SuiteJoin.read(Path("run/marks.jsonl")).marks[0].outcome == "failed"
+    else:
+        assert ET.parse("report.xml").find("testcase/failure") is not None

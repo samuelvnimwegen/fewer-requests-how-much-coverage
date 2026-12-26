@@ -87,6 +87,7 @@ class JUnitReport:
         """
         wanted = {test: ids.case(test) for test in tests}
         failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
+        extra_failure = False
         try:
             for class_name, name, outcome in self._cases():
                 if strict and outcome in {"skipped", "error"}:
@@ -96,18 +97,21 @@ class JUnitReport:
                 if isinstance(ids, JUnitIds) and key not in failed:
                     # Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
                     key = class_name, name.partition("(")[0].partition("[")[0]
-                    if red and key not in failed and self.path.is_dir():
-                        # A failing shared fixture can have its own entry outside the selected methods.
-                        return None
-                if strict and key not in failed:
-                    return None
                 if key in failed:
                     failed[key] = failed[key] or red
+                elif strict or (red and isinstance(ids, JUnitIds) and self.path.is_dir()):
+                    return None
+                elif outcome in {"error", "failure"}:
+                    extra_failure = True
         except (OSError, ET.ParseError):
             return None
         if None in failed.values():
             return None
-        return {test for test, key in wanted.items() if failed[key]}
+        failures = {test for test, key in wanted.items() if failed[key]}
+        # Keep known failures, but a shared fixture error or ambiguous case cannot prove a green run.
+        if not failures and (extra_failure or len(wanted) != len(failed)):
+            return None
+        return failures
 
 
 @dataclass(slots=True)
@@ -139,6 +143,7 @@ class CommandRunner:
             no red test and starts nothing, since a runner with no test id would run the whole suite.
 
         Raises:
+            ValueError: If different test ids have the same name in the report.
             OutOfRuns: If the run limit is reached.
             RuntimeError: If the reset command fails, since no later run could be trusted.
         """
@@ -146,6 +151,11 @@ class CommandRunner:
             return set()
         if self.max_runs is not None and self.runs >= self.max_runs:
             raise OutOfRuns
+        names: dict[tuple[str, str], str] = {}
+        for test in tests:
+            other = names.setdefault(self.ids.case(test), test)
+            if other != test:
+                raise ValueError(f"The JUnit report cannot distinguish {other!r} from {test!r}. Use unique names.")
         self.runs += 1
         run = self.folder / f"run-{self.runs:03d}"
         run.mkdir(mode=0o700, parents=True, exist_ok=True)

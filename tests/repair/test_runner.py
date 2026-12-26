@@ -265,3 +265,26 @@ def test_a_coverage_limit_failure_explains_the_exit_and_names_the_log(
     assert "code 3" in message and "all requested tests passed" in message
     assert str(log) in message and "coverage limit" in message
     assert "Coverage below minimum" in log.read_text()
+
+
+def test_distinct_pytest_ids_must_not_share_one_xml_result(tmp_path: Path) -> None:
+    report = _report(tmp_path, '<testcase classname="test_api.TestGroup" name="test_api"/>')
+    tests = ["test_api.py::TestGroup::test_api", "test_api/TestGroup.py::test_api"]
+    assert report.red(tests, PytestIds()) is None
+    runner = _runner(tmp_path)
+    with pytest.raises(ValueError) as error:
+        runner(tests)
+    assert runner.runs == 0
+    assert all(test in str(error.value) for test in tests)
+
+
+@pytest.mark.parametrize("outcome", ["error", "failure"])
+@pytest.mark.parametrize("test, style", [("Pets#getPet", JUnitIds()), ("Pets.py::getPet", PytestIds())])
+def test_one_xml_report_must_not_hide_a_failed_fixture(
+    tmp_path: Path, test: str, style: JUnitIds | PytestIds, outcome: str
+) -> None:
+    report = _report(
+        tmp_path,
+        f'<testcase classname="Pets" name="getPet"/><testcase classname="Pets" name="tearDown"><{outcome}/></testcase>',
+    )
+    assert report.red([test], style) is None
