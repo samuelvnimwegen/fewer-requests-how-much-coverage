@@ -135,6 +135,7 @@ Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 ### When the client uses a network port
 
 Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
+If the API or tests run in a container, see [Docker Compose on Linux](containers.md).
 
 ```bash
 # 1. A proxy on the port the tests call. It forwards to the API and writes runs/meili/exchanges.jsonl.
