@@ -99,3 +99,90 @@ def test_existing_recording_is_refused_before_running_tests(tmp_path: Path, monk
     monkeypatch.setattr(sys, "argv", ["dotnet", "--record", str(tmp_path)])
     with pytest.raises(SystemExit):
         main()
+
+
+@pytest.mark.parametrize(
+    ("runner", "first", "second", "selection"),
+    [
+        ("mstest", "List:List (3)", "List:custom case", r"(FullyQualifiedName=App.Tests.List&Name=List \(3\))"),
+        ("nunit", "List(3)", "custom case", "test == 'App.Tests.List(3)'"),
+    ],
+)
+def test_distinct_runner_rows_require_exact_ids_and_order(
+    tmp_path: Path, runner: str, first: str, second: str, selection: str
+) -> None:
+    events, trx = _events(tmp_path), _results(tmp_path, "NotExecuted")
+    ids = ["App.Tests#" + first, "App.Tests#" + second]
+    rows = events.read_text().splitlines()
+    rows[-1] = rows[-1].replace('"ns":5', '"ns":6')
+    rows.insert(4, rows[1].replace('"ns":2', '"ns":5'))
+    events.write_text("\n".join(row.replace("App.Tests#List", ids[i // 3]) for i, row in enumerate(rows)))
+    tree = ET.parse(trx)
+    for i, case in enumerate(tree.findall(".//{*}UnitTestResult")):
+        case.set("testName", ids[i].split("#")[1].split(":")[-1])
+    if runner == "nunit":
+        for i, method in enumerate(tree.findall(".//{*}TestMethod")):
+            method.set("name", ids[i].split("#")[1])
+    tree.write(trx)
+    result = Dotnet(events, trx, 0, runner)
+    result.save(tmp_path / "run")
+    marks = tmp_path / "run/marks.jsonl"
+    assert [json.loads(row)["outcome"] for row in marks.read_text().splitlines()] == ["passed", "skipped"]
+    assert [row.test for row in SuiteJoin.read(marks).run_folder(marks.parent).calls] == ids
+    assert Dotnet.selection(ids[:1], runner) == selection
+    report = tmp_path / "report.xml"
+    for wrong in [ids[:1], ids[::-1], ids + ids]:
+        with pytest.raises(ValueError):
+            result.report(wrong, report)
+        assert not report.exists()
+    result.report(ids, report)
+    assert ET.parse(report).findall("testcase")[1].find("skipped") is not None
+    events.write_text(events.read_text().replace(second, first))
+    with pytest.raises(ValueError):
+        Dotnet(events, trx, 0, runner)
+
+
+@pytest.mark.parametrize("runner", ["nunit", "mstest"])
+def test_runner_rejects_bad_names_and_escapes_filter_syntax(runner: str) -> None:
+    for bad in [[], ["A"], ["A#"], ["A#B:1", "A#B:1"], ["A#N:X\nY"]]:
+        with pytest.raises(ValueError):
+            Dotnet.selection(bad, runner)
+    name = "App.Tests#Get:one | two & (three)"
+    if runner == "mstest":
+        assert r"one \| two \& \(three\)" in Dotnet.selection([name], runner)
+    else:
+        assert Dotnet.selection(["C#Get('a')"], runner) == r"test == 'C.Get(\'a\')'"
+
+
+@pytest.mark.parametrize(
+    ("runner", "field", "row", "expected"),
+    [
+        ("nunit", "NUnit/Where", "custom case & <2>", "test == 'C.custom case & <2>'"),
+        ("mstest", "RunConfiguration/TestCaseFilter", 'A:A ("a", 3)', r'(FullyQualifiedName=C.A&Name=A \("a", 3\))'),
+    ],
+)
+def test_installed_runner_uses_native_filter_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: str, field: str, row: str, expected: str
+) -> None:
+    import subprocess
+    import sys
+
+    from lesstests.suite.dotnet import main
+
+    def inspect(command: list[str], *, env: dict[str, str], check: bool) -> None:
+        assert not check and env["LESSTESTS_DOTNET_REPAIR"] == "1"
+        assert "--filter" not in command
+        settings = ET.parse(command[command.index("--settings") + 1])
+        assert settings.findtext(field) == expected
+        raise RuntimeError("checked settings")
+
+    monkeypatch.chdir(tmp_path)
+    argv = ["dotnet", "--runner", runner]
+    monkeypatch.setattr(sys, "argv", [*argv, "--install"])
+    main()
+    assert Path("LessTests.cs").read_text().startswith(f"#define {runner.upper()}\n")
+    Path("pick").write_text("C#" + row + "\n")
+    monkeypatch.setattr(sys, "argv", [*argv, "--file", "pick", "--report", "report.xml"])
+    monkeypatch.setattr(subprocess, "run", inspect)
+    with pytest.raises(RuntimeError, match="checked settings"):
+        main()

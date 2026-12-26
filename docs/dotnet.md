@@ -29,7 +29,7 @@ call in its test method. Calls from constructors and fixture cleanup are outside
 the marks. Overlapping tests and inconsistent TRX results stop the recording.
 Only clients you changed record calls. Keep the files private.
 
-One id covers every row of a theory. A failure in any row excludes the method.
+In xUnit, one id covers every row of a theory. A failure in any row excludes the method.
 Skipped cases leave no mark. Use ordinary namespace, class and method names.
 Repair checks which methods ran. xUnit chooses their order. The client runs
 without the recorder during repair.
@@ -39,5 +39,16 @@ For the v3 hook I ran .NET SDK 11.0.101 with xunit.v3.mtp-off 4.0.4 and
 xunit.runner.visualstudio 4.0.2. The parallelism attribute depends on the
 xUnit version. I did not check older v3 releases.
 
+## NUnit and MSTest
+
+Add `--runner nunit` or `--runner mstest` to each Python command above, including
+`--install` and the command in `--run`. Make the test classes or their common base
+inherit `LessTests.MarkAttribute`. Use its client and run serially as above.
+In MSTest keep the inherited `TestContext` and `IDisposable` implementation.
+
+Give each data row a unique stable name on one line. Repair checks the exact
+rows and their order. A skip after setup keeps its mark. I used VSTest with
+.NET SDK 11.0.101, NUnit 4.4.0 with NUnit3TestAdapter 5.2.0 and MSTest 4.5.3.
+I did not check Microsoft.Testing.Platform.
 
 For a separate HTTP server, see [xUnit with the control port](control.md#net-and-xunit-run-with-net-sdk-100405-and-xunit-293).

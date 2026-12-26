@@ -1,4 +1,4 @@
-"""Install the xUnit hook, record WebApplicationFactory calls or run a repair list."""
+"""Install the test hook, record WebApplicationFactory calls or run a repair list."""
 
 import argparse
 import json
@@ -16,7 +16,7 @@ from lesstests.privacy import private_file
 class Dotnet:
     """Check the method windows against the actual VSTest results, including every theory row."""
 
-    def __init__(self, events: Path, trx: Path, code: int) -> None:
+    def __init__(self, events: Path, trx: Path, code: int, runner: str = "xunit") -> None:
         """Read one serial test assembly.
 
         Raises:
@@ -25,6 +25,8 @@ class Dotnet:
         self.windows: list[tuple[str, int, int]] = []
         self.calls: list[str] = []
         self.failed: set[str] = set()
+        self.skipped: set[str] = set()
+        self.runner = runner
         active = None
         start = last = 0
         with events.open(encoding="utf-8") as file:
@@ -33,7 +35,7 @@ class Dotnet:
                 if "error" in row:
                     raise ValueError(row["error"])
                 if row["ns"] <= last:
-                    raise ValueError("Expected one serial xUnit assembly.")
+                    raise ValueError("Expected one serial test assembly.")
                 last = row["ns"]
                 if "start" in row and active is None:
                     active, start = row["start"], last
@@ -45,7 +47,7 @@ class Dotnet:
                 else:
                     raise ValueError("Overlapping tests or HTTP outside a test. Run serially and await all calls.")
         if active or not self.windows:
-            raise ValueError("Incomplete xUnit run. Check the hook and test log.")
+            raise ValueError("Incomplete test run. Check the hook and test log.")
         self._check(trx, code)
 
     def _check(self, trx: Path, code: int) -> None:
@@ -61,18 +63,58 @@ class Dotnet:
             if method is not None:
                 names[case.attrib["id"]] = method.attrib["className"] + "#" + method.attrib["name"]
         completed: Counter[str] = Counter()
+        marked = Counter(name for name, _, _ in self.windows)
         for result in root.findall("./{*}Results/{*}UnitTestResult"):
             outcome = result.attrib["outcome"]
-            if outcome == "NotExecuted":
+            if outcome == "NotExecuted" and self.runner == "xunit":
                 continue
-            if outcome not in ("Passed", "Failed"):
-                raise ValueError(f"Unexpected VSTest outcome {outcome}.")
             name = names[result.attrib["testId"]]
+            if self.runner == "mstest":
+                name += ":" + result.attrib["testName"]
+            if outcome == "NotExecuted":
+                if name not in marked:
+                    continue
+                self.skipped.add(name)
+            elif outcome not in ("Passed", "Failed"):
+                raise ValueError(f"Unexpected VSTest outcome {outcome}.")
             completed[name] += 1
             if outcome == "Failed":
                 self.failed.add(name)
-        if completed != Counter(name for name, _, _ in self.windows) or code != int(bool(self.failed)):
-            raise ValueError("The xUnit marks, TRX results and dotnet exit code disagree. Check the test log.")
+        if completed != marked or code != int(bool(self.failed)):
+            raise ValueError("The test marks, TRX results and dotnet exit code disagree. Check the test log.")
+        if self.runner != "xunit":
+            self.selection([name for name, _, _ in self.windows], self.runner)
+
+    @staticmethod
+    def selection(ids: list[str], runner: str) -> str:
+        """Build a literal VSTest filter for the requested cases.
+
+        Returns:
+            One expression including the display name for MSTest rows.
+
+        Raises:
+            ValueError: If identifiers are empty, malformed or repeated.
+        """
+        filters = []
+        for test in ids:
+            owner, _, name = test.partition("#")
+            if not re.fullmatch(r"[\w.]+", owner) or not name or test.splitlines() != [test] or test.strip() != test:
+                raise ValueError("Expected Class#Name on one line.")
+            if runner == "nunit":
+                literal = re.sub(r"([\\'])", r"\\\1", name)
+                filters.append(f"test == '{owner}.{literal}'")
+            elif runner == "mstest":
+                method, _, display = re.sub(r"([\\()&|=!~])", r"\\\1", name).partition(":")
+                if not re.fullmatch(r"\w+", method) or not display:
+                    raise ValueError("Expected Class#Method:DisplayName for MSTest.")
+                filters.append(f"(FullyQualifiedName={owner}.{method}&Name={display})")
+            else:
+                if not re.fullmatch(r"\w+", name):
+                    raise ValueError("Expected Class#Method for xUnit.")
+                filters.append(f"FullyQualifiedName={owner}.{name}")
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("Expected a nonempty list of unique test ids.")
+        return (" or " if runner == "nunit" else "|").join(filters)
 
     def save(self, folder: Path) -> None:
         """Write the two inputs for join into a new folder."""
@@ -81,7 +123,7 @@ class Dotnet:
             file.writelines(self.calls)
         with private_file(folder / "marks.jsonl") as file:
             for test, start, end in self.windows:
-                outcome = "failed" if test in self.failed else "passed"
+                outcome = "failed" if test in self.failed else "skipped" if test in self.skipped else "passed"
                 file.write(json.dumps(dict(test=test, start_ns=start, end_ns=end, outcome=outcome)) + "\n")
 
     def report(self, ids: list[str], path: Path) -> None:
@@ -90,21 +132,25 @@ class Dotnet:
         Raises:
             ValueError: If the runner entered a different set of methods.
         """
-        if {test for test, _, _ in self.windows} != set(ids):
-            raise ValueError("xUnit entered a different selection. Check the method names and test filter.")
+        actual = [test for test, _, _ in self.windows]
+        if set(actual) != set(ids) or (self.runner != "xunit" and actual != ids):
+            raise ValueError("VSTest entered a different selection or order. Check the names and filter.")
         suite = ET.Element("testsuite")
         for test in ids:
-            owner, name = test.split("#")
+            owner, name = test.split("#", 1)
             case = ET.SubElement(suite, "testcase", classname=owner, name=name)
             if test in self.failed:
                 ET.SubElement(case, "failure")
+            elif test in self.skipped:
+                ET.SubElement(case, "skipped")
         with private_file(path) as file:
             ET.ElementTree(suite).write(file, encoding="unicode")
 
 
 def main() -> None:
-    """Run in the folder of one xUnit project."""
+    """Run in the folder of one test project."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--runner", choices=("xunit", "mstest", "nunit"), default="xunit")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install", action="store_true")
     mode.add_argument("--record", type=Path)
@@ -116,10 +162,12 @@ def main() -> None:
         if args.install:
             source = Path(__file__).with_name("plugin") / "LessTests.cs"
             with Path("LessTests.cs").open("xb") as target:
+                if args.runner != "xunit":
+                    target.write(f"#define {args.runner.upper()}\n".encode())
                 target.write(source.read_bytes())
             return
         if args.record and args.record.exists():
-            parser.error("Use a new folder for the xUnit recording.")
+            parser.error("Use a new folder for the recording.")
         with TemporaryDirectory() as folder:
             events = Path(folder) / "events"
             env = dict(os.environ, LESSTESTS_DOTNET=str(events), LESSTESTS_DOTNET_REPAIR="0")
@@ -130,16 +178,22 @@ def main() -> None:
                 if not args.report or args.filter:
                     parser.error("Use --file with --report and no --filter.")
                 ids = args.file.read_text(encoding="utf-8").splitlines()
-                if not ids or any(not re.fullmatch(r"[\w.]+#\w+", name) for name in ids) or len(set(ids)) != len(ids):
-                    parser.error("Expected unique Namespace.Class#Method ids.")
                 env["LESSTESTS_DOTNET_REPAIR"] = "1"
-                args.filter = "|".join("FullyQualifiedName=" + name.replace("#", ".") for name in ids)
-            if args.filter:
+                args.filter = Dotnet.selection(ids, args.runner)
+            if args.file and args.runner != "xunit":
+                # Avoid MSBuild splitting multiple arguments inside quoted row names.
+                settings = Path(folder) / "pick.runsettings"
+                root = ET.Element("RunSettings")
+                group, field = ("NUnit", "Where") if args.runner == "nunit" else ("RunConfiguration", "TestCaseFilter")
+                ET.SubElement(ET.SubElement(root, group), field).text = args.filter
+                ET.ElementTree(root).write(settings, encoding="utf-8")
+                command.extend(["--settings", str(settings)])
+            elif args.filter:
                 command.extend(["--filter", args.filter])
             code = subprocess.run(command, env=env, check=False).returncode
             if not events.exists():
-                parser.error("No xUnit marks. Check LessTests.cs and the test log.")
-            run = Dotnet(events, Path(folder) / "r.trx", code)
+                parser.error("No test marks. Check LessTests.cs and the test log.")
+            run = Dotnet(events, Path(folder) / "r.trx", code, args.runner)
             if args.file:
                 run.report(ids, args.report)
             else:

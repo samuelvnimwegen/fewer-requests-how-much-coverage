@@ -27,7 +27,7 @@ setup and replace example paths and ports. Use a fresh private folder for each r
 | PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](php.md) |
 | Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](php.md#pest-with-laravel) |
 | Rails with Minitest or RSpec | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` or add `--rspec` for specs | [Rails](rails.md) |
-| ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](dotnet.md) |
+| ASP.NET Core with WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit, NUnit and MSTest](dotnet.md) |
 | Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](control.md#go-run-with-go-12612) |
 | Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](rust.md) |
 | Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](any-suite.md#recording-several-apis-in-one-run) |
