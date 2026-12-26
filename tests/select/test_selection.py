@@ -3,7 +3,14 @@ import pytest
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.select.baselines import LengthMatchedRandom
-from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, RandomSelector, SmallestCover
+from lesstests.select.selection import (
+    Budget,
+    CoverageMatrix,
+    CoverageSelector,
+    CoverBudget,
+    RandomSelector,
+    SmallestCover,
+)
 from lesstests.subject.java import JavaTest
 
 
@@ -152,3 +159,28 @@ def test_matched_draw_samples_each_exact_length_without_replacement() -> None:
         assert len(set(draw)) == len(selected)
         assert _test("only_long_test") in draw
         assert sorted(lengths[test.method] for test in draw) == [0, 0, 1, 2, 2, 2, 10]
+
+
+def test_traffic_items_count_in_the_budget_program_and_in_its_cover() -> None:
+    """Requirement: With a traffic family, Selected keeps the test that shows an item no other test shows."""
+    reaches = {"green": {"a"}, "red": {"a"}, "other": {"b"}}
+    per_test = {
+        _test(name): CoverageSet(CoverageItem(Criterion.STATUS, key) for key in keys) for name, keys in reaches.items()
+    }
+    coverage = SuiteCoverage(per_test, CoverageSet.union(per_test.values()), {})
+    requests = {_test("green"): 1, _test("red"): 2, _test("other"): 1}
+    shown = {("GET /a", "400", "404"): {_test("red")}, ("GET /c", "200", "500"): {_test("outside")}}
+    traffic = TrafficCoverage({"disagreements": shown})
+    plain = CoverageMatrix(coverage, requests, list(per_test))
+    matrix = CoverageMatrix(coverage, requests, list(per_test), traffic)
+    assert matrix.items[-1] == ("disagreements", "GET /a", "400", "404") and len(matrix.items) == 3
+    assert matrix.reaches == [[0], [1], [0, 2]]
+    assert CoverageSelector().select(plain, 2) == [_test("green"), _test("other")]
+    assert CoverageSelector().select(matrix, 2) == [_test("other"), _test("red")]
+    assert CoverBudget().pick(plain, coverage, requests) == [_test("green"), _test("other")]
+    assert CoverBudget().pick(matrix, coverage, requests) == [_test("other"), _test("red")]
+
+    # An item only tests outside the pool show is no target, so a pool of passing tests still has a cover.
+    passing = CoverageMatrix(coverage, requests, [_test("green"), _test("other")], traffic)
+    assert passing.items == plain.items
+    assert CoverBudget().pick(passing, coverage, requests) == [_test("green"), _test("other")]

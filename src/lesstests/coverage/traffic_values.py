@@ -35,8 +35,18 @@ class Traffic:
             The operation and query fields, including empty fields.
         """
         url = urlsplit(request.target)
+        parts = cls.segments(unquote(url.path).removeprefix(prefix))
+        return f"{request.method} /{'/'.join(parts)}", sorted(parse_qsl(url.query, keep_blank_values=True))
+
+    @classmethod
+    def segments(cls, path: str) -> list[str]:
+        """Split a decoded path and group the segments that change from request to request.
+
+        Returns:
+            The segments, with `{id}`, `{uuid}` or `{tok}` in place of a grouped one.
+        """
         parts = []
-        for part in unquote(url.path).removeprefix(prefix).split("/"):
+        for part in path.split("/"):
             if cls.integer.match(part):
                 part = "{id}"
             elif cls.uuid.match(part):
@@ -45,7 +55,7 @@ class Traffic:
                 part = "{tok}"
             if part:
                 parts.append(part)
-        return f"{request.method} /{'/'.join(parts)}", sorted(parse_qsl(url.query, keep_blank_values=True))
+        return parts
 
     @classmethod
     def fields(cls, body: Body, headers: Headers) -> Iterator[tuple[str, Scalar]]:

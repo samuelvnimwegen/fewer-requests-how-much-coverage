@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -5,9 +6,10 @@ from fake_restcov import FakeRestCov
 
 from lesstests.coverage.jacoco import CodeCounts, CodeKept
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
+from lesstests.coverage.traffic import TrafficCoverage
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.recording import RecordedTest, Recording
-from lesstests.select.baselines import UniformRandom
+from lesstests.select.baselines import FastPlusPlus, Greedy, SuiteTexts, UniformRandom
 from lesstests.select.filling import MostDifferent
 from lesstests.select.selection import Budget
 from lesstests.select.study import SelectionStudy, SmallerSuite, StudyReport
@@ -279,3 +281,173 @@ def test_the_ceiling_report_shows_both_ends_of_an_unproven_gap(
     assert {line.count("|") for line in table.splitlines() if line.startswith("|")} == {12}
     assert f"| 44 | {label} | time limit (upper bound 46, gap 4.5%) |" in table
     assert "| 95% | 1 | 95 | optimal | 1 |" in report
+
+
+def test_the_study_draws_greedy_once_and_saves_the_named_suites(tmp_path: Path) -> None:
+    """Requirement: A baseline without a seed gets one pick per budget, and the report shows it as plain numbers."""
+    recording = Recording(tmp_path / "rec")
+    for name, paths in (("a", 3), ("b", 2), ("c", 1), ("d", 1)):
+        exchanges = [
+            Exchange(HttpRequest("GET", f"/{name}/{i}", Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for i in range(paths)
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    texts = SuiteTexts(SuiteTexts.REQUESTS, {record.test: record.test.method * 2 for record in recording.records()})
+    baselines = (UniformRandom(), Greedy(), FastPlusPlus(texts))
+    out = tmp_path / "selection"
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=3, seed=1, baselines=baselines)
+    suites = study.run(out)
+
+    assert [suite.name for suite in suites if suite.version == "greedy"] == ["greedy-50-1"]
+    assert [suite.version for suite in suites].count("fast++") == 3
+    greedy = next(suite for suite in suites if suite.version == "greedy")
+    assert [test.method for test in greedy.tests] == ["a", "b"]
+    report = (out / "report.md").read_text()
+    assert "| 50% | 2 | Greedy | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 2 | 5 |" in report
+    assert "Greedy is one pick per budget, so it shows plain numbers." in report
+    assert "FAST++ spreads its picks over the recorded requests of the tests" in report
+    assert "| 50% | 2 | FAST++ | " in report
+
+    saved = json.loads((out / "selection.json").read_text())
+    assert saved["fast_text"] == "recorded requests"
+    assert [(suite["suite"], suite["version"], suite["kept"]) for suite in saved["named"]] == [
+        ("regression", "selected", 4),
+        ("regression", "greedy", 4),
+        ("smoke", "selected", 0),
+        ("smoke", "greedy", 0),
+    ]
+    assert "| Regression | Selected | 4 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |" in report
+    assert "| Smoke | Greedy | 0 | 0 | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 7 |" in report
+
+    # Every named suite with tests was measured on its own logs, like every budget version.
+    assert {logs.name for logs in restcov.measured} >= {"regression-selected", "regression-greedy"}
+
+
+def test_a_report_of_an_older_study_has_no_named_suites_and_no_fast_note() -> None:
+    result = {
+        "tests": 1,
+        "requests": 1,
+        "pool": 1,
+        "draws": 0,
+        "full": _counts(),
+        "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
+    }
+    report = StudyReport(result).markdown()
+    assert "Regression and smoke suites" not in report and "FAST++" not in report and "Greedy" not in report
+
+
+def test_greedy_shows_plain_numbers_in_both_tables_also_with_one_draw() -> None:
+    """Requirement: One pick has no spread and no rank. A seeded baseline keeps both, even with a single draw."""
+    rows = [
+        {"version": name, "budget": 0.5, "kept": 2, "requests": 3, "lost": _counts(path=1, all=1), "code": _code(lines)}
+        for name, lines in [("selected", 50), ("greedy", 40), ("random", 60)]
+    ]
+    result = {"tests": 4, "requests": 9, "pool": 4, "draws": 1, "full": _counts(path=2, all=2), "versions": rows}
+    lines = StudyReport(result).markdown().splitlines()
+    assert "| 50% | 2 | Greedy | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 3 |" in lines
+    assert "| 50% | 2 | Greedy | 40.0% | 50.0% | 50.0% |  |  |" in lines
+    assert any(line.startswith("| 50% | 2 | Random | 1.0 (1, 1) |") for line in lines)
+    assert any(line.startswith("| 50% | 2 | Random | 60.0% (60.0%, 60.0%), rank 2/2 |") for line in lines)
+
+
+def _value_study(tmp_path: Path, parameter_values: bool) -> tuple[SuiteCoverage, list[SmallerSuite]]:
+    """Two tests reach path a, but only the dearer one also sends a parameter value."""
+    recording = Recording(tmp_path / "rec")
+    sends = {"cheap": ["/v2/a"], "dear": ["/v2/a", "/v2/a"], "other": ["/v2/b"]}
+    for name, targets in sends.items():
+        exchanges = [
+            Exchange(HttpRequest("GET", target, Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+            for target in targets
+        ]
+        recording.save(RecordedTest(JavaTest("suite.Api", name), Outcome.PASSED, 1.0, exchanges))
+    restcov = FakeRestCov()
+    measured = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    value = CoverageItem(Criterion.PARAMETER_VALUE, "GET /a query:on=true")
+    per_test = {
+        test: items | CoverageSet([value]) if test.method == "dear" else items
+        for test, items in measured.per_test.items()
+    }
+    coverage = SuiteCoverage(per_test, measured.full | CoverageSet([value]), {"parameter_value": 2})
+    study = SelectionStudy(recording, coverage, restcov, [Budget(2 / 3)], 1, 1, parameter_values=parameter_values)
+    return coverage, study.run(tmp_path / "selection")
+
+
+@pytest.mark.parametrize(("option", "kept", "lost"), [(False, "cheap", 1), (True, "dear", 0)])
+def test_parameter_values_enter_the_program_only_with_the_option(
+    tmp_path: Path, option: bool, kept: str, lost: int
+) -> None:
+    """Requirement: Without the option the pick is the old one. The values are counted either way."""
+    coverage, suites = _value_study(tmp_path, option)
+    assert sorted(test.method for test in suites[0].tests) == sorted([kept, "other"])
+    assert suites[0].lost(coverage.full)["parameter_value"] == lost
+    report = (tmp_path / "selection" / "report.md").read_text()
+    assert "| Status classes | Parameter values | All | Requests |" in report
+    assert ("all eight criteria" in report) is option
+
+
+def test_keeping_parameter_values_needs_them_counted(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="not counted"):
+        SelectionStudy(
+            Recording(tmp_path), SuiteCoverage({}, CoverageSet(), {}), FakeRestCov(), [], 1, 1, parameter_values=True
+        )
+
+
+def test_report_hides_parameter_values_that_were_not_counted() -> None:
+    result = {"tests": 1, "requests": 1, "pool": 1, "draws": 0, "full": _counts(), "totals": {"path": 1}}
+    report = StudyReport({**result, "versions": []}).markdown()
+    assert "Parameter values" not in report
+    assert "Selected keeps the seven RESTCov criteria." in report
+
+
+def test_the_study_reports_what_each_version_keeps_of_the_red_tests(tmp_path: Path) -> None:
+    """Requirement: With disagreements on, Selected keeps the red test and the report counts kept and lost."""
+    recording = Recording(tmp_path / "rec")
+    paths = {"green": "/v2/a", "same": "/v2/a", "red": "/v2/a", "alone": "/v2/b"}
+    for name, path in paths.items():
+        exchange = Exchange(HttpRequest("GET", path, Headers(), Body()), HttpResponse(200, "OK", Headers(), Body()))
+        outcome = Outcome.FAILED if name in {"red", "alone"} else Outcome.PASSED
+
+        # The second request of `red` makes it the costlier pick wherever the items tie.
+        exchanges = [exchange] * (2 if name == "red" else 1)
+        recording.save(RecordedTest(JavaTest("suite.Api", name), outcome, 1.0, exchanges))
+    restcov = FakeRestCov()
+    coverage = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    red, alone = JavaTest("suite.Api", "red"), JavaTest("suite.Api", "alone")
+    traffic = TrafficCoverage({"disagreements": {("GET /a", "400", "200"): {red}, ("GET /b", "1", "2"): {alone}}})
+
+    plain = SelectionStudy(recording, coverage, restcov, [Budget(0.5)], draws=2, seed=1).run(tmp_path / "plain")
+    assert alone in plain[0].tests and red not in plain[0].tests
+    assert plain[0].red == {"tests": 1, "items": 1} and plain[0].traffic is None
+
+    # The red table needs no family. It shows as soon as red tests reach an item that no passing test reaches.
+    plain_lines = (tmp_path / "plain" / "report.md").read_text().splitlines()
+    assert "| Budget | Kept | Version | Red tests | Items only red tests reach |" in plain_lines
+    assert "| 100% | 4 | Full suite | 2 | 1 |" in plain_lines
+    assert not any("Disagreements" in line for line in plain_lines)
+
+    study = SelectionStudy(recording, coverage, restcov, [Budget(0.5), Budget(0.25)], draws=2, seed=1, traffic=traffic)
+    suites = study.run(tmp_path / "selection")
+    assert [test.method for test in suites[0].tests] == ["alone", "red"]
+    assert suites[0].to_dict(coverage.full)["traffic"] == {"disagreements": 2}
+    lines = (tmp_path / "selection" / "report.md").read_text().splitlines()
+    columns = "Red tests | Items only red tests reach | Disagreements kept | Disagreements lost"
+    assert f"| Budget | Kept | Version | {columns} |" in lines
+    assert "| 100% | 4 | Full suite | 2 | 1 | 2 | 0 |" in lines
+    assert "| 50% | 2 | Selected | 2 | 1 | 2 | 0 |" in lines
+    assert "| 25% | 1 | Selected | 1 | 1 | 1 | 1 |" in lines
+    assert any(line.startswith("| 50% | 2 | Random | ") and line.count("(") == 4 for line in lines)
+
+
+def test_a_report_of_a_suite_without_red_only_items_has_no_red_table() -> None:
+    result = {
+        "tests": 1,
+        "requests": 1,
+        "pool": 1,
+        "draws": 0,
+        "full": _counts(),
+        "red": {"tests": 0, "items": 0},
+        "versions": [{"version": "selected", "budget": 0.5, "kept": 1, "requests": 1, "lost": _counts()}],
+    }
+    assert "red tests" not in StudyReport(result).markdown()
