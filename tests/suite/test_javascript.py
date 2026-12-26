@@ -578,6 +578,46 @@ test.after(() => server.close());
     assert join.unowned == 0
 
 
+def test_node_in_process_sees_requests_written_to_a_plain_socket(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "raw.cjs").write_text(r"""
+const test = require("node:test");
+const http = require("node:http");
+const net = require("node:net");
+const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+const get = path => new Promise(resolve =>
+  http.get({ port: server.address().port, path, agent }, r => r.resume().on("end", resolve)));
+const raw = text => new Promise(resolve =>
+  net.connect(server.address().port).on("close", resolve).on("data", () => {}).end(text));
+const server = http.createServer(async (req, res) => {
+  for await (const chunk of req);
+  if (req.url === "/two") {
+    await raw("GET /inner-raw HTTP/1.1\r\nHost: a\r\n\r\n");
+    await get("/inner");
+  }
+  res.end("ok");
+});
+test.before(() => new Promise(resolve => server.listen(0, "127.0.0.1", resolve)));
+test("one", async () => {
+  await raw("PUT /a HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\n\r\nhi" + "GET /b HTTP/1.1\r\nHost: a\r\n\r\n");
+  // The app sends its own call on this connection later.
+  await get("/c");
+});
+test("two", () => fetch("http://127.0.0.1:" + server.address().port + "/two"));
+test.after(() => { agent.destroy(); server.close(); });
+""")
+    subprocess.run([*command, "--in-process", "run", "--", "raw.cjs"], cwd=tmp_path, check=True, timeout=30)
+    folder = tmp_path / "run"
+    calls = SuiteJoin.read(folder / "marks.jsonl").run_folder(folder).calls
+    assert [(call.test.split("/")[-1], call.target) for call in calls] == [
+        ("one@1", "/a"),
+        ("one@1", "/b"),
+        ("one@1", "/c"),
+        ("two@1", "/two"),
+    ]
+    assert calls[0].request_body == b"hi" and calls[0].status == 200
+
+
 def test_node_refuses_concurrent_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "bad.cjs").write_text('require("node:test")("bad", {concurrency: true}, () => {});')

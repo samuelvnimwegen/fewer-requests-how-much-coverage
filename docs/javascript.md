@@ -60,6 +60,7 @@ Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test fil
 * This records HTTP/1 between a Node client and a server in the same worker, including
   random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
   `inject` uses light-my-request 6.8.4 without a socket. Its internal fields can change.
+  A test can also write its request to a plain `node:net` socket. That request gets the time it reached the server.
 * The time for `join` is when the client started the request. Calls made inside a request
   handler are excluded using its async context. A background job outside that context
   can look like a test. Keep one API per run. Ports are omitted.

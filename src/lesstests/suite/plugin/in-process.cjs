@@ -44,6 +44,7 @@ exports.outside = callback => serving.run(undefined, callback);
 exports.start = function (now) {
   const subscriptions = [];
   const sockets = new Map();
+  const direct = new Set();
   const fetches = new WeakMap();
   const pending = new Set();
   const output = process.env.LESSTESTS_EXCHANGES;
@@ -147,12 +148,23 @@ exports.start = function (now) {
     }
     sockets.get(key).push(call);
   }
-  observe("http.client.request.created", ({ request }) => {
+  // A test can write HTTP to a plain socket. No client event tells about such a request.
+  observe("net.client.socket", ({ socket }) => {
     if (serving.getStore()) return;
-    // Servers can reject an upload without reading any of it.
-    const call = { ns: now(), upload: [], request };
-    copy(request, "write", call.upload);
-    copy(request, "end", call.upload);
+    socket.once("connect", () => {
+      const key = socket.localPort + ":" + socket.remotePort;
+      direct.add(key);
+      socket.once("close", () => direct.delete(key));
+    });
+  });
+  observe("http.client.request.created", ({ request }) => {
+    // The app's own call can reuse a test's connection, so it takes a place in the queue too.
+    const call = serving.getStore() ? undefined : { ns: now(), upload: [], request };
+    if (call) {
+      // Servers can reject an upload without reading any of it.
+      copy(request, "write", call.upload);
+      copy(request, "end", call.upload);
+    }
     request.once("socket", socket => {
       if (socket.connecting) socket.once("connect", () => sent(socket, call));
       else sent(socket, call);
@@ -168,8 +180,10 @@ exports.start = function (now) {
   observe("http.server.response.created", ({ request, response }) => {
     const injected = request.isLightMyRequest;
     const socket = request.socket;
+    const key = socket?.remotePort + ":" + socket?.localPort;
+    const calls = sockets.get(key);
     const call = injected ? !serving.getStore() && { ns: now() }
-      : sockets.get(socket?.remotePort + ":" + socket?.localPort)?.shift();
+      : calls?.length ? calls.shift() : direct.has(key) && { ns: now() };
     if (!call) return;
     const { ns, upload = [] } = call;
     const row = { ns, method: request.method, target: request.url };
