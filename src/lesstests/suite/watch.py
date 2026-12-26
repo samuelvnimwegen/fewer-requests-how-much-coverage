@@ -19,6 +19,7 @@ from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import LogStatus
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -223,14 +224,12 @@ class SuiteJoin:
         Returns:
             The join.
         """
-        with path.open(encoding="utf-8") as file:
-            rows = (json.loads(line) for line in file if line.strip())
-            return cls(
-                [
-                    Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("worker"))
-                    for row in rows
-                ]
-            )
+        return cls(
+            [
+                Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("worker"))
+                for row in LogStatus.rows(path)
+            ]
+        )
 
     def owner(self, ns: int, worker: str | None = None) -> str | None:
         """Find the test running on this worker at a time.

@@ -4,13 +4,101 @@ Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, a
 `PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`.
 """
 
+import hashlib
 import json
 import os
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 OPTION = "--lesstests-marks"
+
+
+class LogStatus:
+    """Track complete writes without changing the raw log format."""
+
+    def __init__(self, path: Path) -> None:
+        """Track the rows of one log."""
+        self.path = path.with_name(path.name + ".status")
+        self.count = 0
+        self.digest = hashlib.sha256()
+
+    def start(self) -> None:
+        """Invalidate an earlier finish before opening the log."""
+        self.path.write_text("started\n", encoding="utf-8")
+
+    def record(self, line: str) -> str:
+        """Count each row as it passes.
+
+        Returns:
+            The same line.
+        """
+        self.count += 1
+        self.digest.update(line.encode("utf-8"))
+        return line
+
+    def _end(self) -> str:
+        return f"complete {self.count} {self.digest.hexdigest()}\n"
+
+    def finish(self) -> None:
+        """Publish the count only after the log has closed."""
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(self._end())
+
+    @classmethod
+    def rows(cls, path: Path) -> Iterator[dict[str, Any]]:
+        """Read a log, including older files without a status.
+
+        Yields:
+            One row at a time.
+
+        Raises:
+            ValueError: If the writer did not finish or the file changed.
+        """
+        status = cls(path)
+        tracked = status.path.exists()
+        with path.open(encoding="utf-8") as file:
+            for line in file:
+                if line.strip():
+                    yield json.loads(status.record(line) if tracked else line)
+        if tracked and status.path.read_text(encoding="utf-8") != "started\n" + status._end():
+            raise ValueError(
+                f"{path.name} does not match {status.path.name}. The writer may have been interrupted, "
+                "the disk may have filled up or the files came from different runs. Record again in a fresh folder."
+            )
+
+
+class WorkerLog:
+    """Finish the shared marks file once, on the xdist controller."""
+
+    def __init__(self, path: Path) -> None:
+        """Invalidate the previous run before workers start."""
+        self.path = path
+        self.status = LogStatus(path)
+        self.status.start()
+        self.completed = 0
+        self.lost = False
+        path.write_text("", encoding="utf-8")
+
+    def pytest_testnodedown(self, error: object) -> None:
+        """A lost worker and a red test can both give pytest exit code one."""
+        if error is not None:
+            self.lost = True
+
+    def pytest_runtest_logfinish(self) -> None:
+        """Count the completed tests reported to the controller."""
+        self.completed += 1
+
+    def pytest_sessionfinish(self, exitstatus: int) -> None:
+        """Check that all reported tests left a mark before publishing a finish."""
+        if self.lost or exitstatus not in (0, 1, 5):
+            return
+        with self.path.open(encoding="utf-8") as file:
+            for line in file:
+                self.status.record(line)
+        if self.status.count == self.completed:
+            self.status.finish()
 
 
 class MarkWriter:
@@ -108,7 +196,7 @@ def pytest_configure(config: Any) -> None:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if urls and not worker:
                 # Only the controller truncates the file. It also receives copies of worker events.
-                Path(path).write_text("", encoding="utf-8")
+                config.pluginmanager.register(WorkerLog(Path(path)), "lesstests-worker-log")
                 return
             writer = MarkWriter(path, worker)
         except OSError as error:
