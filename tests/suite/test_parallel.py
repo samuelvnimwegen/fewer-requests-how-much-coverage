@@ -283,3 +283,9 @@ def test_parallel_join_uses_the_sending_worker_and_time_for_a_delayed_reply(tmp_
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
     assert [call.test for call in join.recording(path).calls] == ["first"]
     assert join.unanswered == 0
+
+
+@pytest.mark.parametrize("second_start", [1, 4])
+def test_one_id_cannot_be_joined_across_workers(second_start: int) -> None:
+    with pytest.raises(ValueError, match="different workers"):
+        SuiteJoin([Mark("a", 0, 3, "failed", "gw0"), Mark("a", second_start, 5, "passed", "gw1")])
