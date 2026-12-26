@@ -798,8 +798,10 @@ the server. The address given to the tests leads through the proxy.
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-An XML error, skip, unexpected test or missing report makes the run unusable. The command then still
-writes both files, but it ends with exit code 1 and says how many changes had no usable run.
+A change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
+one that does not fit the requested test or the exit code, the command still writes both files. It then
+ends with exit code 1 and says how many changes had no usable report.
 A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 

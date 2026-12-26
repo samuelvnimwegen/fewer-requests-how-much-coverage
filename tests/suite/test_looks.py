@@ -329,34 +329,56 @@ def test_run_limit_counts_repeated_answers_and_head_without_retaining_probes(
     assert all(row.reason == "run limit" and not row.groups for row in captured)
 
 
+CHANGED = "answer.status != 200 or data.get('a') != 1"
+
+
 @pytest.mark.parametrize(
-    ("writes", "missing"),
-    [("answer.status == 200 and data['a'] == 1", 3), ("False", 3), ("True", 0)],
+    ("code", "missing", "stopped"),
+    [
+        (f"writes = not ({CHANGED})", 3, 0),
+        ("writes = False", 3, 0),
+        (f"tag = '<error/>' if {CHANGED} else ''", 0, 3),
+        (f"tag = '<skipped/>' if {CHANGED} else ''", 0, 3),
+        (f"tag, writes = '<error/>' if answer.status != 200 else '', answer.status != 200 or not ({CHANGED})", 2, 1),
+        (f"name = 'other' if {CHANGED} else 'one'", 3, 0),
+        (f"code = 3 if {CHANGED} else 0", 3, 0),
+        ("", 0, 0),
+    ],
+    ids=["no report", "never a report", "error", "skip", "both", "other test", "exit code", "judged"],
 )
-def test_a_change_without_a_usable_run_fails_the_command(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], writes: str, missing: int
+def test_only_a_lost_report_fails_the_command(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], code: str, missing: int, stopped: int
 ) -> None:
-    """Requirement: A lost report can hide a check, so the command must not end as if all changes were judged."""
+    """Requirement: A lost report can hide a check. An error or skip after a changed answer is normal in JUnit."""
     (tmp_path / "runner.py").write_text(f"""
 import os, sys, json, pathlib, http.client
 c = http.client.HTTPConnection('127.0.0.1', int(os.environ['API_PORT']))
 c.request('GET', '/x')
 answer = c.getresponse()
 data = json.load(answer)
-if {writes}:
-    pathlib.Path(sys.argv[1]).write_text('<testcase classname="T" name="one"/>')
+tag, name, writes, code = '', 'one', True, 0
+{code}
+if writes:
+    pathlib.Path(sys.argv[1]).write_text(f'<testcase classname="T" name="{{name}}">{{tag}}</testcase>')
+sys.exit(code)
 """)
     path, out = tmp_path / "suite.jsonl", tmp_path / "out"
     SuiteRecording(["T#one"], {"T#one": "passed"}, [Call("T#one", "GET", "/x", 200, answer_body=b'{"a":1}')]).save(path)
     command = shlex.quote(sys.executable) + " runner.py {report} {file}"
     arguments = ["looks", "--run", command, "--cwd", str(tmp_path), "--recording", str(path), "--out", str(out)]
     arguments += ["--ids", "junit"]
-    if not missing:
+    lost, unjudged = "had no usable report", "ended in an error or skip and could not be judged"
+    if missing:
+        with pytest.raises(SystemExit) as ended:
+            main(arguments)
+        last = str(ended.value.code)
+        assert last.startswith(f"{missing} changes {lost}")
+    else:
         main(arguments)
-        assert "no usable run" not in capsys.readouterr().out + (out / "looks.md").read_text()
-        return
-    with pytest.raises(SystemExit) as stopped:
-        main(arguments)
-    text = f"{missing} changes had no usable run"
-    assert str(stopped.value.code).startswith(text) and text in (out / "looks.md").read_text()
+        last = capsys.readouterr().out.splitlines()[-1]
+        assert lost not in last and (unjudged in last) == bool(stopped)
+    report = (out / "looks.md").read_text()
+    assert (lost in report) == bool(missing) and (unjudged in report) == bool(stopped)
+    if stopped:
+        assert f"{stopped} change{'s' if stopped > 1 else ''} {unjudged}" in report
     assert json.loads((out / "looks.json").read_text())["tests"]
