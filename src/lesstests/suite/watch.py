@@ -2,6 +2,7 @@
 
 import base64
 import bisect
+import hashlib
 import json
 import shlex
 import shutil
@@ -13,7 +14,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryFile
-from typing import Self
+from typing import Any, Self
 
 from lesstests.http.exchange import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
@@ -169,6 +170,22 @@ class SuiteJoin:
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = [mark.start_ns for mark in self.marks]
 
+    @staticmethod
+    def _rows(path: Path) -> Iterator[dict[str, Any]]:
+        status = path.with_name(path.name + ".status")
+        tracked = status.exists()
+        digest = hashlib.sha256()
+        count = 0
+        with path.open(encoding="utf-8") as file:
+            for line in file:
+                if line.strip():
+                    if tracked:
+                        digest.update(line.encode("utf-8"))
+                        count += 1
+                    yield json.loads(line)
+        if tracked and status.read_text(encoding="utf-8") != f"started\ncomplete {count} {digest.hexdigest()}\n":
+            raise ValueError(f"{path.name} changed or the run was interrupted. Record again in a fresh folder.")
+
     @classmethod
     def read(cls, path: Path) -> Self:
         """Read a marks file.
@@ -176,9 +193,9 @@ class SuiteJoin:
         Returns:
             The join.
         """
-        with path.open(encoding="utf-8") as file:
-            rows = (json.loads(line) for line in file if line.strip())
-            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
+        return cls(
+            [Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in cls._rows(path)]
+        )
 
     def owner(self, ns: int) -> str | None:
         """Find the test that was running at a time.
@@ -206,22 +223,18 @@ class SuiteJoin:
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self.unowned = self.unanswered = self.incomplete = 0
-        with exchanges.open(encoding="utf-8") as file:
-            for line in file:
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                if "unsupported" in row:
-                    raise ValueError(row["unsupported"])
-                test = self.owner(int(row["ns"]))
-                if "error" in row:
-                    self.unanswered += 1
-                elif test is None:
-                    self.unowned += 1
-                else:
-                    self.incomplete += row.get("incomplete") is True
-                    row["test"] = test
-                    yield Call.from_dict(row)
+        for row in self._rows(exchanges):
+            if "unsupported" in row:
+                raise ValueError(row["unsupported"])
+            test = self.owner(int(row["ns"]))
+            if "error" in row:
+                self.unanswered += 1
+            elif test is None:
+                self.unowned += 1
+            else:
+                self.incomplete += row.get("incomplete") is True
+                row["test"] = test
+                yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.

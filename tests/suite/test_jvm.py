@@ -297,3 +297,41 @@ def test_missing_cancel_hook_invalidates_the_whole_run(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="unsupported client method"):
         SuiteJoin.read(marks).write(tmp_path)
     assert not (tmp_path / "suite.jsonl").exists()
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_a_crashed_jvm_invalidates_earlier_complete_forks(tmp_path: Path) -> None:
+    harness = tmp_path / "Crash.java"
+    harness.write_text(r"""
+package lesstests;
+import java.nio.file.Path;
+class Crash {
+    public static void main(String[] args) {
+        SuiteMark.afterTest = () -> {};
+        SuiteMark.begin();
+        SuiteMark.append(Path.of("exchanges.jsonl"), "{\"ns\":1,\"error\":\"closed\"}\n");
+        SuiteMark mark = new SuiteMark();
+        mark.test = args[0];
+        mark.end = SuiteMark.now();
+        mark.write();
+        if (args[0].equals("crash")) Runtime.getRuntime().halt(7);
+        SuiteMark.finish();
+    }
+}
+""")
+    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    path = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(path))
+    for name in ("first", "second", "crash", "later"):
+        result = subprocess.run(["java", "-cp", tmp_path, "lesstests.Crash", name], cwd=tmp_path, env=env, check=False)
+        if name in ("first", "second"):
+            assert result.returncode == 0
+            join = SuiteJoin.read(path)
+            join.write(tmp_path)
+            assert join.unanswered == (1 if name == "first" else 2)
+        else:
+            assert result.returncode != 0
+            with pytest.raises(ValueError, match="interrupted"):
+                SuiteJoin.read(path)
+            with pytest.raises(ValueError, match="interrupted"):
+                SuiteJoin([]).recording(tmp_path / "exchanges.jsonl")
