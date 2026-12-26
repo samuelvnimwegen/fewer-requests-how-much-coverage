@@ -31,6 +31,10 @@ A failed assertion, script error or request error in any visit fails the item.
 An HTTP error status alone can be the answer the test expects. A skipped request
 makes the item skipped unless it also failed.
 
+When an item fails, the command writes the recording or repair report and exits
+with code 1. This stops a chain of commands joined by `&&`. If Newman finished
+the collection, continue at `lesstests reduce` to pick from the passing items.
+
 The reporter reads Newman events. With `pm.sendRequest`, Newman's JSON report
 can repeat the last request in place of earlier ones. The events keep each
 answer with its request, including requests from scripts, without a proxy.

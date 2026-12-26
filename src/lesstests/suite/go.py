@@ -124,8 +124,11 @@ class GoTests:
                 print(json.dumps(call.to_dict()), file=output)
         print(f"Recorded {len(calls)} calls from {len(ids)} marked Go tests in {path}.")
 
-    def run(self, path: Path, serial: list[Path] | None = None) -> None:
+    def run(self, path: Path, serial: list[Path] | None = None) -> int:
         """Run the selected paths and verify which test bodies the hook entered.
+
+        Returns:
+            The Go exit code after the report is written.
 
         Raises:
             ValueError: If a test body is missing, extra or out of order.
@@ -150,6 +153,7 @@ class GoTests:
                     "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
                 )
             self.report(events, result.returncode, path, serial=serial is not None)
+            return result.returncode
 
     def _results(
         self, events: Iterable[str], code: int, recording: bool = False, serial: bool = False
@@ -207,7 +211,11 @@ class GoTests:
 
 
 def main() -> None:
-    """Install the Go hook or write a JUnit report for repair."""
+    """Install the Go hook or write a JUnit report for repair.
+
+    Raises:
+        SystemExit: If a selected test failed or the run cannot be verified.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install", metavar="PACKAGE", help="create lesstests_test.go in this package")
@@ -235,7 +243,9 @@ def main() -> None:
         elif args.report is None:
             parser.error("--file needs --report")
         else:
-            GoTests(args.file.read_text(encoding="utf-8").splitlines()).run(args.report, args.serial)
+            tests = GoTests(args.file.read_text(encoding="utf-8").splitlines())
+            if code := tests.run(args.report, args.serial):
+                raise SystemExit(code)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

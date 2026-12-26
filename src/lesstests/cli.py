@@ -787,6 +787,7 @@ class PostmanCommand:
 
         Raises:
             ValueError: If the output mode lacks an input or the iteration count is invalid.
+            SystemExit: If any item failed.
         """
         from lesstests.suite.postman import PostmanCollection
 
@@ -816,6 +817,8 @@ class PostmanCommand:
         recording = run.recording
         passed = sum(recording.passed(test) for test in recording.tests)
         print(f"{len(recording.tests)} items ({passed} passed), {len(recording.calls)} answered requests.")
+        if "failed" in recording.outcomes.values():
+            raise SystemExit(1)
 
 
 class RecordingCommand:

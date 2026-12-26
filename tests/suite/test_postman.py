@@ -192,3 +192,30 @@ def test_newman_errors_explain_the_failure_without_echoing_input(
     with pytest.raises(ValueError, match=expected) as error:
         PostmanCollection(original, None).run()
     assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_failed_postman_item_keeps_output_and_returns_failure(
+    original: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replay: bool
+) -> None:
+    test = PostmanCollection(original, None).tests[0]
+    run = PostmanRun([test], [_visit(0, "/pets", failed=True)])
+    monkeypatch.setattr(PostmanCollection, "run", lambda self, **kwargs: run)
+    args = ["postman", "--collection", str(original)]
+    report = tmp_path / "report.xml"
+    if replay:
+        kept = tmp_path / "kept"
+        kept.write_text(test + "\n")
+        checks = tmp_path / "checks.json"
+        checks.write_text(json.dumps(run.checks))
+        args.extend(["--kept", str(kept), "--checks", str(checks), "--report", str(report)])
+    else:
+        args.extend(["--out", str(tmp_path)])
+    with pytest.raises(SystemExit) as exc:
+        cli.main(args)
+    assert exc.value.code == 1
+    if replay:
+        assert JUnitReport(report).red([test], JUnitIds()) == {test}
+    else:
+        assert SuiteRecording.load(tmp_path / "suite.jsonl").outcomes == {test: "failed"}
+        assert json.loads((tmp_path / "checks.json").read_text()) == run.checks

@@ -37,6 +37,7 @@ JUnit XML that [repair](commands.md#repair) reads.
 ```sh
 set -eu
 report=$1
+status=0
 shift
 mark() {
     if [ -n "${CONTROL:-}" ]; then
@@ -55,11 +56,13 @@ for id do
         result=''
     else
         mark failed
+        status=1
         result='<failure/>'
     fi
     printf '<testcase classname="Api" name="%s">%s</testcase>\n' "$name" "$result" >> "$report"
 done
 echo '</testsuite>' >> "$report"
+exit "$status"
 ```
 
 ```sh
@@ -163,6 +166,9 @@ lesstests reduce --recording run/suite.jsonl --out pick &&
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
     --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
 ```
+
+A failed Go replay writes its JUnit report before exiting with code 1.
+Repair reads that report to find the failed tests.
 
 Mark all selected leaf tests and wrap every dispatch you want counted.
 The hook uses the full test name, including subtests.

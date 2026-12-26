@@ -105,26 +105,23 @@ async function run(runner, args, workers) {
   }
 }
 
-function results(marks, status) {
+function results(marks) {
   const cases = new Map();
   for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
-    const { test, outcome, error } = JSON.parse(line);
-    if (error) throw new Error(error);
-    cases.set(test, outcome);
+    const row = JSON.parse(line);
+    if (row.error) throw new Error(row.error);
+    cases.set(row.test, row);
   }
-  // An error outside a test must never give repair a green report.
-  if (status && ![...cases.values()].includes("failed")) throw new Error("The runner failed outside a test.");
   return cases;
 }
 
-function report(marks, file, xml, status) {
-  const cases = results(marks, status);
+function report(cases, file, xml) {
   const picked = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
   if (picked.length !== cases.size || picked.some(test => !cases.has(test))) {
     throw new Error("The runner did not report exactly the picked tests. Check the suite and runner options.");
   }
   if (!xml) return;
-  const rows = [...cases].map(([test, outcome]) => {
+  const rows = [...cases].map(([test, { outcome }]) => {
     const [runner, name] = test.split("#");
     const result = outcome === "passed" ? "" : outcome === "failed" ? "<failure/>" : "<skipped/>";
     return `<testcase classname="${runner}" name="${name}">${result}</testcase>`;
@@ -153,12 +150,7 @@ function readDaily(file) {
   return plan;
 }
 
-function dailySummary(plan, marks) {
-  const cases = new Map();
-  for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
-    const row = JSON.parse(line);
-    cases.set(row.test, row);
-  }
+function dailySummary(plan, cases) {
   const rows = [...cases.values()];
   const ran = rows.filter(row => ["passed", "failed"].includes(row.outcome));
   const omitted = rows.filter(row => row.outcome === "omitted");
@@ -241,17 +233,19 @@ async function main() {
     process.env.LESSTESTS_RUNNER = runner;
     if (file || daily) writePrivate(output, "");
     else begin(output, !!direct);
-    if (empty) return report(output, file, xml, 0);
+    if (empty) return report(new Map(), file, xml);
     const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
-    if (file) report(output, file, xml, status);
-    else if (plan) dailySummary(plan, output);
+    const cases = results(output);
+    const failed = [...cases.values()].some(row => row.outcome === "failed");
+    if (status && !failed) throw new Error("The runner failed outside a test.");
+    if (file) report(cases, file, xml);
+    else if (plan) dailySummary(plan, cases);
     else {
-      results(output, status);
       if (!fs.statSync(output).size) throw Error("No test marks. Check the runner setup and test paths.");
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
     }
-    process.exitCode = status;
+    process.exitCode = status || Number(failed);
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
   }

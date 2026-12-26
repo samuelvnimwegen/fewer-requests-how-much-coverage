@@ -24,6 +24,10 @@ lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.js
 node "$JS" "$RUNNER" --daily daily.json -- "$API_TEST"
 ```
 
+A failed test stops the chain at the Node command, even when the runner hides its
+exit code. If all tests finished and only tests failed, continue at `lesstests join`.
+The pick uses passing tests with requests. Discard an interrupted run.
+
 Use a new run folder and plan each time. On later pushes, set the three variables and run
 only the last line. Give it a test directory instead of one file if it should discover new files.
 Keep the same path for recording and daily. [Keep the run private](any-suite.md#keep-the-run-private).

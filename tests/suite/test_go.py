@@ -311,3 +311,25 @@ func check(other *T) {
     assert list(changed) == [str(helper)]
     assert Path(changed[str(helper)]).read_text() == source.replace("    other.Parallel()\n}", "\n}")
     assert helper.read_text() == source
+
+
+def test_failed_go_replay_keeps_the_report_and_returns_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    from lesstests.suite.go import main
+
+    def run(
+        command: list[str], *, env: dict[str, str], stdout: TextIO, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        Path(env["LESSTESTS_GO_PICK"]).with_suffix(".seen").write_text("TestPets\n")
+        stdout.write("\n".join(_events(("TestPets", "run"), ("TestPets", "fail"), ("", "fail"))))
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    kept, report = tmp_path / "pick", tmp_path / "report.xml"
+    kept.write_text("go#TestPets\n")
+    monkeypatch.setattr(sys, "argv", ["go", "--file", str(kept), "--report", str(report)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert JUnitReport(report).red(["go#TestPets"], JUnitIds()) == {"go#TestPets"}
