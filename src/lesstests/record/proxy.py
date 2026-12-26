@@ -202,6 +202,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         token = self.headers.get("X-Lesstests-Execution") if fault and fault.execution else None
         log = ExchangeLog() if token and fault and token != fault.execution else self._proxy.log
         sent_ns = time.time_ns()
+        self._trailers = Headers()
         try:
             body = self._read_body()
         except (OSError, ValueError) as error:
@@ -213,6 +214,10 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
                 self.send_error(400, "Unreadable request body")
             return
         request = self._request(Body(body))
+        if (request.headers.get("Upgrade") or "").strip().lower() == "websocket":
+            log.fail(f"{self._label()}: WebSocket upgrades are not supported")
+            self.send_error(501, "WebSocket upgrades are not supported")
+            return
         try:
             response = self._send_upstream(request)
         except (OSError, http.client.HTTPException) as error:
@@ -327,13 +332,30 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
         Returns:
             The answer.
+
+        Raises:
+            HTTPException: If the API tries to switch protocols.
         """
         connection.putrequest(request.method, request.target, skip_host=True, skip_accept_encoding=True)
         for key, value in request.headers.without(*HOP_BY_HOP, "content-length", "x-lesstests-execution").pairs:
             connection.putheader(key, value)
-        if request.body.data or request.method in ("POST", "PUT", "PATCH"):
-            connection.putheader("Content-Length", str(len(request.body.data)))
-        connection.endheaders(request.body.data or None)
+        data = request.body.data
+        if self._trailers.pairs:
+            connection.putheader("Transfer-Encoding", "chunked")
+            connection.putheader("Trailer", ", ".join(name for name, _ in self._trailers.pairs))
+            connection.endheaders()
+            if data:
+                connection.send(f"{len(data):x}\r\n".encode())
+                connection.send(data)
+                connection.send(b"\r\n")
+            connection.send(b"0\r\n")
+            for name, value in self._trailers.pairs:
+                connection.send(f"{name}: {value}\r\n".encode("latin-1"))
+            connection.send(b"\r\n")
+        else:
+            if data or request.method in ("POST", "PUT", "PATCH"):
+                connection.putheader("Content-Length", str(len(data)))
+            connection.endheaders(data or None)
         forward = self._send_response
         trailers = bytearray()
 
@@ -362,7 +384,9 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         connection.response_class = UpstreamResponse
         with connection.getresponse() as answer:
             headers = Headers(tuple(answer.getheaders()))
-            if request.method == "HEAD" or answer.status in (101, 204, 304):
+            if answer.status == 101:
+                raise http.client.HTTPException("Protocol upgrades are not supported")
+            if request.method == "HEAD" or answer.status in (204, 304):
                 body = b""
             elif self._proxy.fault is not None or self.request_version != "HTTP/1.1":
                 body = answer.read()
@@ -461,10 +485,24 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         while True:
             size = int(self.rfile.readline().split(b";")[0].strip(), 16)
             if size == 0:
-                self._skip_trailers()
+                if self.headers.get("Trailer"):
+                    self._trailers = self._declared_trailers()
+                else:
+                    self._skip_trailers()
                 return bytes(data)
             data += self.rfile.read(size)
             self.rfile.readline()
+
+    def _declared_trailers(self) -> Headers:
+        declared = {name.strip().lower() for line in self.headers.get_all("Trailer", []) for name in line.split(",")}
+        pairs: list[tuple[str, str]] = []
+        while (line := self.rfile.readline(65537)) != b"\r\n":
+            name, colon, value = line.removesuffix(b"\r\n").decode("latin-1").partition(":")
+            if not line.endswith(b"\r\n") or len(line) > 65536 or not colon or "\r" in value or "\n" in value:
+                raise ValueError("Invalid request trailer")
+            if name.lower() in declared and name.isascii() and all(32 < ord(char) < 127 for char in name):
+                pairs.append((name, value.strip()))
+        return Headers(tuple(pairs)).without(*HOP_BY_HOP, "host", "content-length", "x-lesstests-execution")
 
     def _skip_trailers(self) -> None:
         """Read the trailer headers up to the blank line, so the next request on the connection starts clean."""

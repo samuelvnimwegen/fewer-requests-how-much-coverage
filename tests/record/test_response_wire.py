@@ -232,3 +232,63 @@ def test_request_target_keeps_its_original_bytes(
         exchanges, errors = proxy.log.take()
     assert not errors
     assert [entry.request.target.encode("latin-1") for entry in exchanges] == [expected]
+
+
+def test_protocol_switch_is_reported_instead_of_recorded_as_a_success(
+    api: Address, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        _Api.replies, "/chat", b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    )
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET /chat HTTP/1.1\r\nHost: local\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+        assert stream.readline().startswith(b"HTTP/1.1 501")
+        exchanges, errors = proxy.log.take()
+    assert not exchanges
+    assert len(errors) == 1
+    assert errors[0].startswith("GET /chat")
+    assert "upgrade" in errors[0].lower()
+
+
+def test_declared_request_trailers_reach_the_service(api: Address, monkeypatch: pytest.MonkeyPatch) -> None:
+    def reply(handler: _Api) -> None:
+        if handler.headers.get("Transfer-Encoding") == "chunked":
+            chunk = handler.rfile.read(13)
+            trailer = handler.rfile.readline()
+            result = chunk + trailer
+        else:
+            result = b"no chunk framing"
+        handler.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(result) + result)
+
+    monkeypatch.setattr(_Api, "do_GET", reply)
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(
+            b"GET /upload HTTP/1.1\r\nHost: local\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n"
+            b"Trailer: X-Count\r\n\r\n5\r\nhello\r\n0\r\nX-Count: 1\r\n\r\n"
+        )
+        assert stream.read().partition(b"\r\n\r\n")[2] == b"5\r\nhello\r\n0\r\nX-Count: 1\r\n"
+        exchanges, errors = proxy.log.take()
+    assert not errors
+    assert exchanges[0].request.body.data == b"hello"
+
+
+def test_unexpected_protocol_switch_is_an_upstream_error(api: Address, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(_Api.replies, "/switch", b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n\r\n")
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), api) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=3) as client,
+        client.makefile("rb") as stream,
+    ):
+        client.sendall(b"GET /switch HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        assert stream.readline().startswith(b"HTTP/1.1 502")
+        exchanges, errors = proxy.log.take()
+    assert not exchanges
+    assert errors == ["GET /switch: Protocol upgrades are not supported"]
