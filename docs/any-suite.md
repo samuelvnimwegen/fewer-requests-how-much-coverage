@@ -180,6 +180,7 @@ Run the printed command in the suite folder. Stop the proxy after the run and us
 * `--workers 4` opens four free ports on the same host as `--listen`. The main process gets the `--listen` port to itself. Its calls count as outside every test.
 * `--url-env` defaults to `API_URL`. Each worker must use its own value, including the port, for every API call. Wait for all calls before ending each test.
 * For pytest, install pytest-xdist in the suite environment. The plugin sets the URL before loading the first `conftest.py`. Use local workers and keep the printed worker count. Avoid `--dist=each`, which repeats every test.
+* Keep `marks.jsonl.status` with the xdist marks. Join checks the worker results against it. Copying only the marks skips that check.
 * Join refuses a test id seen on different workers. A retry on the same worker keeps the last result.
 * For Jest or Vitest, add `--runner jest` or `--runner vitest` to `watch`. The helper sets the URL before loading the test file. Read it there or in a test hook. Earlier runner configuration can still see the main URL.
 * Each exchange has a `port` and a `worker`. Test marks use the same worker names, `gw0`, `gw1` and so on. The main process has no tests. The joined layout stays the same and lists tests by start time.

@@ -289,3 +289,41 @@ def test_parallel_join_uses_the_sending_worker_and_time_for_a_delayed_reply(tmp_
 def test_one_id_cannot_be_joined_across_workers(second_start: int) -> None:
     with pytest.raises(ValueError, match="different workers"):
         SuiteJoin([Mark("a", 0, 3, "failed", "gw0"), Mark("a", second_start, 5, "passed", "gw1")])
+
+
+def test_xdist_distinguishes_a_lost_worker_from_a_failing_test(tmp_path: Path) -> None:
+    marks = tmp_path / "marks.jsonl"
+    suite = tmp_path / "test_api.py"
+    args = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-q",
+        "-p",
+        "xdist",
+        "-n",
+        "1",
+        "--max-worker-restart=0",
+        "-p",
+        "lesstests_marks",
+        "--lesstests-marks",
+        str(marks),
+        "--lesstests-urls",
+        "main,one",
+    ]
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1", PYTHONPATH=str(Watch.plugin_folder()))
+    env.pop("PYTEST_XDIST_WORKER", None)
+    for crashed in (False, True):
+        action = "os._exit(7)" if crashed else "assert False"
+        suite.write_text(f"import os\ndef test_one(): pass\ndef test_two(): {action}\n")
+        result = subprocess.run(args, cwd=tmp_path, env=env, capture_output=True, timeout=30, check=False)
+        assert result.returncode == 1
+        if crashed:
+            assert len(marks.read_text().splitlines()) == 1
+            with pytest.raises(ValueError, match="interrupted"):
+                SuiteJoin.read(marks)
+        else:
+            assert [mark.outcome for mark in SuiteJoin.read(marks).marks] == ["passed", "failed"]
+            marks.write_bytes(marks.read_bytes().splitlines(keepends=True)[0])
+            with pytest.raises(ValueError, match="marks.jsonl"):
+                SuiteJoin.read(marks)

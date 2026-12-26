@@ -128,6 +128,38 @@ class LogStatus:
             )
 
 
+class WorkerLog:
+    """Finish the shared marks file once, on the xdist controller."""
+
+    def __init__(self, path: Path) -> None:
+        """Invalidate the previous run before workers start."""
+        self.path = path
+        self.status = LogStatus(path)
+        self.status.start()
+        self.completed = 0
+        self.lost = False
+        private_file(path).close()
+
+    def pytest_testnodedown(self, error: object) -> None:
+        """A lost worker and a red test can both give pytest exit code one."""
+        if error is not None:
+            self.lost = True
+
+    def pytest_runtest_logfinish(self) -> None:
+        """Count the completed tests reported to the controller."""
+        self.completed += 1
+
+    def pytest_sessionfinish(self, exitstatus: int) -> None:
+        """Check that all reported tests left a mark before publishing a finish."""
+        if self.lost or exitstatus not in (0, 1, 5):
+            return
+        with self.path.open(encoding="utf-8") as file:
+            for line in file:
+                self.status.record(line)
+        if self.status.count == self.completed:
+            self.status.finish()
+
+
 class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
@@ -256,7 +288,7 @@ def pytest_configure(config: Any) -> None:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             if urls and not worker:
                 # Only the controller truncates the file. It also receives copies of worker events.
-                private_file(Path(path)).close()
+                config.pluginmanager.register(WorkerLog(Path(path)), "lesstests-worker-log")
                 return
             writer = MarkWriter(path, worker)
         except OSError as error:
