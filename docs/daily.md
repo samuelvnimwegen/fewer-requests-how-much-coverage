@@ -261,7 +261,12 @@ Only passing tests with requests and with every recorded item covered can
 be left out, even with a percentage budget. Matching traffic does not prove
 matching assertions. Skipping an earlier test can leave the client or server in a
 different state during the daily run even if every remaining test passes.
-A file hash misses changes in helpers, fixtures, external
-parameter data with the same ids and the API itself. Run the full suite after
+Older pytest plans count all tests as changed. Record again. Each test includes
+the `conftest.py` files pytest loaded from its root down to the test folder.
+The outermost `test/` or `tests/` folder on that path adds its uncollected Python
+files and JSON, YAML and CSV files. Without one, only the fixture chain is added,
+except that tests at the root also count other Python files there. Using different
+test paths can bring back extra tests. `daily --check` uses recorded paths and can
+count a new test file as a helper. Other files and the API can change unseen. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.

@@ -34,6 +34,8 @@ class Daily:
         current = sources(items)
         same = {test for test, digest in current.items() if digest and digest == self.plan.sources.get(test)}
         self.changed = sum(item.nodeid not in same for item in items)
+        if items and not same:
+            print("All tests are new or changed. Older pytest plans also cause this. Record again.")
         omitted = []
         remaining = []
         for item in items:
