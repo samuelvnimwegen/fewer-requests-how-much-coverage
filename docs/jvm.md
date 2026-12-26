@@ -1,4 +1,4 @@
-# Recording a Java or Kotlin suite
+# Recording a Java, Kotlin or Scala suite
 
 [Install lesstests](quick-start.md#install) and run the suite once to cache the jars.
 For a single pick, choose your client below. For [every push](daily.md#junit-and-testng),
@@ -6,6 +6,7 @@ set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
 
 * For MockMvc, WebTestClient or REST Assured, start with [Spring Boot without a proxy](#spring-boot-without-a-proxy).
 * For Ktor's `testApplication`, start with [Ktor without a proxy](#ktor-without-a-proxy).
+* For ScalaTest, start with [ScalaTest with sbt](#scalatest-with-sbt).
 * For RestTestClient or a client calling a separate HTTP server, see [server ports](#java-test-server-ports) and use the proxy below.
 * For [the thesis subjects](setup.md), use their separate setup.
 
@@ -172,3 +173,30 @@ Continue with [join and reduce](#spring-boot-without-a-proxy) and the usual [rep
 * Calls to `externalServices` are left out.
 * A WebSocket and a request that gets no answer count as unanswered. With Ktor 2 this includes a server error that no handler catches.
 * A large upload that the server never reads and an answer that breaks off are marked `incomplete`. Ktor 3.6 hides such a break from the client, and then the recording holds what the client got.
+
+## ScalaTest with sbt
+
+An agent follows ScalaTest itself, so the project needs no edit. Run the tests once to cache the
+Scala compiler, since the agent uses its ASM. For route tests with the test kit of Akka HTTP or Pekko HTTP
+use a fresh folder and run the command this prints.
+
+```bash
+lesstests watch --runner scalatest --in-process --out run
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+For tests that call a server, give `--listen` and `--upstream` in place of `--in-process`, as with [the proxy](#use-a-proxy).
+To run one project or some suites, replace `test` in the printed command with a task such as `server/testOnly *Routes*`.
+Repair starts the same agent without a recording. It leaves out every test that is not in the list.
+
+```bash
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
+    --run 'rm -f target/test-reports/*.xml; LESSTESTS_TESTS={file} JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
+    sbt "set every fork := true" test; cp target/test-reports/TEST-*.xml {reports}/'
+```
+
+* A test starts before its `beforeEach`. Requests in `afterEach`, `beforeAll` and `afterAll` stay outside the tests.
+* A route test that rejects a request has no status, so it counts as unanswered and stays in the pick.
+* Requests that call an http4s route or a Play controller directly are not recorded. Join then shows zero requests.
+* Keep suites and async tests serial. `join` refuses overlapping tests.

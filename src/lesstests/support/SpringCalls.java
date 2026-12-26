@@ -35,7 +35,7 @@ public final class SpringCalls {
     private Object exchange;
     private boolean incomplete;
 
-    private static Object get(Object instance, String name) throws ReflectiveOperationException {
+    static Object get(Object instance, String name) throws ReflectiveOperationException {
         Method method = instance.getClass().getMethod(name);
         method.setAccessible(true);
         return method.invoke(instance);

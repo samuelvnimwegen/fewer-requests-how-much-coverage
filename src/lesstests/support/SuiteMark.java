@@ -153,7 +153,7 @@ final class SuiteMark {
 
     String test;
     String row = "data";
-    final long start = now();
+    long start = now();
     long end;
     Outcome outcome = Outcome.passed;
 

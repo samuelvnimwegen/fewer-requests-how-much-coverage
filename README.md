@@ -57,6 +57,7 @@ For FastAPI, you can save `/openapi.json` from your app first.
 | Jest, Vitest, Mocha, node:test or Playwright | For a separate server, including Supertest with a URL, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](docs/javascript.md#choose-where-the-server-runs) |
 | Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](docs/jvm.md#spring-boot-without-a-proxy) |
 | Ktor `testApplication` with JUnit 5 | Cache jars with `./gradlew test`, then `lesstests watch --runner junit --in-process ktor --out run` | [Ktor without a proxy](docs/jvm.md#ktor-without-a-proxy) |
+| ScalaTest with sbt, with Akka HTTP or Pekko HTTP route tests | Cache jars with `sbt test`, then `lesstests watch --runner scalatest --in-process --out run` | [ScalaTest](docs/jvm.md#scalatest-with-sbt) |
 | JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](docs/jvm.md) |
 | Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](docs/postman.md) |
 | PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](docs/php.md) |
