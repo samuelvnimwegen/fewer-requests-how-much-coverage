@@ -206,7 +206,7 @@ class CoverageSelector:
 
     name = "selected"
 
-    def select[T: Ordered](self, matrix: CoverageMatrix[T], size: int) -> list[T]:
+    def select[T: Ordered](self, matrix: CoverageMatrix[T], size: int, *, seconds: float | None = None) -> list[T]:
         """Pick the tests.
 
         Returns:
@@ -224,9 +224,12 @@ class CoverageSelector:
         integrality = np.concatenate([np.ones(tests), np.zeros(items)])
         bounds = Bounds(0, 1)
 
+        options = {"time_limit": seconds, "mip_rel_gap": 0.0} if seconds is not None else None
         most_items = np.concatenate([np.zeros(tests), -np.ones(items)])
-        first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds)
+        first = milp(most_items, constraints=constraints, integrality=integrality, bounds=bounds, options=options)
         if not first.success:
+            if seconds is not None and getattr(first, "status", None) == 1:
+                raise RuntimeError("The solver ran out of time proving budget coverage. Allow more solver time.")
             raise RuntimeError(f"The coverage program failed: {first.message}")
         reachable = round(-first.fun)
 
@@ -234,8 +237,16 @@ class CoverageSelector:
             np.concatenate([np.zeros(tests), np.ones(items)]).reshape(1, -1), reachable, np.inf
         )
         fewest_requests = np.concatenate([np.asarray(matrix.requests, dtype=float), np.zeros(items)])
-        second = milp(fewest_requests, constraints=[*constraints, keep_items], integrality=integrality, bounds=bounds)
+        second = milp(
+            fewest_requests,
+            constraints=[*constraints, keep_items],
+            integrality=integrality,
+            bounds=bounds,
+            options=options,
+        )
         if not second.success:
+            if seconds is not None and getattr(second, "status", None) == 1:
+                raise RuntimeError("The solver ran out of time proving budget cost. Allow more solver time.")
             raise RuntimeError(f"The request program failed: {second.message}")
         return sorted(test for test, chosen in zip(matrix.tests, second.x[:tests], strict=True) if chosen > 0.5)
 
@@ -286,6 +297,18 @@ class CoverOptions:
             raise ValueError("Traffic share must be between 0 and 1")
 
 
+class CoverTimeoutError(RuntimeError):
+    """The solver ran out of time without finding a cover."""
+
+
+@dataclass(frozen=True, slots=True)
+class CoverSolution[T]:
+    """A cover with a lower bound when the solver timed out before finishing both objectives."""
+
+    tests: list[T]
+    lower_bound: int | None = None
+
+
 class SmallestCover:
     """Picks the fewest tests that still reach every item of a target, then the fewest requests among those.
 
@@ -304,10 +327,28 @@ class SmallestCover:
 
         Returns:
             The picked tests, sorted.
+        """
+        return self.solve(candidates, requests, target, traffic, share).tests
+
+    def solve[T: Ordered](
+        self,
+        candidates: Mapping[T, Reach],
+        requests: Mapping[T, int],
+        target: Reach,
+        traffic: Witnesses[T] | None = None,
+        share: float = 1.0,
+        *,
+        seconds: float | None = None,
+    ) -> CoverSolution[T]:
+        """Run both programs with an optional time limit per program.
+
+        Returns:
+            The chosen tests and a bound if time ran out.
 
         Raises:
-            ValueError: If the candidates cannot cover the required items or the share is invalid.
-            RuntimeError: If the solver finds no plan.
+            ValueError: If the required coverage is impossible or the share is invalid.
+            CoverTimeoutError: If no cover was found in time.
+            RuntimeError: If the solver fails.
         """
         if not 0 <= share <= 1:
             raise ValueError("Traffic share must be between 0 and 1")
@@ -323,7 +364,7 @@ class SmallestCover:
                 for item in sorted(family)
             )
         if not items and not groups:
-            return []
+            return CoverSolution([])
 
         # Decimal multiplication keeps a share such as 0.14 from rounding just above seven of fifty.
         required = math.ceil(Decimal(str(share)) * groups.total())
@@ -367,16 +408,33 @@ class SmallestCover:
         count = np.r_[np.ones(len(tests)), indicators]
         bounds = Bounds(0, 1)
         options = {"mip_rel_gap": 0.0}
+        if seconds is not None:
+            options["time_limit"] = seconds
+
+        def chosen(values: Any) -> list[T]:
+            return [test for test, keep in zip(tests, values[: len(tests)], strict=True) if keep > 0.5]
 
         # The group indicators are whole numbers too. A fraction inside the solver's tolerance would count as an item.
         whole = np.ones(variables)
         fewest_tests = milp(count, constraints=constraints, integrality=whole, bounds=bounds, options=options)
         if not fewest_tests.success:
+            if seconds is not None and getattr(fewest_tests, "status", None) == 1:
+                if fewest_tests.x is None:
+                    raise CoverTimeoutError("The solver reached its time limit with no cover. Allow more solver time.")
+                bound = getattr(fewest_tests, "mip_dual_bound", None)
+                # The bound can sit a rounding error above an integer. Never round that integer up.
+                minimum = max(1, math.ceil(bound - 1e-6)) if bound is not None and math.isfinite(bound) else 1
+                return CoverSolution(chosen(fewest_tests.x), minimum)
+            if getattr(fewest_tests, "status", None) == 2:
+                raise RuntimeError("The cover program is infeasible. Check the target items and eligible tests.")
             raise RuntimeError(f"The cover program failed: {fewest_tests.message}")
         size = round(fewest_tests.fun)
         constraints.append(LinearConstraint(count, size, size))
         cost = np.r_[[requests[test] for test in tests], indicators]
         cheapest = milp(cost, constraints=constraints, integrality=whole, bounds=bounds, options=options)
         if not cheapest.success:
+            if seconds is not None and getattr(cheapest, "status", None) == 1:
+                values = cheapest.x if cheapest.x is not None else fewest_tests.x
+                return CoverSolution(chosen(values), size)
             raise RuntimeError(f"The request program failed: {cheapest.message}")
-        return [test for test, chosen in zip(tests, cheapest.x[: len(tests)], strict=True) if chosen > 0.5]
+        return CoverSolution(chosen(cheapest.x))

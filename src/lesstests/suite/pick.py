@@ -1,6 +1,7 @@
 """Pick the tests of a smaller suite from a recording of any framework."""
 
 import json
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -20,6 +21,21 @@ class Pick:
     tests: list[str]
     requests: int
     items: Counter[str]
+    lower_bound: int | None = None
+
+    @property
+    def warning(self) -> str:
+        """Explain an unfinished cover without claiming a minimum."""
+        if self.lower_bound is None:
+            return ""
+        found = len(self.tests)
+        tests = "test" if found == 1 else "tests"
+        verb = "is" if self.lower_bound == 1 else "are"
+        note = " The request count may still improve." if found == self.lower_bound else ""
+        return (
+            "Solver time limit reached. Cover not proven smallest. "
+            f"{found} {tests} found, at least {self.lower_bound} {verb} needed.{note}"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the pick into JSON friendly counts.
@@ -27,7 +43,14 @@ class Pick:
         Returns:
             The number of tests and requests, and the kept items per family.
         """
-        return {"tests": len(self.tests), "requests": self.requests, "items": dict(sorted(self.items.items()))}
+        data: dict[str, Any] = {
+            "tests": len(self.tests),
+            "requests": self.requests,
+            "items": dict(sorted(self.items.items())),
+        }
+        if self.lower_bound is not None:
+            data.update(proven=False, lower_bound=self.lower_bound, warning=self.warning)
+        return data
 
 
 class SuitePicker:
@@ -37,8 +60,15 @@ class SuitePicker:
     no pick could ever want it.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
-        """Read the items and build the pool."""
+    def __init__(self, recording: SuiteRecording, *, solver_seconds: float | None = None) -> None:
+        """Read the items and build the pool.
+
+        Raises:
+            ValueError: If the solver time limit is invalid.
+        """
+        if solver_seconds is not None and (not math.isfinite(solver_seconds) or solver_seconds <= 0):
+            raise ValueError("The solver needs a positive finite number of seconds")
+        self.solver_seconds = solver_seconds
         self.recording = recording
         self.traffic = TrafficItems(recording)
         counts = recording.requests
@@ -52,19 +82,31 @@ class SuitePicker:
         return self.traffic.of(self.tests)
 
     def pick(self, budget: Budget | CoverBudget) -> Pick:
-        """Pick the smallest cover, or the share of the pool with the most items.
+        """Pick a cover or the share of the pool with the most items.
 
         Returns:
             The pick. Both selectors break a tie by the fewest requests.
+
+        Raises:
+            RuntimeError: If the returned cover misses any item or contradicts the solver bound.
         """
+        lower_bound = None
         if isinstance(budget, CoverBudget):
-            chosen = SmallestCover().select(self.per_test, self.requests, self.target)
+            target = self.target
+            solution = SmallestCover().solve(self.per_test, self.requests, target, seconds=self.solver_seconds)
+            chosen, lower_bound = solution.tests, solution.lower_bound
+            if self.traffic.of(chosen).items != target.items:
+                raise RuntimeError("The solver's candidate did not cover every item. No new pick was written.")
+            if lower_bound is not None and lower_bound > len(chosen):
+                raise RuntimeError("The solver returned a cover smaller than its lower bound.")
         else:
             matrix = CoverageMatrix(self, self.requests, self.tests)
-            chosen = CoverageSelector().select(matrix, budget.size(len(self.tests)))
+            chosen = CoverageSelector().select(matrix, budget.size(len(self.tests)), seconds=self.solver_seconds)
         kept = set(chosen)
         in_order = [test for test in self.recording.tests if test in kept]
-        return Pick(budget.label, in_order, sum(self.requests[test] for test in chosen), self.families(chosen))
+        return Pick(
+            budget.label, in_order, sum(self.requests[test] for test in chosen), self.families(chosen), lower_bound
+        )
 
     def families(self, tests: list[str]) -> Counter[str]:
         """Count the items some tests reach, per family.
@@ -94,6 +136,11 @@ class SuitePicker:
             # A saved label is data. Only a budget can name an output file.
             if re.fullmatch(r"cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%", label):
                 (out / f"{label.removesuffix('%')}.txt").unlink(missing_ok=True)
+        status = out / "reduction.md"
+        if status.is_file() and not status.is_symlink():
+            with status.open("rb") as stream:
+                if stream.readline(64).strip() == b"# REST API cover status":
+                    status.unlink()
         markdown = out / "report.md"
         if markdown.is_file() and not markdown.is_symlink():
             with markdown.open("rb") as stream:
@@ -125,6 +172,9 @@ class SuitePicker:
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        if any(pick.warning for pick in picks):
+            text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()
+            (out / "reduction.md").write_text(text, encoding="utf-8")
         if report:
             from lesstests.suite.report import PickReport
 
@@ -159,6 +209,9 @@ class ReductionReport:
                 f"| {budget} | {self._share(pick['tests'], pool)} | {self._share(pick['requests'], requests)} "
                 f"| {self._share(kept, items)} |"
             )
+        for pick in self.summary["picks"].values():
+            if "warning" in pick:
+                lines.extend(["", pick["warning"]])
         return "\n".join(lines) + "\n"
 
     @staticmethod

@@ -727,6 +727,7 @@ class ReduceCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
         self.add_report(parser)
+        parser.add_argument("--solver-seconds", type=float, help="time limit per solver call, unlimited by default")
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
         parser.add_argument(
@@ -744,7 +745,7 @@ class ReduceCommand:
         """Write one list of test ids per budget and print the summary.
 
         Raises:
-            SystemExit: If the input is missing fields from the joined recording.
+            SystemExit: If the input is missing fields or the solver cannot produce a usable result.
         """
         from lesstests.select.selection import CoverBudget
         from lesstests.suite.layout import SuiteRecording
@@ -754,10 +755,13 @@ class ReduceCommand:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
+        picker = SuitePicker(recording, solver_seconds=args.solver_seconds)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
-        summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
+        try:
+            summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)
+        except RuntimeError as error:
+            raise SystemExit(f"reduce: {error}") from error
         print(ReductionReport(summary).markdown())
 
 

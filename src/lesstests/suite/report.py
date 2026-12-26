@@ -14,7 +14,7 @@ import numpy as np
 from scipy.optimize import Bounds, milp
 
 from lesstests.coverage.traffic import Item
-from lesstests.select.selection import CoverageMatrix, CoverageSelector, SmallestCover
+from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverTimeoutError, SmallestCover
 from lesstests.suite.items import ItemSet
 from lesstests.suite.pick import Pick, SuitePicker
 
@@ -36,6 +36,7 @@ class FamilyLimit(CoverageSelector):
 
     per_test: dict[str, ItemSet]
     requests: dict[str, int]
+    seconds: float | None = None
 
     @cached_property
     def target(self) -> ItemSet:
@@ -43,31 +44,42 @@ class FamilyLimit(CoverageSelector):
         return ItemSet(frozenset(item for reached in self.per_test.values() for item in reached.items))
 
     @cached_property
-    def minimum(self) -> int:
+    def minimum(self) -> int | None:
         """How many tests are needed for every item in this family."""
-        return len(SmallestCover().select(self.per_test, self.requests, self.target))
+        try:
+            solution = SmallestCover().solve(self.per_test, self.requests, self.target, seconds=self.seconds)
+        except CoverTimeoutError:
+            return None
+        return len(solution.tests) if solution.lower_bound is None else None
 
-    def lost(self, size: int) -> int:
+    def lost(self, size: int) -> int | None:
         """Count how many items even the best pick of this size misses.
 
         Returns:
-            The smallest possible loss in this family.
+            The smallest possible loss in this family or None at the time limit.
 
         Raises:
             RuntimeError: If the solver cannot establish the limit.
         """
+        if self.minimum is None:
+            return None
         if size >= self.minimum:
             return 0
         matrix = CoverageMatrix(self, self.requests, self.per_test)
         tests, items = len(matrix.tests), len(matrix.items)
         # Only the first objective of selection matters here. An approximate bound could overstate the loss.
+        options = {"mip_rel_gap": 0.0}
+        if self.seconds is not None:
+            options["time_limit"] = self.seconds
         result = milp(
             np.r_[np.zeros(tests), -np.ones(items)],
             constraints=self._constraints(matrix, size),
             integrality=np.r_[np.ones(tests), np.zeros(items)],
             bounds=Bounds(0, 1),
-            options={"mip_rel_gap": 0.0},
+            options=options,
         )
+        if self.seconds is not None and getattr(result, "status", None) == 1:
+            return None
         if not result.success:
             raise RuntimeError(f"Could not determine the budget limit: {result.message}")
         return items - round(-result.fun)
@@ -146,7 +158,12 @@ class PickReport:
         doc.text(
             "Counts compare each pick with the pool before any repair. Request counts are estimates because "
             "shared setup and cleanup can move between tests. An item is one observed fact, such as a status "
-            "on a route or a field in a response. The cover uses the fewest tests that keep every item."
+            "on a route or a field in a response."
+            + (
+                ""
+                if self.picker.solver_seconds is not None
+                else " The cover uses the fewest tests that keep every item."
+            )
         )
         doc.table(
             ["Pick", "Tests kept", "Requests kept", "Items kept"],
@@ -164,7 +181,10 @@ class PickReport:
         self._unique()
         limits: dict[str, Any] = {}
         for pick in self.picks:
-            doc.text(f"Pick at {pick.budget}" if pick.budget != "cover" else "Smallest cover", 2)
+            heading = "Cover" if pick.warning else "Smallest cover"
+            doc.text(f"Pick at {pick.budget}" if pick.budget != "cover" else heading, 2)
+            if pick.warning:
+                doc.text(pick.warning)
             if pick.budget != "cover":
                 limits[pick.budget] = self._budget(pick)
             self._dropped(pick)
@@ -240,9 +260,9 @@ class PickReport:
         size = len(pick.tests)
         missing = sorted(self.target - self.picker.traffic.of(pick.tests).items)
         minimum = self._cover_size
+        needed = f"Keeping every item takes {minimum} tests." if minimum is not None else "The minimum size is unknown."
         doc.text(
-            f"This pick keeps {size} of {len(self.picker.tests)} tests. Keeping every item takes {minimum} tests. "
-            f"This pick loses {len(missing)} items."
+            f"This pick keeps {size} of {len(self.picker.tests)} tests. {needed} This pick loses {len(missing)} items."
         )
         doc.text(
             "Minimum loss is how many items any pick of this size must lose in that row. "
@@ -259,22 +279,32 @@ class PickReport:
                     test: ItemSet(frozenset(item for item in reached.items if item[0] == family))
                     for test, reached in self.picker.per_test.items()
                 }
-                self.limits[family] = FamilyLimit(subset, self.picker.requests)
+                self.limits[family] = FamilyLimit(subset, self.picker.requests, self.picker.solver_seconds)
             limit = self.limits[family]
             lost = total - pick.items[family]
             forced = limit.lost(size)
-            rows.append([label, total, limit.minimum, forced, lost])
+            rows.append(
+                [
+                    label,
+                    total,
+                    limit.minimum if limit.minimum is not None else "Unknown",
+                    forced if forced is not None else "Unknown",
+                    lost,
+                ]
+            )
             families[family] = {"total": total, "tests_for_all": limit.minimum, "minimum_loss": forced, "lost": lost}
         if rows:
             doc.table(["Item", "Total", "Tests for all", "Minimum loss", "Actual loss"], rows)
+            if any("Unknown" in row for row in rows):
+                doc.text("Unknown means the solver did not prove a minimum within the time limit.")
         if missing:
             doc.text("Items missing from this pick", 3)
             doc.table(["Item", "Operation or collection", "Detail"], (self._item(item) for item in missing))
         return {"tests": size, "tests_for_all": minimum, "families": families, "lost_items": missing}
 
     @cached_property
-    def _cover_size(self) -> int:
+    def _cover_size(self) -> int | None:
         for pick in self.picks:
             if pick.budget == "cover":
-                return len(pick.tests)
-        return len(SmallestCover().select(self.picker.per_test, self.picker.requests, self.picker.target))
+                return len(pick.tests) if pick.lower_bound is None else None
+        return FamilyLimit(self.picker.per_test, self.picker.requests, self.picker.solver_seconds).minimum
