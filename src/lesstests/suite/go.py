@@ -25,9 +25,18 @@ class GoTests:
         self.names = [test.removeprefix("go#") for test in ids]
         if not ids or any(not test.startswith("go#Test") for test in ids) or len(set(ids)) != len(ids):
             raise ValueError("Expected a nonempty list of unique go#Test names.")
-        self.parents = {name[: match.start()] for name in self.names for match in re.finditer("/", name)}
+        self.parents = {prefix for name in self.names for prefix in self._prefixes(name)}
         if any("/" not in parent for parent in self.parents.intersection(self.names)):
             raise ValueError("Select Go leaf tests only. A selected path also names a parent.")
+
+    @staticmethod
+    def _prefixes(name: str) -> Iterable[str]:
+        """List the possible parent names.
+
+        Returns:
+            Each prefix ending just before a slash.
+        """
+        return (name[: match.start()] for match in re.finditer("/", name))
 
     @property
     def pattern(self) -> str:
@@ -138,6 +147,7 @@ class GoTests:
     ) -> dict[str, str]:
         wanted = set(self.names)
         started: set[str] = set()
+        parents: set[str] = set()
         results: dict[str, str] = {}
         for line in events:
             event = json.loads(line)
@@ -151,13 +161,16 @@ class GoTests:
             if action == "run":
                 if name in started:
                     raise ValueError(f"Go ran {name!r} more than once.")
+                # A slash can be part of a sibling name. A parent is still running when its child starts.
+                if name in wanted:
+                    parents.update(p for p in self._prefixes(name) if p in started and p not in results)
                 started.add(name)
             else:
                 if name in results:
                     raise ValueError(f"Duplicate Go result for {name!r}.")
                 results[name] = action
 
-        for name in results.keys() - wanted - self.parents - {""}:
+        for name in results.keys() - wanted - parents - {""}:
             if results[name] != "skip":
                 raise ValueError(f"Go ran an unexpected test {name!r}. Check subtest paths.")
         completed = [name for name in results if name in wanted]
