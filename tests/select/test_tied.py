@@ -287,3 +287,21 @@ def test_a_report_without_tied_picks_does_not_name_them() -> None:
     ]
     result = {"tests": 2, "requests": 2, "pool": 2, "draws": 1, "full": full, "versions": rows}
     assert "ied picks" not in StudyReport(result).markdown()
+
+
+def test_tied_picks_count_parameter_values_when_selected_does(tmp_path: Path) -> None:
+    recording = _recording(tmp_path / "rec")
+    restcov = FakeRestCov()
+    measured = SuiteCoverage.measure(recording, restcov, tmp_path / "coverage")
+    extra = CoverageSet([CoverageItem(Criterion.PARAMETER_VALUE, "GET /x query:on=true")])
+    coverage = SuiteCoverage(
+        {**measured.per_test, _test("b"): measured.per_test[_test("b")] | extra},
+        measured.full | extra,
+        {"parameter_value": 2},
+    )
+    study = SelectionStudy(
+        recording, coverage, restcov, [Budget(0.5)], 8, 1, baselines=[TiedPicks()], parameter_values=True
+    )
+    suites = study.run(tmp_path / "selection")
+    assert len(suites) == 9
+    assert all(_test("b") in suite.tests and suite.coverage == coverage.full for suite in suites)

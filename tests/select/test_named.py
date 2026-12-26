@@ -1,4 +1,5 @@
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
+from lesstests.select.baselines import Greedy
 from lesstests.select.named import NamedSuites
 from lesstests.select.selection import CoverageMatrix
 from lesstests.subject.java import JavaTest
@@ -99,3 +100,16 @@ def test_the_table_has_one_row_per_suite_and_version() -> None:
         "| Smoke | Selected | 2 | 4 | 0 | 2 | 2 |",
         "| Smoke | Greedy | 2 | 4 | 0 | 2 | 2 |",
     ]
+
+
+def test_parameter_values_are_reported_but_do_not_steer_greedy_or_regression() -> None:
+    plain = CoverageSet([CoverageItem(Criterion.OPERATION, "GET /a")])
+    extra = plain | CoverageSet([CoverageItem(Criterion.PARAMETER_VALUE, "GET /a query:on=true")])
+    cheap, dear = _test("cheap"), _test("dear")
+    coverage = SuiteCoverage({cheap: plain, dear: extra}, extra, {"parameter_value": 2})
+    requests = {cheap: 1, dear: 2}
+    matrix = CoverageMatrix(coverage, requests, [cheap, dear])
+    assert Greedy().order(matrix, 1) == [cheap]
+    for suite in NamedSuites(matrix, coverage, requests).build(greedy=True):
+        assert suite.tests == [cheap]
+        assert suite.to_dict(extra)["lost"]["parameter_value"] == 1

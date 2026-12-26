@@ -24,7 +24,7 @@ class PickWorth:
     requests: int
 
     @classmethod
-    def of(cls, matrix: CoverageMatrix, tests: list[JavaTest]) -> Self:
+    def of(cls, matrix: CoverageMatrix[JavaTest], tests: list[JavaTest]) -> Self:
         """Count a pick from the pool of the matrix.
 
         Returns:
@@ -64,7 +64,7 @@ class TiedPicks:
         """Keep the time one draw may take before it is an error."""
         self._seconds = seconds
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Draw one tied pick. It can be Selected itself.
 
         Returns:
@@ -84,7 +84,7 @@ class TiedPicks:
             raise ValueError(f"A tied pick must have {worth} like Selected, but this one has {drawn}")
         return tests
 
-    def _lightest(self, matrix: CoverageMatrix, worth: PickWorth, weights: list[float]) -> list[JavaTest]:
+    def _lightest(self, matrix: CoverageMatrix[JavaTest], worth: PickWorth, weights: list[float]) -> list[JavaTest]:
         """Solve one integer program: the lowest total weight among the picks with this worth.
 
         Returns:
@@ -124,7 +124,7 @@ class TiedPicks:
         return sorted(test for test, chosen in zip(matrix.tests, found.x[:tests], strict=True) if chosen > 0.5)
 
     @staticmethod
-    def _item_constraints(matrix: CoverageMatrix, wanted: int) -> list[LinearConstraint]:
+    def _item_constraints(matrix: CoverageMatrix[JavaTest], wanted: int) -> list[LinearConstraint]:
         """Make each item variable 1 exactly when a picked test reaches the item, and ask for `wanted` items.
 
         Returns:
