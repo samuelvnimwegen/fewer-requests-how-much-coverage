@@ -22,7 +22,7 @@ class Listener:
         """Choose the listener and its service file."""
         self.name, self.service = self.SERVICES[framework]
 
-    def classpath(self) -> str:
+    def classpath(self, spring: bool = False) -> str:
         """Find the runner jars after a regular test run.
 
         Returns:
@@ -43,9 +43,13 @@ class Listener:
         if self.name == "JUnitMarks":
             jars.extend(maven.glob("org/apiguardian/apiguardian-api/*/*.jar"))
             jars.extend(gradle.glob("org.apiguardian/apiguardian-api/*/*/*.jar"))
+        if spring:
+            core = [*(maven / "org/springframework/spring-core").glob("*/*.jar")]
+            core.extend((gradle / "org.springframework/spring-core").glob("*/*/*.jar"))
+            jars.extend(jar for jar in core if not jar.name.endswith(("-sources.jar", "-javadoc.jar")))
         return os.pathsep.join(map(str, jars))
 
-    def build(self, folder: Path, classpath: str | None, *, daily: bool = False) -> None:
+    def build(self, folder: Path, classpath: str | None, *, daily: bool = False, spring: bool = False) -> None:
         """Compile a listener and package it for service loading.
 
         Raises:
@@ -53,7 +57,10 @@ class Listener:
         """
         if (folder / "marks.jsonl").exists():
             raise ValueError("The listener appends to marks.jsonl. Use a fresh run folder.")
+        if spring and (folder / "exchanges.jsonl").exists():
+            raise ValueError("The recorder appends to exchanges.jsonl. Use a fresh run folder.")
         folder.mkdir(parents=True, exist_ok=True)
+        extra = [SUPPORT / "SpringAgent.java", SUPPORT / "SpringCalls.java"] if spring else []
         with TemporaryDirectory() as temporary:
             result = subprocess.run(
                 [
@@ -62,9 +69,10 @@ class Listener:
                     "11",
                     "-proc:none",
                     "-classpath",
-                    classpath or self.classpath(),
+                    classpath or self.classpath(spring),
                     "-d",
                     temporary,
+                    *extra,
                     SUPPORT / "SuiteMark.java",
                     SUPPORT / f"{self.name}.java",
                 ],
@@ -73,6 +81,10 @@ class Listener:
             if result.returncode:
                 raise ValueError("Cannot compile the listener. Check javac and --classpath for your runner.")
             with ZipFile(folder / "lesstests.jar", "w") as jar:
+                if spring:
+                    jar.writestr(
+                        "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\nPremain-Class: lesstests.SpringAgent\n\n"
+                    )
                 for file in Path(temporary).rglob("*.class"):
                     jar.write(file, file.relative_to(temporary))
                 services = f"lesstests.{self.name}\n"
@@ -85,4 +97,6 @@ class Listener:
                     else:
                         services += "lesstests.TestNGMarks$Daily\n"
                 jar.writestr(f"META-INF/services/{self.service}", services)
+        if spring:
+            (folder / "exchanges.jsonl").touch(exist_ok=False)
         shutil.copyfile(SUPPORT / "lesstests.gradle", folder / "lesstests.gradle")

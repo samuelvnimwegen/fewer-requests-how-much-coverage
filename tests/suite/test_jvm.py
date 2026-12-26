@@ -97,3 +97,203 @@ def test_a_previous_run_is_never_mixed_with_the_next_one(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="fresh run folder"):
         Listener("junit").build(tmp_path, None)
     assert marks.read_text() == "previous run"
+
+
+@pytest.mark.parametrize("runner", ["junit", "testng"])
+def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], runner: str
+) -> None:
+    def compile_listener(args: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        assert "SpringAgent.java" in [Path(file).name for file in args]
+        assert "SpringCalls.java" in [Path(file).name for file in args]
+        assert args[args.index("-classpath") + 1] == "spring-core:junit"
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", compile_listener)
+    folder = tmp_path / "run folder"
+    command = ["watch", "--runner", runner, "--in-process", "--out", str(folder), "--classpath", "spring-core:junit"]
+    cli.main(command)
+    with ZipFile(folder / "lesstests.jar") as archive:
+        assert b"Premain-Class: lesstests.SpringAgent" in archive.read("META-INF/MANIFEST.MF")
+        name, service = Listener.SERVICES[runner]
+        assert name.encode() in archive.read("META-INF/services/" + service)
+    args, gradle = map(shlex.split, capsys.readouterr().out.splitlines())
+    assert gradle == [
+        f"LESSTESTS_MARKS={folder / 'marks.jsonl'}",
+        "./gradlew",
+        "-I",
+        str(folder / "lesstests.gradle"),
+        "test",
+        "--rerun-tasks",
+    ]
+    assert f"LESSTESTS_MARKS={folder / 'marks.jsonl'}" in args
+    assert "-javaagent:" in " ".join(args)
+    exchanges = folder / "exchanges.jsonl"
+    exchanges.write_text("previous")
+    with pytest.raises(SystemExit):
+        cli.main(command)
+    assert "fresh run folder" in capsys.readouterr().err
+    assert exchanges.read_text() == "previous"
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_spring_exchanges_keep_streams_lazy_and_record_each_dispatch_once(tmp_path: Path) -> None:
+    harness = tmp_path / "Clients.java"
+    harness.write_text(
+        r"""
+package lesstests;
+
+import java.net.URI;
+import java.util.concurrent.CompletableFuture;
+
+public class Clients {
+    public Object getRequest() { return this; }
+    public Object getResponse() { return this; }
+    public String getMethod() { return "POST"; }
+    public String getRequestURI() { return "/a"; }
+    public String getQueryString() { return "v=%2F"; }
+    public int getStatus() { return 201; }
+    public byte[] getContentAsByteArray() { return new byte[]{(byte) 255}; }
+    public boolean isAsyncStarted() { return async; }
+    boolean async = true;
+
+    static class Web {
+        final Sink request = new Sink();
+        final Sink response = new Sink();
+        public Object getMockServerResult() { return null; }
+        public String getMethod() { return "GET"; }
+        public URI getUrl() { return URI.create("http://localhost/b?x=1"); }
+        public Web getStatus() { return this; }
+        public int value() { return 200; }
+        public byte[] getResponseBodyContent() { throw new AssertionError("Would consume the stream"); }
+    }
+
+    static class Sink {
+        final Sink content = this;
+        final CompletableFuture<byte[]> data = new CompletableFuture<>();
+        public Sink getRecorder() { return this; }
+        public Sink asMono() { return this; }
+        Runnable onSubscribe = () -> {};
+        public CompletableFuture<byte[]> toFuture() {
+            onSubscribe.run();
+            return data;
+        }
+    }
+
+    public static void main(String[] args) {
+        SuiteMark mark = new SuiteMark();
+        mark.test = "Api#test";
+        Clients mvc = new Clients();
+        SpringCalls.mvc(mvc);
+        mvc.async = false;
+        SpringCalls.mvc(mvc);
+        Web web = new Web();
+        SpringCalls.web(web);
+        web.request.data.complete(null);
+        web.response.data.complete("done".getBytes());
+        SpringCalls.web(new Web());
+        Web partial = new Web();
+        SpringCalls.web(partial);
+        partial.request.data.complete(null);
+        Runnable finish = () -> partial.response.data.complete("prefix".getBytes());
+        // The last signal can arrive as the listener subscribes to the saved body.
+        partial.response.onSubscribe = SpringCalls.onCancel(finish, partial.response);
+        SuiteMark.afterTest = SpringCalls::flush;
+        mark.end = SuiteMark.now();
+        mark.write();
+        SpringCalls.flush();
+    }
+}
+"""
+    )
+    subprocess.run(
+        ["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", SUPPORT / "SpringCalls.java", harness], check=True
+    )
+    path = tmp_path / "marks.jsonl"
+    result = subprocess.run(
+        ["java", "-cp", tmp_path, "lesstests.Clients"],
+        env={**os.environ, "LESSTESTS_MARKS": str(path)},
+        capture_output=True,
+        check=True,
+    )
+    assert result.stderr.count(b"incomplete HTTP body") == 2
+    join = SuiteJoin.read(path)
+    mvc, web, unread, partial = join.run_folder(tmp_path).calls
+    assert join.incomplete == 2
+    assert (mvc.target, mvc.request_body, mvc.answer_body) == ("/a?v=%2F", b"\xff", b"\xff")
+    assert (web.target, web.status, web.answer_body) == ("/b?x=1", 200, b"done")
+    assert unread.answer_body == b""
+    assert partial.answer_body == b"prefix"
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_missing_cancel_hook_invalidates_the_whole_run(tmp_path: Path) -> None:
+    # Feed the actual visitor a constructor whose doOnCancel call has disappeared.
+    asm = tmp_path / "org/springframework/asm"
+    asm.mkdir(parents=True)
+    stubs = {
+        "Opcodes": "interface Opcodes { int ASM9=9, ACC_STATIC=8, ALOAD=25, ARETURN=176, DUP=89, INVOKESTATIC=184; }",
+        "ClassReader": """
+            class ClassReader {
+                public ClassReader(byte[] b) {}
+                public void accept(ClassVisitor v, int flags) {
+                    MethodVisitor m = v.visitMethod(0, "<init>", "()V", null, null);
+                    m.visitCode();
+                    m.visitMethodInsn(183, "java/lang/Object", "<init>", "()V", false);
+                    m.visitInsn(177);
+                    v.visitEnd();
+                }
+            }
+        """,
+        "ClassWriter": """
+            class ClassWriter extends ClassVisitor {
+                public static final int COMPUTE_MAXS=1;
+                public ClassWriter(ClassReader reader, int flags) { super(9, null); }
+                public byte[] toByteArray() { return new byte[0]; }
+            }
+        """,
+        "ClassVisitor": """
+            class ClassVisitor {
+                public ClassVisitor(int api, ClassVisitor v) {}
+                public void visitEnd() {}
+                public MethodVisitor visitMethod(int a, String b, String c, String d, String[] e) { return null; }
+            }
+        """,
+        "MethodVisitor": """
+            class MethodVisitor {
+                public MethodVisitor(int api, MethodVisitor v) {}
+                public void visitInsn(int opcode) {}
+                public void visitCode() {}
+                public void visitVarInsn(int opcode, int index) {}
+                public void visitMethodInsn(int opcode, String owner, String method, String desc, boolean itf) {}
+            }
+        """,
+    }
+    for name, stub in stubs.items():
+        (asm / f"{name}.java").write_text(f"package org.springframework.asm; public {stub.strip()}")
+    harness = tmp_path / "Missing.java"
+    harness.write_text("""
+        package lesstests;
+        class Missing {
+            public static void main(String[] args) {
+                String type = "org/springframework/test/web/reactive/server/WiretapConnector$WiretapRecorder";
+                for (int i = 0; i < 2; i++) new SpringAgent().transform(null, type, null, null, new byte[0]);
+            }
+        }
+    """)
+    sources = [SUPPORT / name for name in ("SpringAgent.java", "SpringCalls.java", "SuiteMark.java")]
+    subprocess.run(["javac", "-d", tmp_path, *asm.glob("*.java"), *sources, harness], check=True)
+    marks = tmp_path / "marks.jsonl"
+    marks.write_text('{"test":"Api#one","start_ns":1,"end_ns":4,"outcome":"passed"}\n')
+    (tmp_path / "exchanges.jsonl").write_text('{"ns":2,"method":"GET","target":"/ok","status":200}\n')
+    result = subprocess.run(
+        ["java", "-cp", tmp_path, "lesstests.Missing"],
+        env={**os.environ, "LESSTESTS_MARKS": str(marks)},
+        check=True,
+        capture_output=True,
+    )
+    assert result.stderr.count(b"unsupported client method") == 1
+    assert b"doOnCancel" in result.stderr
+    with pytest.raises(ValueError, match="unsupported client method"):
+        SuiteJoin.read(marks).write(tmp_path)
+    assert not (tmp_path / "suite.jsonl").exists()

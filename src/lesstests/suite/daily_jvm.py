@@ -57,6 +57,7 @@ class DailyJvm:
             env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_OMIT=str(rules), LESSTESTS_SOURCES="1")
             env.pop("LESSTESTS_TESTS", None)
             env.pop("LESSTESTS_REPORTS", None)
+            env.pop("LESSTESTS_JAR", None)
             process = subprocess.Popen([*command, *flags], env=env, start_new_session=True)
             CommandRunner.wait(process)
             status = process.returncode

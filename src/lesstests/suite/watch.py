@@ -269,7 +269,7 @@ class SuiteJoin:
             if windows and mark.start_ns < windows[-1].end_ns:
                 raise ValueError(f"Tests {windows[-1].test!r} and {mark.test!r} overlap. Run each worker serially.")
             windows.append(mark)
-        self.unowned = self.unanswered = 0
+        self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
 
     @classmethod
@@ -327,12 +327,14 @@ class SuiteJoin:
         return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
-        self.unowned = self.unanswered = 0
+        self.unowned = self.unanswered = self.incomplete = 0
         with exchanges.open(encoding="utf-8") as file:
             for line in file:
                 if not line.strip():
                     continue
                 row = json.loads(line)
+                if "unsupported" in row:
+                    raise ValueError(row["unsupported"])
                 test = self.owner(int(row.get("sent_ns", row["ns"])), row.get("worker"))
                 if "error" in row:
                     if not row.get("answered"):
@@ -340,6 +342,7 @@ class SuiteJoin:
                 elif test is None:
                     self.unowned += 1
                 else:
+                    self.incomplete += row.get("incomplete") is True
                     row["test"] = test
                     yield Call.from_dict(row)
 

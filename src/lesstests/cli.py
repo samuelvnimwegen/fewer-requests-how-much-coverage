@@ -402,11 +402,9 @@ class WatchCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
-        parser.add_argument(
-            "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
-        )
+        parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
         parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
-        parser.add_argument("--upstream", required=True, help="API port, host:port or https://host[:port][/base]")
+        parser.add_argument("--upstream", help="API port, host:port or https://host[:port][/base]")
         parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
@@ -418,6 +416,7 @@ class WatchCommand:
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--workers", type=int, help="give each local test worker its own proxy port")
         parser.add_argument("--url-env", help="base URL variable for parallel runs (default API_URL)")
+        parser.add_argument("--in-process", action="store_true", help="prepare a Spring recording without a proxy")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -430,6 +429,27 @@ class WatchCommand:
         from lesstests.record.upstream import HttpsUpstream
         from lesstests.suite.watch import MARKS, Watch
 
+        if args.in_process:
+            from lesstests.suite.jvm import Listener
+
+            proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
+            if args.runner not in ("junit", "testng") or any(value is not None for value in proxy_options):
+                raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
+            Listener(args.runner).build(args.out, args.classpath, spring=True)
+            folder = args.out.resolve()
+            jar = folder / "lesstests.jar"
+            marks = shlex.quote(str(folder / MARKS))
+            script = shlex.quote(str(folder / "lesstests.gradle"))
+            agent = shlex.quote(f'-DargLine=-javaagent:"{jar}"')
+            print(
+                f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 {agent} "
+                f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
+                "-Djunit.jupiter.execution.parallel.enabled=false"
+            )
+            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks")
+            return
+        if not args.listen or not args.upstream:
+            raise SystemExit("Set --listen and --upstream for a proxy.")
         if args.upstream.lower().startswith("https://"):
             upstream = HttpsUpstream(args.upstream, args.upstream_ca)
         else:
@@ -616,6 +636,8 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.incomplete:
+            print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "

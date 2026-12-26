@@ -60,10 +60,17 @@ def test_daily_checks_the_actual_build_results(
         return subprocess.CompletedProcess(args, 0)
 
     monkeypatch.setattr(subprocess, "run", compile_listener)
-    monkeypatch.setattr(Listener, "classpath", lambda self: "runner.jar")
+
+    def classpath(self: Listener, spring: bool = False) -> str:
+        assert not spring
+        return "runner.jar"
+
+    monkeypatch.setattr(Listener, "classpath", classpath)
+    monkeypatch.setenv("LESSTESTS_JAR", "old.jar")
     binary = tmp_path / build
     binary.write_text("""#!/bin/sh
 printf '%s\n' "$@" > arguments
+printf '%s' "$LESSTESTS_JAR" > override
 cp "$LESSTESTS_OMIT" rules
 cp "$(dirname "$LESSTESTS_MARKS")/lesstests.jar" copy.jar
 cat results > "$LESSTESTS_MARKS"
@@ -89,6 +96,7 @@ cat results > "$LESSTESTS_MARKS"
     with pytest.raises(SystemExit) as result:
         cli.main(["daily-jvm", "--runner", runner, "--plan", "daily.json", "--", str(binary), "test"])
     assert result.value.code == status
+    assert Path("override").read_text() == ""
     stdout = capsys.readouterr().out
     assert "1 left out, 1 new or changed" in stdout
     assert ("covering test" in stdout) == bool(status)
