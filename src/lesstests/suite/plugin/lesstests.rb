@@ -45,12 +45,32 @@ module LessTests
   module Integration
     def process(...)
       LessTests.check
+      previous = less_tests_last_request
       begin
         status = super
       rescue StandardError
-        LessTests.write("exchanges", ns: LessTests.now, error: "Rails request raised")
+        # Rails updates request only after the app returns. Rack already has the current request.
+        current = less_tests_last_request
+        if current && !current.equal?(previous)
+          sent = ActionDispatch::Request.new(current.env)
+          LessTests.write("exchanges", **less_tests_fields(sent), error: "Rails request raised", status: nil)
+        end
         raise
       end
+      LessTests.write("exchanges", **less_tests_fields(request), status: response.status,
+                      answer_body: Base64.strict_encode64(response.body))
+      status
+    end
+
+    private
+
+    def less_tests_last_request
+      @_mock_session&.last_request
+    rescue Rack::Test::Error
+      nil
+    end
+
+    def less_tests_fields(request)
       # Rack::Test has already buffered the response. Leave both streams alone.
       input = request.get_header("rack.input")
       body = input.respond_to?(:string) ? input.string : request.get_header("RAW_POST_DATA")
@@ -58,11 +78,8 @@ module LessTests
         File.write(File.join(DIR, "invalid"), "1")
         raise "LessTests cannot read a streaming request"
       end
-      LessTests.write("exchanges", ns: LessTests.now, method: request.method,
-                      target: request.original_fullpath, status: response.status,
-                      request_body: Base64.strict_encode64(body.to_s),
-                      answer_body: Base64.strict_encode64(response.body))
-      status
+      {ns: LessTests.now, method: request.method, target: request.original_fullpath,
+       request_body: Base64.strict_encode64(body.to_s)}
     end
   end
 
