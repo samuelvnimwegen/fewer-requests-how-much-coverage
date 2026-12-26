@@ -366,6 +366,19 @@ class JvmSuite(Suite):
             The build command with the listener enabled.
         """
 
+    @staticmethod
+    def client() -> str:
+        """Look for Ktor's test host in the build files here and one folder down. Spring wins when a build names both.
+
+        Returns:
+            The client to record in process.
+        """
+        names = ("pom.xml", "build.gradle", "build.gradle.kts", "gradle/libs.versions.toml")
+        files = [path for name in names for path in (Path(name), *Path().glob(f"*/{name}")) if path.is_file()]
+        text = "".join(path.read_text("utf-8", errors="replace") for path in files)
+        ktor = re.search(r"\bktor[-.]server[-.]test", text)
+        return "ktor" if ktor and "springframework" not in text else "spring"
+
     def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Compile and enable the chosen listener.
 
@@ -374,7 +387,7 @@ class JvmSuite(Suite):
         """
         listener = Listener(self.framework)
         if in_process:
-            listener.build(folder, self.classpath, client="spring")
+            listener.build(folder, self.classpath, client=self.client())
         else:
             listener.build(folder, self.classpath)
         environment["LESSTESTS_MARKS"] = str(folder / MARKS)
