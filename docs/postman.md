@@ -29,9 +29,12 @@ makes the item skipped unless it also failed.
 The reporter reads Newman events. With `pm.sendRequest`, Newman's JSON report
 can repeat the last request in place of earlier ones. The events keep each
 answer with its request, including requests from scripts, without a proxy.
-The [recording](any-suite.md) keeps no headers. It supports raw and URL encoded
-request bodies. Newman gives a status for each redirect and only the final
-answer body. An unanswered request has no call in the recording.
+The [recording](any-suite.md) keeps no headers. It stores raw, URL encoded and
+GraphQL bodies. For a file or multipart upload it still keeps the request and
+answer. A warning counts the omitted request bodies per item. These calls
+cannot contribute coverage from the missing fields. Newman gives a status for
+each redirect and only the final answer body. An unanswered request has no
+call in the recording.
 
 ## Check the pick and export it
 

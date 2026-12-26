@@ -165,3 +165,30 @@ exports.run = (options, done) => {
         Call(collection.tests[0], "POST", f"/{name}?x=1", 404, b"q=a%20%2A&q=b&x=1", name.encode())
         for name in ("pre", "main", "extra")
     ]
+
+
+def test_upload_keeps_the_answer_and_counts_missing_bodies_per_item() -> None:
+    visit = _visit(0, "/upload", "/check")
+    visit["calls"][0]["omitted"] = True
+    run = PostmanRun(["upload", "other"], [visit, visit, _visit(1, "/data")])
+    assert run.omitted == {"upload": 2}
+    assert [call.target for call in run.recording.calls] == ["/upload", "/check", "/upload", "/check", "/data"]
+    assert run.recording.calls[0].answer_json == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    ("stderr", "expected"),
+    [
+        (b"Error: Cannot find module 'newman'\nprivate", "npm install newman"),
+        (b"could not load environment\n ENOENT private", "environment.*ENOENT"),
+        (b"iteration data could not be loaded\nprivate", "iteration data"),
+        (b"TypeError: private", "TypeError"),
+    ],
+)
+def test_newman_errors_explain_the_failure_without_echoing_input(
+    original: Path, monkeypatch: pytest.MonkeyPatch, stderr: bytes, expected: str
+) -> None:
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 1, b"", stderr))
+    with pytest.raises(ValueError, match=expected) as error:
+        PostmanCollection(original, None).run()
+    assert "private" not in str(error.value)

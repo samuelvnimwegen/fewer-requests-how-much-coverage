@@ -13,8 +13,6 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from lesstests.suite.postman import PostmanCommand
-
 if TYPE_CHECKING:
     from lesstests.bench.benchmark import BenchRun
     from lesstests.cases.run import RecordingCases
@@ -456,6 +454,62 @@ class JoinCommand:
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
             f"{recording.unowned} outside every test, {join.unanswered} with no answer."
         )
+
+
+class PostmanCommand:
+    """Record, check or export a Postman collection."""
+
+    name = "postman"
+    help = "record Postman items with Newman or export a picked collection"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the original collection, the selection and the Newman inputs."""
+        parser.add_argument("--collection", type=Path, required=True, help="original Postman collection JSON")
+        parser.add_argument("--kept", type=Path, help="list of items from reduce or repair")
+        parser.add_argument("--environment", type=Path, help="Postman environment JSON")
+        parser.add_argument("--globals", type=Path, help="Postman globals JSON")
+        parser.add_argument("--data", type=Path, help="Newman iteration data in CSV or JSON")
+        parser.add_argument("--iterations", type=int, help="number of Newman iterations")
+        parser.add_argument("--checks", type=Path, help="checks.json of the full run for repair")
+        output = parser.add_mutually_exclusive_group(required=True)
+        output.add_argument("--out", type=Path, help="record a run in this folder")
+        output.add_argument("--report", type=Path, help="run the pick and write JUnit XML for repair")
+        output.add_argument("--export", type=Path, help="write the pick as a new collection without running it")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run Newman or write the smaller collection.
+
+        Raises:
+            ValueError: If the output mode lacks an input or the iteration count is invalid.
+        """
+        from lesstests.suite.postman import PostmanCollection
+
+        if args.report and not args.checks:
+            raise ValueError("Give --checks from the full run with --report")
+        if (args.report or args.export) and not args.kept:
+            raise ValueError("Give --kept to check or export a pick")
+        if args.iterations is not None and args.iterations < 1:
+            raise ValueError("--iterations must be positive")
+        collection = PostmanCollection(args.collection, args.kept)
+        if args.export:
+            collection.export(args.export)
+            return
+        run = collection.run(
+            environment=args.environment,
+            globals=args.globals,
+            iterationData=args.data,
+            iterationCount=args.iterations,
+        )
+        if args.report:
+            run.report(args.report, args.checks)
+        else:
+            run.save(args.out)
+        if run.omitted:
+            items = ", ".join(f"{test} ({count})" for test, count in run.omitted.items())
+            print(f"Left out {run.omitted.total()} request bodies from {items}.")
+        recording = run.recording
+        passed = sum(recording.passed(test) for test in recording.tests)
+        print(f"{len(recording.tests)} items ({passed} passed), {len(recording.calls)} answered requests.")
 
 
 class RecordingCommand:

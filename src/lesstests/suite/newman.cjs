@@ -7,6 +7,7 @@ const visits = new Map()
 
 const run = newman.run(options, (error, summary) => {
     if (error || !visits.size) {
+        process.stderr.write(error ? String(error) : "No items ran")
         process.exitCode = 1
         return
     }
@@ -47,6 +48,7 @@ run.on("request", (error, { cursor, item, request, response, history }) => {
         const url = new URL(href)
         const body = request.body
         let sent = ""
+        let omitted = false
         if (body && !body.disabled && method === request.method) {
             if (body.mode === "raw") sent = body.toString()
             else if (body.mode === "urlencoded") {
@@ -58,11 +60,20 @@ run.on("request", (error, { cursor, item, request, response, history }) => {
                 sent = querystring.stringify(form).replace(/[!'()*]/g, character =>
                     "%" + character.charCodeAt(0).toString(16).toUpperCase()
                 )
-            } else if (!body.isEmpty()) visit.unsupported = true
+            } else if (body.mode === "graphql") {
+                const { query, operationName, variables } = body.graphql
+                // Newman sends string variables as supplied, including their whitespace.
+                sent = JSON.stringify({ query, operationName })
+                if (variables !== undefined && variables !== "") {
+                    const value = typeof variables === "string" ? variables : JSON.stringify(variables)
+                    const prefix = sent === "{}" ? "{" : sent.slice(0, -1) + ","
+                    sent = prefix + '"variables":' + value + "}"
+                }
+            } else omitted = !body.isEmpty()
         }
         visit.calls.push({
             method, target: url.pathname + url.search, status: hop.response.statusCode,
-            request_body: Buffer.from(sent).toString("base64"),
+            omitted, request_body: Buffer.from(sent).toString("base64"),
             answer_body: hop === hops.at(-1) ? response.stream.toString("base64") : ""
         })
     }
