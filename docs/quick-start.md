@@ -49,3 +49,34 @@ contain secrets. Repair talks directly to the API. For a persistent server,
 use [`--before`](commands.md#auto) to reset it before each run.
 
 See [recording other suites](any-suite.md) for other runners and percentage budgets.
+
+## When tests pass but the proxy sees no requests
+
+Check how the tests reach the API. FastAPI or Starlette `TestClient(app)`,
+HTTPX with `ASGITransport(app=app)`, and the Flask and Django test clients
+can call the app in process. Even a full URL can go straight to the app.
+Setting `BASE_URL` alone cannot send these calls through the proxy.
+
+To use the proxy, start a test server with the same data and settings.
+Give its port to `--upstream` and use `--url-env BASE_URL`. In a suite that
+uses HTTPX, a fixture for this run can open a network client like this.
+
+```python
+import os
+
+import httpx
+import pytest
+
+
+@pytest.fixture
+def client():
+    with httpx.Client(base_url=os.environ["BASE_URL"], follow_redirects=True) as client:
+        yield client
+```
+
+Match your usual redirect setting. FastAPI TestClient follows redirects by default.
+Keep the API path in your requests, for example `client.get("/api/users")`.
+If a fixture starts the server, choose its port before running `auto` and
+keep that port separate from the address the client reads. Check that the
+same tests still pass and compare the server log with `suite.jsonl`.
+A separate process may lose fixture overrides or access to in memory data.

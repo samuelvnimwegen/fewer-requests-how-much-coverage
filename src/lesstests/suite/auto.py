@@ -143,5 +143,10 @@ class AutoRun:
                 message = (
                     f"No test sent a request through the proxy during its run. Check that tests read {self.variable}."
                 )
+                if not join.unowned:
+                    message += (
+                        " Clients that call the app in process, such as FastAPI TestClient, bypass the proxy."
+                        " To use the proxy, run an HTTP server and point the client at the proxy address."
+                    )
             print(message, file=sys.stderr)
         return recording
