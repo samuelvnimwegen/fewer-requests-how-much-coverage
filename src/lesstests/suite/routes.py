@@ -97,6 +97,7 @@ class RouteShapes:
         for depth in range(max((len(path) for path in paths), default=0)):
             children: dict[tuple[str, ...], dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
             fixed: set[tuple[tuple[str, ...], str]] = set()
+            creating: set[tuple[tuple[str, ...], str]] = set()
             raw_parents: dict[tuple[tuple[str, ...], str], set[tuple[str, ...]]] = defaultdict(set)
             for path in paths:
                 if len(path) > depth:
@@ -106,8 +107,8 @@ class RouteShapes:
                     if VERSION.fullmatch(part) or (len(path) > depth + 1 and VERSION.fullmatch(path[depth + 1])):
                         fixed.add((parent, part))
 
-                    if len(path) == depth + 1 and path in collections and part not in seen:
-                        fixed.add((parent, part))
+                    if len(path) == depth + 1 and path in collections:
+                        creating.add((parent, part))
 
                     # Only an inner child counts, one with children of its own. A shared leaf proves nothing,
                     # and neither does a grouped child: `/pets/1/tags` and `/owners/2/pets` share only `{id}`.
@@ -122,7 +123,8 @@ class RouteShapes:
                     if private >= 2 and private > shared:
                         continue
                     named = kid in seen and len(raw_parents[parent, kid]) < 3
-                    if kid and kid not in GROUPED and (parent, kid) not in fixed and (named or shared):
+                    shared_lookup = shared and (parent, kid) not in creating
+                    if kid and kid not in GROUPED and (parent, kid) not in fixed and (named or shared_lookup):
                         shapes.variable.add((parent, kid))
         return shapes
 
