@@ -73,6 +73,14 @@ def test_rails_refuses_unsafe_recordings(tmp_path: Path, monkeypatch: pytest.Mon
     assert not (tmp_path / "run/suite.jsonl").exists()
 
 
+def test_rails_names_the_test_that_ran_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: A retry plugin that runs a Minitest test again gets a message that says what to do."""
+    monkeypatch.setattr(subprocess, "run", _rails)
+    monkeypatch.setenv("RUN_MODE", "duplicate")
+    with pytest.raises(ValueError, match=r"Api::PetsTest#test_get/#name ran twice. Turn retries off"):
+        RailsTests("minitest", ["api.rb"]).record(tmp_path / "run")
+
+
 @pytest.mark.parametrize("ids", [MINITEST[::-1], MINITEST[:1], MINITEST + ["Other#test_one"]])
 def test_rails_refuses_a_different_order_extra_or_missing_tests(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ids: list[str]

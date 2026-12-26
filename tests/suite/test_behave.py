@@ -31,10 +31,12 @@ class Scenario:
         return False
 
 
+@pytest.mark.parametrize("settings", [{"jobs": 1, "runner": "behave.runner:Runner"}, {}], ids=["1.3", "1.2.6"])
 def test_rows_built_during_feature_setup_are_selected_and_runner_is_restored(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, settings: dict[str, object]
 ) -> None:
-    config = SimpleNamespace(jobs=1, dry_run=False, runner="behave.runner:Runner")
+    """Behave 1.2.6 has only the serial runner, so it has no settings for jobs or runner."""
+    config = SimpleNamespace(dry_run=False, **settings)
     original = Scenario.run
 
     def run_behave(options: object) -> int:

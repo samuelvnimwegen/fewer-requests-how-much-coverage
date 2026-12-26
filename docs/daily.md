@@ -263,7 +263,8 @@ Either framework works with either build tool. The command builds a temporary
 listener using the local jars or `--classpath`. It filters exact `Class#method`
 ids at discovery. New and renamed methods run. The build must report a passing
 result for each covering method or the command fails. Use serial tests and
-disable retries. JUnit containers such as test factories stay in the run.
+disable retries. JUnit containers such as test factories stay in the run. Use
+Surefire 3 for JUnit. Surefire 2.22.2 ignores the plan, runs every test and reports 0 left out.
 
 The listener hashes the compiled class the runner can read. This works for
 Java and Kotlin without guessing the source path. A change to that class

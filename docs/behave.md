@@ -1,6 +1,6 @@
 # Behave REST scenarios
 
-I ran small public demos with Behave 1.3.3. Install lesstests in the project's
+I ran small public demos with Behave 1.3.3 and a small suite with 1.2.6. Install lesstests in the project's
 Python environment. Use the default serial runner without BehaveX. If your steps
 read the address from a variable, [one `auto` command](commands.md#suite-wrappers) can replace the
 steps below. Start

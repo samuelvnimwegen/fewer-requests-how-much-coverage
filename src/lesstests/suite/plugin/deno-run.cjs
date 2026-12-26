@@ -51,6 +51,7 @@ exports.run = function ({ flags, files }) {
         stdio: "inherit", env: { ...process.env, LESSTESTS_SOURCE: file, LESSTESTS_MARKS: marks },
       });
       if (child.error) throw child.error;
+      if (!fs.existsSync(marks)) throw Error("Deno ran no tests. Check its output and use Deno 2.4 or newer.");
       reconcile(xml, marks, child.status);
       status ||= child.status;
     } finally {

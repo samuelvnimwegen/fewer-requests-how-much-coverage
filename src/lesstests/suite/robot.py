@@ -25,7 +25,7 @@ class RobotCases(SerialCases):
 
     def visit_suite(self, suite: Any) -> None:
         """Filter the built suite before setup. Robot can log modifier errors and continue."""
-        names = [self.identity(test) for test in suite.all_tests]
+        names = [self.identity(test) for test in self._tests(suite)]
         if len(set(names)) != len(names):
             self.error = "Duplicate Robot test names in one source. Use unique names."
         if self.selected is not None and [name for name in names if name in self.wanted] != self.selected:
@@ -33,6 +33,14 @@ class RobotCases(SerialCases):
         if self.error or self.selected is not None:
             self._filter(suite)
             suite.remove_empty_suites()
+
+    def _tests(self, suite: Any) -> list[Any]:
+        """Walk the nested suites. Robot has its own all_tests only since 6.1.
+
+        Returns:
+            The tests in run order.
+        """
+        return [*suite.tests, *(test for child in suite.suites for test in self._tests(child))]
 
     def _filter(self, suite: Any) -> None:
         suite.tests = [test for test in suite.tests if not self.error and self.identity(test) in self.wanted]

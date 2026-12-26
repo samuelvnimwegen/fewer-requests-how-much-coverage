@@ -104,7 +104,8 @@ async function run(runner, args, workers) {
       return process.exitCode || 0;
     }
     case "mocha":
-      return launch("mocha/bin/mocha.js", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+      // Mocha 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
+      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
@@ -216,6 +217,10 @@ async function main() {
   if (runner === "jest" && !file && args.some(arg => /^--output-?file(=|$)/i.test(arg))) {
     throw Error("Remove --outputFile because lesstests needs the Jest JSON report to check every test file.");
   }
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (direct && !["bun", "deno"].includes(runner) && (major < 22 || minor < { 22: 12, 23: 2 }[major])) {
+    throw Error("Use Node 22.12 or newer with --in-process. Older versions send no event for an HTTP request.");
+  }
   const empty = file && !fs.readFileSync(file, "utf8").trim();
   let inputs = args;
   if (!empty && runner === "node") inputs = distinct(args);
@@ -258,7 +263,10 @@ async function main() {
     const status = await run(runner, inputs, urls ? proxies.length - 1 : 0);
     const cases = results(output);
     const failed = [...cases.values()].some(row => row.outcome === "failed");
-    if (status && !failed) throw new Error("The runner failed outside a test.");
+    if (status && !failed) {
+      const hint = file && runner === "playwright" ? " A rerun needs Playwright 1.61 or newer." : "";
+      throw new Error("The runner failed outside a test." + hint);
+    }
     if (file) report(cases, file, xml);
     else if (plan) dailySummary(plan, cases);
     else {

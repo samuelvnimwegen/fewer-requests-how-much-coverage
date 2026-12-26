@@ -305,6 +305,83 @@ emit("run_finish");
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 
+@pytest.mark.parametrize(
+    "module",
+    ["module.exports = class {};", "exports.TestEnvironment = class {};"],
+    ids=["27", "28"],
+)
+def test_older_jest_versions_give_each_request_an_owner(node: str, tmp_path: Path, module: str) -> None:
+    """Requirement: Jest 27 exports the class itself and Jest before 29.6 sends no test_started event."""
+    (tmp_path / "node_modules/jest-environment-node").mkdir(parents=True)
+    (tmp_path / "node_modules/jest-environment-node/index.js").write_text(module)
+    script = """
+const Environment = require(process.argv[1]);
+const env = new Environment({}, { testPath: "api.test.js" });
+const tests = [{ name: "ran", errors: [] }, { name: "left", mode: "skip" }];
+const rootDescribeBlock = { children: tests };
+const emit = (name, test) =>
+  env.handleTestEvent({ name, test, describeBlock: rootDescribeBlock }, { rootDescribeBlock });
+emit("run_start");
+for (const test of tests) {
+  emit("test_start", test);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  emit(test.mode === "skip" ? "test_skip" : "test_done", test);
+}
+emit("run_finish");
+"""
+    marks = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "jest.cjs"], cwd=tmp_path, check=True, env=env)
+    ran, left = SuiteJoin.read(marks).marks
+    assert ran.end_ns - ran.start_ns > 20_000_000 and ran.outcome == "passed"
+    assert left.start_ns == left.end_ns and left.outcome == "skipped"
+
+
+def test_jest_27_does_not_call_a_concurrent_body_while_loading(node: str, tmp_path: Path) -> None:
+    """Requirement: Jest 27 calls these bodies before any test starts, so another test would own the requests."""
+    (tmp_path / "node_modules/jest-environment-node").mkdir(parents=True)
+    (tmp_path / "node_modules/jest-environment-node/index.js").write_text("module.exports = class {};")
+    script = """
+const assert = require("node:assert");
+const called = [], tests = [];
+const test = (name, fn, timeout) => tests.push({ name, fn, timeout });
+test.only = (name, fn) => tests.push({ name, fn, only: true });
+const early = add => (name, fn, timeout) => { const answer = fn(); add(name, () => answer, timeout); };
+test.concurrent = Object.assign(early(test), { skip: "skip", each: "each" });
+test.concurrent.only = Object.assign(early(test.only), { each: "only each" });
+
+const Environment = require(process.argv[1]);
+const env = new Environment({}, { testPath: "api.test.js" });
+env.handleTestEvent({ name: "setup", runtimeGlobals: { test } }, {});
+test.concurrent("one", () => called.push("one"), 50);
+test.concurrent.only("two", () => called.push("two"));
+assert.deepEqual(called, []);
+for (const { fn } of tests) fn();
+assert.deepEqual(called, ["one", "two"]);
+assert.ok(tests[0].timeout === 50 && tests[1].only);
+const { concurrent } = test;
+assert.deepEqual([concurrent.skip, concurrent.each, concurrent.only.each], ["skip", "each", "only each"]);
+"""
+    env = dict(os.environ, LESSTESTS_RUNNER="jest", LESSTESTS_FILE="")
+    subprocess.run([node, "-e", script, Watch.plugin_folder() / "jest.cjs"], cwd=tmp_path, check=True, env=env)
+
+
+@pytest.mark.parametrize(
+    ("version", "refused"), [("20.20.2", True), ("22.11.0", True), ("23.1.0", True), ("22.12.0", False)]
+)
+def test_an_old_node_version_cannot_record_in_process(node: str, tmp_path: Path, version: str, refused: bool) -> None:
+    """Requirement: Node before 22.12 has no event for a new request, so every request would be missing."""
+    (tmp_path / "old.cjs").write_text(
+        f"Object.defineProperty(process, 'versions', {{ value: {{ ...process.versions, node: '{version}' }} }});"
+    )
+    (tmp_path / "node_modules/mocha/bin").mkdir(parents=True)
+    (tmp_path / "node_modules/mocha/bin/mocha.js").write_text("console.log('runner started')")
+    command = [node, "--require", "./old.cjs", str(Watch.plugin_folder() / "run.cjs"), "mocha", "--in-process", "run"]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert ("Use Node 22.12 or newer" in done.stderr) == refused
+    assert ("runner started" in done.stdout) != refused and (tmp_path / "run").exists() != refused
+
+
 def _reporter(node: str, folder: Path, runner: str, script: str) -> SuiteJoin:
     marks = folder / "marks.jsonl"
     env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER=runner, LESSTESTS_FILE="")
@@ -392,6 +469,18 @@ reporter.onEnd();
     runner = CommandRunner(command, tmp_path / "saved runs", JUnitIds(), cwd=tmp_path)
     test = "playwright#api.ts/case%0A%23@selected-id"
     assert runner([test]) == {test}
+
+
+def test_an_old_playwright_names_the_version_that_can_rerun_a_list(node: str, tmp_path: Path) -> None:
+    """Requirement: Playwright before 1.61 has no --last-failed-file and stops before any test."""
+    package = tmp_path / "node_modules/@playwright/test"
+    package.mkdir(parents=True)
+    (package / "cli.js").write_text("console.error(\"unknown option '--last-failed-file'\"); process.exit(1);")
+    (tmp_path / "pick").write_text("playwright#api.ts/case@id\n")
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "playwright", "--file", "pick", "--report", "out.xml"]
+    done = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert done.returncode == 1 and "Playwright 1.61 or newer" in done.stderr
+    assert not (tmp_path / "out.xml").exists()
 
 
 def test_local_http_tracks_the_sender_and_preserves_binary_streams(node: str, tmp_path: Path) -> None:

@@ -67,9 +67,10 @@ server.listen(0, "127.0.0.1", () => {
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
-def test_mocha_records_a_wrapped_login_started_while_loading_a_test_module(tmp_path: Path) -> None:
-    """A module can start setup before Mocha constructs the reporter."""
-    module = tmp_path / "node_modules/mocha/bin/mocha.js"
+@pytest.mark.parametrize("program", ["mocha.js", "mocha"], ids=["10", "9"])
+def test_mocha_records_a_wrapped_login_started_while_loading_a_test_module(tmp_path: Path, program: str) -> None:
+    """A module can start setup before Mocha constructs the reporter. Mocha 9 has no extension on its program."""
+    module = tmp_path / "node_modules/mocha/bin" / program
     module.parent.mkdir(parents=True)
     module.write_text(r"""
 const runner = new (require("node:events").EventEmitter)();

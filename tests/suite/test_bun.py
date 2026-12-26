@@ -109,3 +109,11 @@ def test_bun_requires_each_file_once_and_complete(bun: list[str], file: str) -> 
         assert not Path("run").exists()
     else:
         assert Path("run/marks.jsonl.status").read_text() == "started\n"
+
+
+def test_an_old_bun_names_the_needed_version(bun: list[str]) -> None:
+    """Requirement: Bun before 1.5 has no aroundEach and fails while it loads the helper."""
+    script = Path("bun")
+    script.write_text(script.read_text().replace("aroundEach(fn) { around = fn }, ", ""))
+    result = subprocess.run([*bun, "--in-process", "run", "--", "api.ts"], timeout=10, capture_output=True, text=True)
+    assert result.returncode and "Use Bun 1.5 or newer" in result.stderr
