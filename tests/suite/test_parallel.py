@@ -252,3 +252,9 @@ def test_delayed_worker_answers_use_request_time_when_available(tmp_path: Path) 
     exchanges.write_text(json.dumps(row) + "\n" + json.dumps(error) + "\n")
     assert [call.test for call in join.recording(exchanges).calls] == ["sender"]
     assert join.unanswered == 0
+
+
+@pytest.mark.parametrize("second_start", [1, 4])
+def test_one_id_cannot_be_joined_across_workers(second_start: int) -> None:
+    with pytest.raises(ValueError, match="different workers"):
+        SuiteJoin([Mark("a", 0, 3, "failed", "gw0"), Mark("a", second_start, 5, "passed", "gw1")])

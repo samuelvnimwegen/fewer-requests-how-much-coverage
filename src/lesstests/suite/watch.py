@@ -199,11 +199,14 @@ class SuiteJoin:
         """Keep the marks in the order the tests started.
 
         Raises:
-            ValueError: If a test ends before it starts or two tests overlap on one worker.
+            ValueError: If times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
         self._windows: dict[str | None, list[Mark]] = {}
+        workers: dict[str, str | None] = {}
         for mark in self.marks:
+            if workers.setdefault(mark.test, mark.worker) != mark.worker:
+                raise ValueError(f"Test {mark.test!r} ran on different workers. Use a unique id for each test.")
             if mark.end_ns < mark.start_ns:
                 raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
             windows = self._windows.setdefault(mark.worker, [])
