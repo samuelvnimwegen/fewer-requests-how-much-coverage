@@ -5,12 +5,12 @@ import json
 import os
 import re
 import subprocess
-import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from lesstests.privacy import private_file, write_private
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
@@ -214,13 +214,8 @@ class GoTests:
     def report(self, events: Iterable[str], code: int, path: Path, serial: bool = False) -> None:
         """Use completed Go results for repair without relying on event timestamps."""
         results = self._results(events, code, serial=serial)
-        suite = ET.Element("testsuite")
-        for name in self.names:
-            case = ET.SubElement(suite, "testcase", classname="go", name=name)
-            if results[name] != "pass":
-                ET.SubElement(case, "skipped" if results[name] == "skip" else "failure")
-        with private_file(path) as output:
-            ET.ElementTree(suite).write(output, encoding="unicode")
+        outcomes = {"pass": "passed", "skip": "skipped", "fail": "failed"}
+        JUnitReport(path).write((f"go#{name}", outcomes[results[name]]) for name in self.names)
 
 
 def main() -> None:

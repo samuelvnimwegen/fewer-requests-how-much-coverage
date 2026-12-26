@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
@@ -64,6 +64,18 @@ class JUnitReport:
     """One JUnit XML file or a folder of TEST-*.xml reports."""
 
     path: Path
+
+    def write(self, results: Iterable[tuple[str, str]]) -> None:
+        """Write verified JUnit ids and outcomes in the order the runner supplied."""
+        suite = ET.Element("testsuite")
+        ids = JUnitIds()
+        for test, outcome in results:
+            owner, name = ids.case(test)
+            case = ET.SubElement(suite, "testcase", classname=owner, name=name)
+            if outcome != "passed":
+                ET.SubElement(case, "skipped" if outcome == "skipped" else "failure")
+        with private_file(self.path) as file:
+            ET.ElementTree(suite).write(file, encoding="unicode")
 
     def _cases(self) -> Iterator[tuple[str, str, str]]:
         paths = self.path.glob("TEST-*.xml") if self.path.is_dir() else [self.path]

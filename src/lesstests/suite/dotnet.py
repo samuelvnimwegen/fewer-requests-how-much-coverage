@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
@@ -119,6 +120,9 @@ class Dotnet:
             raise ValueError("Expected a nonempty list of unique test ids.")
         return (" or " if runner == "nunit" else "|").join(filters)
 
+    def _outcome(self, test: str) -> str:
+        return "failed" if test in self.failed else "skipped" if test in self.skipped else "passed"
+
     def save(self, folder: Path) -> None:
         """Write the two inputs for join into a new folder."""
         folder.mkdir(parents=True)
@@ -126,7 +130,7 @@ class Dotnet:
             file.writelines(self.calls)
         with private_file(folder / "marks.jsonl") as file:
             for test, start, end in self.windows:
-                outcome = "failed" if test in self.failed else "skipped" if test in self.skipped else "passed"
+                outcome = self._outcome(test)
                 file.write(json.dumps(dict(test=test, start_ns=start, end_ns=end, outcome=outcome)) + "\n")
 
     def report(self, ids: list[str], path: Path) -> None:
@@ -138,16 +142,7 @@ class Dotnet:
         actual = [test for test, _, _ in self.windows]
         if set(actual) != set(ids) or (self.runner != "xunit" and actual != ids):
             raise ValueError("VSTest entered a different selection or order. Check the names and filter.")
-        suite = ET.Element("testsuite")
-        for test in ids:
-            owner, name = test.split("#", 1)
-            case = ET.SubElement(suite, "testcase", classname=owner, name=name)
-            if test in self.failed:
-                ET.SubElement(case, "failure")
-            elif test in self.skipped:
-                ET.SubElement(case, "skipped")
-        with private_file(path) as file:
-            ET.ElementTree(suite).write(file, encoding="unicode")
+        JUnitReport(path).write((test, self._outcome(test)) for test in ids)
 
 
 def main() -> None:

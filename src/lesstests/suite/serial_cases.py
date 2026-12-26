@@ -3,11 +3,10 @@
 import argparse
 import http.client
 import os
-import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from lesstests.privacy import private_file
+from lesstests.repair.runner import JUnitReport
 from lesstests.suite.control import Control
 
 
@@ -61,14 +60,7 @@ class SerialCases(ABC):
         if bool(code) != ("failed" in self.results.values()):
             raise ValueError("The runner status disagrees with the test outcomes. Check suite hooks and runner errors.")
         if report:
-            suite = ET.Element("testsuite")
-            for test, outcome in self.results.items():
-                group, _, name = test.partition("#")
-                case = ET.SubElement(suite, "testcase", classname=group, name=name)
-                if outcome != "passed":
-                    ET.SubElement(case, "skipped" if outcome == "skipped" else "failure")
-            with private_file(report) as output:
-                ET.ElementTree(suite).write(output, encoding="unicode")
+            JUnitReport(report).write(self.results.items())
 
     @classmethod
     def main(cls) -> None:
