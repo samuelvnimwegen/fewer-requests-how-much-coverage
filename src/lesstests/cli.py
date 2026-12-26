@@ -565,13 +565,13 @@ class AutoCommand:
         """Declare the proxy, runner and reduction options."""
         from lesstests.suite.runners import RUNNERS
 
-        parser.add_argument(
-            "--listen", type=WatchCommand.address, default="0", help="proxy address, default a free port"
-        )
-        parser.add_argument("--upstream", type=WatchCommand.address, required=True, help="API port or host:port")
+        parser.add_argument("--listen", type=WatchCommand.address, help="proxy address, default a free port")
+        source = parser.add_mutually_exclusive_group(required=True)
+        source.add_argument("--upstream", type=WatchCommand.address, help="API port or host:port")
+        source.add_argument("--in-process", action="store_true", help="record calls within the suite without a proxy")
         parser.add_argument("--out", type=Path, required=True, help="a new run folder")
         target = parser.add_mutually_exclusive_group()
-        target.add_argument("--port-env", default="API_PORT", help="variable for the port (default API_PORT)")
+        target.add_argument("--port-env", help="variable for the port (default API_PORT)")
         target.add_argument("--url-env", help="variable for the HTTP base URL instead of a port")
         parser.add_argument(
             "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
@@ -587,6 +587,7 @@ class AutoCommand:
         """Run the suite once and check the pick on request.
 
         Raises:
+            ValueError: If in process recording is combined with proxy options.
             SystemExit: On interruption, a failed command or an unusable recording.
         """
         from lesstests.suite.auto import AutoRun
@@ -595,12 +596,14 @@ class AutoCommand:
         if len(args.suite) < 2 or args.suite[0] != "--":
             raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
         try:
+            if args.in_process and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
+                raise ValueError("Use --in-process without --listen, --port-env or --url-env.")
             suite = suite_for(args.suite[1:], args.runner, args.classpath)
             run = AutoRun(
-                args.listen,
+                args.listen or WatchCommand.address("0"),
                 args.upstream,
                 args.out,
-                args.url_env or args.port_env,
+                args.url_env or (args.port_env if args.port_env is not None else "API_PORT"),
                 args.url_env is not None,
                 args.report,
                 args.openapi,

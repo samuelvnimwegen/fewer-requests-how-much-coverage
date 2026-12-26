@@ -11,7 +11,8 @@ gradle.projectsEvaluated {
                 def jar = project.file(System.getenv('LESSTESTS_JAR') ?: new File(new File(marks).parentFile, 'lesstests.jar'))
                 task.classpath = task.classpath + project.files(jar)
                 new java.util.jar.JarFile(jar).withCloseable { file ->
-                    if (file.manifest?.mainAttributes?.getValue('Premain-Class') == 'lesstests.SpringAgent') {
+                    if (!project.hasProperty('lesstestsReplay') &&
+                        file.manifest?.mainAttributes?.getValue('Premain-Class') == 'lesstests.SpringAgent') {
                         task.jvmArgs("-javaagent:${jar.absolutePath}")
                     }
                 }

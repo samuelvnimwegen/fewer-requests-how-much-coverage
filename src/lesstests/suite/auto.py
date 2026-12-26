@@ -5,6 +5,7 @@ import re
 import socket
 import subprocess
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from lesstests.suite.display import Display
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import Suite
+from lesstests.suite.runners import NodeSuite, PytestSuite, Suite
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 
@@ -25,7 +26,7 @@ class AutoRun:
     """One recording, reduction and optional check of a suite."""
 
     listen: Address
-    upstream: Address
+    upstream: Address | None
     out: Path
     variable: str
     url: bool
@@ -33,7 +34,9 @@ class AutoRun:
     openapi: Path | None = None
     base_path: str | None = None
 
-    def _environment(self, address: Address) -> dict[str, str]:
+    def _environment(self, address: Address | None) -> dict[str, str]:
+        if address is None:
+            return os.environ.copy()
         host = f"[{address.host}]" if ":" in address.host else address.host
         value = f"http://{host}:{address.port}" if self.url else str(address.port)
         return {**os.environ, self.variable: value}
@@ -50,7 +53,9 @@ class AutoRun:
         """
         if self.base_path is not None and not self.openapi:
             raise ValueError("--base-path needs --openapi")
-        if not self.upstream.port:
+        if not self.upstream and isinstance(suite, NodeSuite) and suite.name == "playwright":
+            raise ValueError("Playwright needs --upstream. Its runner cannot record in process.")
+        if self.upstream and not self.upstream.port:
             raise ValueError("Set --upstream to the API port, from 1 to 65535.")
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", self.variable):
             raise ValueError("Give a valid environment variable name for the API address.")
@@ -64,11 +69,14 @@ class AutoRun:
                 f"{self.out} already exists. Choose a new --out folder to keep the previous run."
             ) from error
         code = self._record(suite, before)
-        marks = self.out / MARKS
+        joined = self.upstream is None and isinstance(suite, PytestSuite)
+        marks = self.out / (LAYOUT if joined else MARKS)
         if code and (not suite.test_failure(code) or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code
-        recording = self._join(marks, suite.hint)
+        if joined and not marks.is_file():
+            raise ValueError(f"No {LAYOUT}. {suite.hint}")
+        recording = SuiteRecording.load(marks) if joined else self._join(marks, suite.hint)
         failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
         if code and not failed:
             print(f"Suite exited with code {code} outside a failed test. No pick or repair was made.", file=sys.stderr)
@@ -78,11 +86,14 @@ class AutoRun:
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
             code = 1
         if not recording.calls:
+            if not self.upstream:
+                print("No HTTP requests recorded for the tests.", file=sys.stderr)
             return 1
         routes = OpenApiRoutes.load(self.openapi, recording.calls, self.base_path) if self.openapi else None
         picker = SuitePicker(recording, openapi=routes)
         if not picker.tests:
-            print("No passing test sent a request through the proxy.", file=sys.stderr)
+            source = " through the proxy" if self.upstream else ""
+            print(f"No passing test sent a request{source}.", file=sys.stderr)
             return 1
         pick = self.out / "pick"
         summary = picker.reduce([budget], pick, report=self.report, layout=self.out / LAYOUT)
@@ -101,7 +112,7 @@ class AutoRun:
         return code if result["green"] else 1
 
     def _record(self, suite: Suite, before: str | None) -> int:
-        """Run the full suite through the proxy.
+        """Run the full suite with the selected recorder.
 
         Returns:
             Its exit code.
@@ -110,10 +121,16 @@ class AutoRun:
             ValueError: If the proxy would forward requests to itself.
             RuntimeError: If the reset fails.
         """
-        with Watch(self.listen, self.upstream, self.out) as watch:
-            proxy = Address(self.listen.host, watch.port)
-            if proxy.port == self.upstream.port and (
-                proxy.host == "0.0.0.0" or socket.gethostbyname(proxy.host) == socket.gethostbyname(self.upstream.host)
+        with Watch(self.listen, self.upstream, self.out) if self.upstream else nullcontext() as watch:
+            proxy = Address(self.listen.host, watch.port) if watch else None
+            if (
+                proxy
+                and self.upstream
+                and proxy.port == self.upstream.port
+                and (
+                    proxy.host == "0.0.0.0"
+                    or socket.gethostbyname(proxy.host) == socket.gethostbyname(self.upstream.host)
+                )
             ):
                 raise ValueError("Use different addresses for the proxy (--listen) and the API (--upstream).")
             if before:
@@ -123,8 +140,9 @@ class AutoRun:
                 if CommandRunner.wait(reset):
                     raise RuntimeError("The --before command failed. The suite did not run.")
             environment = self._environment(proxy)
-            print(f"Recording with {self.variable}={environment[self.variable]} into {self.out}", flush=True)
-            command = suite.recording(self.out.resolve(), environment)
+            source = f"with {self.variable}={environment[self.variable]}" if proxy else "in process"
+            print(f"Recording {source} into {self.out}", flush=True)
+            command = suite.recording(self.out.resolve(), environment, in_process=proxy is None)
             process = subprocess.Popen(command, env=environment, start_new_session=True)
             CommandRunner.wait(process)
             return process.returncode if process.returncode >= 0 else 128 - process.returncode
@@ -143,7 +161,9 @@ class AutoRun:
         join = SuiteJoin.read(marks)
         recording = join.run_folder(self.out)
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
-        if not recording.calls:
+        if not self.upstream and join.incomplete:
+            print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
+        if self.upstream and not recording.calls:
             if join.unanswered:
                 message = "No test received an answer through the proxy. Check --upstream and the API server."
             else:
