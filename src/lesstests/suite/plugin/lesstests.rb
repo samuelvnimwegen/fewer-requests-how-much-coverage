@@ -21,9 +21,9 @@ module LessTests
     raise "LessTests needs serial tests and requests on the main thread"
   end
 
-  def self.complete
+  def self.complete(expected = 1)
     check(!@current)
-    File.write(File.join(DIR, "complete"), "1")
+    File.write(File.join(DIR, "complete"), expected.to_s)
   end
 
   def self.write(file, **row)
@@ -110,7 +110,7 @@ if ARGV.shift == "rspec"
   paths = defined?(LessTests::PICK) ? LessTests::PICK.map { |id| id.delete_prefix("rspec#") } : ARGV.dup
   ARGV.clear
   status = RSpec::Core::Runner.run(["--order", "defined", *paths])
-  LessTests.complete
+  LessTests.complete(RSpec.world.example_count)
   exit(RSpec.world.non_example_failure ? 2 : status)
 else
   require "minitest/autorun"
