@@ -13,7 +13,7 @@ from lesstests.suite.daily_plan import DailyPlan
 
 
 def _pytest_hash(name: str, data: bytes) -> str:
-    return hashlib.sha256(b"lesstests pytest v2\0" + name.encode() + b"\0" + hashlib.sha256(data).digest()).hexdigest()
+    return hashlib.sha256(b"lesstests pytest v3\0" + name.encode() + b"\0" + hashlib.sha256(data).digest()).hexdigest()
 
 
 def _pytest(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -203,8 +203,8 @@ def test_daily_never_drops_failures_skips_retries_or_unreadable_files(tmp_path: 
     assert plan["dropped"] == {"copy": ["ok"]}
 
 
-def _plan(root: Path) -> Path:
-    record = _pytest(root, "--lesstests-marks", "marks.jsonl")
+def _plan(root: Path, *scope: str) -> Path:
+    record = _pytest(root, "--lesstests-marks", "marks.jsonl", *scope)
     assert record.returncode == 0, record.stdout + record.stderr
     marks = [json.loads(row) for row in (root / "marks.jsonl").read_text().splitlines()]
     sources = {mark["test"]: mark["source"] for mark in marks}
@@ -244,6 +244,11 @@ def test_shared_inputs_include_additions_edits_and_removals(
     tests = tmp_path / "tests"
     tests.mkdir()
     (tests / "test_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    if name == "test_support.py":
+        (tests / "test_api.py").write_text(
+            "try:\n    import test_support\nexcept ImportError:\n    pass\n"
+            "def test_owner(): pass\ndef test_copy(): pass\n"
+        )
     shared = tests / name
     plan = _plan(tmp_path)
     args = ("--lesstests-daily", str(plan))
@@ -309,3 +314,78 @@ def test_shared_inputs_follow_the_outer_test_folder(tmp_path: Path, monkeypatch:
     shared.write_text('{"value": 1}')
     assert DailyPlan(plan).stale(None)
     assert "3 ran, 1 left out, 2 new or changed" in _pytest(tmp_path, *args).stdout
+
+
+def test_partial_suite_ignores_unrelated_tests_but_follows_collected_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    (folder / "__init__.py").touch()
+    source = folder / "test_api.py"
+    source.write_text("from .test_base import ok\ndef test_owner(): pass\ndef test_copy(): assert ok\n")
+    base = folder / "test_base.py"
+    base.write_text("ok = True\ndef test_base(): pass\n")
+    other = folder / "test_other.py"
+    other.write_text("def test_other(): pass\n")
+    plan = _plan(tmp_path, "tests/test_api.py", "tests/test_base.py")
+    args = ("tests/test_api.py", "tests/test_base.py", "--lesstests-daily", str(plan))
+    assert "2 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    other.write_text("def test_other(): assert False\n")
+    assert not DailyPlan(plan).stale(None)
+    assert "2 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    base.write_text("ok = False\ndef test_base(): pass\n")
+    assert DailyPlan(plan).stale(None)
+    result = _pytest(tmp_path, *args)
+    assert result.returncode == 1 and "3 ran, 0 left out" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "from tests.test_base import ok",
+        "from . import test_base",
+        "import tests.test_base as base",
+        "from tests.test_base import *",
+        "from importlib import import_module as load\nload('tests.test_base')",
+    ],
+)
+def test_test_imports_reach_collected_files_via_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, statement: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    (folder / "__init__.py").touch()
+    (folder / "test_api.py").write_text("from . import helper\ndef test_owner(): pass\ndef test_copy(): pass\n")
+    (folder / "helper.py").write_text(statement)
+    base = folder / "test_base.py"
+    base.write_text("ok = True\ndef test_base(): pass\n")
+    plan = _plan(tmp_path)
+    assert not DailyPlan(plan).stale(None)
+    base.write_text("ok = False\ndef test_base(): pass\n")
+    assert DailyPlan(plan).stale(None)
+    assert "3 ran, 0 left out" in _pytest(tmp_path, "--lesstests-daily", str(plan)).stdout
+
+
+def test_partial_suite_respects_custom_python_files_and_loaded_fixture_imports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    (tmp_path / "pytest.ini").write_text("[pytest]\npython_files = case_*.py\n")
+    (folder / "__init__.py").touch()
+    (folder / "case_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    (folder / "conftest.py").write_text("from tests.case_support import value")
+    base = folder / "case_support.py"
+    base.write_text("value = 1")
+    plan = _plan(tmp_path, "tests/case_api.py")
+    args = ("tests/case_api.py", "--lesstests-daily", str(plan))
+    (folder / "case_other.py").write_text("def test_unrelated(): pass")
+    assert not DailyPlan(plan).stale(None)
+    assert "1 ran, 1 left out" in _pytest(tmp_path, *args).stdout
+    base.write_text("value = 2")
+    assert DailyPlan(plan).stale(None)
+    assert "2 ran, 0 left out" in _pytest(tmp_path, *args).stdout
