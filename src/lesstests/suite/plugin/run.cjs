@@ -58,6 +58,9 @@ async function run(runner, args, workers) {
     }
     case "jest": {
       const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
+
+      // A minimum for the whole suite says nothing about a part of it.
+      if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
       if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
@@ -88,6 +91,9 @@ async function run(runner, args, workers) {
           config.runner = require.resolve("./vitest.mjs");
           config.maxConcurrency = 1;
         }
+
+        // A minimum for the whole suite says nothing about a part of it.
+        if (ctx.config?.coverage && !options.coverage?.thresholds) delete ctx.config.coverage.thresholds;
         await ctx.start(filter);
         if (ctx.isCancelling) throw Error("Vitest stopped early. Record again without bail.");
         if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {

@@ -969,3 +969,44 @@ def test_jest_bail_without_a_report_explains_how_to_retry(node: str, tmp_path: P
     assert result.returncode == 1
     assert "Run Jest again without bail" in result.stderr
     assert "ENOENT" not in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["--marks", "--file"])
+@pytest.mark.parametrize("runner", ["jest", "vitest"])
+def test_a_coverage_minimum_of_the_full_suite_cannot_fail_a_run(
+    runner: str, mode: str, node: str, tmp_path: Path
+) -> None:
+    package = tmp_path / "node_modules" / runner
+    (package / "bin").mkdir(parents=True)
+    pass_one = """
+const fs = require("node:fs");
+const row = {test: process.env.LESSTESTS_RUNNER + "#api.js/a@1", start_ns: 1, end_ns: 2, outcome: "passed"};
+fs.appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify(row) + "\\n");
+"""
+
+    # The project asks for 80% and one test reaches 20%, as Jest and Vitest read those settings.
+    (package / "bin/jest.js").write_text(f"""{pass_one}
+const value = name => process.argv.filter(arg => arg.startsWith(name + "=")).map(arg => arg.slice(name.length + 1));
+const output = value("--outputFile")[0];
+if (output) fs.writeFileSync(output, JSON.stringify({{testResults: [{{name: "api.js"}}]}}));
+const given = value("--coverageThreshold");
+const minimum = given.length ? JSON.parse(given) : {{global: {{lines: 80}}}};
+if (minimum.global?.lines > 20) process.exitCode = 1;
+""")
+    (package / "node.js").write_text(f"""
+exports.parseCLI = () => ({{ filter: [], options: {{}} }});
+exports.createVitest = async () => ({{
+  config: {{ coverage: {{ enabled: true, thresholds: {{ lines: 80 }} }} }},
+  projects: [{{ config: {{}} }}],
+  state: {{ getFiles: () => [{{filepath: "api.js"}}] }},
+  async start() {{
+    {pass_one}
+    if (this.config.coverage.thresholds?.lines > 20) process.exitCode = 1;
+  }},
+  async close() {{}}
+}});
+""")
+    (tmp_path / "pick").write_text(f"{runner}#api.js/a@1\n")
+    command = [node, Watch.plugin_folder() / "run.cjs", runner, mode, "pick" if mode == "--file" else "marks"]
+    result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
