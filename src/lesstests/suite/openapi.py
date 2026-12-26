@@ -1,19 +1,26 @@
 """Match a suite recording to documented routes and keep the guess for other calls."""
 
+import hashlib
 import re
 from collections import defaultdict
+from contextlib import closing
 from dataclasses import dataclass
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 from urllib.parse import unquote, urlsplit
 
 import yaml
 
 from lesstests.http.api import ApiDescription
+from lesstests.privacy import private_file
+from lesstests.record.proxy import Address
 from lesstests.suite.layout import Call, SuiteSource
 from lesstests.suite.routes import RouteShapes
 
+MAX_DESCRIPTION = 8 * 1024 * 1024
 _PARAMETER = re.compile(r"\{[^/{}]+\}")
 type Origin = tuple[str, str, int | None]
 
@@ -166,6 +173,75 @@ class OpenApiRoutes:
                     return None
                 choice = route
         return choice
+
+    @classmethod
+    def source(cls, value: str | Path, recording: Path, upstream: Address | None = None) -> Path:
+        """Resolve a file or save a private snapshot beside the recording before using it.
+
+        Returns:
+            The original file or a stable snapshot for this recording and URL.
+
+        Raises:
+            ValueError: If the URL is not local or the response cannot be used.
+        """
+        if isinstance(value, Path):
+            return value
+        from_path = value.startswith("/")
+        try:
+            if not value or value.startswith("//"):
+                raise ValueError
+            if "://" not in value:
+                if not upstream or not from_path or Path(value).exists():
+                    return Path(value)
+                local = upstream.loopback()
+                host = f"[{local.host}]" if ":" in local.host else local.host
+                value = f"http://{host}:{local.port}{value}"
+            url = urlsplit(value)
+            if url.scheme not in ("http", "https") or url.username is not None or url.fragment or url.port == 0:
+                raise ValueError
+            address = Address(url.hostname or "", url.port or (443 if url.scheme == "https" else 80)).loopback()
+        except ValueError as error:
+            raise ValueError(
+                "--openapi needs a file or a loopback HTTP(S) URL without credentials or fragments."
+            ) from error
+        digest = hashlib.sha256(value.encode()).hexdigest()[:16]
+        suffix = ".json" if url.path.endswith(".json") else ".yaml"
+        path = recording.with_name(f"{recording.stem}.openapi-{digest}{suffix}")
+        if path.is_symlink():
+            raise ValueError(f"Refusing a symlink for the --openapi snapshot at {path}.")
+        if path.is_file():
+            print(f"Using saved OpenAPI description in {path}")
+            return path
+        print("Fetching --openapi from the loopback server.", flush=True)
+        connection = HTTPSConnection if url.scheme == "https" else HTTPConnection
+        try:
+            with closing(connection(address.host, address.port, timeout=10)) as client:
+                client.request("GET", (url.path or "/") + ("?" + url.query if url.query else ""))
+                with client.getresponse() as response:
+                    if from_path and response.status == 404:
+                        raise ValueError("No such --openapi file. The upstream path also returned HTTP 404.")
+                    if response.status != 200:
+                        raise ValueError(f"--openapi returned HTTP {response.status}. Redirects are disabled.")
+                    data = response.read(MAX_DESCRIPTION + 1)
+                    if len(data) > MAX_DESCRIPTION:
+                        raise ValueError("--openapi exceeds the 8 MiB limit.")
+                    if response.length:
+                        raise ValueError("Incomplete --openapi response.")
+        except (HTTPException, OSError, UnicodeError) as error:
+            raise ValueError("Could not fetch --openapi from the loopback server.") from error
+        with TemporaryDirectory(dir=path.parent) as folder:
+            candidate = Path(folder) / path.name
+            candidate.write_bytes(data)
+            cls.load(candidate, [])
+        file = private_file(path, exclusive=True)
+        try:
+            with file:
+                file.buffer.write(data)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        print(f"Saved OpenAPI description in {path}")
+        return path
 
     @classmethod
     def load(

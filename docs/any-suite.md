@@ -264,7 +264,24 @@ lesstests reduce --recording run/suite.jsonl --openapi openapi.json --out pick
 
 Both `auto` and `reduce` accept `--openapi` and `--base-path`. With `reduce --looks`,
 the recorded checks still use the operations that `looks` verified.
-Give `--openapi` a local OpenAPI 3 or Swagger 2 file in JSON or YAML. The tool uses
+Give `--openapi` a local OpenAPI 3 or Swagger 2 file in JSON or YAML.
+For `auto`, `reduce`, `gaps` and `why` you can also give a loopback URL.
+
+```bash
+lesstests auto --upstream 8000 --openapi /openapi.json --out run -- python -m pytest tests
+lesstests gaps --recording run/suite.jsonl --openapi http://127.0.0.1:8000/openapi.json
+```
+
+With `auto --upstream`, an absolute path that does not exist on disk means a path
+on that server. Existing files take precedence. The tool fetches the description
+before the suite starts. It accepts HTTP or HTTPS on localhost, 127.x.x.x or
+`[::1]`, with no redirects, an 8 MiB limit and a ten second socket timeout.
+It prints the private snapshot path beside the recording (the first recording
+for a combined pick). Repeat the same URL with the same recording to reuse
+those bytes offline, or pass the printed file directly. Use a fresh run folder
+to fetch a changed description. No description is fetched by default.
+
+The tool uses
 the paths and methods in the file. It does not check parameter types or follow
 links to other path definitions. The other items still come from the recording.
 
@@ -326,7 +343,7 @@ For 60 percent use `--budgets 60` or `--budgets 60%`. A number below 1 such as
 |---|---|
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
-| `--openapi` | Optional OpenAPI 3 or Swagger 2 file |
+| `--openapi` | Optional OpenAPI 3 or Swagger 2 file or loopback URL |
 | `--base-path` | Replace the server path from `--openapi` |
 | `--looks` | Keep every observed check from [looks](commands.md#looks) on this same recording |
 | `--report` | Explain the picks and the limits of each percentage budget |
