@@ -298,6 +298,30 @@ With `--passing-only` the pool is the tests that passed alone, and both suites a
 
 With `select --filling-rule most-new-values`, Select keeps the smallest cover and spends the remaining places on request fields, values and statuses the kept tests haven't shown. `most-different` looks for request and response patterns outside the span of the kept tests. `random-fill` samples the remaining tests with the study seed. The two traffic rules break tied scores by full test ID. `cover-twice` gives as many items as possible a second hit and breaks ties by fewer requests. If the cover exceeds the budget, Select keeps the most items possible within that budget. The default, `fewest-requests`, uses the original solver at every size.
 
+### Keeping prerequisites
+
+If one test needs state left by another, give `select` or `plan` a JSON file with the exact ids in the recording.
+
+```json
+{
+  "requires": {"sample.StateTest.bRead": ["sample.StateTest.aSeed"]},
+  "failed_alone": ["sample.StateTest.bRead"]
+}
+```
+
+```bash
+uv run lesstests select --recording runs/example --prerequisites needs.json --budgets 50 cover
+uv run lesstests select --recording runs/example --prerequisites needs.json --objective tests
+uv run lesstests plan --recording runs/example --prerequisites needs.json --out runs/plan
+```
+
+* List every direct prerequisite in `requires`. A test with no entry needs nothing. Unknown ids and cycles stop the command. Use `{}` for the map to count failures alone without adding requirements.
+* A successful [repair](#repair) can suggest an entry. Check each test with and without the tests in its `added` list, starting from a fresh service each time. Translate runner ids to recording ids. A repair can rely on another test already in the pick. Its `red_alone` is for the whole pick.
+* `failed_alone` lists every test that did not pass when run separately with a fresh service, including skips and errors. If the recording reset the service before each test, you may omit this list to use its outcomes. With shared state, including a reset per class, supply the list from a separate check. One JVM per test still allows a previous test to change the server. Neither failures nor a reset policy identify prerequisites.
+* Prerequisites count towards the budget. The solver follows chains and counts a shared prerequisite once. For example, a budget of one test cannot pick the reader above. This option runs Selected only, including the regression and smoke picks in a budget study. It takes no comparison baselines, draws, seed or custom filling rule.
+* The report counts kept tests that did not pass alone. That count does not exclude them. `select --passing-only` still filters by recorded outcome. It also removes tests that need an excluded test before sizing percentage budgets. A minimum cover of the full recording may then be impossible.
+* The list controls membership only. Check the execution order and run the pick. TestNG groups methods by class and sorts ids, and the runner can impose its own order.
+
 ### Selecting the fewest tests
 
 This keeps every RESTCov item and every observed command and mode. Among the suites with the fewest tests, Select picks one with the fewest requests.
@@ -439,7 +463,7 @@ The file is checked when it is read. The command stops and names what is wrong w
 Use another output folder if it already holds merge results or a benchmark of another plan.
 You can repeat the same plan over a matching benchmark.
 
-`plan` takes `--out` and writes the folder `bench` reads, with Original and Select only.
+`plan` takes `--out` and writes the folder `bench` reads, with Original and Select only. It also accepts [`--prerequisites`](#keeping-prerequisites).
 
 ## bench
 

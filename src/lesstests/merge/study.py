@@ -14,6 +14,7 @@ from lesstests.coverage.restcov import RestCov, SuiteCoverage
 from lesstests.http.api import ApiDescription
 from lesstests.merge.merger import MergedTest, MergeOutcome, MergePlanner, Merger
 from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.select.prerequisites import Prerequisites
 from lesstests.select.selection import CoverOptions
 from lesstests.subject.java import BuiltProject, JavaTest, Overlay, ProjectCopy
 from lesstests.subject.subjects import Runners, Subject, SuiteCatalog
@@ -289,7 +290,7 @@ class PlanStudy:
         self._coverage = coverage
         self._code = code
 
-    def run(self, out: Path, options: CoverOptions | None = None) -> str:
+    def run(self, out: Path, options: CoverOptions | None = None, prerequisites: Prerequisites | None = None) -> str:
         """Write the folder the benchmark reads. It names the recording's copy, so nothing gets built again.
 
         Returns:
@@ -300,7 +301,9 @@ class PlanStudy:
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         records = self._recording.records_for_coverage()
-        plan = VersionPlanner(api, (self._coverage, records), self._recording.failures()).plan(options)
+        plan = VersionPlanner(api, (self._coverage, records), self._recording.failures()).plan(
+            options, prerequisites=prerequisites
+        )
         if self._code is not None:
             self._code.annotate(plan)
         recording = str(self._recording.folder)

@@ -113,7 +113,9 @@ class CoverBudget:
             The smallest cover, breaking ties by the fewest requests.
         """
         candidates = {test: coverage.per_test[test] for test in matrix.tests}
-        return SmallestCover().select(candidates, requests, coverage.of(matrix.tests), matrix.traffic)
+        return SmallestCover().select(
+            candidates, requests, coverage.of(matrix.tests), matrix.traffic, requires=matrix.requires
+        )
 
 
 class PoolTraffic[T](Protocol):
@@ -137,12 +139,14 @@ class CoverageMatrix[T: Ordered]:
         requests: Mapping[T, int],
         tests: Iterable[T],
         traffic: PoolTraffic[T] | None = None,
+        requires: Collection[tuple[T, T]] = (),
     ) -> None:
         """Build the matrix over the given tests. Items no test reaches are left out.
 
         With `traffic`, every traffic item that one of the tests shows is one more item, after the RESTCov items.
         """
         self.tests: list[T] = sorted(tests)
+        self.requires = requires
         self.requests = [requests[test] for test in self.tests]
         reached = sorted({item for test in self.tests for item in coverage.per_test[test].items})
         self.traffic = traffic.within(self.tests) if traffic is not None else None
@@ -197,6 +201,19 @@ class RandomSelector:
         return base * 1_000_003 + key * 1_009 + draw
 
 
+def prerequisite_rows[T](tests: list[T], requires: Collection[tuple[T, T]], variables: int) -> LinearConstraint:
+    """Require each selected test's prerequisites in the same solution.
+
+    Returns:
+        One inequality per edge, with zero columns for any item indicators.
+    """
+    index = {test: i for i, test in enumerate(tests)}
+    columns = [index[test] for pair in requires for test in pair]
+    rows = np.repeat(np.arange(len(requires)), 2)
+    matrix = csr_array((np.tile([1.0, -1.0], len(requires)), (rows, columns)), shape=(len(requires), variables))
+    return LinearConstraint(matrix, -np.inf, 0)
+
+
 class CoverageSelector:
     """The Select step. An integer program keeps the most coverage items, then the fewest requests among those.
 
@@ -221,11 +238,13 @@ class CoverageSelector:
         size = min(size, len(matrix.tests))
         if required and not required.issubset(matrix.items):
             raise ValueError("The pool cannot cover the required items.")
-        if not matrix.items:
+        if not matrix.items and not matrix.requires:
             ranked = sorted(zip(matrix.requests, matrix.tests, strict=True))
             return sorted(test for _, test in ranked[:size])
         tests, items = len(matrix.tests), len(matrix.items)
         constraints = self._constraints(matrix, size)
+        if matrix.requires:
+            constraints.append(prerequisite_rows(matrix.tests, matrix.requires, tests + items))
         integrality = np.concatenate([np.ones(tests), np.zeros(items)])
         bounds = Bounds(0, 1)
         if required:
@@ -315,6 +334,7 @@ class SmallestCover:
         target: Reach,
         traffic: Witnesses[T] | None = None,
         share: float = 1.0,
+        requires: Collection[tuple[T, T]] = (),
     ) -> list[T]:
         """Pick the tests.
 
@@ -373,6 +393,8 @@ class SmallestCover:
             raise ValueError(f"No candidate reaches {len(unreachable)} target items, such as {unreachable[0]}")
         required_rows = len(items) if partial else len(items) + len(groups)
         constraints = [LinearConstraint(covered[:required_rows, :], 1, np.inf)]
+        if requires:
+            constraints.append(prerequisite_rows(tests, requires, variables))
         if partial:
             constraints.append(LinearConstraint(covered[required_rows:, :], 0, np.inf))
 

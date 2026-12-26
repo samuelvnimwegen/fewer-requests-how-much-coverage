@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from lesstests.coverage.restcov import RestCov, SuiteCoverage
     from lesstests.record.proxy import Address
     from lesstests.record.recording import RecordedTest, Recording
+    from lesstests.select.prerequisites import Prerequisites
     from lesstests.select.selection import Budget, CoverBudget, CoverOptions
 
 
@@ -765,9 +766,27 @@ class CoverCommand(RecordingCommand):
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the minimum cover and its traffic constraints."""
         super().add_arguments(parser)
+        parser.add_argument("--prerequisites", type=Path, help="JSON file of required tests and isolated failures")
         parser.add_argument("--objective", choices=["tests"], help="keep the fewest tests, then the fewest requests")
         parser.add_argument("--traffic", help="comma separated families: commands,modes,fields,readbacks,disagreements")
         parser.add_argument("--traffic-share", type=float, help="minimum share of enabled traffic items, default 1")
+
+    @staticmethod
+    def prerequisites(args: argparse.Namespace, recording: Recording) -> Prerequisites | None:
+        """Read the optional list of prerequisites.
+
+        Returns:
+            The checked requirements, or None for the ordinary study.
+
+        Raises:
+            SystemExit: If the list cannot be read or is invalid.
+        """
+        from lesstests.select.prerequisites import Prerequisites
+
+        try:
+            return Prerequisites.read(args.prerequisites, recording) if args.prerequisites else None
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"--prerequisites: {error}") from error
 
     @staticmethod
     def options(args: argparse.Namespace) -> CoverOptions | None:
@@ -861,6 +880,9 @@ class SelectCommand(CoverCommand):
         if options and not budgeted and args.parameter_values:
             raise SystemExit("Parameter values apply only to the fixed budget study")
         recording = Recording(args.recording.resolve())
+        needs = self.prerequisites(args, recording)
+        if needs and (args.baselines or args.draws or args.seed is not None or args.filling_rule != "fewest-requests"):
+            raise SystemExit("--prerequisites supports Selected only, with no draws, baselines, seed or custom filling")
         restcov = RestCovOption.restcov(args, recording.meta())
         coverage = self.coverage(recording, restcov, values=options is None or budgeted)
         if args.parameter_values and not coverage.has_values:
@@ -868,7 +890,7 @@ class SelectCommand(CoverCommand):
         out = recording.folder / "selection"
         code = JaCoCoOption.recording_code(args, recording)
         if options is not None and not budgeted:
-            CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only)
+            CoverStudy(recording, coverage, restcov, code).run(out, options, args.passing_only, needs)
         else:
             rule = FILLING_RULES[args.filling_rule]
             traffic = TrafficCoverage.of(recording, coverage.full, options.families) if options else None
@@ -878,7 +900,7 @@ class SelectCommand(CoverCommand):
                     coverage,
                     restcov,
                     args.budgets or [Budget(0.75), Budget(0.5), Budget(0.25)],
-                    30 if args.draws is None else args.draws,
+                    0 if needs else (30 if args.draws is None else args.draws),
                     1 if args.seed is None else args.seed,
                     args.passing_only,
                     code,
@@ -886,6 +908,7 @@ class SelectCommand(CoverCommand):
                     filling_rule=rule,
                     parameter_values=args.parameter_values,
                     traffic=traffic,
+                    prerequisites=needs,
                 )
             except ValueError as error:
                 raise SystemExit(str(error)) from error
@@ -1091,9 +1114,10 @@ class PlanCommand(CoverCommand):
 
         options = self.options(args)
         recording = Recording(args.recording.resolve())
+        needs = self.prerequisites(args, recording)
         coverage = self.coverage(recording, RestCovOption.restcov(args, recording.meta()))
         code = JaCoCoOption.recording_code(args, recording)
-        print(PlanStudy(recording, coverage, code).run(args.out.resolve(), options))
+        print(PlanStudy(recording, coverage, code).run(args.out.resolve(), options, needs))
 
 
 class BenchCommand:

@@ -21,6 +21,7 @@ from lesstests.record.recording import RecordedTest, Recording
 from lesstests.select.baselines import DEFAULT_BASELINES, Baseline, BaselineCatalog, FastPlusPlus, Greedy
 from lesstests.select.filling import FewestRequests, FillingRule, FillPool, FloorFill
 from lesstests.select.named import NamedSuite, NamedSuites
+from lesstests.select.prerequisites import Prerequisites
 from lesstests.select.selection import (
     Budget,
     CoverageMatrix,
@@ -157,6 +158,7 @@ class SelectionStudy:
         filling_rule: type[FillingRule] = FewestRequests,
         parameter_values: bool = False,
         traffic: TrafficCoverage | None = None,
+        prerequisites: Prerequisites | None = None,
     ) -> None:
         """Set up the study. With `passing_only`, every suite uses tests that passed alone.
 
@@ -188,12 +190,15 @@ class SelectionStudy:
         self._coverage = coverage
         self._restcov = restcov
         self._budgets = budgets
+        self._prerequisites = prerequisites
+        if prerequisites and (draws or filling_rule is not FewestRequests):
+            raise ValueError("Prerequisites support Selected only with zero draws and fewest-requests")
         self._draws = draws
         self._seed = seed
         self._passing_only = passing_only
         self._code = code
         self._filling_rule = filling_rule
-        self._baselines = tuple(baselines)
+        self._baselines = () if prerequisites else tuple(baselines)
         self._traffic = traffic
         self._parameter_values = parameter_values
 
@@ -210,7 +215,10 @@ class SelectionStudy:
         records = self._recording.records_for_coverage()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
-        matrix = CoverageMatrix(self._picking, requests, pool, self._traffic)
+        needs = self._prerequisites
+        if needs:
+            pool = needs.eligible(pool)
+        matrix = CoverageMatrix(self._picking, requests, pool, self._traffic, needs.edges(pool) if needs else ())
         rule = self._filling_rule(
             FillPool(matrix, self._picking, requests, {r.test: r for r in records}, self._recording, self._seed)
         )
@@ -335,6 +343,12 @@ class SelectionStudy:
             "versions": [suite.to_dict(full) for suite in suites],
             "named": [suite.to_dict(full) for suite in named],
         }
+        if needs := self._prerequisites:
+            result["prerequisites"] = needs.to_dict()
+            for entry, version in zip(result["versions"], suites, strict=True):
+                entry["failed_alone"] = needs.count(version.tests)
+            for entry, pick in zip(result["named"], named, strict=True):
+                entry["failed_alone"] = needs.count(pick.tests)
         out.mkdir(parents=True, exist_ok=True)
         (out / "selection.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
         report = StudyReport(result)
@@ -357,7 +371,9 @@ class CoverStudy:
         self._restcov = restcov
         self._code = code
 
-    def run(self, out: Path, options: CoverOptions, passing_only: bool) -> None:
+    def run(
+        self, out: Path, options: CoverOptions, passing_only: bool, prerequisites: Prerequisites | None = None
+    ) -> None:
         """Write the chosen tests and verify their joined coverage against RESTCov.
 
         Raises:
@@ -366,7 +382,7 @@ class CoverStudy:
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
         original = (self._coverage, self._recording.records_for_coverage())
-        plan = VersionPlanner(api, original, self._recording.failures()).plan(options, passing_only)
+        plan = VersionPlanner(api, original, self._recording.failures()).plan(options, passing_only, prerequisites)
         selected = plan.versions[1]
         SelectionLogs.prepare(out)
         logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
@@ -410,15 +426,19 @@ class StudyReport:
         columns = [*(self._LABELS[criterion] for criterion in shown), "All", "Requests"]
         keys = [*(criterion.value for criterion in shown), "all"]
         full = [str(self._result["full"][key]) for key in keys] + [str(self._result["requests"])]
+        comparison = (
+            "Selected includes the listed prerequisites in each budget. Check execution order before running."
+            if "prerequisites" in self._result
+            else f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
+            "Length matched random keeps the same number of tests at each exact request count as Selected."
+            + self._baseline_notes()
+        )
         lines = [
             "# Coverage lost per budget",
             "",
             f"{self._result['tests']} tests, of which {self._result['pool']} could be picked. "
             "The full suite row counts the items the suite covers. Every other row counts the items that version "
-            "loses against the full suite. Requests counts what the kept tests send. "
-            f"Random shows the mean over {self._result['draws']} draws, with the lowest and highest draw. "
-            "Length matched random keeps the same number of tests at each exact request count as Selected."
-            + self._baseline_notes(),
+            f"loses against the full suite. Requests counts what the kept tests send. {comparison}",
             "",
             f"Selected filling rule: {self._result.get('filling_rule', 'fewest-requests')}. {self._program}",
             "",
@@ -441,6 +461,10 @@ class StudyReport:
                 lines.append(f"| {label} | {selected['kept']} | {name} | " + " | ".join(spread) + " |")
         if self._result.get("named"):
             lines += ["", *NamedSuites.table(self._result["named"], {key: self._LABELS[key] for key in shown})]
+        if "prerequisites" in self._result:
+            lines += ["", "## Kept tests that did not pass alone", "", "| Pick | Tests |", "|---|---:|"]
+            lines += [f"| {label} | {version['failed_alone']} |" for label, version, _ in self._by_budget()]
+            lines += [f"| {v['suite']} | {v['failed_alone']} |" for v in self._result["named"]]
         if self._result.get("red", {}).get("items") or "traffic" in self._result:
             lines += ["", *self._red_table()]
         if self.has_code:
@@ -460,7 +484,12 @@ class StudyReport:
         lines = [
             "## What the red tests show",
             "",
-            "A red test did not pass alone. The second column counts the RESTCov items of the full suite that no "
+            (
+                "A red test did not pass in the recording. "
+                if "prerequisites" in self._result
+                else "A red test did not pass alone. "
+            )
+            + "The second column counts the RESTCov items of the full suite that no "
             "passing test reaches. Every row counts what that version keeps.",
             "",
             "| Budget | Kept | Version | " + " | ".join(columns) + " |",
