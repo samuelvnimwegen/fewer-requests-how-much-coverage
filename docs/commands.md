@@ -225,6 +225,7 @@ When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` fo
 Only a complete new recording appears at the original path.
 
 `watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+See [My tests have a fixed address](fixed-address.md) if you cannot change the URL in the tests.
 
 ```bash
 uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili

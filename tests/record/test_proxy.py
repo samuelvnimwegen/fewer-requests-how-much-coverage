@@ -87,6 +87,50 @@ def _raw(port: int, data: bytes) -> bytes:
     return answer
 
 
+def test_plain_connect_keeps_the_fixed_upstream_and_records_only_inner_requests(upstream: Address) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy, socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        other.setblocking(False)
+        destination = f"127.0.0.1:{other.getsockname()[1]}"
+        # Send everything at once so the request after CONNECT can already be buffered.
+        answer = _raw(
+            proxy.port,
+            (
+                f"CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n"
+                f"GET http://{destination}/a?q=1 HTTP/1.1\r\nHost: {destination}\r\n\r\n"
+                f"POST /b HTTP/1.1\r\nHost: {destination}\r\nContent-Length: 3\r\nConnection: close\r\n\r\ncat"
+            ).encode(),
+        )
+        assert answer.startswith(b"HTTP/1.1 200 Connection Established\r\n\r\nHTTP/1.1 200")
+        assert b"GET /a?q=1 " in answer
+        assert answer.endswith(b"POST /b cat")
+        with pytest.raises(BlockingIOError):
+            other.accept()
+        exchanges, errors = proxy.log.take()
+    assert errors == []
+    assert [row.request.target for row in exchanges] == ["/a?q=1", "/b"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"host HTTP/1.1",
+        b"host:0 HTTP/1.1",
+        b"host:65536 HTTP/1.1",
+        b"host:80/path HTTP/1.1",
+        b"host:80 HTTP/1.1\r\nContent-Length: 1",
+        b"host:80 HTTP/1.1\r\nTransfer-Encoding: chunked",
+        b"host:80 HTTP/1.1\r\n\r\nCONNECT x:2 HTTP/1.1",
+    ],
+)
+def test_plain_connect_rejects_bad_authorities_bodies_and_nested_tunnels(upstream: Address, payload: bytes) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        answer = _raw(proxy.port, b"CONNECT " + payload + b"\r\n\r\n")
+        assert b"HTTP/1.1 400" in answer
+        assert proxy.log.take() == ([], [])
+
+
 def test_ipv6_listener_and_upstream_use_the_same_address_family() -> None:
     class Ipv6Api(ThreadingHTTPServer):
         address_family = socket.AF_INET6

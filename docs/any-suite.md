@@ -386,8 +386,8 @@ can send traffic to the same proxy, which forwards everything to one server.
 Merge the options into an existing `argLine` if needed.
 
 **Micronaut.** In the first application guide with Micronaut Platform 5.2.0 and
-Netty HttpClient I found no setting that redirected `@Client("/")`. The Netty
-proxy tried CONNECT and got 501. I changed the annotation to
+Netty HttpClient I found no setting that redirected `@Client("/")`. The [fixed address guide](fixed-address.md) explains how to use Netty CONNECT
+for plain HTTP. For a configurable client URL, I changed the annotation to
 `@Client("${api.url:/}")` and used these options.
 
 ```bash
