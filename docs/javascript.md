@@ -51,6 +51,7 @@ lesstests join --run run
 Continue at `reduce` in [Check the pick](#check-the-pick). Use the same test files each time.
 
 * I ran Node 22.23.5 with Mocha 11.8.2, Jest 30 and Vitest 4.1.12.
+  I also ran Jest 29.7.0, Vitest 3.2.7 and Mocha 10.8.2 on Node 22.23.5, and Mocha 11.8.2 on Node 24.19.0.
   Older Node versions can lack the HTTP diagnostics events.
 * This records HTTP/1 between a Node client and a server in the same worker, including
   random ports, Supertest 7.3.2, chai-http 5.2.1 and built in fetch. Fastify 5.12.10
