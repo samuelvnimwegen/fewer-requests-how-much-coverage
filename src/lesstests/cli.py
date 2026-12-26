@@ -135,11 +135,11 @@ class JaCoCoOption:
         Returns:
             The code coverage, or None when the recording has none.
         """
+        if not recording.has_code_coverage:
+            return None
         from lesstests.coverage.code import RecordingCode
         from lesstests.subject.subjects import SUBJECTS
 
-        if not recording.has_code_coverage:
-            return None
         subject = SUBJECTS[recording.meta()["subject"]]
         code = RecordingCode.of(recording, cls.jacoco(args), subject.server_code)
         if check and code is not None:
