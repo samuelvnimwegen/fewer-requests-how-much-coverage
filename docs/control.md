@@ -124,34 +124,48 @@ the request, so only the synchronous hook determines ownership.
 ### Go handlers without a network server
 
 When a test calls `ServeHTTP` with `httptest.NewRecorder()`, skip the proxy and
-control port. Install the same Go hook as above. Keep `defer lessTests(t)()`
-at the start of each leaf test. Replace `handler.ServeHTTP(w, req)` with
-`lessTestsServeHTTP(t, handler, w, req)`. You can do both in a shared helper.
+control port. Install the same Go hook as above. Put `defer lessTests(t)()`
+once at the start of each leaf test. In the request helper, replace
+`handler.ServeHTTP(w, req)` with `lessTestsServeHTTP(t, handler, w, req)`.
+The hook marks the test once, while the wrapper records each request.
 
 ```go
 func TestPet(t *testing.T) {
     defer lessTests(t)()
+    checkPet(t, "/pets")
+    checkPet(t, "/pets/1")
+}
+
+func checkPet(t *testing.T, path string) {
+    t.Helper()
     w := httptest.NewRecorder()
-    req := httptest.NewRequest("GET", "/pets/1", nil)
+    req := httptest.NewRequest("GET", path, nil)
     lessTestsServeHTTP(t, handler, w, req)
     if w.Code != 200 { t.Error(w.Code) }
 }
 ```
 
 Use the handler your test already has. Import `net/http/httptest` and `testing`.
-If the shared helper is in an imported test support package, install the hook
-there and rename the new file to `lesstests.go`. Go excludes files ending in
+If the helper is in an imported support package, install a second copy of the hook
+there and rename that copy to `lesstests.go`. Go excludes files ending in
 `_test.go` from imports. Run the following in the package containing the tests.
 
 ```sh
-python -m lesstests.suite.go --record run/suite.jsonl --run '^TestPet'
-lesstests reduce --recording run/suite.jsonl --out pick
+python -m lesstests.suite.go --record run/suite.jsonl
+```
+
+This records the whole package. Check the printed test count before you reduce.
+Adding a filter such as `--run '^TestPet'` to the recording command leaves out
+every test whose name does not match. Repair only sees the recorded tests.
+
+```sh
+lesstests reduce --recording run/suite.jsonl --out pick &&
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
     --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
 ```
 
-Omit `--run` to run the package. Mark all selected leaf tests and wrap every
-dispatch you want counted. The hook uses the full test name, including subtests.
+Mark all selected leaf tests and wrap every dispatch you want counted.
+The hook uses the full test name, including subtests.
 The command checks the final Go results and refuses failed runs, missing marks,
 `t.Parallel` and an existing destination. Use serial calls and a fresh recorder
 per request. Recording buffers the upload before calling the handler, so use
