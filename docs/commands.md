@@ -474,6 +474,49 @@ It prints the requests per place, the share that hooks around a test sent and on
 
 [Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
 
+## looks
+
+Find changes to API answers that make one test fail. After the [quick start](quick-start.md), run
+
+```bash
+lesstests looks --recording run/suite.jsonl --out observed \
+    --run 'python -m pytest -q {tests} --junitxml={report}'
+cat observed/looks.md
+```
+
+The counter tests read the port from `API_PORT`. Use `--port-env NAME` for another name or
+`--url-env BASE_URL` for a full HTTP URL. The runner must use this address for every API call.
+Use the same `--run`, `--ids`, `--cwd`, `--timeout` and report options as [repair](#repair).
+For example, the JavaScript helper takes `--ids junit` and
+`--run 'node "$JS" mocha --file {file} --report {report}'`.
+
+By default a local service gives each test its recorded answers. It guesses JSON or plain text
+and lacks the original headers, including cookies and redirect targets. For tests that need these,
+add `--upstream 8000` to forward to a running test API. **This repeats real writes.** Use a disposable
+server and `--before './reset-api'` to reset it before each run. Point the reset command directly at
+the server. The address given to the tests leads through the proxy.
+
+1. Only passing tests with requests enter. Each must pass alone twice with unchanged answers.
+   A mismatch, a failure, a skip, an error or a missing report excludes that test.
+2. Both modes require the same requests in order, matching method, path, sorted query parts
+   and body bytes after gzip decoding. Live replies must have the recorded status.
+   A random input, a changed id used later or an early stop can cause **replay diverged**.
+   Such a run never counts as a check, even if the test failed.
+3. Each run changes one answer. It tries a status, wrong values, missing fields, empty lists
+   and an empty body for nonempty bodies the JSON editor cannot read. A path through an array
+   changes all matching elements together. The tool tries groups of fields at one depth and splits
+   failing or diverging groups in half. Only a failure on a single change counts.
+4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
+   order while it can reserve a first change for each. It takes turns among those tests until the
+   budget runs out. Passing groups may hide checks when changes cancel each other out.
+
+The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
+exclusions, changes left untried and the answer number, operation, status, path and change for each
+failure. A null path component stands for an array position. An empty path means the whole answer.
+An XML error, skip or unexpected test makes the result unusable. A failure can still come from setup,
+parsing or a flaky test. Even a passing test can check something the change missed.
+Keep reports and logs private, just like the recording.
+
 ## repair
 
 A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.

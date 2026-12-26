@@ -427,6 +427,15 @@ class ResponseFaults:
         self.status = FaultFamily(operation, query.get("command", [None])[0], exchange.response.status, (), "status")
         self.exchange = exchange
 
+    @staticmethod
+    def changed_status(status: int) -> HTTPStatus:
+        """Switch between success and failure.
+
+        Returns:
+            The status to send instead.
+        """
+        return HTTPStatus.BAD_REQUEST if 200 <= status < 300 else HTTPStatus.OK
+
     def candidates(self, document: JsonDocument) -> Iterator[Candidate]:
         """Group concrete locations by operation and folded path.
 
@@ -504,7 +513,7 @@ class ProxyFault:
             if faults.status == self._whole:
                 if not self._family.allows(exchange):
                     return response
-                status = HTTPStatus.BAD_REQUEST if 200 <= response.status < 300 else HTTPStatus.OK
+                status = faults.changed_status(response.status)
                 self._hit = FaultHit(exchange, (Edit((), str(response.status), str(status.value)),))
                 return response if self.observe else replace(response, status=status.value, reason=status.phrase)
             document = JsonDocument.read(exchange, exact=self._family.rule is not None)

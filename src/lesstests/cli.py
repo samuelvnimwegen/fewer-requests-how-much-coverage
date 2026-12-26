@@ -1304,6 +1304,53 @@ class AnswersCommand:
             raise SystemExit(3)
 
 
+class LooksCommand:
+    """Find changes to API responses that make a test fail."""
+
+    name = "looks"
+    help = "run each test against changed answers and report which changes make it fail"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, runner, service and limits."""
+        from lesstests.repair.runner import ID_STYLES
+
+        parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl written by join")
+        parser.add_argument("--out", type=Path, required=True, help="new folder for results and runner logs")
+        parser.add_argument(
+            "--run", required=True, help="as in repair, run {tests} or {file} and write {report} or {reports}"
+        )
+        parser.add_argument("--cwd", type=Path, help="folder for the runner")
+        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest")
+        parser.add_argument("--max-runs", type=BenchCommand.at_least_one, default=200, help="total run limit (200)")
+        parser.add_argument("--timeout", type=float, help="seconds allowed per command")
+        parser.add_argument("--upstream", type=WatchCommand.address, help="use a live test API instead of replay")
+        parser.add_argument("--before", help="reset command before each run")
+        target = parser.add_mutually_exclusive_group()
+        target.add_argument("--port-env", default="API_PORT", help="variable for the port (default API_PORT)")
+        target.add_argument("--url-env", help="variable for the HTTP base URL instead of a port")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the tests and report the changes that they notice.
+
+        Raises:
+            SystemExit: If a reset command failed or the recording is invalid.
+        """
+        from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.suite.looks import Looks
+        from lesstests.suite.replay import Replay
+
+        runner = CommandRunner(
+            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+        )
+        study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
+        try:
+            study.run(args.recording, args.out)
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from error
+        except (KeyError, TypeError) as error:
+            raise SystemExit("Expected suite.jsonl from lesstests join.") from error
+
+
 class RepairCommand:
     """Run a picked list alone and add back the dropped tests it needs."""
 
@@ -1386,6 +1433,7 @@ COMMANDS: tuple[Command, ...] = (
     CasesCommand(),
     HooksCommand(),
     AnswersCommand(),
+    LooksCommand(),
     RepairCommand(),
 )
 
@@ -1403,7 +1451,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"auto", "watch", "join", "reduce", "repair"}:
+    if args.command not in {"auto", "watch", "join", "reduce", "looks", "repair"}:
         command.run(args)
         return
     try:
