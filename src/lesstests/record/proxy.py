@@ -304,6 +304,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     raw_requestline: bytes
     # Headers and body are separate writes. Waiting for the header ACK stalls persistent clients.
     disable_nagle_algorithm = True
+    _stream: _Stream | WebSocketPipe | None = None
 
     @property
     def _proxy(self) -> _LoggingServer:
@@ -349,7 +350,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
 
     def handle_one_request(self) -> None:
         """Release a stream after its exchange has been recorded."""
-        self._stream: _Stream | WebSocketPipe | None = None
+        self._stream = None
         self._accepted = False
         try:
             # The standard server hangs up on an empty line before a request (RFC 9112, 2.2).
