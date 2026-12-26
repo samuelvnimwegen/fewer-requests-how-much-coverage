@@ -10,9 +10,10 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `tests/` | One JSON file per test with its outcome, run time and every exchange |
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
-| `coverage/coverage.json` | The coverage items of every test and of the whole suite |
-| `selection/report.md` | RESTCov items lost per budget for Selected and each baseline, the regression and smoke suites and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
-| `selection/selection.json` | Every smaller suite with its tests, items and requests under `versions`, the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` when FAST++ ran |
+| `coverage/coverage.json` | The coverage items of every test and of the whole suite, under RESTCov's seven criteria, with the documented total of each |
+| `coverage/parameter-values.json` | Made by `coverage`. The parameter value items of every test, the documented total, the sha256 of the API description and the paths the counter could not split |
+| `selection/report.md` | Items lost under each criterion per budget for Selected and each baseline, the regression and smoke suites and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline |
+| `selection/selection.json` | Every smaller suite with its tests, items reached (`covered`) and lost (`lost`) per criterion and requests under `versions`, the regression and smoke suites under `named`, and the text FAST++ read under `fast_text` when FAST++ ran. `parameter_values` says whether Selected used parameter values. |
 
 With code coverage it also holds:
 
@@ -45,12 +46,49 @@ The plan folder holds `meta.json`, which names the recording's project copy for 
 
 `faults --out` writes a JSON array with the family and receiver IDs in each row. `fault-plan --out` writes the ordered schedule plus counts and time estimates for the full plan and its first 20 families.
 
+A family in the plan may have a `rule` key that limits it to one case. A family without that key covers every reply at its location, and a plan written before rules existed loads unchanged. Only a missing key means no rule. A rule that is empty, has two kinds or has an unknown kind stops the load. `fault-plan` draws no rules yet, so a rule is added to the plan file by hand.
+
+| Rule in the plan | What it allows |
+|---|---|
+| `"rule": {"request": {"amount": 1000, "fixed": true}}` | Replies to requests whose JSON body has every one of these top level values |
+| `"rule": {"true_value": "loan.active"}` | Replies in which the changed field has this value before the change |
+
 | Path in the `fault-run --out` folder | What it holds |
 |---|---|
-| `kills.json` | The planned family count, receiver limit and one row per completed family. Each row gives the family, IDs of tests with confirmed catches, the verdict and the name of its evidence file. |
+| `kills.json` | The planned family count, receiver limit and one row per completed family. Each row gives the family with its rule, IDs of tests with confirmed catches, the verdict, `changed_answers` and the name of its evidence file. |
 | `family-1.json`, `family-2.json`, … | A checkpoint for each family, keyed by test ID. Each pair includes its healthy control and, when run, the changed reply's edits, receipt, outcome and any repeat. |
 | `identity.json` | The fingerprint used to check whether the run can resume |
 
 A pair marked **not applied** had no usable healthy control or no confirmed delivery of the changed reply in the test method. **Unresolved** means the available evidence can't decide the result, for example when a catch doesn't repeat. A family with no confirmed catch is unresolved if all controls were excluded or any remaining pair lacks a clear pass.
 
+`changed_answers` counts the sampled tests in whose first fault run the proxy changed a reply and wrote it to the client in full. It does not ask for a receipt from the test, so a pair can count here and still be **not applied**. The repeat runs that confirm a catch are not counted. The proxy changes one reply per run, so the count is at most the number of sampled tests. A test whose healthy control was excluded has no fault run and adds nothing. A count of 0 means the proxy sent no changed reply for this family, for example because its rule fitted no reply on this run or no sampled test called the operation. Such a family is unresolved and says nothing about what the tests check.
+
 **Not caught by the sampled tests** means at least one usable pair received the change and every pair left after control exclusions passed. Excluded and untried receivers are still unknown.
+
+## The frame file
+
+Every exchange that `record` stores has `sent_ns`, the wall clock time in nanoseconds the proxy got the request. A frame file says when each test body and hook ran on the same clock. It holds one JSON object per line, one line per finished frame.
+
+| Field | What it holds |
+|---|---|
+| `kind` | `body`, `before-test`, `after-test`, or `shared` for a class or module fixture |
+| `hook` | The hook or fixture, such as `pkg.Ext#beforeEach`, and empty for a body |
+| `test` | The test id, and empty for a shared fixture |
+| `group` | The test class or module |
+| `start_ns` and `end_ns` | When the frame started and ended |
+| `thread` | The thread it ran on, which may be left out |
+
+Every field but `thread` must be there, the times as whole numbers and the rest as text. The reader stops at the first line that breaks this and names it.
+
+`hooks --out` writes one JSON object.
+
+| Key | What it holds |
+|---|---|
+| `requests` | All requests of the recording |
+| `near_edge` and `margin_ms` | The requests within `margin_ms` of any frame edge |
+| `places` | The requests per place, `outside` included |
+| `hook_share` | The part of all requests that hooks around a test sent, as a fraction between 0 and 1 |
+| `hooks` | One row per hook of each class or module with its `kind`, `group`, `hook`, `calls` and `requests` |
+| `candidates` | The rows of `hooks` around a test with at least one request |
+
+A fixture that sets up and tears down counts two calls.

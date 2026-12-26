@@ -49,3 +49,11 @@ I rewrote the scope after the first review and went through every comment in the
 ## The tool
 
 This repository also holds `lesstests`, the tool I'm building for the thesis. It records a REST API test suite through a proxy and cuts it down by black box coverage. The code is on the `development` branch, and [its documentation](https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/development/docs) explains how it works.
+
+## Data and replication
+
+Use the Python environment in the [replication guide](replication/README.md) to count the local suites.
+
+```bash
+python replication/scripts/audit.py scope
+```

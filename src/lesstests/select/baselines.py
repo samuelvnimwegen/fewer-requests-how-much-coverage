@@ -27,7 +27,7 @@ class Baseline(Protocol):
     # A baseline that gives the same suite for every seed is drawn once.
     seeded: bool
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick from the same pool as Selected.
 
         Returns:
@@ -42,7 +42,7 @@ class UniformRandom:
     name = "random"
     seeded = True
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Sample without replacement.
 
         Returns:
@@ -57,7 +57,7 @@ class LengthMatchedRandom:
     name = "length-matched-random"
     seeded = True
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Match the number of tests Selected picked at each length.
 
         Returns:
@@ -83,7 +83,7 @@ class Greedy:
     name = "greedy"
     seeded = False
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick as many tests as Selected. The seed changes nothing.
 
         Returns:
@@ -91,7 +91,7 @@ class Greedy:
         """
         return sorted(self.order(matrix, len(selected)))
 
-    def order(self, matrix: CoverageMatrix, size: int) -> list[JavaTest]:
+    def order(self, matrix: CoverageMatrix[JavaTest], size: int) -> list[JavaTest]:
         """Take tests until the size is reached.
 
         When no test adds an item, the reached items are forgotten and the rule goes on over the tests left.
@@ -99,9 +99,9 @@ class Greedy:
         Returns:
             The tests in the order they were taken.
         """
-        return list(islice(self._steps(matrix, self._wanted(matrix, frozenset(Criterion)), again=True), size))
+        return list(islice(self._steps(matrix, self._wanted(matrix, frozenset(Criterion.restcov())), again=True), size))
 
-    def cover(self, matrix: CoverageMatrix, criteria: Container[Criterion]) -> list[JavaTest]:
+    def cover(self, matrix: CoverageMatrix[JavaTest], criteria: Container[Criterion]) -> list[JavaTest]:
         """Take tests until every item of the given criteria that the pool reaches is reached.
 
         Returns:
@@ -110,7 +110,7 @@ class Greedy:
         return sorted(self._steps(matrix, self._wanted(matrix, criteria), again=False))
 
     @staticmethod
-    def _wanted(matrix: CoverageMatrix, criteria: Container[Criterion]) -> frozenset[int]:
+    def _wanted(matrix: CoverageMatrix[JavaTest], criteria: Container[Criterion]) -> frozenset[int]:
         """Number the RESTCov items of the criteria. Any other kind of item in the matrix never counts.
 
         Returns:
@@ -123,7 +123,7 @@ class Greedy:
         )
 
     @staticmethod
-    def _steps(matrix: CoverageMatrix, wanted: frozenset[int], again: bool) -> Iterator[JavaTest]:
+    def _steps(matrix: CoverageMatrix[JavaTest], wanted: frozenset[int], again: bool) -> Iterator[JavaTest]:
         """Take one test per step. Without `again` the steps end when no test adds a wanted item.
 
         Yields:
@@ -223,7 +223,7 @@ class FastPlusPlus:
         # Rounding turns float noise between equal vectors into a true zero, so a twin of a taken test is never drawn.
         return np.round(np.maximum(squares[:, None] + squares[None, :] - 2 * products, 0), 9)
 
-    def draw(self, matrix: CoverageMatrix, selected: list[JavaTest], seed: int) -> list[JavaTest]:
+    def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick as many tests as Selected.
 
         Returns:

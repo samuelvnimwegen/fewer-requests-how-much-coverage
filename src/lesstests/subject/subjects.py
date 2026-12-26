@@ -1,13 +1,16 @@
 """The APIs of the study: where their suites live and how a run reaches each one."""
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.cases.origins import Origins, RunIds
 from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
 from lesstests.record.proxy import Address, InterceptingProxy, Proxy, RecordingProxy
 from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
+from lesstests.subject.fineract_cases import FineractOrigins
 from lesstests.subject.java import (
     BuiltProject,
     ClassNameFromFile,
@@ -25,6 +28,7 @@ from lesstests.subject.java import (
     SuiteFinder,
     TestNgLauncher,
 )
+from lesstests.subject.lane import Lane
 from lesstests.subject.service import (
     ContainerSpec,
     DatabaseService,
@@ -227,6 +231,11 @@ class Subject(Protocol):
         ...
 
     @property
+    def case_origins(self) -> Callable[[], Origins]:
+        """Makes the class that says where the values of a request came from, for `cases`."""
+        ...
+
+    @property
     def server_code(self) -> ServerCode | None:
         """What JaCoCo measures of the server, or None when the tool can't run the server, like a live API."""
         ...
@@ -278,6 +287,9 @@ class Runners:
         """
         timeouts = subject.timeouts
         launcher = subject.toolchain.launcher()
+        if isinstance(subject, LocalSubject) and isinstance(project, MavenProject) and Lane.current().number:
+            # A fault run writes its flags into this properties dict for every trial, so the dict must stay shared.
+            settings = replace(settings, classpath=(*settings.classpath, project.compile_listener(output)))
         return JvmRunner(project, output, timeouts.test, settings, launcher, timeouts.suite)
 
 
@@ -319,6 +331,7 @@ class ServerAgent:
         code = subject.server_code
         if code is None:
             raise ValueError(f"{subject.name} has no JVM server the tool can attach JaCoCo to")
+        code = replace(code, port=Lane.current().port(code.port))
         return code.container(container, jacoco), code.agent(jacoco, container.image)
 
 
@@ -337,6 +350,7 @@ class LocalSubject:
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
     redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
@@ -362,9 +376,19 @@ class LocalSubject:
             The connection.
         """
         container, code = ServerAgent.attach(self, self.container, jacoco)
-        service = DockerService(container, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        return Connection(service, proxy, JvmSettings(env=dict(env)), code)
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        service = DockerService(container, lane.port(self.service_port), lane.name(f"lesstests-{self.name}"))
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
+        settings = JvmSettings(env=dict(env))
+        if lane.number:
+            settings = settings.merged(
+                JvmSettings(
+                    properties={"lesstests.proxy.host": listen.host, "lesstests.proxy.port": str(listen.port)},
+                    listeners=(MavenProject.LISTENER,),
+                )
+            )
+        return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:
         """The image the container runs.
@@ -394,6 +418,7 @@ class LiveSubject:
     toolchain: Toolchain = field(default_factory=MavenTestNg)
     reset_policy: ResetPolicy = field(default_factory=EveryTest)
     timeouts: Timeouts = field(default_factory=Timeouts)
+    case_origins: Callable[[], Origins] = RunIds
     redo_skipped: int = 0
 
     TRUSTSTORE_PASSWORD = "lesstests"
@@ -435,9 +460,12 @@ class LiveSubject:
         missing = [name for name in self.required_env if not env.get(name)]
         if missing:
             raise ValueError(f"{self.name} needs {', '.join(missing)}. Pass them with --env-file")
-        authority = CertificateAuthority.load_or_create(self.ca_folder)
-        truststore = authority.java_truststore(self.ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
-        proxy = InterceptingProxy(self.listen, authority, self.passthrough)
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        ca_folder = self.ca_folder.with_name(lane.name(self.ca_folder.name))
+        authority = CertificateAuthority.load_or_create(ca_folder)
+        truststore = authority.java_truststore(ca_folder / "truststore.p12", self.TRUSTSTORE_PASSWORD)
+        proxy = InterceptingProxy(listen, authority, self.passthrough)
         settings = proxy.jvm_settings(truststore, self.TRUSTSTORE_PASSWORD).merged(JvmSettings(env=dict(env)))
         return Connection(RemoteService(self.host), proxy, settings)
 
@@ -489,6 +517,7 @@ class ServerSubject:
     timeouts: Timeouts = field(default_factory=Timeouts)
     restcov_base_path: str | None = None
     server_code: ServerCode | None = None
+    case_origins: Callable[[], Origins] = RunIds
     redo_skipped: int = 0
 
     def spec_path(self, source: Path, copy: Path) -> Path:
@@ -512,11 +541,25 @@ class ServerSubject:
 
         Returns:
             The connection.
+
+        Raises:
+            ValueError: If a lane above zero is set and `env` points the tests at another address.
         """
         app, code = ServerAgent.attach(self, self.app, jacoco)
-        service = DatabaseService(app, self.database, self.service_port, f"lesstests-{self.name}")
-        proxy = RecordingProxy(self.listen, service.address, self.timeouts.request)
-        settings = JvmSettings(env=dict(env), public_env={**self.address.env(self.listen), **self.test_env})
+        lane = Lane.current()
+        listen = replace(self.listen, port=lane.port(self.listen.port))
+        address = self.address.env(listen)
+
+        # The secret env wins over the public one in the test JVM, so a stale port there would reach another lane.
+        clash = sorted(key for key in address if lane.number and env.get(key, address[key]) != address[key])
+        if clash:
+            raise ValueError(f"LESSTESTS_LANE={lane.number} sets {', '.join(clash)}, so the env file must not")
+        name = f"lesstests-{self.name}"
+        service = DatabaseService(
+            app, self.database, lane.port(self.service_port), lane.name(name), db_name=lane.name(f"{name}-db")
+        )
+        proxy = RecordingProxy(listen, service.address, self.timeouts.request)
+        settings = JvmSettings(env=dict(env), public_env={**address, **self.test_env})
         return Connection(service, proxy, settings, code)
 
     def meta(self) -> dict[str, Any]:
@@ -682,6 +725,7 @@ FINERACT = ServerSubject(
     server_code=ServerCode(
         "org.apache.fineract", ("/app/classes", "/app/libs/fineract-*.jar"), port=8093, idle_seconds=16 * 60.0
     ),
+    case_origins=FineractOrigins,
 )
 
 SUBJECTS: dict[str, Subject] = {

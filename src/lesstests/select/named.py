@@ -48,12 +48,14 @@ class NamedSuites:
     """
 
     TARGETS: dict[str, frozenset[Criterion]] = {
-        "regression": frozenset(Criterion),
+        "regression": frozenset(Criterion.restcov()),
         "smoke": frozenset({Criterion.OPERATION}),
     }
     _VERSIONS = {CoverageSelector.name: "Selected", Greedy.name: "Greedy"}
 
-    def __init__(self, matrix: CoverageMatrix, coverage: SuiteCoverage, requests: dict[JavaTest, int]) -> None:
+    def __init__(
+        self, matrix: CoverageMatrix[JavaTest], coverage: SuiteCoverage, requests: dict[JavaTest, int]
+    ) -> None:
         """Keep the eligible pool."""
         self._matrix = matrix
         self._coverage = coverage
@@ -91,7 +93,7 @@ class NamedSuites:
         lines = [
             "## Regression and smoke suites",
             "",
-            "The regression suite is the fewest tests that keep every item the eligible tests reach. The smoke suite "
+            "The regression suite is the fewest tests that keep every RESTCov item the pool reaches. The smoke suite "
             "is the fewest tests that keep every operation they reach. Selected finds them with the exact program. "
             + ("Greedy stops adding tests when the set is reached. " if greedy else "")
             + "The item columns count what the suite loses against the full suite.",
