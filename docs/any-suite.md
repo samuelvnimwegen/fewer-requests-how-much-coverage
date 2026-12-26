@@ -88,6 +88,33 @@ The tool splits the path before decoding each segment. It keeps empty segments, 
 
 The rule works from the root down, so a variable found at one depth shapes the parents below it. It can both merge two operations and split one. It is a guess from traffic, so read the operations it names before trusting a pick on a new suite.
 
+### Operations from a description
+
+```bash
+lesstests reduce --recording run/suite.jsonl --openapi openapi.json --out pick
+```
+
+Give `--openapi` a local OpenAPI 3 or Swagger 2 file in JSON or YAML. The tool uses
+the paths and methods in the file. It does not check parameter types or follow
+links to other path definitions. The other items still come from the recording.
+
+* A fixed path like `/pets/findByStatus` wins over `/pets/{id}`. Among templates,
+  more fixed text wins, then fewer variables. Each variable needs at least one
+  character. A segment can hold several, as in `/files/{name}.{ext}`.
+  An encoded slash stays in its segment and a final slash counts.
+* The server path or Swagger `basePath` must match too. Server variables use their
+  defaults. Use `--base-path /api/v2` to replace the prefix, or `--base-path /` to
+  clear it. For example, use the latter if a proxy removed the prefix.
+* The tool keeps the guess for a missing method, a path it cannot match or a tie
+  between paths. The printed report and the `routes` entry in `reduction.json`
+  give counts and call numbers for both sources. Call 1 is the first request
+  after the head, including calls of tests outside the pool.
+* For absolute URLs the tool checks the server host and keeps different origins
+  separate. With several origins and no host in the file, it guesses the routes
+  of absolute URLs. A path without a host forms its own group. The report warns
+  when a match has no host to check. This includes recordings from `watch`.
+  Record services separately if they share paths and the recording omits hosts.
+
 ## reduce
 
 ```bash
@@ -98,6 +125,8 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 |---|---|
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
+| `--openapi` | Optional OpenAPI 3 or Swagger 2 file |
+| `--base-path` | Replace the server path from `--openapi` |
 | `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.

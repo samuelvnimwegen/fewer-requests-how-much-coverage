@@ -9,6 +9,7 @@ from typing import Any
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.openapi import OpenApiRoutes
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,10 +37,10 @@ class SuitePicker:
     no pick could ever want it.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(self, recording: SuiteRecording, openapi: OpenApiRoutes | None = None) -> None:
         """Read the items and build the pool."""
         self.recording = recording
-        self.traffic = TrafficItems(recording)
+        self.traffic = TrafficItems(recording, openapi)
         counts = recording.requests
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
@@ -95,6 +96,8 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if isinstance(self.traffic.shapes, OpenApiRoutes):
+            summary["routes"] = self.traffic.shapes.summary()
         (out / "reduction.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
         return summary
 
@@ -126,6 +129,8 @@ class ReductionReport:
                 f"| {budget} | {self._share(pick['tests'], pool)} | {self._share(pick['requests'], requests)} "
                 f"| {self._share(kept, items)} |"
             )
+        if "routes" in self.summary:
+            lines.extend(OpenApiRoutes.report(self.summary["routes"]))
         return "\n".join(lines) + "\n"
 
     @staticmethod

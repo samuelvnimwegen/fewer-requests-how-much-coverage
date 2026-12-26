@@ -249,7 +249,7 @@ With `--passing-only` no red test can be picked, so no disagreement is kept, in 
 
 ## reduce
 
-`reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).
+`reduce` picks from a recording of a suite in any framework. An API description is optional. Its options, input file and output are on [Suites of any framework](any-suite.md).
 
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced

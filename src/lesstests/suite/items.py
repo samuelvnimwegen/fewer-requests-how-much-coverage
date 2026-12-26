@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, Request
 from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
 
 
@@ -83,15 +84,15 @@ class ItemSet:
 
 
 class TrafficItems:
-    """Give every test its items, from its own requests and with no API description.
+    """Give every test its items, from its own requests.
 
     An item starts with the name of its family, like `("status", "GET /pets/{id}", "404")`.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(self, recording: SuiteRecording, openapi: OpenApiRoutes | None = None) -> None:
         """Learn the route shapes from the whole recording."""
         self.recording = recording
-        self.shapes = RouteShapes.learn(recording.calls)
+        self.shapes = openapi or RouteShapes.learn(recording.calls)
 
     @cached_property
     def per_test(self) -> dict[str, ItemSet]:

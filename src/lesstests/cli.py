@@ -669,12 +669,14 @@ class ReduceCommand:
     """Pick a smaller suite from a recording of any framework."""
 
     name = "reduce"
-    help = "pick the tests to keep from a suite recording of any framework, with no API description"
+    help = "pick the tests to keep from a suite recording of any framework"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
         parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument("--openapi", type=Path, help="OpenAPI 3 or Swagger 2 routes in JSON or YAML")
+        parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
         )
@@ -684,16 +686,21 @@ class ReduceCommand:
 
         Raises:
             SystemExit: If the input is missing fields from the joined recording.
+            ValueError: If a base path has no description.
         """
         from lesstests.select.selection import CoverBudget
         from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.openapi import OpenApiRoutes
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
         try:
             recording = SuiteRecording.load(args.recording)
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
+        if args.base_path is not None and not args.openapi:
+            raise ValueError("--base-path needs --openapi")
+        routes = OpenApiRoutes.load(args.openapi, recording.calls, args.base_path) if args.openapi else None
+        picker = SuitePicker(recording, routes)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
