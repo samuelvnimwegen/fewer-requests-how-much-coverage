@@ -287,7 +287,7 @@ class TrafficCoverage:
         """
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        return cls.collect(recording.records(), api, full, names, recording.failures())
+        return cls.collect(recording.records_for_coverage(), api, full, names, recording.failures())
 
     @classmethod
     def collect(

@@ -164,7 +164,7 @@ class SuiteTexts:
         Returns:
             The texts.
         """
-        records = recording.records()
+        records = recording.records_for_coverage()
         try:
             found = JavaSuite(recording.project_folder, recording.meta()["package"]).sources()
         except (OSError, ValueError, KeyError):

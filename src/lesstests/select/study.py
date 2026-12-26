@@ -197,7 +197,7 @@ class SelectionStudy:
         Returns:
             The smaller suites.
         """
-        records = self._recording.records()
+        records = self._recording.records_for_coverage()
         requests = {record.test: record.requests for record in records}
         pool = [record.test for record in records if record.outcome is Outcome.PASSED or not self._passing_only]
         matrix = CoverageMatrix(self._picking, requests, pool, self._traffic)
@@ -355,7 +355,7 @@ class CoverStudy:
         """
         meta = self._recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        original = (self._coverage, self._recording.records())
+        original = (self._coverage, self._recording.records_for_coverage())
         plan = VersionPlanner(api, original, self._recording.failures()).plan(options, passing_only)
         selected = plan.versions[1]
         logs = self._recording.gather_logs(selected.tests, out / "logs" / "cover")
