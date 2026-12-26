@@ -19,7 +19,7 @@ module.exports = class {
       if (active) marks.end(active, outcome);
       active = undefined;
     }
-    let expected, bailed = false, finished = 0;
+    let expected, late, bailed = false, finished = 0;
     runner.on("test end", () => { finished++; });
     runner.on("start", () => {
       collect(runner.suite);
@@ -39,6 +39,7 @@ module.exports = class {
     runner.on("test", test => {
       finish();
       active = test.retriedTest() || test;
+      if (!marks.ids.has(active)) late ??= active.fullTitle();
       outcome = "failed";
       marks.start(active);
     });
@@ -61,8 +62,10 @@ module.exports = class {
       marks.leave(suite, failed.has(suite));
     });
     runner.on("end", () => {
-      if ((bailed || runner._abort) && finished < expected) {
-        const error = "Mocha stopped early. Record again without bail.";
+      // A hook can add tests after the reporter gave out the ids. A pick cannot leave them out.
+      const error = late !== undefined ? `Mocha made the test "${late}" while the suite ran. Create it when the file loads.`
+        : (bailed || runner._abort) && finished < expected && "Mocha stopped early. Record again without bail.";
+      if (error) {
         require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n");
       } else marks.write();
     });

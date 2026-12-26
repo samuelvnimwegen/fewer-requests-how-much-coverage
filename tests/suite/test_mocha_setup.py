@@ -37,3 +37,33 @@ Promise.resolve(ready).then(() => dispatch(new Request("http://localhost/pets"))
     assert [(call.test, call.target) for call in recording.calls] == [("mocha#api.js/case@1", "/pets")]
     assert recording.unowned == 1
     assert join.unanswered == 0
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+def test_mocha_refuses_a_test_made_while_the_suite_runs(tmp_path: Path) -> None:
+    """A test from a `before` hook has no id, so a pick could never leave it out."""
+    module = tmp_path / "node_modules/mocha/bin/mocha.js"
+    module.parent.mkdir(parents=True)
+    module.write_text(r"""
+const runner = new (require("node:events").EventEmitter)();
+const make = name => ({ file: "api.js", titlePath: () => [name], fullTitle: () => name, retriedTest: () => null });
+const suite = runner.suite = { tests: [make("fixed")], suites: [] };
+new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+suite.tests.push(make("late"));
+for (const test of suite.tests) {
+  runner.emit("test", test);
+  runner.emit("pass", test);
+  runner.emit("test end", test);
+}
+runner.emit("suite end", suite);
+runner.emit("end");
+""")
+    (tmp_path / "pick").write_text("mocha#api.js/fixed@1\n")
+    for mode in (["--marks", "marks"], ["--file", "pick"]):
+        command = ["node", Watch.plugin_folder() / "run.cjs", "mocha", *mode]
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1
+        assert 'Mocha made the test "late" while the suite ran' in result.stderr
+    assert (tmp_path / "marks.status").read_text() == "started\n"
