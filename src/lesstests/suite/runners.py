@@ -116,8 +116,8 @@ WRAPPERS = {
         "--out",
         "keep",
         False,
-        "Use ActionDispatch integration requests or RSpec request specs.",
-        ("--rspec",),
+        "Use ActionDispatch integration requests or RSpec request specs. Add --rack for Rack::Test.",
+        ("--rspec", "--rack"),
         fresh=True,
     ),
     "go": Wrapper(

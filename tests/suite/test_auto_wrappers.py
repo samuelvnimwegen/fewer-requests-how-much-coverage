@@ -18,6 +18,8 @@ from lesstests.suite.runners import WrapperSuite, suite_for
         ("php", "php", ["tests/api suite"], ["--", "tests/api suite"], ["--", "tests/api suite"]),
         ("php", "php", ["--pest", "--", "test"], ["--pest", "--", "test"], ["--pest", "--", "test"]),
         ("rails", "ruby", ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"]),
+        ("rails", "ruby", ["--rack", "a.rb"], ["--rack", "a.rb"], ["--rack", "a.rb"]),
+        ("rails", "ruby", ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"]),
         (
             "go",
             "go",
