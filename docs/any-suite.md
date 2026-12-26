@@ -159,10 +159,10 @@ Every item starts with the name of its family.
 | `operation` | A test called one operation, like `GET /pets/{id}` |
 | `status` | An operation answered with one status code |
 | `parameter` | One query name per operation, even for a missing or empty value, counted once across repeats. |
-| `answer` | One JSON leaf path per operation in the answer body. |
+| `answer` | One JSON leaf or XML path per operation in the answer body. |
 | `commands` | Each distinct nonempty value of the exact query name `command` on an operation, including repeated parameters. |
 | `modes` | Each qualifying request value at a JSON path on an operation with 2 to 12 distinct qualifying values at that path across the recording. |
-| `fields` | One JSON leaf path per operation in the request body. |
+| `fields` | One JSON leaf or XML path per operation in the request body. |
 | `readbacks` | One field per collection when a successful POST returns an integer `resourceId` and a later successful GET of that child in the same test returns the same top level field as the POST request, with the same type and value. |
 
 The first four stand in for what RESTCov reads from an API description.
@@ -170,6 +170,13 @@ The last four also appear in [select with traffic](commands.md#selecting-the-few
 
 A leaf is a scalar, including null, or an empty array or object. The root alone never counts.
 Array positions share a path. For example, `{"rows":[{"id":1},{"id":2}]}` adds only `.rows[].id`.
+
+For XML, `reduce` counts element paths below the root and attribute names, such as `xml:/pets/pet/@id`.
+Repeated siblings share a path. Namespace URIs distinguish names even when two documents use the same prefix.
+Element text and attribute values stay out. HAL JSON follows the JSON rules and HAL XML follows the XML rules.
+The format is inferred from the bytes. The reader skips HTML documents, malformed XML and any document with a DOCTYPE.
+It also skips bodies over 1 MiB after decompression, trees over 64 levels, paths over 4096 characters
+or more than 2,097,152 characters of paths in total. The separate `answers` command still compares XML as one value.
 
 A boolean qualifies as a mode at any field. All integers and strings of at most 63 characters
 also qualify for names ending in `type`, `method`, `strategy`, `strategyCode`, `rule`,
