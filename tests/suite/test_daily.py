@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from lesstests import cli
+from lesstests.suite.daily_plan import DailyPlan
 
 
 def _pytest(folder: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -113,7 +114,7 @@ runner.emit("end");
     digest = hashlib.sha256(b"original").hexdigest()
     a, b = "mocha#api.js/kept@1", "mocha#api.js/copy@1"
     plan = {"version": 1, "recorded": int(time.time()), "sources": {a: digest, b: digest}, "dropped": {b: [a]}}
-    (tmp_path / "daily.json").write_text(json.dumps(plan))
+    (tmp_path / "daily.json").write_bytes(DailyPlan.encode(plan).replace("\n", "\r\n").encode())
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
     result = subprocess.check_output(command, cwd=tmp_path, text=True)
     assert "ran new" in result and "ran copy" not in result
@@ -136,7 +137,7 @@ def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp
         "sources": {kept: digest, copy: digest},
         "dropped": {copy: [kept]},
     }
-    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    (tmp_path / "plan.json").write_text(DailyPlan.encode(plan))
     args = ("--lesstests-daily", "plan.json")
     filtered = _pytest(tmp_path, *args, "-k", "copy")
     assert filtered.returncode == 0

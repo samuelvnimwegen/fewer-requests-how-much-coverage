@@ -1,10 +1,10 @@
 """Export only omissions that have a witness for every recorded item."""
 
-import json
 import re
 from collections import Counter
 from pathlib import Path
 
+from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.pick import SuitePicker
 from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 
@@ -47,4 +47,4 @@ class DailyPick:
         """Write a new file without overwriting an earlier pick."""
         plan = {"version": 1, "recorded": self.recorded, "sources": self.sources, "dropped": self.dropped}
         with path.open("x", encoding="utf-8") as file:
-            print(json.dumps(plan, indent=1, sort_keys=True), file=file)
+            print(DailyPlan.encode(plan), file=file)
