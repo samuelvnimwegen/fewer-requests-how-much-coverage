@@ -1,5 +1,7 @@
 # Record a suite in any language
 
+For Rust, [run a Cargo integration test target](rust.md) without adding callbacks to the tests.
+
 Start a fresh run. Use the two local addresses printed by `watch`. The examples use
 7700 for the API proxy and 7702 for marks. Use `0` for either free port.
 
