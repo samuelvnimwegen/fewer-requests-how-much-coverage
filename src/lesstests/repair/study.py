@@ -78,14 +78,15 @@ class AloneStudy:
         if len(first) < self.repeats:
             raise RuntimeError(f"The picked list did not run alone {self.repeats} times with a usable report")
         red = set.intersection(*first)
+        flaky = set.union(*first) - red
         loop = RepairLoop(self.order, {test: self.scope.of(test) for test in self.order}, self.kept, self.run)
-        repairs = loop.repair_all(red)
+        repairs = loop.repair_all(red, flaky=flaky)
         repaired = loop.repaired_list()
         final = self._alone(repaired) if repaired != self.kept else [*first]
         summary = {
             "kept": len(self.kept),
             "red_alone": sorted(red),
-            "red_in_some_runs": sorted(set.union(*first) - red),
+            "red_in_some_runs": sorted(flaky),
             "repairs": [asdict(repair) for repair in repairs],
             "repaired": len(repaired),
             "final_runs": [None if result is None else sorted(result) for result in final],
@@ -115,6 +116,8 @@ class RepairReport:
             f"{summary['kept']} kept tests, {len(summary['red_alone'])} red alone, "
             f"{len(summary['red_in_some_runs'])} red in some runs only.",
         ]
+        if summary["red_in_some_runs"]:
+            lines.append("Intermittent failures do not block repair trials but still count in the final checks.")
         if summary["repairs"]:
             lines += ["", "| Red test | Candidates | Added back | Runs | Result |", "|---|---|---|---|---|"]
         for repair in summary["repairs"]:

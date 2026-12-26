@@ -169,14 +169,14 @@ class RepairLoop:
         self.repairs.append(repair)
         return repair
 
-    def repair_all(self, reds: Iterable[str]) -> list[Repair]:
-        """Repair every red test, in plan order.
+    def repair_all(self, reds: Iterable[str], *, flaky: Iterable[str] = ()) -> list[Repair]:
+        """Repair every red test in plan order without letting known intermittent failures veto a trial.
 
         Returns:
             One outcome per red test.
         """
         ordered = sorted(reds, key=self._position.__getitem__)
-        self._protected.update(self.kept.difference(ordered))
+        self._protected.update(self.kept.difference(ordered, flaky))
         return [self.repair(red) for red in ordered]
 
     def repaired_list(self) -> list[str]:

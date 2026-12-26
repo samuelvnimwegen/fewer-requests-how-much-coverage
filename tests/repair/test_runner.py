@@ -167,3 +167,16 @@ def test_a_failed_command_with_an_all_passing_report_is_no_result(tmp_path: Path
     runner = _runner(tmp_path)
     runner.command += " && exit 3"
     assert runner(["t.py::setup"]) is None
+
+
+def test_a_coverage_limit_failure_explains_the_exit_and_names_the_log(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    runner = _runner(tmp_path)
+    runner.command += " && echo 'Coverage below minimum' && exit 3"
+    assert runner(["t.py::setup"]) is None
+    message = capsys.readouterr().err
+    log = tmp_path / "runs" / "run-001" / "output.txt"
+    assert "code 3" in message and "all requested tests passed" in message
+    assert str(log) in message and "coverage limit" in message
+    assert "Coverage below minimum" in log.read_text()

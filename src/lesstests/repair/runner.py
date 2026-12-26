@@ -5,6 +5,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,9 +144,23 @@ class CommandRunner:
             code = self._shell(command, log)
             if code is None:
                 return None
+        return self.result(report, tests, code)
+
+    def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
+        """Read a completed run.
+
+        Returns:
+            The red tests or None for an unusable report.
+        """
         red = JUnitReport(report).red(tests, self.ids)
-        # A failed command needs a reported failure to explain its exit code.
-        return None if code and not red else red
+        if code and red == set():
+            print(
+                f"The command ended with code {code} although all requested tests passed. "
+                f"See {report.parent / 'output.txt'}. If a coverage limit caused this, turn it off for this command.",
+                file=sys.stderr,
+            )
+            return None
+        return red
 
     def _shell(self, command: str, log: IO[str]) -> int | None:
         """Run one shell command in its own process group and wait for it.
