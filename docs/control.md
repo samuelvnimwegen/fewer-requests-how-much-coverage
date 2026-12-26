@@ -119,6 +119,53 @@ The wrapper refuses a different list or order. It reads outcomes from
 `go test -json`. Its start events can be timestamped after the API received
 the request, so only the synchronous hook determines ownership.
 
+### Go handlers without a network server
+
+When a test calls `ServeHTTP` with `httptest.NewRecorder()`, skip the proxy and
+control port. Install the same Go hook as above. Keep `defer lessTests(t)()`
+at the start of each leaf test. Replace `handler.ServeHTTP(w, req)` with
+`lessTestsServeHTTP(t, handler, w, req)`. You can do both in a shared helper.
+
+```go
+func TestPet(t *testing.T) {
+    defer lessTests(t)()
+    w := httptest.NewRecorder()
+    req := httptest.NewRequest("GET", "/pets/1", nil)
+    lessTestsServeHTTP(t, handler, w, req)
+    if w.Code != 200 { t.Error(w.Code) }
+}
+```
+
+Use the handler your test already has. Import `net/http/httptest` and `testing`.
+If the shared helper is in an imported test support package, install the hook
+there and rename the new file to `lesstests.go`. Go excludes files ending in
+`_test.go` from imports. Run the following in the package containing the tests.
+
+```sh
+python -m lesstests.suite.go --record run/suite.jsonl --run '^TestPet'
+lesstests reduce --recording run/suite.jsonl --out pick
+lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
+    --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
+```
+
+Omit `--run` to run the package. Mark all selected leaf tests and wrap every
+dispatch you want counted. The hook uses the full test name, including subtests.
+The command checks the final Go results and refuses failed runs, missing marks,
+`t.Parallel` and an existing destination. Use serial calls and a fresh recorder
+per request. Recording buffers the upload before calling the handler, so use
+finite bodies and avoid streaming tests. The file contains URLs and bodies.
+Keep it private. Headers are left out.
+
+Even with `-parallel=1`, paused parents can resume in a different order.
+For a serial run add `--serial` to **both** Python commands, including the one
+inside `repair`. The launcher prints counts by file. A temporary Go overlay
+omits lines containing only `name.Parallel()` in the package's `*_test.go`
+files. To include a shared helper, use `--serial ../tests/api.go` in both
+commands. The original files stay untouched. Check that those methods only
+control scheduling. This changes the run and can hide concurrency bugs.
+Other forms, such as a call with a trailing comment, still cause a refusal
+if Go pauses a test.
+
 ## ASP.NET Core with WebApplicationFactory
 
 The factory can call the API in memory. In one xUnit test project with VSTest,

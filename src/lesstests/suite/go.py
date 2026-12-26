@@ -1,4 +1,4 @@
-"""Install the Go test hook or run a repair list in one Go package."""
+"""Install the Go test hook, record handler calls or run a repair list in one Go package."""
 
 import argparse
 import json
@@ -48,7 +48,65 @@ class GoTests:
         with target.open("x", encoding="utf-8") as file:
             file.write(source)
 
-    def run(self, path: Path) -> None:
+    @staticmethod
+    def _overlay(path: Path, extra: list[Path]) -> str:
+        helper = Path(__file__).with_name("plugin") / "serial.go"
+        files = sorted({file.absolute() for file in [*Path.cwd().glob("*_test.go"), *extra]})
+        if subprocess.run(["go", "run", helper, path, *files], check=False).returncode:
+            raise ValueError("Could not build the serial Go overlay. Check --serial file names.")
+        return f"-overlay={path}"
+
+    @classmethod
+    def record(cls, path: Path, pattern: str, serial: list[Path] | None = None) -> None:
+        """Run one package and join named handler calls with the final Go test outcomes.
+
+        Raises:
+            FileExistsError: If the requested recording already exists.
+            ValueError: If Go fails, tests overlap or the hook did not record a complete list.
+        """
+        from lesstests.suite.layout import Call, SuiteRecording
+
+        if path.exists():
+            raise FileExistsError(f"Choose a new recording file. {path} already exists.")
+        command = ["go", "test", "-json", "-count=1", "-parallel=1", "-shuffle=off", "-run", pattern, "."]
+        with TemporaryDirectory() as folder, TemporaryFile(mode="w+", encoding="utf-8") as events:
+            log = Path(folder).resolve() / "calls.jsonl"
+            env = dict(os.environ, LESSTESTS_GO_RECORD=str(log))
+            env.pop("LESSTESTS_CONTROL_PORT", None)
+            env.pop("LESSTESTS_GO_PICK", None)
+            if serial is not None:
+                command.insert(2, GoTests._overlay(Path(folder).resolve() / "overlay.json", serial))
+            result = subprocess.run(command, env=env, stdout=events, check=False)
+            events.seek(0)
+            if result.returncode or not log.exists():
+                for line in events:
+                    print(json.loads(line).get("Output", ""), end="")
+                raise ValueError("Go failed or recorded no tests. Check the test log, --run and the lessTests hook.")
+            ids: list[str] = []
+            calls: list[Call] = []
+            with log.open(encoding="utf-8") as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    if "start" in row:
+                        ids.append(row["start"])
+                    else:
+                        calls.append(Call.from_dict(row))
+            if not calls or not {call.test for call in calls}.issubset(ids):
+                raise ValueError(
+                    "Expected handler calls owned by marked tests. Check lessTests and lessTestsServeHTTP."
+                )
+            tests = cls(ids)
+            results = tests._results(events, result.returncode, recording=True)
+        outcomes = {"go#" + name: "passed" if results[name] == "pass" else "skipped" for name in tests.names}
+        suite = SuiteRecording(ids, outcomes, calls)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with private_file(path, exclusive=True) as output:
+            suite.write_head(output, len(calls))
+            for call in calls:
+                print(json.dumps(call.to_dict()), file=output)
+        print(f"Recorded {len(calls)} calls from {len(ids)} marked Go tests in {path}.")
+
+    def run(self, path: Path, serial: list[Path] | None = None) -> None:
         """Run the selected paths and verify which test bodies the hook entered.
 
         Raises:
@@ -56,33 +114,37 @@ class GoTests:
         """
         command = ["go", "test", "-json", "-count=1", "-parallel=1", "-shuffle=off", "-run", self.pattern, "."]
         env = os.environ.copy()
+        env.pop("LESSTESTS_GO_RECORD", None)
         env.pop("LESSTESTS_CONTROL_PORT", None)
         with TemporaryDirectory() as folder, TemporaryFile(mode="w+", encoding="utf-8") as events:
             pick = Path(folder) / "pick"
             write_private(pick, "\n" + "\n".join(self.names) + "\n")
             env["LESSTESTS_GO_PICK"] = str(pick.resolve())
+            if serial is not None:
+                command.insert(2, GoTests._overlay(Path(folder).resolve() / "overlay.json", serial))
             result = subprocess.run(command, env=env, stdout=events, check=False)
             events.seek(0)
             seen = pick.with_suffix(".seen")
             if not seen.exists() or seen.read_text(encoding="utf-8").splitlines() != self.names:
                 for line in events:
                     print(json.loads(line).get("Output", ""), end="")
-                raise ValueError("Go entered a different test list or order. Check the hook and t.Parallel.")
-            self.report(events, result.returncode, path)
+                raise ValueError(
+                    "Go entered a different test list or order. Check the hook and t.Parallel. Try --serial."
+                )
+            self.report(events, result.returncode, path, serial=serial is not None)
 
-    def report(self, events: Iterable[str], code: int, path: Path) -> None:
-        """Use completed Go results for repair without relying on event timestamps.
-
-        Raises:
-            ValueError: If the package or selected tests did not give one consistent result.
-        """
+    def _results(
+        self, events: Iterable[str], code: int, recording: bool = False, serial: bool = False
+    ) -> dict[str, str]:
         wanted = set(self.names)
         started: set[str] = set()
         results: dict[str, str] = {}
         for line in events:
             event = json.loads(line)
             name, action = event.get("Test", ""), event["Action"]
-            if action == "output":
+            if (recording or serial) and action == "pause":
+                raise ValueError("Go called t.Parallel. Try --serial or include the helper file after --serial.")
+            if action == "output" and not recording:
                 print(event["Output"], end="")
             if action not in ("run", "pass", "fail", "skip"):
                 continue
@@ -108,6 +170,11 @@ class GoTests:
             if results.get(parent) == "fail" and not any(name.startswith(parent + "/") for name in failed):
                 raise ValueError(f"Go parent {parent!r} failed outside the selection.")
 
+        return results
+
+    def report(self, events: Iterable[str], code: int, path: Path, serial: bool = False) -> None:
+        """Use completed Go results for repair without relying on event timestamps."""
+        results = self._results(events, code, serial=serial)
         suite = ET.Element("testsuite")
         for name in self.names:
             case = ET.SubElement(suite, "testcase", classname="go", name=name)
@@ -122,16 +189,31 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--install", metavar="PACKAGE", help="create lesstests_test.go in this package")
+    mode.add_argument("--record", type=Path, help="record direct handler calls in a new suite.jsonl")
+    parser.add_argument("--run", help="Go test name pattern for --record")
+    parser.add_argument(
+        "--serial",
+        nargs="*",
+        type=Path,
+        metavar="FILE",
+        help="omit standalone Parallel calls in test files and optional extra files",
+    )
     mode.add_argument("--file", type=Path, help="ordered list of Go test ids")
     parser.add_argument("--report", type=Path, help="write the JUnit XML report here")
     args = parser.parse_args()
     try:
-        if args.install is not None:
+        if args.serial is not None and args.install is not None:
+            parser.error("--serial needs --record or --file")
+        if args.run is not None and args.record is None:
+            parser.error("--run needs --record")
+        if args.record is not None:
+            GoTests.record(args.record, args.run or ".", args.serial)
+        elif args.install is not None:
             GoTests.install(args.install, Path("lesstests_test.go"))
         elif args.report is None:
             parser.error("--file needs --report")
         else:
-            GoTests(args.file.read_text(encoding="utf-8").splitlines()).run(args.report)
+            GoTests(args.file.read_text(encoding="utf-8").splitlines()).run(args.report, args.serial)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 

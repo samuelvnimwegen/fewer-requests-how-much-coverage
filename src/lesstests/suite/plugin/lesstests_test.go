@@ -1,9 +1,15 @@
 package example
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,6 +34,10 @@ func lessTests(t *testing.T) func() {
 		if _, err := seen.WriteString(t.Name() + "\n"); err != nil {
 			t.Fatal(err)
 		}
+		return func() {}
+	}
+	if file := os.Getenv("LESSTESTS_GO_RECORD"); file != "" {
+		lessTestsAppend(t, file, map[string]any{"start": "go#" + t.Name()})
 		return func() {}
 	}
 	port := os.Getenv("LESSTESTS_CONTROL_PORT")
@@ -65,4 +75,56 @@ func lessTests(t *testing.T) func() {
 			panic(value)
 		}
 	}
+}
+
+var lessTestsLock sync.Mutex
+
+func lessTestsAppend(t testing.TB, path string, row map[string]any) {
+	t.Helper()
+	lessTestsLock.Lock()
+	defer lessTestsLock.Unlock()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = json.NewEncoder(file).Encode(row)
+	closeErr := file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+}
+
+// lessTestsServeHTTP sends one request to the original handler and recorder.
+func lessTestsServeHTTP(t testing.TB, handler http.Handler, w *httptest.ResponseRecorder, r *http.Request) {
+	t.Helper()
+	path := os.Getenv("LESSTESTS_GO_RECORD")
+	if path == "" {
+		handler.ServeHTTP(w, r)
+		return
+	}
+	if w.Body == nil || w.Body.Len() != 0 {
+		t.Fatal("lesstests needs a fresh httptest.NewRecorder for each call")
+	}
+	method, target := r.Method, r.URL.RequestURI()
+	var body []byte
+	if r.Body != nil && r.Body != http.NoBody {
+		var err error
+		body, err = io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{bytes.NewReader(body), r.Body}
+	}
+	handler.ServeHTTP(w, r)
+	lessTestsAppend(t, path, map[string]any{
+		"test": "go#" + t.Name(), "method": method, "target": target, "status": w.Code,
+		"request_body": base64.StdEncoding.EncodeToString(body),
+		"answer_body":  base64.StdEncoding.EncodeToString(w.Body.Bytes()),
+	})
 }
