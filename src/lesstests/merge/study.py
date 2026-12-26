@@ -1,5 +1,6 @@
 """Runs the Merge step on a recording and writes the merge folder that the benchmark reads."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -84,8 +85,17 @@ class MergeRoundRunner:
         return records
 
     def _record(self, built: BuiltProject, merged: list[MergedTest], folder: Path) -> dict[JavaTest, RecordedTest]:
-        connection = self._subject.connect(self._env, self._jacoco)
+        # A later plan can give the same generated method name to a different request.
+        root = built.workdir / "src" / "test" / "java"
+        sources = {}
+        for name in sorted({merge.test.class_name for merge in merged}):
+            path = (root / Path(*name.split("."))).with_suffix(".java")
+            sources[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        meta = {**self._meta, "merge_sources": sources}
         recording = Recording(folder / "recording")
+        if not recording.has_meta and any(recording.tests_folder.glob("*.json")):
+            raise ValueError(f"{folder} has recorded tests with unknown merge sources. Pick a new --out")
+        connection = self._subject.connect(self._env, self._jacoco)
         runner = Runners.of(self._subject, built, folder / "testng", connection.settings)
         suite = self._subject.toolchain.suite(built, self._meta["package"], connection.settings)
         reset = self._subject.reset_policy
@@ -93,7 +103,7 @@ class MergeRoundRunner:
         recorder = Recorder(
             suite, runner, connection.service, connection.proxy, recording, reset, code, self._subject.redo_skipped
         )
-        recorder.run(self._meta, self._progress, [merge.test for merge in merged])
+        recorder.run(meta, self._progress, [merge.test for merge in merged])
         return {record.test: record for record in recording.records()}
 
 
@@ -196,7 +206,7 @@ class MergeStudy:
             The plan with Original, Select and Select + Merge.
 
         Raises:
-            ValueError: If the subject's tests are not ones Merge can rewrite.
+            ValueError: If Merge cannot rewrite the tests or the output holds a different merge.
         """
         folder = MergeFolder(out)
         folder.check_outside(self._recording)
@@ -215,6 +225,8 @@ class MergeStudy:
         runner = MergeRoundRunner(subject, meta, self._env, self._progress, jacoco)
         planner = MergePlanner(records, api, self._recording.project_folder / "src" / "test" / "java")
         outcome = Merger(planner, runner, api, self._rounds).run(out / "rounds")
+        merged = Recording(out / "merged")
+        merged.check_resume(meta, list(outcome.records))
         facts = {**meta, "recording": str(self._recording.folder)}
         facts.pop("copy", None)
         if not outcome.accepted and self._has_build(records):
@@ -226,7 +238,6 @@ class MergeStudy:
             runner.project(planner.edited_files(outcome.accepted), out)
         merged_part = None
         if outcome.accepted:
-            merged = Recording(out / "merged")
             for record in outcome.records.values():
                 merged.save(record)
                 if self._code:

@@ -315,6 +315,8 @@ The file is checked when it is read. The command stops and names what is wrong w
 
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
 
+When a merge resumes, each round checks the source of the generated tests before reusing its records. Use a new `--out` if that source changed, if an older round has no source hashes or if the previous plan kept tests that are no longer in the merge.
+
 ## plan
 
 `plan` takes `--out` and writes the folder `bench` reads, with Original and Select only.
