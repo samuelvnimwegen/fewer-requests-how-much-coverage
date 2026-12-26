@@ -476,7 +476,7 @@ The first test to run a shared login gets credit for its request and items,
 so the login can move to another test in a pick and cause more requests than the table shows.
 
 I ran two tests against an API that refused requests without a login. The cover and the 50%
-pick each passed twice. Setup outside all tests adds to `unowned` and contributes no items.
+pick each passed twice. See how [calls outside tests](#the-layout) count.
 
 | Recording | Where the login counted | Pick passed |
 |---|---|---|

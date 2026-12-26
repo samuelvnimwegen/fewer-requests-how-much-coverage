@@ -298,7 +298,7 @@ and uses the same wrapper for each requested check under `run/checked`.
 When you run `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
 Only a complete new recording appears at the original path.
 
-`watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+`watch` records calls through the proxy. `join` matches them to test times and [counts calls outside tests separately](any-suite.md#the-layout).
 See [My tests have a fixed address](fixed-address.md) if you cannot change the URL in the tests.
 
 ```bash
@@ -823,7 +823,7 @@ engine, build settings or a custom launcher.
 When you repeat a repair in the same folder, the earlier result and numbered run folders move
 into a new `previous-*` folder. This keeps the old evidence separate even if the new runner fails.
 
-A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
+A [pick](any-suite.md#reduce) can leave out a test that sets up the next one. `repair` runs the pick with your runner and tries to [restore missing tests](quick-start.md#run-the-suite-and-check-the-pick).
 
 ```bash
 uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
@@ -839,18 +839,18 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 | `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of [JVM reports](jvm.md) named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
-| `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
+| `--scope` | The first group in the regular expression names the scope, or the whole match if there are no groups. Unmatched ids share a scope. By default all tests share one scope. |
 | `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
 | `--repeats` | How often each full list runs (default 2) |
 | `--max-runs` | Stops starting runs after this many |
 | `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
 
-What it does:
+### How repair works
 
-1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that fails only some initial runs does not block a repair trial. It still counts in the final checks.
-2. For each red test, in run order, it considers the dropped tests that ran before it. With `--scope` it tries all earlier candidates in that scope. Otherwise `repair` and `auto --repair` first try the candidates from the same file or class when the id names one. The trial still runs the entire pick. If that group does not work, repair tries all earlier candidates. This can cost one extra run when the dependency is in another file. Repair tries smaller groups by halves and only keeps a group when the target, every added test and the previously passing tests pass. It can miss a smaller alternative.
-3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
-4. If the list changed, it runs the repaired list twice. Otherwise it uses the first checks again. If the checks are incomplete and none showed a failure, the verdict is unverified.
+1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks.
+2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative.
+3. If an earlier repair added tests in this scope, it checks whether the red test now passes before adding more.
+4. If the list changed, it runs it `--repeats` times. Otherwise it reuses the first checks. Incomplete checks with no observed failure give an unverified verdict.
 
 Use `&&` as above to take the next step only if every final check passed.
 A red or unverified list gives exit code 1. You can still inspect the list and the summary.
@@ -865,8 +865,7 @@ if the suite needs longer. A missing report without a timeout means you should c
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
-* A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
-* The repaired list is checked in run order only. It can still fail in another order.
+* `repair` supplies ids in recorded order. Check that your runner respects it. A different order can break the pick.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
 * A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
 * If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.

@@ -9,8 +9,8 @@ lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out run
 ```
 
 In another terminal, keep your [usual test marks](any-suite.md) and set the
-proxy for the test process only. In this Linux example, clearing both forms
-of `no_proxy` makes sure localhost goes through the proxy.
+proxy for the test process only. Clear both forms of `no_proxy`. Some clients
+still bypass localhost. Check the table below.
 
 ```sh
 http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
