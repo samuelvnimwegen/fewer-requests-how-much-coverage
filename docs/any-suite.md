@@ -55,7 +55,7 @@ lesstests join --run runs/meili
 ## JavaScript and TypeScript API suites
 
 Install the runner in your project and use Node 22. From the project folder, start
-the proxy as above with `--runner jest` or `--runner vitest`. Point the suite at the
+the proxy with the command for your runner below. Point the suite at the
 proxy and run the printed command in another terminal. It uses the project's runner
 and TypeScript setup. No extra npm package is needed.
 
@@ -78,6 +78,27 @@ lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
 Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
 each worker, disables parallel files and limits concurrency to one.
 
+### Mocha
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner mocha
+```
+
+Use Mocha 11. The helper turns off parallel mode and supplies a reporter. It waits
+for `afterEach` even though Mocha already reported the test result.
+
+### Playwright Test
+
+```bash
+lesstests watch --listen 7700 --upstream 7701 --out run --runner playwright
+```
+
+Use Playwright Test with `--last-failed-file` support (tested with 1.66). Set the
+`baseURL` of the `request` fixture to the proxy. The helper runs one worker and
+reads the times of the test and its hooks from that worker. It passes Playwright's
+own test ids back through a temporary list for `--last-failed`. Playwright requires
+different titles in the same suite.
+
 ### Check the pick
 
 Stop the proxy. Use the same folder and runner for every step. Set `JS` to the
@@ -95,7 +116,7 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 ```
 
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Use one project per run and keep the order fixed. Avoid shuffle, watch mode and options that override the helper.
-* The id holds the runner, file, nested titles and occurrence number. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
+* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. Retries keep all their requests and the last outcome. Skipped and pending tests stay out of the pool.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows. A request outside all tests, such as a call during collection, stays unowned.
 

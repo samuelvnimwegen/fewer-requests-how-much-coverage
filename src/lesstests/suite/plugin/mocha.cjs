@@ -1,0 +1,48 @@
+const Marks = require("./marks.cjs");
+
+module.exports = class {
+  constructor(runner) {
+    const marks = new Marks();
+    const failed = new Set();
+    function collect(suite) {
+      suite.tests = suite.tests.filter(test => marks.select(test, test.file, test.titlePath()));
+      for (const child of suite.suites) collect(child);
+    }
+    // Mocha emits test end before afterEach. Close the window at the next boundary.
+    let active;
+    let outcome;
+    function finish() {
+      if (active) marks.end(active, outcome);
+      active = undefined;
+    }
+    runner.on("start", () => collect(runner.suite));
+    runner.on("suite", suite => {
+      finish();
+      marks.enter(suite);
+    });
+    runner.on("test", test => {
+      finish();
+      active = test.retriedTest() || test;
+      outcome = "failed";
+      marks.start(active);
+    });
+    runner.on("pass", () => { outcome = "passed"; });
+    runner.on("pending", test => {
+      if (active === (test.retriedTest() || test)) outcome = "skipped";
+      else {
+        finish();
+        marks.end(test, "skipped");
+      }
+    });
+    runner.on("fail", (test, error) => {
+      outcome = "failed";
+      if (!active && test.type === "hook") failed.add(test.parent);
+      console.error(test.fullTitle(), error);
+    });
+    runner.on("suite end", suite => {
+      finish();
+      marks.leave(suite, failed.has(suite));
+    });
+    runner.on("end", () => marks.write());
+  }
+};
