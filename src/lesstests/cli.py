@@ -407,18 +407,21 @@ class WatchCommand:
         return Address(host or "127.0.0.1", int(port))
 
     @staticmethod
-    def _build_result(folder: Path) -> str:
-        """Save the build exit code even in a shell with errexit enabled.
+    def _show_builds(folder: Path, *agent: str) -> None:
+        """Print both builds and save their exit code even in a shell with errexit enabled."""
+        from lesstests.suite.jvm import SERIAL
 
-        Returns:
-            The shell commands to append to the build.
-        """
         status = folder / "build.status"
         status.unlink(missing_ok=True)
-        return (
+        result = (
             " && lesstests_code=0 || lesstests_code=$?; "
             f'(umask 077 && echo "$lesstests_code" > {shlex.quote(str(status))} && exit "$lesstests_code")'
         )
+        fork, serial = SERIAL
+        jar = f"-Dmaven.test.additionalClasspath={shlex.quote(str(folder / 'lesstests.jar'))}"
+        script = shlex.quote(str(folder / "lesstests.gradle"))
+        for build in (["mvn", "test", fork, *agent, jar, serial], ["./gradlew", "-I", script, "test", "--rerun-tasks"]):
+            print(f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} {' '.join(build)}{result}", flush=True)
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
@@ -470,17 +473,7 @@ class WatchCommand:
                 raise SystemExit("Use --in-process with --runner junit or testng and no proxy addresses.")
             Listener(args.runner).build(args.out, args.classpath, spring=True)
             folder = args.out.resolve()
-            result = self._build_result(folder)
-            jar = folder / "lesstests.jar"
-            marks = shlex.quote(str(folder / MARKS))
-            script = shlex.quote(str(folder / "lesstests.gradle"))
-            agent = shlex.quote(f'-DargLine=-javaagent:"{jar}"')
-            print(
-                f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 {agent} "
-                f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
-                f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
-            )
-            print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}")
+            self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")
@@ -563,16 +556,7 @@ class WatchCommand:
                 )
                 return
             if args.runner in ("junit", "testng"):
-                folder = args.out.resolve()
-                result = self._build_result(folder)
-                marks = shlex.quote(str(folder / MARKS))
-                jar = shlex.quote(str(folder / "lesstests.jar"))
-                script = shlex.quote(str(folder / "lesstests.gradle"))
-                print(
-                    f"LESSTESTS_MARKS={marks} mvn test -DforkCount=1 -Dmaven.test.additionalClasspath={jar} "
-                    f"-Djunit.jupiter.execution.parallel.enabled=false{result}"
-                )
-                print(f"LESSTESTS_MARKS={marks} ./gradlew -I {script} test --rerun-tasks{result}", flush=True)
+                self._show_builds(args.out.resolve())
                 return
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
