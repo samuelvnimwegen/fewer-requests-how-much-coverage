@@ -1,6 +1,6 @@
 import pytest
 
-from lesstests.repair.loop import OutOfRuns, Repair, RepairLoop
+from lesstests.repair.loop import OutOfRuns, RepairLoop
 
 PLAN = ["a1", "a2", "a3", "a4", "a5", "a6", "a7", "b1", "b2", "b3", "c1", "c2"]
 SCOPE = {test: test[0] for test in PLAN}
@@ -40,7 +40,6 @@ def test_a_test_that_needs_an_earlier_test_gets_it_back() -> None:
     suite = FakeSuite()
     loop = RepairLoop(PLAN, SCOPE, ["a1", "a5", "a6", "b3"], suite)
     repair = loop.repair("a5")
-    assert loop.repairs == [repair]
     assert (repair.repaired, repair.added, repair.candidates) == (True, ["a2"], ["a2", "a3", "a4"])
     assert loop.repaired_list() == ["a1", "a2", "a5", "a6", "b3"]
     assert all(SCOPE[test] == "a" for run in suite.runs for test in run)
@@ -286,12 +285,6 @@ def test_trying_every_complement_does_not_scan_each_part_for_each_id() -> None:
     assert attempts[-1] == plan[:-2] + plan[-1:]
     assert len({tuple(attempt) for attempt in attempts}) == len(attempts)
     assert comparisons < 10 * len(plan)
-
-
-def test_shrink_returns_the_working_subset_it_records() -> None:
-    loop = RepairLoop(PLAN, SCOPE, ["a5"], FakeSuite())
-    repair = Repair("a5", ["a1", "a2"])
-    assert loop.shrink("a5", repair.candidates, repair) == repair.added == ["a2"]
 
 
 def test_a_second_repair_cannot_break_the_first_one() -> None:

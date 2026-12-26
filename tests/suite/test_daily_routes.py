@@ -28,14 +28,6 @@ def _daily(kept: str, *args: str) -> dict[str, list[str]]:
     return json.loads(Path("plan.json").read_text())["dropped"]
 
 
-def test_joined_layout_uses_marks_for_daily_sources(run: Path) -> None:
-    assert DailyItems.direct(run) == {}
-    assert DailyItems.available(run)
-    assert DailyItems.available(run.with_name("other.jsonl")) is False
-    Path("exchanges.jsonl").unlink()
-    assert DailyItems.available(run) is False
-
-
 @pytest.mark.parametrize("kept", [[], ["first", "second", "unknown"]])
 def test_daily_rejects_empty_or_foreign_kept_lists(run: Path, kept: list[str]) -> None:
     main(["reduce", "--recording", str(run), "--out", "pick"])

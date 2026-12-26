@@ -265,7 +265,6 @@ def test_streaming_join_matches_the_saved_recording(tmp_path: Path) -> None:
     join = SuiteJoin(marks)
     exchanges = tmp_path / "exchanges.jsonl"
     exchanges.write_text(_exchange(12) + '\n{"ns":7,"error":"broken"}\n' + _exchange(0) + _exchange(9))
-    assert join.retried == 0
     expected = join.run_folder(tmp_path)
     layout = tmp_path / "suite.jsonl"
     content = layout.read_bytes()

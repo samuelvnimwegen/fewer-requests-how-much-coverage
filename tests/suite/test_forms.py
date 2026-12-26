@@ -73,6 +73,7 @@ def test_multipart_files_only_contribute_a_field_and_file_presence() -> None:
         b'{"field": "a=b"} broken',
         _part(b"type", b"abc"),
         _part(b"type", b"abc") + b"--wrong--\r\n",
+        _part(b"type", b"abc") * 1025 + b"--xyz--\r\n",
     ],
 )
 def test_other_or_incomplete_bodies_give_no_partial_form_items(body: bytes) -> None:
