@@ -842,7 +842,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 | `--scope` | The first group in the regular expression names the scope, or the whole match if there are no groups. Unmatched ids share a scope. By default all tests share one scope. |
 | `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
 | `--repeats` | How often each full list runs (default 2) |
-| `--max-runs` | Stops starting runs after this many |
+| `--max-runs` | Stops starting runs after this many. It needs at least the number of `--repeats`. |
 | `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
 
 ### How repair works

@@ -2019,11 +2019,16 @@ class RepairCommand:
         """Write the repaired list and print what was added back.
 
         Raises:
-            SystemExit: If the scope is invalid, the pick is empty or the final checks did not all pass.
+            SystemExit: If an option is invalid, the pick is empty or the final checks did not all pass.
         """
         from lesstests.repair.runner import ID_STYLES, CommandRunner
         from lesstests.repair.study import AloneStudy, RepairReport, Scope
 
+        if args.max_runs is not None and args.max_runs < args.repeats:
+            raise SystemExit(
+                f"--max-runs {args.max_runs} is too low for the first checks. Use at least {args.repeats}, "
+                "the number of --repeats."
+            )
         try:
             scope = Scope(re.compile(args.scope) if args.scope is not None else None)
         except re.error as error:

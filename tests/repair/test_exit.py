@@ -48,6 +48,13 @@ def test_bad_final_verdict_stops_scripts_after_writing_evidence(
     assert "no reduction after repair" in output
 
 
+def test_too_few_runs_for_the_first_checks_is_refused_at_once(tmp_path: Path) -> None:
+    """Requirement: The message names the option that is too low and no run is wasted on it."""
+    with pytest.raises(SystemExit, match="--max-runs 1 .* at least 2"):
+        _repair(tmp_path, ["t.py::needs_setup"], "echo started", "--max-runs", "1")
+    assert not (tmp_path / "runs").exists()
+
+
 @pytest.mark.parametrize(
     ("command", "reason"),
     [
