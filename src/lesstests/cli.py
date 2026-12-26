@@ -747,14 +747,18 @@ class ReduceCommand:
             SystemExit: If the input is missing fields from the joined recording.
         """
         from lesstests.select.selection import CoverBudget
-        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.layout import SuiteFile, SuiteRecording
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
         try:
-            recording = SuiteRecording.load(args.recording)
+            if args.recording.is_file():
+                with args.recording.open(encoding="utf-8") as file:
+                    source = SuiteFile(file)
+                    picker = SuitePicker(source.head, source)
+            else:
+                picker = SuitePicker(SuiteRecording.load(args.recording))
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
         summary = picker.reduce(args.budgets or [CoverBudget()], args.out, report=args.report)

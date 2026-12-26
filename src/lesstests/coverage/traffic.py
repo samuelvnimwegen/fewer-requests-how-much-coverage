@@ -204,8 +204,24 @@ class Readbacks:
         Yields:
             A collection path and top level field read back with its original scalar value.
         """
-        pending: dict[tuple[str, str, str], dict[str, Any]] = {}
-        seen: set[tuple[str, str, str]] = set()
+        yield from ReadbackState().items(requests)
+
+
+class ReadbackState:
+    """The creates that a later request of this test could read back."""
+
+    def __init__(self) -> None:
+        """Start a test without any writes."""
+        self.pending: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.seen: set[tuple[str, str, str]] = set()
+
+    def items(self, requests: list[Request]) -> Iterator[Item]:
+        """Continue the same test across batches of requests.
+
+        Yields:
+            Fields read back after a create.
+        """
+        pending, seen = self.pending, self.seen
         for request in requests:
             req, res = request.exchange.request, request.exchange.response
             url = urlsplit(req.target)

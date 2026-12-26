@@ -5,9 +5,10 @@ import gzip
 import json
 import zlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
@@ -163,17 +164,47 @@ class SuiteRecording:
 
         Returns:
             The recording.
-
-        Raises:
-            ValueError: If the file is empty or a request names a test the head does not list.
         """
         with path.open(encoding="utf-8") as file:
-            lines = [line for line in file if line.strip()]
-        if not lines:
-            raise ValueError(f"{path} holds no head line")
-        head = json.loads(lines[0])
-        calls = [Call.from_dict(json.loads(line)) for line in lines[1:]]
-        unknown = {call.test for call in calls}.difference(head["tests"])
+            source = SuiteFile(file)
+            return cls(source.head.tests, source.head.outcomes, list(source), source.head.unowned)
+
+
+class SuiteFile:
+    """A recording whose calls can be read again without holding their bodies in memory."""
+
+    def __init__(self, file: TextIO) -> None:
+        """Read the head and remember where the requests start.
+
+        Raises:
+            ValueError: If the file has no head.
+        """
+        self.file = file
+        line = next((line for line in iter(file.readline, "") if line.strip()), None)
+        if line is None:
+            raise ValueError(f"{file.name} holds no head line")
+        raw = json.loads(line)
+        self.head = SuiteRecording(list(raw["tests"]), dict(raw["outcomes"]), [], int(raw.get("unowned", 0)))
+        self.start = file.tell() if file.seekable() else None
+        self.requests: Counter[str] = Counter()
+
+    def __iter__(self) -> Iterator[Call]:
+        """Read and count requests in file order.
+
+        Yields:
+            One call at a time.
+
+        Raises:
+            ValueError: If a request names an unknown test.
+        """
+        if self.start is not None:
+            self.file.seek(self.start)
+        self.requests.clear()
+        for line in self.file:
+            if line.strip():
+                call = Call.from_dict(json.loads(line))
+                self.requests[call.test] += 1
+                yield call
+        unknown = self.requests.keys() - self.head.by_test.keys()
         if unknown:
-            raise ValueError(f"{path} has requests of tests the head does not list, such as {sorted(unknown)[0]}")
-        return cls(list(head["tests"]), dict(head["outcomes"]), calls, int(head.get("unowned", 0)))
+            raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")

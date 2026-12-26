@@ -9,7 +9,7 @@ from typing import Any
 
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.suite.items import ItemSet, TrafficItems
-from lesstests.suite.layout import SuiteRecording
+from lesstests.suite.layout import SuiteFile, SuiteRecording
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,11 +37,11 @@ class SuitePicker:
     no pick could ever want it.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(self, recording: SuiteRecording, source: SuiteFile | None = None) -> None:
         """Read the items and build the pool."""
         self.recording = recording
-        self.traffic = TrafficItems(recording)
-        counts = recording.requests
+        self.traffic = TrafficItems(recording, source)
+        counts = self.traffic.counts
         self.tests = sorted(test for test in recording.tests if counts[test] > 0 and recording.passed(test))
         self.per_test = {test: self.traffic.per_test[test] for test in self.tests}
         self.requests = {test: counts[test] for test in self.tests}
@@ -118,7 +118,7 @@ class SuitePicker:
             "tests": len(recorded),
             "pool": len(self.tests),
             "not_passed": sum(not self.recording.passed(test) for test in recorded),
-            "requests": len(self.recording.calls),
+            "requests": self.traffic.counts.total(),
             "pool_requests": sum(self.requests.values()),
             "unowned": self.recording.unowned,
             "items": dict(sorted(self.families(self.tests).items())),

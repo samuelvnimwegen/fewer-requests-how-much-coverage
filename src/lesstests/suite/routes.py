@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any, Self
 
 from lesstests.coverage.traffic_values import Traffic
-from lesstests.suite.layout import Call
+from lesstests.suite.layout import Call, SuiteFile
 
 GROUPED = ("{id}", "{uuid}", "{tok}")
 
@@ -36,18 +36,21 @@ class RouteShapes:
                 out.add(value)
 
     @classmethod
-    def learn(cls, calls: list[Call]) -> Self:
+    def learn(cls, calls: list[Call] | SuiteFile) -> Self:
         """Learn the variables from the root down, so a variable found at one depth shapes the parents below it.
 
         Returns:
             The shapes.
         """
+        # Only a path segment can become a name. Other JSON strings can be large and unique to each answer.
+        paths = sorted({tuple(Traffic.segments(call.path)) for call in calls})
+        segments = {part for path in paths for part in path}
         seen: set[str] = set()
         for call in calls:
-            cls._strings(call.request_json, seen)
-            cls._strings(call.answer_json, seen)
-            seen.update(value for _, value in call.query if len(value) >= 3)
-        paths = sorted({tuple(Traffic.segments(call.path)) for call in calls})
+            values = {value for _, value in call.query if len(value) >= 3}
+            cls._strings(call.request_json, values)
+            cls._strings(call.answer_json, values)
+            seen.update(segments.intersection(values))
         shapes = cls()
         for depth in range(max((len(path) for path in paths), default=0)):
             children: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))

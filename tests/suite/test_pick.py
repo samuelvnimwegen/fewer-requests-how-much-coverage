@@ -1,4 +1,6 @@
+import gzip
 import json
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -119,3 +121,49 @@ def test_the_reduce_command_takes_percentages(tmp_path: Path) -> None:
         "order.txt",
         "reduction.json",
     ]
+
+
+def test_reduce_releases_large_answers_even_with_one_owner(tmp_path: Path) -> None:
+    path = tmp_path / "large.jsonl"
+    calls = [
+        Call(
+            "t", "GET", "/things", 200, answer_body=gzip.compress(json.dumps({"text": str(i) + "x" * 100_000}).encode())
+        )
+        for i in range(100)
+    ]
+    SuiteRecording(["t"], {"t": "passed"}, calls).save(path)
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    start, _ = tracemalloc.get_traced_memory()
+    tracemalloc.reset_peak()
+    try:
+        cli.main(["reduce", "--recording", str(path), "--out", str(tmp_path / "out")])
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    assert peak - start < 5_000_000
+
+
+def test_streamed_reports_match_grouped_calls_when_owners_alternate(tmp_path: Path) -> None:
+    recording = _recording()
+    recording.calls.extend(
+        [
+            Call("t::one", "POST", "/books", 201, b'{"type":"a"}', b'{"resourceId":7}'),
+            Call("t::two", "POST", "/books", 201, b'{"type":"b"}', b'{"resourceId":7}'),
+            Call("t::red", "GET", "/books", 500, answer_body=b'{"name":"books"}'),
+            Call("t::one", "GET", "/books/7", 200, answer_body=b'{"type":"a"}'),
+            Call("t::two", "GET", "/books/7", 200, answer_body=b'{"type":"b"}'),
+        ]
+    )
+    path = tmp_path / "suite.jsonl"
+    recording.save(path)
+    expected, actual = tmp_path / "expected", tmp_path / "actual"
+    picker = SuitePicker(SuiteRecording.load(path))
+    assert picker.families(["t::one"])["readbacks"] == picker.families(["t::two"])["readbacks"] == 1
+    picker.reduce([CoverBudget(), Budget(0.5)], expected, report=True)
+    cli.main(["reduce", "--recording", str(path), "--out", str(actual), "--report", "--budgets", "cover", "50"])
+    assert {file.name: file.read_bytes() for file in actual.iterdir()} == {
+        file.name: file.read_bytes() for file in expected.iterdir()
+    }
