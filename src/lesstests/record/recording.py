@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Protocol, Self
 
+from lesstests.checkpoint import JsonCheckpoint
 from lesstests.coverage.failures import Failure, FailureReports
 from lesstests.coverage.jacoco import NoServerCoverage, ServerCoverage
 from lesstests.http.exchange import Exchange
@@ -166,7 +167,7 @@ class Recording:
         """Write the record and its RESTCov logs, replacing any older ones."""
         self.tests_folder.mkdir(parents=True, exist_ok=True)
         RestCovLogFolder(self.logs_of(record.test)).write(record.exchanges)
-        self._record_path(record.test).write_text(json.dumps(record.to_dict(), indent=1), encoding="utf-8")
+        JsonCheckpoint.write(self._record_path(record.test), record.to_dict())
 
     def records(self) -> list[RecordedTest]:
         """Read every record in the folder.
@@ -223,7 +224,7 @@ class Recording:
     def write_meta(self, meta: dict[str, Any]) -> None:
         """Store facts about the run next to the records, such as the suite and the image."""
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        JsonCheckpoint.write(self.folder / "meta.json", meta, indent=2)
 
     @property
     def has_meta(self) -> bool:

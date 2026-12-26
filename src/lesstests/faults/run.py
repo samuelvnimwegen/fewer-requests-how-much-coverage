@@ -237,7 +237,12 @@ class FaultRun:
             marker = self.folder / "identity.json"
             if marker.exists() and json.loads(marker.read_text()) != identity:
                 raise ValueError("The plan, recording, tool or runtime changed")
-            if not marker.exists() and set(os.listdir(self.folder)) - {"run.lock", "run.lock-journal"}:
+            # A stop during the first identity write can leave its temporary file before any evidence exists.
+            initial = {"run.lock", "run.lock-journal"}
+            temporary = marker.with_suffix(".tmp")
+            if temporary.is_file() and not temporary.is_symlink():
+                initial.add(temporary.name)
+            if not marker.exists() and set(os.listdir(self.folder)) - initial:
                 raise ValueError("Existing results have no matching identity")
             self._write(marker, identity)
             stopped = False

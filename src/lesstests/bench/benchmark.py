@@ -12,6 +12,7 @@ from typing import Any, Protocol, Self, cast
 from scipy.stats import wilcoxon
 
 from lesstests.bench.versions import SuiteVersion, VersionPlan
+from lesstests.checkpoint import JsonCheckpoint
 from lesstests.coverage.code import BenchCode
 from lesstests.coverage.jacoco import CodeKept, NoServerCoverage, ServerCoverage
 from lesstests.coverage.restcov import CoverageSet, RestCov
@@ -159,7 +160,7 @@ class Benchmark:
             for version, number, position, saved, run in schedule:
                 if run is None:
                     run = self._started(version, number, position, out)
-                    saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+                    JsonCheckpoint.write(saved, run.to_dict())
                 runs.append(run)
                 if progress is not None:
                     progress(run)
@@ -196,8 +197,9 @@ class Benchmark:
                 said = "with" if before else "without"
                 raise ValueError(f"{out} holds runs {said} the JaCoCo agent. Pick a new --out")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(tests, indent=1), encoding="utf-8")
-        agent.write_text(json.dumps({"code_coverage": self._code.on}), encoding="utf-8")
+        # A plan without an agent marker means an old run without JaCoCo. Publish the plan last.
+        JsonCheckpoint.write(agent, {"code_coverage": self._code.on}, indent=None)
+        JsonCheckpoint.write(path, tests)
 
     @staticmethod
     def repeated(out: Path) -> int:
@@ -222,7 +224,7 @@ class Benchmark:
         for _ in range(1, self.ATTEMPTS):
             if run.started:
                 break
-            saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+            JsonCheckpoint.write(saved, run.to_dict())
             self._archive(out, name, saved)
             run = self._once(version, number, position, out)
         return run
