@@ -68,6 +68,47 @@ m.write();
     assert [mark.outcome for mark in join.marks] == ["skipped", "failed", "passed", "passed"]
 
 
+def test_vitest_runtime_skip_ends_before_next_test_or_suite_cleanup(node: str, tmp_path: Path) -> None:
+    for source in ("marks.cjs", "vitest.mjs"):
+        shutil.copy(Watch.plugin_folder() / source, tmp_path)
+    package = tmp_path / "node_modules/vitest"
+    package.mkdir(parents=True)
+    (package / "index.js").write_text("""
+exports.TestRunner = class {
+  onBeforeRunSuite() {}
+  onBeforeRunTask() {}
+  onAfterRunTask() {}
+  onAfterRunSuite() {}
+  onAfterRunFiles() {}
+};
+""")
+    script = """
+import Runner from "./vitest.mjs";
+const runner = new Runner();
+const file = { filepath: "api.js", tasks: [], result: {} };
+file.tasks = ["first", "real", "last"].map(name => ({ name, file, mode: "run", type: "test" }));
+runner.onCollected([file]);
+await runner.onBeforeRunSuite(file);
+for (const test of file.tasks) {
+  await runner.onBeforeRunTask(test);
+  // Vitest returns before onAfterRunTask when the test calls context.skip().
+  if (test.name !== "real") test.result = { state: "skip", pending: true };
+  else {
+    test.result = { state: "pass" };
+    runner.onAfterRunTask(test);
+  }
+}
+await runner.onAfterRunSuite(file);
+runner.onAfterRunFiles();
+"""
+    marks = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(marks), LESSTESTS_RUNNER="vitest", LESSTESTS_FILE="")
+    subprocess.run([node, "--input-type=module", "-e", script], cwd=tmp_path, env=env, check=True)
+    first, real, last = SuiteJoin.read(marks).marks
+    assert [first.outcome, real.outcome, last.outcome] == ["skipped", "passed", "skipped"]
+    assert first.start_ns < first.end_ns <= real.start_ns < real.end_ns <= last.start_ns < last.end_ns
+
+
 def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
     # Mimic the Jest event stream without installing any npm packages.
     modules = tmp_path / "node_modules"

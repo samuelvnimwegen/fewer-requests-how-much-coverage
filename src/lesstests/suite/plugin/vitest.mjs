@@ -21,12 +21,21 @@ export default class extends TestRunner {
     return selected;
   }
 
+  // A runtime skip returns from Vitest without calling onAfterRunTask.
+  finishSkipped() {
+    for (const test of this.marks.starts.keys()) {
+      if (test.result?.state === "skip") this.marks.end(test, "skipped");
+    }
+  }
+
   async onBeforeRunSuite(suite) {
+    this.finishSkipped();
     await super.onBeforeRunSuite(suite);
     this.marks.enter(suite);
   }
 
   async onBeforeRunTask(test) {
+    this.finishSkipped();
     await super.onBeforeRunTask(test);
     if (test.mode === "run" || test.mode === "queued") this.marks.start(test);
     else this.marks.end(test, "skipped");
@@ -39,6 +48,7 @@ export default class extends TestRunner {
   }
 
   async onAfterRunSuite(suite) {
+    this.finishSkipped();
     await super.onAfterRunSuite(suite);
     this.marks.leave(suite, suite.result.errors?.length);
   }
