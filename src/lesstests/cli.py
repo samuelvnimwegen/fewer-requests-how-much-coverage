@@ -1039,7 +1039,7 @@ class ReduceCommand:
         try:
             if args.recording.is_file():
                 with args.recording.open(encoding="utf-8") as file:
-                    source = SuiteFile(file)
+                    source = SuiteFile(file, remember=True)
                     picker = pick(source.head, source)
             else:
                 picker = pick(SuiteRecording.load(args.recording))

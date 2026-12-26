@@ -17,6 +17,7 @@ from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpRe
 from lesstests.privacy import private_file
 
 PASSED = "passed"
+type _PackedCall = tuple[tuple[str, str, str, int], int, bytes]
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,13 +219,15 @@ class SuiteRecording:
 class SuiteFile:
     """A recording whose calls can be read again without holding their bodies in memory."""
 
-    def __init__(self, file: TextIO) -> None:
+    def __init__(self, file: TextIO, *, remember: bool = False) -> None:
         """Read the head and remember where the requests start.
 
         Raises:
             ValueError: If the file has no head or has invalid or duplicate test ids.
         """
         self.file = file
+        self._remember = remember
+        self._cache: list[Call | _PackedCall] | None = None
         self._initial = self._version()
         line = next((line for line in iter(file.readline, "") if line.strip()), None)
         if line is None:
@@ -262,6 +265,31 @@ class SuiteFile:
         Raises:
             ValueError: If the file changed, the request count is wrong or a request names an unknown test.
         """
+        if self._cache is None:
+            yield from self._read()
+        else:
+            for saved in self._cache:
+                if isinstance(saved, Call):
+                    yield saved
+                else:
+                    head, split, payload = saved
+                    data = zlib.decompress(payload, -15)
+                    yield Call(*head, data[:split], data[split:])
+        if self._version() != self._initial:
+            raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
+        SuiteRecording.check_count(self._raw_head, self.requests.total())
+        unknown = self.requests.keys() - self.head.by_test.keys()
+        if unknown:
+            raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")
+
+    def _read(self) -> Iterator[Call]:
+        """Keep a bounded cache for later passes.
+
+        Yields:
+            One call at a time.
+        """
+        cache: list[Call | _PackedCall] = []
+        size = 0
         if self.start is not None:
             self.file.seek(self.start)
         self.requests.clear()
@@ -270,9 +298,19 @@ class SuiteFile:
                 call = Call.from_dict(json.loads(line))
                 self.requests[call.test] += 1
                 yield call
-        if self._version() != self._initial:
-            raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
-        SuiteRecording.check_count(self._raw_head, self.requests.total())
-        unknown = self.requests.keys() - self.head.by_test.keys()
-        if unknown:
-            raise ValueError(f"{self.file.name} has requests of tests the head does not list, such as {min(unknown)}")
+                if self._remember:
+                    size += len(call.test) + len(call.method) + len(call.target)
+                    length = len(call.request_body) + len(call.answer_body)
+                    if length > 4096:
+                        payload = zlib.compress(call.request_body + call.answer_body, 1, -15)
+                        head = call.test, call.method, call.target, call.status
+                        cache.append((head, len(call.request_body), payload))
+                        size += len(payload)
+                        self._remember = len(payload) < length
+                    else:
+                        cache.append(call)
+                        size += length
+                    if not self._remember or size > 16 * 1024 * 1024 or len(cache) > 65536:
+                        cache.clear()
+                        self._remember = False
+        self._cache = cache if self._remember else None
