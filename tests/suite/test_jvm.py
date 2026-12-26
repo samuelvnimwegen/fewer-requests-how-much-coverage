@@ -97,3 +97,109 @@ def test_a_previous_run_is_never_mixed_with_the_next_one(tmp_path: Path) -> None
     with pytest.raises(ValueError, match="fresh run folder"):
         Listener("junit").build(tmp_path, None)
     assert marks.read_text() == "previous run"
+
+
+def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def compile_listener(args: list[str], check: bool) -> subprocess.CompletedProcess[str]:
+        assert "SpringAgent.java" in [Path(file).name for file in args]
+        assert "SpringCalls.java" in [Path(file).name for file in args]
+        assert args[args.index("-classpath") + 1] == "spring-core:junit"
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", compile_listener)
+    folder = tmp_path / "run folder"
+    command = ["watch", "--runner", "junit", "--in-process", "--out", str(folder), "--classpath", "spring-core:junit"]
+    cli.main(command)
+    with ZipFile(folder / "lesstests.jar") as archive:
+        assert b"Premain-Class: lesstests.SpringAgent" in archive.read("META-INF/MANIFEST.MF")
+        assert b"JUnitMarks" in archive.read("META-INF/services/org.junit.platform.launcher.TestExecutionListener")
+    args = shlex.split(capsys.readouterr().out)
+    assert f"LESSTESTS_MARKS={folder / 'marks.jsonl'}" in args
+    assert "-javaagent:" in " ".join(args)
+    exchanges = folder / "exchanges.jsonl"
+    exchanges.write_text("previous")
+    with pytest.raises(SystemExit):
+        cli.main(command)
+    assert "fresh run folder" in capsys.readouterr().err
+    assert exchanges.read_text() == "previous"
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_spring_exchanges_keep_streams_lazy_and_record_each_dispatch_once(tmp_path: Path) -> None:
+    harness = tmp_path / "Clients.java"
+    harness.write_text(
+        r"""
+package lesstests;
+
+import java.net.URI;
+import java.util.concurrent.CompletableFuture;
+
+public class Clients {
+    public Object getRequest() { return this; }
+    public Object getResponse() { return this; }
+    public String getMethod() { return "POST"; }
+    public String getRequestURI() { return "/a"; }
+    public String getQueryString() { return "v=%2F"; }
+    public int getStatus() { return 201; }
+    public byte[] getContentAsByteArray() { return new byte[]{(byte) 255}; }
+    public boolean isAsyncStarted() { return async; }
+    boolean async = true;
+
+    static class Web {
+        final Sink request = new Sink();
+        final Sink response = new Sink();
+        public Object getMockServerResult() { return null; }
+        public String getMethod() { return "GET"; }
+        public URI getUrl() { return URI.create("http://localhost/b?x=1"); }
+        public Web getStatus() { return this; }
+        public int value() { return 200; }
+        public byte[] getResponseBodyContent() { throw new AssertionError("Would consume the stream"); }
+    }
+
+    static class Sink {
+        final Sink content = this;
+        final CompletableFuture<byte[]> data = new CompletableFuture<>();
+        public Sink getRecorder() { return this; }
+        public Sink asMono() { return this; }
+        public CompletableFuture<byte[]> toFuture() { return data; }
+    }
+
+    public static void main(String[] args) {
+        SuiteMark mark = new SuiteMark();
+        mark.test = "Api#test";
+        Clients mvc = new Clients();
+        SpringCalls.mvc(mvc);
+        mvc.async = false;
+        SpringCalls.mvc(mvc);
+        Web web = new Web();
+        SpringCalls.web(web);
+        web.request.data.complete(null);
+        web.response.data.complete("done".getBytes());
+        SpringCalls.web(new Web());
+        SuiteMark.afterTest = SpringCalls::flush;
+        mark.end = SuiteMark.now();
+        mark.write();
+        SpringCalls.flush();
+    }
+}
+"""
+    )
+    subprocess.run(
+        ["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", SUPPORT / "SpringCalls.java", harness], check=True
+    )
+    path = tmp_path / "marks.jsonl"
+    result = subprocess.run(
+        ["java", "-cp", tmp_path, "lesstests.Clients"],
+        env={**os.environ, "LESSTESTS_MARKS": str(path)},
+        capture_output=True,
+        check=True,
+    )
+    assert result.stderr.count(b"incomplete HTTP body") == 1
+    join = SuiteJoin.read(path)
+    mvc, web, unread = join.run_folder(tmp_path).calls
+    assert join.incomplete == 1
+    assert (mvc.target, mvc.request_body, mvc.answer_body) == ("/a?v=%2F", b"\xff", b"\xff")
+    assert (web.target, web.status, web.answer_body) == ("/b?x=1", 200, b"done")
+    assert unread.answer_body == b""

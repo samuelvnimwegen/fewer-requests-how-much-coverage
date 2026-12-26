@@ -14,6 +14,8 @@ import java.time.Instant;
 final class SuiteMark {
     enum Outcome { passed, skipped, failed }
 
+    static Runnable afterTest = () -> {};
+
     String test;
     final long start = now();
     long end;
@@ -38,14 +40,19 @@ final class SuiteMark {
         String id = test.replace("\\", "\\\\").replace("\"", "\\\"");
         String line = "{\"test\":\"" + id + "\",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"outcome\":\"" + outcome + "\"}\n";
+        append(Path.of(path), line);
+        afterTest.run();
+    }
+
+    static synchronized void append(Path path, String line) {
         ByteBuffer bytes = StandardCharsets.UTF_8.encode(line);
-        try (FileChannel file = FileChannel.open(Path.of(path), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        try (FileChannel file = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
              FileLock lock = file.lock()) {
             while (bytes.hasRemaining()) {
                 file.write(bytes);
             }
         } catch (IOException error) {
-            throw new UncheckedIOException("Cannot append LESSTESTS_MARKS at " + path, error);
+            throw new UncheckedIOException("Cannot append to " + path, error);
         }
     }
 }

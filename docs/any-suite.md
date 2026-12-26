@@ -147,6 +147,44 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 The runner decides the order. Use standard XML names that include the method.
 Custom display names can prevent a match. Check the report before trusting the pick.
 
+### Spring Boot without a proxy
+
+I ran Spring Boot 3.5.3 with Spring 6.2.8, JUnit 5.12.2, JDK 21 and Maven
+Surefire 3.5.3. Run the tests once to put the jars in the Maven cache. Then use
+a fresh folder and run the Maven command that this prints.
+
+```bash
+lesstests watch --runner junit --in-process --out run
+```
+
+This command exits after building a test agent and the JUnit listener in one jar.
+The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
+as well as the JUnit jars. Keep Surefire's default system class loader. If you already
+use `argLine`, add the printed `-javaagent` option to your existing options.
+No project edit is needed with the default setup.
+
+```bash
+lesstests join --run run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+Use the Maven repair command above without the agent. Keep tests serial and finish
+reading each response in its test.
+
+* MockMvc supplies the result before its default assertions. Async dispatch updates the
+  same request. For GET with no query string, I encode the MockMvc parameters as a query.
+* WebTestClient works with a controller or a server. The agent reads Spring's own saved
+  bytes after the test. A call through MockMvcWebTestClient counts only once.
+* I ran REST Assured 5.5.5 on a random port with Apache HttpCore 4.4.16. The agent
+  follows each HTTP exchange, including redirects, and copies response bytes as they
+  are read. Ordinary calls from the app through Apache HttpClient are excluded.
+* A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
+  upload or a request that cannot be read twice. The recorder warns about known gaps
+  and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
+  the bytes available. Requests that fail before a result exists can be absent.
+* The agent uses internal client methods and fields. Check your counts and any warnings
+  on other versions. It holds bodies in memory until the test ends. Keep the files private.
+
 ## The items
 
 Every item starts with the name of its family.

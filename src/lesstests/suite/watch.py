@@ -166,7 +166,7 @@ class SuiteJoin:
         for first, second in pairwise(self.marks):
             if second.start_ns < first.end_ns:
                 raise ValueError(f"Tests {first.test!r} and {second.test!r} overlap. Run the suite serially.")
-        self.unowned = self.unanswered = 0
+        self.unowned = self.unanswered = self.incomplete = 0
         self._starts = [mark.start_ns for mark in self.marks]
 
     @classmethod
@@ -205,7 +205,7 @@ class SuiteJoin:
         return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
-        self.unowned = self.unanswered = 0
+        self.unowned = self.unanswered = self.incomplete = 0
         with exchanges.open(encoding="utf-8") as file:
             for line in file:
                 if not line.strip():
@@ -217,6 +217,7 @@ class SuiteJoin:
                 elif test is None:
                     self.unowned += 1
                 else:
+                    self.incomplete += row.get("incomplete") is True
                     row["test"] = test
                     yield Call.from_dict(row)
 

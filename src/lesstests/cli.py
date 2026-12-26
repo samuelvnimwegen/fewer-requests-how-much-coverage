@@ -392,10 +392,8 @@ class WatchCommand:
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
-        parser.add_argument(
-            "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
-        )
-        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
+        parser.add_argument("--upstream", type=self.address, help="where the API really listens")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
             "--runner",
@@ -404,6 +402,9 @@ class WatchCommand:
             help="show its command",
         )
         parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
+        parser.add_argument(
+            "--in-process", action="store_true", help="prepare a Spring JUnit recording without a proxy"
+        )
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -413,6 +414,23 @@ class WatchCommand:
         """
         from lesstests.suite.watch import MARKS, Watch
 
+        if args.in_process:
+            from lesstests.suite.jvm import Listener
+
+            if args.runner != "junit" or args.listen or args.upstream:
+                raise SystemExit("Use --in-process with --runner junit and no proxy addresses.")
+            Listener("junit").build(args.out, args.classpath, spring=True)
+            folder = args.out.resolve()
+            jar = folder / "lesstests.jar"
+            agent = shlex.quote(f'-DargLine=-javaagent:"{jar}"')
+            print(
+                f"LESSTESTS_MARKS={shlex.quote(str(folder / MARKS))} mvn test -DforkCount=1 {agent} "
+                f"-Dmaven.test.additionalClasspath={shlex.quote(str(jar))} "
+                "-Djunit.jupiter.execution.parallel.enabled=false"
+            )
+            return
+        if not args.listen or not args.upstream:
+            raise SystemExit("Set --listen and --upstream for a proxy.")
         if not args.upstream.port:
             raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
         if args.listen == args.upstream:
@@ -476,6 +494,8 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.incomplete:
+            print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
         passed = sum(recording.passed(test) for test in recording.tests)
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
