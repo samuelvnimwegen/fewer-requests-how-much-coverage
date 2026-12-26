@@ -25,13 +25,15 @@ for it. The proxy picks its own port and gives it to the tests in `API_PORT`.
 
 ```bash
 export COUNTER_PORT=$(python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-lesstests auto --upstream "$COUNTER_PORT" --out run --repair -- python -m pytest -q test_counter.py
+lesstests auto --upstream "$COUNTER_PORT" --out run --repair --report -- python -m pytest -q test_counter.py
 cat run/pick/cover.txt
 cat run/checked/repaired.txt
 ```
 
 Five requests belong to four passing tests. The smallest pick that keeps every
 recorded item has two tests, `test_second_increment` and `test_reset`.
+Open `run/pick/report.html` or read `run/pick/report.md` to see which kept
+test still covers each operation and status code of the two dropped tests.
 
 Without `test_increment`, the second increment gets 1 instead of 2. Repair
 runs the pick twice, tries earlier tests and checks the result twice. Here it

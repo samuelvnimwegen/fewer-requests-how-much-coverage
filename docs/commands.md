@@ -111,6 +111,7 @@ lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -
 | `--url-env` | Instead set this variable to the base URL, such as `http://127.0.0.1:8001` |
 | `--out` | A new folder for the files of `watch` and `join`, with `pick/` for `reduce` and `checked/` for `repair` |
 | `--budget` | `cover` by default, or a percentage such as `50` |
+| `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
 | `--repair` | Check with the same `pytest` or `python -m pytest` launcher, or supply a [repair command](#repair) |
 

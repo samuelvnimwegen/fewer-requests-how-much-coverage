@@ -58,7 +58,8 @@ os.environ["API_PORT"] = str(url.port)
 """
     )
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k 'increment or reset'")
-    cli.main([*project, "--url-env", "BASE_URL", "--budget", "25", *PYTEST, "test counter.py"])
+    cli.main([*project, "--url-env", "BASE_URL", "--budget", "25", "--report", *PYTEST, "test counter.py"])
+    assert "Pick at 25%" in Path("my run/pick/report.md").read_text()
     assert len(Path("my run/pick/25.txt").read_text().splitlines()) == 1
     assert len(Path("my run/pick/order.txt").read_text().splitlines()) == 3
     assert not Path("my run/checked").exists()

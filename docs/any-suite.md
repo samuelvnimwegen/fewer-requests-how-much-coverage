@@ -86,6 +86,7 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 |---|---|
 | `--recording` | A suite recording in the layout above |
 | `--out` | The folder for the pick lists |
+| `--report` | Explain the picks and the limits of each percentage budget |
 | `--budgets` | `cover` (the default) for the smallest suite that keeps every item, or percentages of the pool to keep |
 
 * The pool holds the tests that passed in the recording and own at least one request. A failed or skipped test is never picked, and neither is a test that sent nothing.
@@ -98,3 +99,30 @@ lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced --b
 | `cover.txt`, `50.txt`, ... | One list per budget, with one test id per line in run order |
 | `order.txt` | Every recorded test in run order, which `repair` takes as `--order` |
 | `reduction.json` | The size of the suite and the pool, the items per family, and per budget the tests, requests and items it keeps |
+
+## Reading the report
+
+```bash
+lesstests reduce --recording run/suite.jsonl --out comparison --budgets cover 50 25 --report
+```
+
+Open `comparison/report.html` offline or read `comparison/report.md`. Both
+explain the original pick, before any repair. Each row for a dropped test
+names the first kept test with the same operation and status, or says that
+the pair was lost. Two tests can get the same answer and check different things.
+Keeping every item cannot guarantee that you will catch the same bugs.
+
+The report lists failed tests, skipped tests and tests without requests
+separately. Only passing tests with requests count towards the budget.
+If just one of these tests reaches an item, the report names that test.
+
+For each percentage, compare **Minimum loss** with **Actual loss**.
+For example, if those numbers are 1 and 2 for operation and status pairs,
+any pick that small loses at least one pair. This pick lost two. A different
+pick can save a pair but may lose other items. Each row considers one kind
+of item on its own. The report lists every item the pick lost.
+
+These extra calculations can take time on large suites. They need no new test
+run. `limits.json` holds the same counts per percentage and the missing items.
+Keep the reports private. They can include test ids, routes, field names and
+command or mode values.
