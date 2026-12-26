@@ -187,8 +187,9 @@ lesstests reduce --recording run/suite.jsonl --out pick
 ```
 
 For tests that call a server, give `--listen` and `--upstream` in place of `--in-process`, as with [the proxy](#use-a-proxy).
-The printed command runs all tests in one sbt in the foreground, also with sbt 2, which else leaves out suites that passed before.
-If your start script does not know `--server`, as with sbt 1.4 and older, leave that word out.
+Keep `--server` and `testOnly` with sbt 2. Its background server keeps the variables of an earlier run, so a new recording
+would land in the old folder, and its plain `test` leaves out suites that passed before. With a start script
+older than sbt 1.5 leave out `--server`.
 To run one project or some suites, replace `testOnly *` in the printed command with a task such as `server/testOnly *Routes*`.
 For a cross built project use `+testOnly *`. A test then counts once and holds the requests of all Scala versions.
 Repair starts the same agent without a recording. It leaves out every test that is not in the list.
