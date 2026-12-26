@@ -763,6 +763,58 @@ test.after(() => { throw Error("cleanup failed"); });
     assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)([row.test]) == {row.test}
 
 
+def test_node_failed_suite_setup_fails_only_its_own_tests(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const { test, describe, it, before, after } = require("node:test");
+const server = require("node:http").createServer((req, res) => res.end());
+before(() => new Promise(resolve => server.listen(0, "127.0.0.1", resolve)));
+after(() => server.close());
+const call = async route => (await fetch("http://127.0.0.1:" + server.address().port + route)).text();
+test("first", () => call("/first"));
+describe("broken", () => {
+  before(async () => { await call("/setup"); throw Error("no database"); });
+  it("one", () => call("/one"));
+  describe("deep", () => { it("two", () => call("/two")); });
+  it.skip("three", () => {});
+});
+test("last", () => call("/last"));
+""")
+    folder = tmp_path / "run"
+    result = subprocess.run([*command, "--in-process", folder, "--", "api.cjs"], cwd=tmp_path, timeout=15)
+    assert result.returncode == 1
+    join = SuiteJoin.read(folder / "marks.jsonl")
+    outcomes = {row.test.removeprefix("node#api.cjs/"): row.outcome for row in join.marks}
+    assert outcomes == {
+        "first@1": "passed",
+        "broken@1/one@1": "failed",
+        "broken@1/deep@1/two@1": "failed",
+        "broken@1/three@1": "skipped",
+        "last@1": "passed",
+    }
+    calls = [(call.test.removeprefix("node#api.cjs/"), call.target) for call in join.run_folder(folder).calls]
+    assert calls == [("first@1", "/first"), ("broken@1/one@1", "/setup"), ("last@1", "/last")]
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)
+    broken = "node#api.cjs/broken@1/deep@1/two@1"
+    assert runner([broken, "node#api.cjs/last@1"]) == {broken}
+
+
+def test_node_names_a_child_that_outlives_its_parent(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+test("parent", { timeout: 50 }, async t => { await t.test("child", () => wait(150)); });
+test("last", () => wait(300));
+""")
+    result = subprocess.run(
+        [*command, "--marks", "marks", "--", "api.cjs"], cwd=tmp_path, capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 1
+    assert 'node:test ended "child" out of order' in result.stderr
+
+
 def test_node_broken_file_invalidates_repair_even_with_a_failed_test(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "api.cjs").write_text("""

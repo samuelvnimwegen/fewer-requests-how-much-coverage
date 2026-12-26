@@ -24,7 +24,8 @@ for (const id of marks.pick || []) {
 }
 
 function reject(message) {
-  invalid = Error(message);
+  // Node can swallow the first error. A later one is only a result of it.
+  invalid ??= Error(message);
   throw invalid;
 }
 
@@ -104,8 +105,18 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     marks.enter(item);
   });
   stream.on("test:complete", data => {
+    const cancelled = data.details.error?.failureType === "cancelledByParent";
+    // After a failed before hook Node completes the children without a dequeue. Open them here.
+    while (cancelled && stack.length < data.nesting + 2) {
+      const child = stack.at(-1).children.shift();
+      if (!child) break;
+      stack.push(child);
+      marks.enter(child);
+    }
     const item = stack.pop();
-    if (stack.length !== data.nesting + 1 || item.name !== data.name) reject("Unexpected node:test completion");
+    if (stack.length !== data.nesting + 1 || item.name !== data.name) {
+      reject(`node:test ended "${data.name}" out of order. Its parent may have timed out or ended first.`);
+    }
     // Node runs a test that a hook made but never reports it.
     if (item.children.length) reject(`node:test did not report "${item.children[0].name}". Create it outside hooks.`);
     const skipped = data.skip !== undefined || data.todo !== undefined;
@@ -114,7 +125,7 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
       reported.add(data.details.error);
       process.exitCode = 1;
       console.error(data.name, data.details.error);
-    }
+    } else if (cancelled) reported.add(data.details.error);
     if (item.suite) marks.leave(item, failed && data.details.error?.failureType !== "subtestsFailed");
     else {
       marks.ids.set(item, item.id);
