@@ -14,6 +14,7 @@ from io import BufferedRandom, BytesIO
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_from_bytes, urlsplit
+from weakref import WeakSet
 
 import pytest
 
@@ -351,6 +352,64 @@ class Recorder:
 
             patch.setattr(client.AsyncClientHandler, "__call__", dispatch_async)
 
+    def aiohttp(self, patch: pytest.MonkeyPatch, utils: Any) -> None:
+        """Observe only servers started by aiohttp test utilities, whatever port they received."""
+        protocol = import_module("aiohttp.web_protocol").RequestHandler
+        reader = import_module("aiohttp.streams").StreamReader
+        start = utils.BaseTestServer.start_server
+        handle = protocol._handle_request
+        feed = reader.feed_data
+        servers: WeakSet[Any] = WeakSet()
+        uploads: dict[int, bytearray] = {}
+
+        @wraps(start)
+        async def start_server(server: Any, *args: Any, **kwargs: Any) -> None:
+            await start(server, *args, **kwargs)
+            servers.add(server.runner.server)
+
+        @wraps(feed)
+        def feed_data(stream: Any, data: bytes, *args: Any, **kwargs: Any) -> Any:
+            result = feed(stream, data, *args, **kwargs)
+            if (body := uploads.get(id(stream))) is not None:
+                body.extend(data)
+            return result
+
+        @wraps(handle)
+        async def dispatch(connection: Any, request: Any, *args: Any, **kwargs: Any) -> Any:
+            if connection._manager not in servers or request.headers.get("Upgrade", "").lower() == "websocket":
+                return await handle(connection, request, *args, **kwargs)
+            call = self.start(request.method, request.raw_path)
+            stream = request.content
+            # The parser can deliver some or all of the upload before the handler starts.
+            body = bytearray(b"".join(getattr(stream, "_buffer", ())))
+            if not stream.is_eof():
+                uploads[id(stream)] = body
+            writer = request.writer
+            original = writer._on_chunk_sent
+
+            async def sent(chunk: bytes) -> None:
+                if original is not None:
+                    await original(chunk)
+                call.answer.extend(chunk)
+
+            writer._on_chunk_sent = sent
+            try:
+                response, reset = await handle(connection, request, *args, **kwargs)
+            finally:
+                writer._on_chunk_sent = original
+                uploads.pop(id(stream), None)
+                call.body = bytes(body)
+            call.status = response.status
+            # A sendfile transfer can bypass the writer's callback entirely.
+            expected = getattr(response, "content_length", None)
+            empty = call.method == "HEAD" or call.status in (204, 304)
+            call.complete = not reset and (empty or not expected or len(call.answer) == expected)
+            return response, reset
+
+        patch.setattr(utils.BaseTestServer, "start_server", start_server)
+        patch.setattr(reader, "feed_data", feed_data)
+        patch.setattr(protocol, "_handle_request", dispatch)
+
     def ninja(self, patch: pytest.MonkeyPatch, client: Any) -> None:
         """Observe Django Ninja after routing, when the client has built the request."""
         if not hasattr(getattr(client, "TestClient", None), "_call"):
@@ -460,4 +519,6 @@ def install(config: Any, output: str) -> None:
     if django := _optional("django.test.client"):
         recorder.django(patch, django)
     ClientImport(config, patch, "ninja.testing.client", recorder.ninja)
+    if aiohttp := _optional("aiohttp.test_utils"):
+        recorder.aiohttp(patch, aiohttp)
     config.pluginmanager.register(recorder, "lesstests-in-process")
