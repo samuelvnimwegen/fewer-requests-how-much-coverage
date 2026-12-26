@@ -130,7 +130,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         self.send_response_only(response.status, response.reason)
         if matched:
             self.send_header("X-Lesstests-Execution", matched.receipt)
-        if self.command == "HEAD":
+        if self.command == "HEAD" or response.status in (204, 304) or 100 <= response.status < 200:
             for key, value in response.headers.without(*HOP_BY_HOP).pairs:
                 self.send_header(key, value)
             self.end_headers()
@@ -199,8 +199,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         finally:
             connection.close()
 
-    @staticmethod
-    def _talk(connection: http.client.HTTPConnection, request: HttpRequest) -> HttpResponse:
+    def _talk(self, connection: http.client.HTTPConnection, request: HttpRequest) -> HttpResponse:
         """Send one request on a connection and read the whole answer.
 
         Returns:
@@ -212,8 +211,30 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         if request.body.data or request.method in ("POST", "PUT", "PATCH"):
             connection.putheader("Content-Length", str(len(request.body.data)))
         connection.endheaders(request.body.data or None)
-        answer = connection.getresponse()
-        return HttpResponse(answer.status, answer.reason, Headers(tuple(answer.getheaders())), Body(answer.read()))
+        forward = self._send_response
+
+        class UpstreamResponse(http.client.HTTPResponse):
+            def begin(self) -> None:
+                """Forward informational replies and read the final answer on the same buffered stream.
+
+                Raises:
+                    HTTPException: If the service keeps sending informational replies.
+                """
+                initial = self.headers
+                for _ in range(100):
+                    super().begin()
+                    # The standard reader already consumes 100 Continue. A 101 ends HTTP processing.
+                    if self.status == 101 or not 100 <= self.status < 200:
+                        return
+                    forward(HttpResponse(self.status, self.reason, Headers(tuple(self.getheaders())), Body()), None)
+                    self.headers = initial
+                raise http.client.HTTPException("Too many informational replies")
+
+        connection.response_class = UpstreamResponse
+        with connection.getresponse() as answer:
+            headers = Headers(tuple(answer.getheaders()))
+            body = b"" if request.method == "HEAD" or answer.status in (204, 304) else answer.read()
+            return HttpResponse(answer.status, answer.reason, headers, Body(body))
 
     def _read_body(self) -> bytes:
         if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
