@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+// This file follows go.mod, so it uses no language feature newer than Go 1.9.
+
 // lessTests marks one leaf test after any call to t.Parallel.
 func lessTests(t *testing.T) func() {
 	t.Helper()
@@ -37,7 +39,7 @@ func lessTests(t *testing.T) func() {
 		return func() {}
 	}
 	if file := os.Getenv("LESSTESTS_GO_RECORD"); file != "" {
-		lessTestsAppend(t, file, map[string]any{"start": "go#" + t.Name()})
+		lessTestsAppend(t, file, map[string]interface{}{"start": "go#" + t.Name()})
 		return func() {}
 	}
 	port := os.Getenv("LESSTESTS_CONTROL_PORT")
@@ -79,7 +81,7 @@ func lessTests(t *testing.T) func() {
 
 var lessTestsLock sync.Mutex
 
-func lessTestsAppend(t testing.TB, path string, row map[string]any) {
+func lessTestsAppend(t testing.TB, path string, row map[string]interface{}) {
 	t.Helper()
 	lessTestsLock.Lock()
 	defer lessTestsLock.Unlock()
@@ -121,7 +123,7 @@ func lessTestsServeHTTP(t testing.TB, handler http.Handler, w *httptest.Response
 			io.Closer
 		}{bytes.NewReader(body), r.Body}
 	}
-	row := map[string]any{
+	row := map[string]interface{}{
 		"test": "go#" + t.Name(), "method": method, "target": target,
 		"request_body": base64.StdEncoding.EncodeToString(body),
 	}

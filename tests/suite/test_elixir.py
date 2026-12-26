@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -108,3 +109,53 @@ def test_refuse_ambiguous_or_different_selection(
     with pytest.raises(ValueError):
         PhoenixTests.replay(ids, report)
     assert not report.exists()
+
+
+ENDPOINT = """
+defmodule Json do
+  def encode!(list) when is_list(list), do: "[" <> Enum.map_join(list, ",", &encode!/1) <> "]"
+  def encode!(nil), do: "null"
+  def encode!(map) when is_map(map) do
+    "{" <> Enum.map_join(map, ",", fn {key, value} -> encode!(to_string(key)) <> ":" <> encode!(value) end) <> "}"
+  end
+  def encode!(value), do: inspect(value)
+end
+defmodule Phoenix do
+  def json_library, do: Json
+end
+defmodule Endpoint do
+  def init(opts), do: opts
+  def call(%{request_path: "/raise"}, _), do: raise(ArgumentError, "bug")
+  def call(%{request_path: "/throw"}, _), do: throw(:bug)
+  def call(%{request_path: "/exit"}, _), do: exit(:refused)
+  def call(_, _), do: %{status: 200, resp_body: "{}"}
+end
+send = fn path ->
+  conn = %{adapter: {nil, %{req_body: "{}"}}, body_params: %{}, request_path: path, query_string: "", method: "POST"}
+  LessTests.call(conn, [])
+end
+tags = %{file: Path.expand("pets_test.exs"), line: 8, module: PetsTest, test: "test fails"}
+LessTests.owner(tags, Endpoint)
+ArgumentError = try do send.("/raise") rescue error -> error.__struct__ end
+:bug = try do send.("/throw") catch :throw, value -> value end
+:refused = try do send.("/exit") catch :exit, value -> value end
+send.("/good")
+LessTests.write(["passed", LessTests.id(tags)])
+LessTests.write("done")
+"""
+
+
+@pytest.mark.skipif(shutil.which("elixir") is None, reason="Elixir is not installed")
+def test_an_exception_the_test_catches_is_an_unanswered_request(tmp_path: Path) -> None:
+    script, events = tmp_path / "endpoint.exs", tmp_path / "events"
+    script.write_text(ENDPOINT, "utf-8")
+    env = dict(os.environ, LESSTESTS_EVENTS=str(events))
+    subprocess.run(["elixir", "-r", str(HOOK), str(script)], cwd=tmp_path, env=env, check=True)
+    suite = PhoenixTests.read(events, 0)
+    assert [(call.target, call.status) for call in suite.calls] == [
+        ("/raise", None),
+        ("/throw", None),
+        ("/exit", None),
+        ("/good", 200),
+    ]
+    assert {call.request_body for call in suite.calls} == {b"{}"}

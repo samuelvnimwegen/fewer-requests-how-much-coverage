@@ -83,12 +83,109 @@ def test_installer_leaves_an_existing_hook_alone(tmp_path: Path, monkeypatch: py
     assert hook.read_text() == "local edits"
 
 
+@pytest.mark.parametrize("args", [["--install"], ["--record", "run"], ["--file", "pick", "--report", "report.xml"]])
+def test_a_project_on_the_new_test_platform_stops_with_the_way_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    import subprocess
+    import sys
+
+    from lesstests.suite.dotnet import main
+
+    def run(*_: object, **__: object) -> None:
+        raise AssertionError("dotnet ran")
+
+    project = tmp_path / "tests/Pets"
+    project.mkdir(parents=True)
+    (tmp_path / "global.json").write_text(
+        '{\n  // see https://aka.ms/dotnet\n  "test": { "runner": "Microsoft.Testing.Platform" }\n}\n'
+    )
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "argv", ["dotnet", *args])
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit) as error:
+        main()
+    message = capsys.readouterr().err
+    assert error.value.code == 2 and str(tmp_path / "global.json") in message
+    assert "Microsoft.Testing.Platform" in message and "needs VSTest" in message
+    assert not list(project.iterdir())
+
+
+@pytest.mark.parametrize(
+    "near", ['{"test": {"runner": "VSTest"}}', '{\n // "runner": "Microsoft.Testing.Platform"\n}', None]
+)
+def test_the_nearest_global_json_decides_the_test_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, near: str | None
+) -> None:
+    import sys
+
+    from lesstests.suite.dotnet import main
+
+    project = tmp_path / "Pets"
+    project.mkdir()
+    if near:
+        (tmp_path / "global.json").write_text('{"test": {"runner": "Microsoft.Testing.Platform"}}')
+        (project / "global.json").write_text(near)
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(sys, "argv", ["dotnet", "--install"])
+    main()
+    assert (project / "LessTests.cs").is_file()
+
+
+@pytest.mark.parametrize(("marks", "missing"), [(True, "No VSTest results"), (False, "No test marks")])
+def test_missing_evidence_names_the_test_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], marks: bool, missing: str
+) -> None:
+    import subprocess
+    import sys
+
+    from lesstests.suite.dotnet import main
+
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        if marks:
+            _events(Path(env["LESSTESTS_DOTNET"]).parent)
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["dotnet", "--record", "run"])
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(SystemExit):
+        main()
+    message = capsys.readouterr().err
+    assert missing in message and "Microsoft.Testing.Platform" in message
+    assert not Path("run").exists()
+
+
+def test_the_hook_takes_the_handlers_that_the_guide_passes() -> None:
+    root = Path(__file__).parents[2]
+    assert "MarkAttribute.Client(factory, new AuthHandler())" in (root / "docs/dotnet.md").read_text(encoding="utf-8")
+    hook = (root / "src/lesstests/suite/plugin/LessTests.cs").read_text(encoding="utf-8")
+    assert "Client<T>(WebApplicationFactory<T> factory, params DelegatingHandler[] own)" in hook
+    # The recorder comes last, so it sees the request after the login handler changed it.
+    assert "[.. own, new Recorder()]" in hook
+
+
 def test_dotnet_rejects_a_capture_error_even_if_all_the_tests_passed(tmp_path: Path) -> None:
     events = _events(tmp_path)
     with events.open("a") as file:
         file.write('{"error":"Overlapping xUnit tests."}\n')
     with pytest.raises(ValueError, match="Overlapping"):
         Dotnet(events, _results(tmp_path), 0)
+
+
+def test_a_caught_call_error_keeps_its_test_and_the_other_calls(tmp_path: Path) -> None:
+    events = _events(tmp_path)
+    rows = events.read_text().splitlines(keepends=True)
+    rows.insert(4, '{"ns":5,"method":"POST","target":"/q","request_body":"YWJj","error":"No HTTP response"}\n')
+    events.write_text("".join(rows).replace('"ns":5}', '"ns":6}'))
+    Dotnet(events, _results(tmp_path), 0).save(tmp_path / "run")
+    join = SuiteJoin.read(tmp_path / "run/marks.jsonl")
+    calls = join.run_folder(tmp_path / "run").calls
+    assert [(call.method, call.target, call.status, call.request_body) for call in calls] == [
+        ("GET", "/p", 200, b""),
+        ("POST", "/q", None, b"abc"),
+    ]
+    assert join.unanswered == 1
 
 
 def test_existing_recording_is_refused_before_running_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

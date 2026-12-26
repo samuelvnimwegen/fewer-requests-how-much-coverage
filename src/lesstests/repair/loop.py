@@ -153,7 +153,7 @@ class RepairLoop:
         if owner in {"jest", "vitest", "mocha", "playwright", "node"}:
             return test.partition("/")[0]
         if owner == "rspec":
-            return test.rpartition("[")[0]
+            return test.partition(".rb[")[0]
         return owner
 
     def _restore(self, red: str, repair: Repair) -> None:
@@ -200,6 +200,22 @@ class RepairLoop:
             self.kept.update(repair.added)
             self._grown.add(self.scope[red])
         self.repairs.append(repair)
+        return repair
+
+    def find_report(self) -> Repair:
+        """Add dropped tests back until the kept list gives a usable report, whichever test ended the run.
+
+        Returns:
+            The smallest set of dropped tests found. The kept tests themselves can still be red.
+        """
+        # The empty name stands for the whole list. It is never red and has every dropped test as a candidate.
+        repair = Repair("", [test for test in self.plan if test not in self.kept])
+        try:
+            if repair.candidates:
+                self._restore(repair.test, repair)
+        except OutOfRuns:
+            repair.finished = False
+        self.kept.update(repair.added)
         return repair
 
     def repair_all(self, reds: Iterable[str], *, flaky: Iterable[str] = ()) -> list[Repair]:

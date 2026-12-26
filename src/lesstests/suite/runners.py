@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.jvm import Listener
+from lesstests.suite.jvm import SERIAL, Listener
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
@@ -248,6 +248,22 @@ class PytestSuite(Suite):
             return self.command[: start + 3]
         raise ValueError("Give --repair 'python -m pytest {tests} --junitxml={report}' for a custom launcher.")
 
+    def prefix(self, tests: list[str]) -> str:
+        """Find the way to the test files. Pytest writes ids from its root but reads them from the working folder.
+
+        Returns:
+            The relative path to the root, or an empty text when it is the working folder or unknown.
+        """
+        here = Path.cwd()
+        places = [here, *here.parents]
+        for word in self.command[len(self._launcher()) :]:
+            target = here / word.partition("::")[0]
+            if os.path.exists(target):  # noqa: PTH110
+                places.extend([target, *target.parents])
+        files = {test.partition("::")[0] for test in tests}
+        root = next((place for place in places if all((place / file).is_file() for file in files)), here)
+        return "" if root == here else os.path.relpath(root) + os.sep
+
     def explain_missing(self, code: int) -> None:
         """Explain the first unusable pytest check without replaying recording plugins."""
         reasons = {4: "command line usage error", 5: "no tests collected or selected"}
@@ -350,6 +366,19 @@ class JvmSuite(Suite):
             The build command with the listener enabled.
         """
 
+    @staticmethod
+    def client() -> str:
+        """Look for Ktor's test host in the build files here and one folder down. Spring wins when a build names both.
+
+        Returns:
+            The client to record in process.
+        """
+        names = ("pom.xml", "build.gradle", "build.gradle.kts", "gradle/libs.versions.toml")
+        files = [path for name in names for path in (Path(name), *Path().glob(f"*/{name}")) if path.is_file()]
+        text = "".join(path.read_text("utf-8", errors="replace") for path in files)
+        ktor = re.search(r"\bktor[-.]server[-.]test", text)
+        return "ktor" if ktor and "springframework" not in text else "spring"
+
     def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Compile and enable the chosen listener.
 
@@ -358,7 +387,7 @@ class JvmSuite(Suite):
         """
         listener = Listener(self.framework)
         if in_process:
-            listener.build(folder, self.classpath, spring=True)
+            listener.build(folder, self.classpath, client=self.client())
         else:
             listener.build(folder, self.classpath)
         environment["LESSTESTS_MARKS"] = str(folder / MARKS)
@@ -394,12 +423,7 @@ class MavenSuite(JvmSuite):
         Returns:
             The Maven command.
         """
-        return [
-            *self.command,
-            "-DforkCount=1",
-            f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}",
-            "-Djunit.jupiter.execution.parallel.enabled=false",
-        ]
+        return [*self.command, *SERIAL, f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}"]
 
     def default_repair(self, out: Path) -> str:
         """Allow modules without a selected test to finish.

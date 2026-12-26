@@ -72,3 +72,37 @@ end
     assert raised.test == suite.tests[0] and raised.method == "POST"
     assert raised.request_body == b'{"pet":42}' and raised.status is None and not raised.answer_body
     assert runner.run(suite.tests, tmp_path / "report.xml") == 0
+
+
+@pytest.mark.skipif(shutil.which("bundle") is None, reason="needs Bundler and locally installed Rails test gems")
+def test_a_throw_or_timeout_out_of_a_request_keeps_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("BUNDLE_GEMFILE", raising=False)
+    (tmp_path / "Gemfile").write_text('gem "actionpack"\ngem "rspec"\n')
+    if subprocess.run(["bundle", "lock", "--local"], check=False).returncode:
+        pytest.skip("needs locally installed Action Pack and rspec")
+    (tmp_path / "pets.rb").write_text("""
+require "timeout"
+require "logger"
+require "action_controller"
+require "action_dispatch/testing/integration"
+
+RSpec.describe "requests" do
+  let(:client) do
+    app = lambda do |env|
+      throw :halt if env["PATH_INFO"] == "/throw"
+      sleep 10 if env["PATH_INFO"] == "/slow"
+      [200, {"Content-Type"=>"text/plain"}, ["ok"]]
+    end
+    ActionDispatch::Integration::Session.new(app)
+  end
+  it("throw") { expect { client.get "/throw" }.to throw_symbol(:halt) }
+  it("timeout") { expect { Timeout.timeout(0.2) { client.get "/slow" } }.to raise_error(Timeout::Error) }
+  it("answer") { expect(client.get("/ok")).to eq 200 }
+end
+""")
+    output = tmp_path / "run"
+    assert RailsTests("rspec", ["pets.rb"]).record(output) == 0
+    suite = SuiteRecording.load(output / "suite.jsonl")
+    assert [(call.target, call.status) for call in suite.calls] == [("/throw", None), ("/slow", None), ("/ok", 200)]
+    assert [call.test for call in suite.calls] == suite.tests

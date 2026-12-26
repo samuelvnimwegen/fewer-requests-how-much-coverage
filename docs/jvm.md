@@ -5,6 +5,7 @@ For a single pick, choose your client below. For [every push](daily.md#junit-and
 set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
 
 * For MockMvc, WebTestClient or REST Assured, start with [Spring Boot without a proxy](#spring-boot-without-a-proxy).
+* For Ktor's `testApplication`, start with [Ktor without a proxy](#ktor-without-a-proxy).
 * For RestTestClient or a client calling a separate HTTP server, see [server ports](#java-test-server-ports) and use the proxy below.
 * For [the thesis subjects](setup.md), use their separate setup.
 
@@ -116,8 +117,14 @@ For direct reruns remove the proxy options and `-Dapi.url`. I used
 
 I ran Spring Boot 3.5.3 with Spring 6.2.8 on JDK 21. I checked JUnit 5.12.2
 and TestNG 7.10.2 with both Maven Surefire 3.5.3 and Gradle 8.12.
-Run the tests once to put the jars in the Maven or Gradle cache. Use a fresh
-folder and run one of the two commands this prints. For TestNG use `--runner testng`.
+Run the tests once to put the jars in the Maven or Gradle cache. For TestNG use
+`--runner testng`. One command can record, pick and check.
+
+```bash
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
+```
+
+To take the steps by hand, use a fresh folder and run one of the two commands this prints.
 
 ```bash
 lesstests watch --runner junit --in-process --out run
@@ -140,7 +147,7 @@ reading each response in its test.
 
 * MockMvc supplies the result before its default assertions. Async dispatch updates the
   same request. If a filter or controller throws and MockMvc returns no result, `join`
-  counts one unanswered request. It gives the test no items for that request.
+  counts one unanswered request. See [how it counts](any-suite.md#the-items).
   For GET with no query string, I encode the MockMvc parameters as a query.
 * WebTestClient works with a controller or a server. The agent reads Spring's own saved
   bytes after the test. A call through MockMvcWebTestClient counts only once.
@@ -150,6 +157,27 @@ reading each response in its test.
 * A body can be missing or partial for an unread or cancelled stream, a MockMvc multipart
   upload or a request that cannot be read twice. The recorder warns about known gaps
   and sets `incomplete` in `exchanges.jsonl`. Join counts those requests and keeps
-  the bytes available. WebTestClient and REST Assured can miss calls that fail before a result exists.
+  the bytes available.
+* A WebTestClient or REST Assured call that fails, such as a timeout or a closed connection,
+  counts as unanswered. So does an answer that comes after its test ended. A REST Assured
+  call that cannot connect sends no request and is not recorded.
 * The agent uses internal client methods and fields. If a method it needs is missing,
   it warns and `join` rejects that run. Check counts and warnings on other versions. It holds bodies in memory until the test ends. Keep the files private.
+
+### Ktor without a proxy
+
+`testApplication` opens no port, so a proxy sees nothing. Run the tests once with
+`useJUnitPlatform()` in the build, then use a fresh folder and one of the two printed commands.
+
+```bash
+lesstests watch --runner junit --in-process ktor --out run
+```
+
+With a custom `--classpath` include the Kotlin compiler jar, since the agent uses its ASM.
+Continue with [join and reduce](#spring-boot-without-a-proxy) and the usual [repair command](#check-the-pick).
+
+* I checked Ktor 2.3.12, 3.1.3 and 3.6.3. If a hook is missing in another version, `join` refuses the run.
+* Requests may run in parallel inside one test. Finish them before it returns, and keep the tests serial.
+* Calls to `externalServices` are left out.
+* A WebSocket and a request that gets no answer count as unanswered. With Ktor 2 this includes a server error that no handler catches.
+* A large upload that the server never reads and an answer that breaks off are marked `incomplete`. Ktor 3.6 hides such a break from the client, and then the recording holds what the client got.

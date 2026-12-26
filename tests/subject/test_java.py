@@ -475,6 +475,7 @@ def test_only_successful_solo_reports_are_packed_on_request(tmp_path: Path, monk
     assert (folder / "index.html").exists()
     runner.compact_testng = True
     assert runner.run(test).outcome is Outcome.PASSED
+    assert os.name != "posix" or (folder / "testng-site.zip").stat().st_mode & 0o777 == 0o600
     with ZipFile(folder / "testng-site.zip") as archive:
         for name in TestNgLauncher.SITE:
             assert archive.read(name) == name.encode()

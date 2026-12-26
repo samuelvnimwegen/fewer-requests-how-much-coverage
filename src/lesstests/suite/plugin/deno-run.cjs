@@ -31,14 +31,10 @@ function reconcile(xml, marks, status) {
   fs.appendFileSync(process.env.LESSTESTS_MARKS, rows.map(row => JSON.stringify(row) + "\n").join(""));
 }
 
-exports.inputs = function (args) {
+exports.inputs = function (args, distinct) {
   const flags = args.filter(arg => /^--allow-env=[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$/.test(arg) ||
     ["--no-check", "--no-lock", "--node-modules-dir=none"].includes(arg));
-  const files = args.filter(arg => !flags.includes(arg)).map(file => fs.realpathSync(file));
-  if (!files.length || new Set(files).size !== files.length || files.some(file => !fs.statSync(file).isFile())) {
-    throw Error("Pass distinct Deno test files after --");
-  }
-  return { flags, files };
+  return { flags, files: distinct(args.filter(arg => !flags.includes(arg)), "Deno test") };
 };
 
 exports.run = function ({ flags, files }) {

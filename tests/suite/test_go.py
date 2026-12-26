@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -7,6 +8,7 @@ from typing import TextIO
 
 import pytest
 
+from lesstests import suite
 from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite.go import GoTests
 
@@ -76,6 +78,188 @@ def test_go_install_uses_the_package_and_never_replaces_a_file(tmp_path: Path) -
         GoTests.install("other", path)
     with pytest.raises(ValueError):
         GoTests.install("pets\npackage other", tmp_path / "other.go")
+
+
+@pytest.mark.parametrize("name", ["lesstests_test.go", "serial.go"])
+def test_go_files_use_no_name_added_to_the_language_after_go_1_17(name: str) -> None:
+    source = (Path(suite.__file__).with_name("plugin") / name).read_text(encoding="utf-8")
+    code = re.sub(r"//.*", "", source)
+    assert not re.findall(r"\b(?:any|comparable|min|max|clear)\b", code)
+
+
+@pytest.mark.parametrize("mode", ["record", "rerun"])
+def test_an_old_go_command_gets_the_needed_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    def run(command: list[str], *, stdout: TextIO, **_: object) -> subprocess.CompletedProcess[bytes]:
+        # Go 1.16.15 passes the unknown flag on to the test binary.
+        output = "flag provided but not defined: -shuffle\n"
+        stdout.write(json.dumps({"Action": "output", "Package": "old", "Output": output}) + "\n")
+        return subprocess.CompletedProcess(command, 1)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    path = tmp_path / "out"
+    with pytest.raises(ValueError, match=r"Go 1\.17 or newer"):
+        if mode == "record":
+            GoTests.record(path, ".")
+        else:
+            GoTests(["go#TestA"]).run(path)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")
+@pytest.mark.parametrize("version", ["1.9", "1.13", "1.17"])
+def test_go_hook_works_in_a_module_with_an_old_go_directive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOWORK", "off")
+    (tmp_path / "go.mod").write_text(f"module pets\n\ngo {version}\n")
+    GoTests.install("pets", tmp_path / "lesstests_test.go")
+    (tmp_path / "api_test.go").write_text("""
+package pets
+import ("testing";"net/http";"net/http/httptest")
+func TestPets(t *testing.T) {
+    t.Parallel()
+    defer lessTests(t)()
+    lessTestsServeHTTP(t, http.NotFoundHandler(), httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+}
+""")
+    path, report = tmp_path / "suite.jsonl", tmp_path / "report.xml"
+    GoTests.record(path, ".", serial=[])
+    assert json.loads(path.read_text().splitlines()[0])["request_count"] == 1
+    GoTests(["go#TestPets"]).run(report, serial=[])
+    assert JUnitReport(report).red(["go#TestPets"], JUnitIds()) == set()
+
+
+def _stopped(monkeypatch: pytest.MonkeyPatch, seen: str, *events: tuple[str, str], code: int = 1) -> None:
+    def run(
+        command: list[str], *, env: dict[str, str], stdout: TextIO, check: bool
+    ) -> subprocess.CompletedProcess[bytes]:
+        Path(env["LESSTESTS_GO_PICK"]).with_suffix(".seen").write_text(seen)
+        stdout.write("\n".join(_events(*events)))
+        return subprocess.CompletedProcess(command, code)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_a_panic_counts_the_tests_that_never_ran_as_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = [("TestA", "run"), ("TestA", "pass"), ("TestB", "run"), ("TestB", "fail"), ("", "fail")]
+    _stopped(monkeypatch, "TestA\nTestB\n", *events)
+    ids, path = ["go#TestA", "go#TestB", "go#TestC"], tmp_path / "report.xml"
+    assert GoTests(ids).run(path) == 1
+    assert JUnitReport(path).red(ids, JUnitIds(), strict=True) == set(ids[1:])
+    assert "TestB failed and Go stopped there. 1 later test did not run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("seen", "events", "code"),
+    [
+        ("TestA\n", [("TestA", "run"), ("TestA", "pass"), ("", "pass")], 0),
+        ("TestA\n", [("TestA", "run"), ("TestA", "pass"), ("", "fail")], 1),
+        ("TestA\n", [("TestA", "run"), ("", "fail")], 1),
+        ("TestB\n", [("TestB", "run"), ("TestB", "fail"), ("", "fail")], 1),
+        ("TestA\n", [("TestA", "run"), ("TestA", "fail"), ("TestB", "run"), ("TestB", "pass"), ("", "fail")], 1),
+        ("TestA\nTestB\n", [("TestA", "run"), ("TestA", "fail"), ("TestB", "run"), ("TestB", "pass"), ("", "fail")], 1),
+        ("", [("", "fail")], 1),
+    ],
+)
+def test_a_short_run_without_a_failure_at_its_end_has_no_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: str, events: list[tuple[str, str]], code: int
+) -> None:
+    _stopped(monkeypatch, seen, *events, code=code)
+    path = tmp_path / "report.xml"
+    with pytest.raises(ValueError):
+        GoTests(["go#TestA", "go#TestB", "go#TestC"]).run(path)
+    assert not path.exists()
+
+
+def _pair(*names: str) -> list[tuple[str, str]]:
+    rows = [("TestA", "run")]
+    for name in names:
+        rows += [(name, "run"), (name, "pass")]
+    return [*rows, ("TestA", "pass")]
+
+
+def test_go_can_change_the_order_of_subtests_from_a_map(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events = [*_pair("TestA/y", "TestA/x"), ("TestB", "run"), ("TestB", "pass"), ("", "pass")]
+    _stopped(monkeypatch, "TestA/y\nTestA/x\nTestB\n", *events, code=0)
+    ids, path = ["go#TestA/x", "go#TestA/y", "go#TestB"], tmp_path / "report.xml"
+    assert GoTests(ids).run(path) == 0
+    assert JUnitReport(path).red(ids, JUnitIds(), strict=True) == set()
+    assert "Go ran the subtests of TestA in another order" in capsys.readouterr().out
+
+
+def test_a_panic_in_a_table_from_a_map_still_gives_a_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    events = [("TestA", "run"), ("TestA/y", "run"), ("TestA/y", "fail"), ("TestA", "fail"), ("", "fail")]
+    _stopped(monkeypatch, "TestA/y\n", *events)
+    ids, path = ["go#TestA/x", "go#TestA/y", "go#TestB"], tmp_path / "report.xml"
+    assert GoTests(ids).run(path) == 1
+    assert JUnitReport(path).red(ids, JUnitIds(), strict=True) == set(ids)
+
+
+@pytest.mark.parametrize(
+    ("seen", "events"),
+    [
+        ("TestA/y\nTestA/x\n", [*_pair("TestA/y", "TestA/x"), ("", "pass")]),
+        ("TestA/y\nTestA/y\nTestB\n", [*_pair("TestA/y"), ("TestB", "run"), ("TestB", "pass"), ("", "pass")]),
+        (
+            "TestB\nTestA/x\nTestA/y\n",
+            [("TestB", "run"), ("TestB", "pass"), *_pair("TestA/x", "TestA/y"), ("", "pass")],
+        ),
+        (
+            "TestA/y\nTestA/x\nTestB\n",
+            [
+                ("TestA/x", "pause"),
+                *_pair("TestA/y", "TestA/x"),
+                ("TestB", "run"),
+                ("TestB", "pass"),
+                ("", "pass"),
+            ],
+        ),
+    ],
+    ids=["missing", "twice", "top level", "parallel"],
+)
+def test_only_the_order_of_subtests_may_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: str, events: list[tuple[str, str]]
+) -> None:
+    _stopped(monkeypatch, seen, *events, code=0)
+    path = tmp_path / "report.xml"
+    with pytest.raises(ValueError):
+        GoTests(["go#TestA/x", "go#TestA/y", "go#TestB"]).run(path)
+    assert not path.exists()
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")
+def test_repair_adds_the_test_that_prevents_a_go_panic(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from lesstests.repair.study import AloneStudy, Scope
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GOWORK", "off")
+    (tmp_path / "go.mod").write_text("module pets\n\ngo 1.13\n")
+    GoTests.install("pets", tmp_path / "lesstests_test.go")
+    (tmp_path / "api_test.go").write_text("""
+package pets
+import "testing"
+var pets map[string]int
+func TestOther(t *testing.T) { defer lessTests(t)() }
+func TestSetup(t *testing.T) { defer lessTests(t)(); pets = map[string]int{} }
+func TestAdd(t *testing.T) { t.Run("x", func(t *testing.T) { defer lessTests(t)(); pets["cat"] = 1 }) }
+func TestLast(t *testing.T) { defer lessTests(t)() }
+""")
+    order = ["go#TestOther", "go#TestSetup", "go#TestAdd/x", "go#TestLast"]
+
+    def run(tests: list[str]) -> set[str] | None:
+        path = tmp_path / "report.xml"
+        path.unlink(missing_ok=True)
+        GoTests(tests).run(path)
+        return JUnitReport(path).red(tests, JUnitIds())
+
+    summary = AloneStudy(order, order[2:], Scope(None), run).repair(tmp_path / "checked")
+    assert summary["green"] and summary["red_alone"] == ["go#TestAdd/x", "go#TestLast"]
+    assert (tmp_path / "checked/repaired.txt").read_text().splitlines() == order[1:]
 
 
 def test_go_supports_slashes_inside_a_sibling_name(tmp_path: Path) -> None:

@@ -28,8 +28,15 @@ class EchoHandler(BaseHTTPRequestHandler):
         if self.path == "/cut":
             self._cut_off()
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else b""
+        body = b""
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            while size := int(self.rfile.readline().strip(), 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            while self.rfile.readline().strip():
+                pass
+        elif length := int(self.headers.get("Content-Length") or 0):
+            body = self.rfile.read(length)
         answer = f"{self.command} {self.path} {body.decode()}".encode()
         self.send_response(201 if self.command == "POST" else 200)
         self.send_header("Content-Type", "text/plain")

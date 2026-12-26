@@ -1,7 +1,9 @@
 # Behave REST scenarios
 
 I ran small public demos with Behave 1.3.3. Install lesstests in the project's
-Python environment. Use the default serial runner without BehaveX. Start
+Python environment. Use the default serial runner without BehaveX. If your steps
+read the address from a variable, [one `auto` command](commands.md#suite-wrappers) can replace the
+steps below. Start
 [watch with a control port](control.md) and keep all output private.
 
 ```sh
@@ -20,7 +22,11 @@ API_URL=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pic
   --run 'python -m lesstests.suite.behave --file {file} --report {report} -- features'
 ```
 
-Each id names the feature path and the line of the scenario or example row.
+Each id names the feature path, the line and the name of the scenario, such as
+`behave/features/pets.feature#4 Add a pet`. An example row adds its cells. When an edit
+moves another scenario to that line, the pick stops. Record again after such an edit.
+Scenarios with the same name can still change places unseen. Older lists without names
+keep working by line.
 Keep files, arguments and working directory unchanged. Use distinct source lines.
 The helper wraps each scenario attempt, including its hooks and cleanup. Only the
 final attempt owns requests. Suite, feature and rule hooks run outside these

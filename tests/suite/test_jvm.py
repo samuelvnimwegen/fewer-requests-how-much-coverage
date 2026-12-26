@@ -7,6 +7,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+from java_harness import JavaHarness
 
 from lesstests import cli
 from lesstests.suite.jvm import SUPPORT, Listener
@@ -60,7 +61,7 @@ def test_listener_uses_the_cache_and_packages_just_its_own_classes(
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path) -> None:
+def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Fork.java"
     harness.write_text(
         """
@@ -78,7 +79,7 @@ def test_java_marks_share_the_proxy_clock_and_append_across_forks(tmp_path: Path
         }
         """
     )
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     path = tmp_path / "marks.jsonl"
     before = time.time_ns()
     tests = ['a.Pets$Group#reads "one"', "a.Other#two"]
@@ -157,7 +158,9 @@ def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_spring_exchanges_keep_streams_lazy_and_record_each_dispatch_once(tmp_path: Path) -> None:
+def test_spring_exchanges_keep_streams_lazy_and_record_each_dispatch_once(
+    tmp_path: Path, java_harness: JavaHarness
+) -> None:
     harness = tmp_path / "Clients.java"
     harness.write_text(
         r"""
@@ -226,9 +229,7 @@ public class Clients {
 }
 """
     )
-    subprocess.run(
-        ["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", SUPPORT / "SpringCalls.java", harness], check=True
-    )
+    java_harness.compile(harness, tmp_path)
     path = tmp_path / "marks.jsonl"
     result = subprocess.run(
         ["java", "-cp", tmp_path, "lesstests.Clients"],
@@ -324,7 +325,7 @@ def test_missing_cancel_hook_invalidates_the_whole_run(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_a_crashed_jvm_invalidates_earlier_complete_forks(tmp_path: Path) -> None:
+def test_a_crashed_jvm_invalidates_earlier_complete_forks(tmp_path: Path, java_harness: JavaHarness) -> None:
     harness = tmp_path / "Crash.java"
     harness.write_text(r"""
 package lesstests;
@@ -343,7 +344,7 @@ class Crash {
     }
 }
 """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     path = tmp_path / "marks.jsonl"
     env = dict(os.environ, LESSTESTS_MARKS=str(path))
     for name in ("first", "second", "crash", "later"):
@@ -365,7 +366,9 @@ class Crash {
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_one_fork_cannot_certify_the_log_after_another_fork_was_refused(tmp_path: Path) -> None:
+def test_one_fork_cannot_certify_the_log_after_another_fork_was_refused(
+    tmp_path: Path, java_harness: JavaHarness
+) -> None:
     harness = tmp_path / "Concurrent.java"
     harness.write_text("""
 package lesstests;
@@ -384,7 +387,7 @@ class Concurrent {
     }
 }
 """)
-    subprocess.run(["javac", "-d", tmp_path, SUPPORT / "SuiteMark.java", harness], check=True)
+    java_harness.compile(harness, tmp_path)
     path = tmp_path / "marks.jsonl"
     subprocess.run(
         ["java", "-cp", ".", "lesstests.Concurrent"],

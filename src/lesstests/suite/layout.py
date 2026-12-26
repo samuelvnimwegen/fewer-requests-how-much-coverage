@@ -199,6 +199,7 @@ class SuiteRecording:
     calls: list[Call]
     unowned: int = 0
     unanswered: int = 0
+    incomplete_requests: dict[str, int] = field(default_factory=dict, kw_only=True)
     source_sha256: str | None = field(default=None, kw_only=True, repr=False, compare=False)
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
 
@@ -224,9 +225,13 @@ class SuiteRecording:
     @property
     def head(self) -> dict[str, Any]:
         """The first line of the layout, before the calls."""
-        head = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
+        head: dict[str, Any] = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
         if self.unanswered:
             head["unanswered"] = self.unanswered
+        if self.incomplete_requests:
+            # Older versions would drop these tests. They stop on a text in `unowned` and print it.
+            head["unowned"] = "Update lesstests to read incomplete_requests"
+            head.update(unowned_count=self.unowned, incomplete_requests=self.incomplete_requests)
         return head
 
     def write_head(self, file: TextIO, count: int) -> None:
@@ -263,7 +268,13 @@ class SuiteRecording:
             head = source.head
             calls = list(source)
             return cls(
-                head.tests, head.outcomes, calls, head.unowned, head.unanswered, source_sha256=head.source_sha256
+                head.tests,
+                head.outcomes,
+                calls,
+                head.unowned,
+                head.unanswered,
+                incomplete_requests=head.incomplete_requests,
+                source_sha256=head.source_sha256,
             )
 
 
@@ -301,7 +312,19 @@ class SuiteFile:
         unanswered = raw.get("unanswered", 0)
         if type(unanswered) is not int or unanswered < 0:
             raise ValueError(f"{file.name} needs a nonnegative unanswered count")
-        self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], int(raw.get("unowned", 0)), unanswered)
+        unowned = int(raw.get("unowned_count", raw.get("unowned", 0)))
+        self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], unowned, unanswered)
+        incomplete = raw.get("incomplete_requests", {})
+        if (
+            not isinstance(incomplete, dict)
+            or any(
+                test not in self.head.by_test or not self.head.passed(test) or type(n) is not int or n < 1
+                for test, n in incomplete.items()
+            )
+            or sum(incomplete.values()) > unanswered
+        ):
+            raise ValueError(f"{file.name} needs valid incomplete_requests counts for passing tests")
+        self.head.incomplete_requests = incomplete
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
 
@@ -413,7 +436,12 @@ class SuiteParts:
             raise ValueError("Found duplicate test ids across recordings. Use distinct ids for each part.")
         outcomes = {t: part.head.outcomes[t] for part in parts for t in part.head.tests if t in part.head.outcomes}
         self.head = SuiteRecording(
-            tests, outcomes, [], sum(p.head.unowned for p in parts), sum(p.head.unanswered for p in parts)
+            tests,
+            outcomes,
+            [],
+            sum(p.head.unowned for p in parts),
+            sum(p.head.unanswered for p in parts),
+            incomplete_requests={test: n for p in parts for test, n in p.head.incomplete_requests.items()},
         )
 
     def __iter__(self) -> Iterator[Call]:

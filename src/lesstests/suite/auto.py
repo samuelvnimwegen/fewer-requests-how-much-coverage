@@ -110,7 +110,7 @@ class AutoRun:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
             code = 1
-        if not recording.calls:
+        if not recording.calls and not recording.incomplete_requests:
             if wrapper:
                 print(hint, file=sys.stderr)
             if not self.upstream:
@@ -118,6 +118,8 @@ class AutoRun:
             return 1
         routes = OpenApiRoutes.load(spec, recording.calls, self.base_path) if spec else None
         picker = SuitePicker(recording, openapi=routes)
+        if picker.no_requests:
+            print(picker.no_request_examples, file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             source = " through the proxy" if self.upstream else ""
             print(f"No passing test sent a request{source}.", file=sys.stderr)
@@ -126,11 +128,14 @@ class AutoRun:
         summary = picker.reduce([budget], pick, report=self.report, layout=self.out / LAYOUT)
         kept = pick / f"{budget.label.rstrip('%')}.txt"
         print(ReductionReport(summary).markdown())
+        if missing := summary.get("missing_picks"):
+            raise ValueError(f"{missing[budget.label]} Run lesstests reduce with {self.out / LAYOUT} to try again.")
         print(f"Pick saved in {kept}")
         if runner is None:
             return code
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
+            runner.prefix = suite.prefix(recording.tests)
         study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
         try:
             result = study.repair(checked)

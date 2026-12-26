@@ -9,6 +9,7 @@ immediately after the `@endpoint` assignment.
 if Code.ensure_loaded?(LessTests), do: apply(LessTests, :install, [__MODULE__])
 ```
 
+After this, [one `auto` command](commands.md#suite-wrappers) can replace the steps below.
 The Python helper loads the hook. An ordinary `mix test` leaves the endpoint
 alone. Choose files that use this ConnCase and the usual ConnTest verbs.
 
@@ -21,7 +22,9 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 
 The recorder sets one case at a time and seed zero. A call needs the owner
 set in the test process. A task calling the wrapper separately, a missing
-owner or an unfinished request invalidates the run. Direct endpoint calls,
+owner or an unfinished request invalidates the run. An exception that leaves
+the endpoint, as in `assert_error_sent`, is kept as a request without an
+answer. Direct endpoint calls,
 custom dispatch and real ports bypass the wrapper. Check the request count.
 Use JSON endpoints with ordinary buffered replies. The hook keeps binary
 bodies and encodes ConnTest parameter maps with the Phoenix JSON library.

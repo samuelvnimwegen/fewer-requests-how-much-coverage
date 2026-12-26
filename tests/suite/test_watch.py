@@ -15,11 +15,14 @@ from pathlib import Path
 from threading import Thread
 
 import pytest
+from request_owners import RequestOwners
 
 from lesstests import cli
 from lesstests.record import proxy
 from lesstests.record.proxy import Address
+from lesstests.select.selection import CoverBudget
 from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.pick import SuitePicker
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 SUITE = """
@@ -110,6 +113,8 @@ def test_plain_connect_refuses_tls_and_the_next_tunnel_joins_normally(api: Addre
     join = SuiteJoin([Mark("pets", 0, answer["ns"] + 1, "passed")])
     recording = join.recording(exchanges)
     assert [(call.test, call.target) for call in recording.calls] == [("pets", "/pets")]
+    assert SuitePicker(recording).automatic == {"pets"}
+    assert SuitePicker(recording).pick(CoverBudget()).tests == ["pets"]
     assert join.unanswered == 1
 
 
@@ -144,10 +149,11 @@ def test_a_watch_names_the_plugin_and_the_marks_file(api: Address, tmp_path: Pat
     assert (Watch.plugin_folder() / "lesstests_marks.py").is_file()
 
 
-def test_a_request_belongs_to_the_test_running_at_its_time() -> None:
+def test_a_request_belongs_to_the_test_running_at_its_time(tmp_path: Path) -> None:
     """Requirement: The edges of a test count, and a time between two tests or outside the run has no owner."""
     join = SuiteJoin([Mark("b", 30, 40, "passed"), Mark("a", 10, 20, "passed")])
-    assert [join.owner(ns) for ns in (9, 10, 15, 20, 25, 30, 40, 41)] == [None, "a", "a", "a", None, "b", "b", None]
+    owners = RequestOwners.at(join, tmp_path, 9, 10, 15, 20, 25, 30, 40, 41)
+    assert owners == [None, "a", "a", "a", None, "b", "b", None]
 
 
 def test_the_join_writes_the_layout_in_run_order(tmp_path: Path) -> None:
@@ -174,7 +180,7 @@ def test_a_test_that_ran_twice_is_listed_once_with_its_last_outcome(
     assert (recording.tests, recording.outcomes) == ([name], {name: "passed"})
     assert [(call.test, call.target) for call in recording.calls] == [(name, "/passed")]
     assert recording.unowned == 2
-    assert join.owner(15) is None
+    assert RequestOwners.at(join, tmp_path, 15, 35) == [None, name]
     cli.main(["join", "--run", str(tmp_path)])
     assert "1 from earlier attempts" in capsys.readouterr().out
 

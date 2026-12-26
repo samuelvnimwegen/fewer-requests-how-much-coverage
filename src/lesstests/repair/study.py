@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -85,7 +86,7 @@ class AloneStudy:
             The summary of the repair.
 
         Raises:
-            RuntimeError: If a run of the picked list gave no usable report.
+            RuntimeError: If the picked list gave no usable report and no dropped test fixes that.
         """
         previous = PreviousResults(out)
         if (out / "repair.json").is_file():
@@ -96,16 +97,30 @@ class AloneStudy:
             for run in runs.glob("run-*"):
                 if re.fullmatch(r"run-[0-9]{3,}", run.name) and (run / "tests.txt").is_file():
                     previous.keep(run)
-        first = [red for red in self._alone(self.kept) if red is not None]
-        if len(first) < self.repeats:
-            raise RuntimeError(f"The picked list did not run alone {self.repeats} times with a usable report")
-        red = set.intersection(*first)
-        flaky = set.union(*first) - red
+        kept, results = self.kept, self._alone(self.kept)
+        problem = f"The picked list did not run alone {self.repeats} times with a usable report"
+        search = None
+        if results == [None] * self.repeats:
+            print("The picked list gave no usable report. Trying it with dropped tests added back.", file=sys.stderr)
+            whole = RepairLoop(self.order, dict.fromkeys([*self.order, ""], ""), kept, self.run)
+            search = whole.find_report()
+            if not search.repaired:
+                if search.finished and search.candidates:
+                    problem += " and adding dropped tests back did not help"
+                raise RuntimeError(problem)
+            kept = whole.repaired_list()
+            results = self._alone(kept)
+        first = [red for red in results if red is not None]
+        # Out of runs after a search, the longer list is still worth saving.
+        if len(first) < (len(results) if search else self.repeats):
+            raise RuntimeError(problem)
+        red = set.intersection(*first) if first else set[str]()
+        flaky = set.union(*first) - red if first else set[str]()
         scopes = {test: self.scope.of(test) for test in self.order}
-        loop = RepairLoop(self.order, scopes, self.kept, self.run, file_first=self.scope.pattern is None)
+        loop = RepairLoop(self.order, scopes, kept, self.run, file_first=self.scope.pattern is None)
         repairs = loop.repair_all(red, flaky=flaky)
         repaired = loop.repaired_list()
-        final = self._alone(repaired) if repaired != self.kept else [*first]
+        final = self._alone(repaired) if repaired != kept else [*first]
         summary = {
             "kept": len(self.kept),
             "red_alone": sorted(red),
@@ -115,6 +130,8 @@ class AloneStudy:
             "final_runs": [None if result is None else sorted(result) for result in final],
             "green": len(final) == self.repeats and all(result == set() for result in final),
         }
+        if search:
+            summary |= {"no_report_without": search.added, "report_runs": search.runs}
         out.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(dir=out) as temporary:
             staged = Path(temporary)
@@ -144,6 +161,9 @@ class RepairReport:
             f"{summary['kept']} kept tests, {len(summary['red_alone'])} red alone, "
             f"{len(summary['red_in_some_runs'])} red in some runs only.",
         ]
+        if needed := summary.get("no_report_without"):
+            names = ", ".join(f"`{self.display.cell(test, 'Test')}`" for test in needed)
+            lines.append(f"The list gave no report without {names}. The repaired list has them back.")
         if summary["red_in_some_runs"]:
             lines.append("Intermittent failures do not block repair trials but still count in the final checks.")
         if summary["repairs"]:

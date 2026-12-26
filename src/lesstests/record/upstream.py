@@ -12,6 +12,49 @@ from urllib.parse import urlsplit
 from lesstests.http.exchange import Headers, HttpRequest, HttpResponse
 
 
+class LocalLinks:
+    """Finds links in answers that lead a test from the proxy to the real address of a plain HTTP API."""
+
+    _HEADERS = ("location", "content-location", "link", "refresh")
+    _LARGEST = 8 * 1024 * 1024
+
+    def __init__(self, host: str, port: int) -> None:
+        """Match every usual name of this machine if the API runs on it."""
+        names = {host, f"[{host}]"}
+        if names & {"localhost", "127.0.0.1", "::1"}:
+            names |= {"localhost", "127.0.0.1", "[::1]"}
+        joined = b"|".join(re.escape(name.encode()) for name in sorted(names))
+        self._link = re.compile(rb"//(?:[^/?#@\s]+@)?(?:%s):%d(?![0-9])" % (joined, port), re.I)
+        self._address = f"{host}:{port}"
+        self._port = b":%d" % port
+        self._seen: set[str] = set()
+
+    def check(self, response: HttpResponse) -> None:
+        """Warn once per place, without printing the link itself."""
+        for name, value in response.headers.pairs:
+            if name.lower() in self._HEADERS and self._link.search(value.encode("latin-1")):
+                self._warn(f"a {name.title()} header")
+        body = response.body.data
+        if (response.headers.get("Content-Encoding") or "").strip().lower() in ("gzip", "deflate"):
+            try:
+                body = zlib.decompressobj(zlib.MAX_WBITS | 32).decompress(body, self._LARGEST)
+            except zlib.error:
+                return
+        # Looking for the port first keeps large bodies cheap.
+        if self._port in body and self._link.search(body.replace(b"\\/", b"/")):
+            self._warn("a body")
+
+    def _warn(self, place: str) -> None:
+        if place not in self._seen:
+            self._seen.add(place)
+            print(
+                f"Warning: The API sent {place} with a link to its real address {self._address}. "
+                "A test that follows it skips the proxy, and that call is missing from the recording. "
+                "Let the API build its links from the Host header.",
+                file=sys.stderr,
+            )
+
+
 class HttpsUpstream:
     """One HTTPS base URL and its connection and response policies."""
 

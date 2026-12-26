@@ -292,8 +292,8 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
 
     calls = []
 
-    def compile_listener(self: Listener, folder: Path, classpath: str | None, *, spring: bool) -> None:
-        calls.append((folder, classpath, spring))
+    def compile_listener(self: Listener, folder: Path, classpath: str | None, *, client: str) -> None:
+        calls.append((folder, classpath, client))
 
     monkeypatch.setattr(Listener, "build", compile_listener)
     out = tmp_path / "space here"
@@ -303,7 +303,7 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
     suite = suite_for(args, framework, "spring.jar")
     environment = {}
     command = suite.recording(out, environment, in_process=True)
-    assert calls == [(out, "spring.jar", True)]
+    assert calls == [(out, "spring.jar", "spring")]
     assert environment == {"LESSTESTS_MARKS": str(out / "marks.jsonl")}
     replay = suite.default_repair(out)
     assert "-javaagent" not in replay
@@ -313,3 +313,28 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
     else:
         assert str(out / "lesstests.gradle") in command
         assert "-PlesstestsReplay" not in command and "-PlesstestsReplay" in replay
+
+
+@pytest.mark.parametrize(
+    ("file", "text", "client"),
+    [
+        ("build.gradle.kts", 'testImplementation("io.ktor:ktor-server-test-host:3.1.3")', "ktor"),
+        ("server/build.gradle.kts", "testImplementation(libs.ktor.server.test.host)", "ktor"),
+        ("gradle/libs.versions.toml", 'host = { module = "io.ktor:ktor-server-tests-jvm" }', "ktor"),
+        ("pom.xml", "<artifactId>ktor-server-test-host-jvm</artifactId>", "ktor"),
+        ("build.gradle", "'org.springframework:spring-test' 'io.ktor:ktor-server-test-host'", "spring"),
+        ("build.gradle", "'io.ktor:ktor-client-core'", "spring"),
+    ],
+)
+def test_auto_records_ktor_when_the_build_has_its_test_host_and_no_spring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file: str, text: str, client: str
+) -> None:
+    from lesstests.suite.runners import suite_for
+
+    monkeypatch.chdir(tmp_path)
+    Path(file).parent.mkdir(exist_ok=True)
+    Path(file).write_text(text)
+    clients = []
+    monkeypatch.setattr(Listener, "build", lambda *args, client: clients.append(client))
+    suite_for(["./gradlew", "test"], "junit").recording(tmp_path / "run", {}, in_process=True)
+    assert clients == [client]

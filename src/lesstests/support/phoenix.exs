@@ -42,9 +42,20 @@ defmodule LessTests do
         {_, %{req_body: raw}} = conn.adapter
         body = if is_struct(conn.body_params), do: raw, else: Phoenix.json_library().encode!(conn.body_params)
         url = conn.request_path <> if(conn.query_string == "", do: "", else: "?" <> conn.query_string)
-        reply = endpoint.call(conn, endpoint.init(opts))
-        write(%{test: name, method: conn.method, target: url, status: reply.status,
-                request_body: Base.encode64(body), answer_body: Base.encode64(reply.resp_body)})
+        row = %{test: name, method: conn.method, target: url, status: nil,
+                request_body: Base.encode64(body), answer_body: ""}
+
+        reply =
+          try do
+            endpoint.call(conn, endpoint.init(opts))
+          catch
+            # The test may expect this exception, as assert_error_sent does.
+            kind, reason ->
+              write(row)
+              :erlang.raise(kind, reason, __STACKTRACE__)
+          end
+
+        write(%{row | status: reply.status, answer_body: Base.encode64(reply.resp_body)})
         reply
     end
   end

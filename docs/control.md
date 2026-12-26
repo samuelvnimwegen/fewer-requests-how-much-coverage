@@ -101,6 +101,7 @@ test that makes calls. For table tests put it inside each `t.Run` callback,
 leaving the parent unmarked. Keep the final parentheses. The hook starts
 immediately, catches and rethrows a panic in the test body and marks the outcome
 after later `t.Cleanup` functions. It does nothing in a normal run.
+Use an installed Go 1.17 or newer. The `go` line in `go.mod` can be older.
 
 ```go
 func TestPets(t *testing.T) {
@@ -163,6 +164,12 @@ there and rename that copy to `lesstests.go`. Go excludes files ending in
 `_test.go` from imports. Run the following in the package containing the tests.
 
 ```sh
+lesstests auto --runner go --out run --repair
+```
+
+This records, picks and checks in one go. You can also take the steps by hand.
+
+```sh
 python -m lesstests.suite.go --record run/suite.jsonl
 ```
 
@@ -178,6 +185,10 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
 
 A failed Go replay writes its JUnit report before exiting with code 1.
 Repair reads that report to find the failed tests.
+A panic ends the whole Go process. The tests after it count as failed, so repair
+can look for a dropped test that prevented the panic.
+A test table in a `map` runs its subtests in a new order every time. The check accepts
+that order and prints a line about it. All other tests must keep the order of the list.
 
 Mark all selected leaf tests and wrap every dispatch you want counted.
 The hook uses the full test name, including subtests.
