@@ -24,6 +24,8 @@ public final class SpringCalls {
     private static final Map<Object, SpringCalls> calls = new LinkedHashMap<>();
     private static final Set<Object> cancelled =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final Set<Object> saved =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static boolean unsupported;
     private final long time = SuiteMark.now();
     private String method;
@@ -90,6 +92,8 @@ public final class SpringCalls {
     public static synchronized void mvc(Object result) {
         try {
             Object request = get(result, "getRequest");
+            // A thread can get its answer after its test ended. The running test does not own it.
+            if (saved.contains(request) && !calls.containsKey(request)) return;
             Object response = get(result, "getResponse");
             // Async dispatch uses the same request twice. Keep its final response.
             SpringCalls call = calls.computeIfAbsent(request, key -> new SpringCalls());
@@ -271,6 +275,7 @@ public final class SpringCalls {
             String row = call.status > 0 ? call.row() : call.unanswered(entry.getKey());
             SuiteMark.append(Path.of(path).resolveSibling("exchanges.jsonl"), row);
         }
+        saved.addAll(calls.keySet());
         calls.clear();
     }
 }
