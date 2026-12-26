@@ -27,15 +27,37 @@ class ResumeDiscovery:
                         overlay.apply(Path(folder))
                         return JavaSuite(Path(folder), suite.package).tests()
             return current.tests()
-        if isinstance(suite, JUnitSuite) and not overlays and project.workdir.is_dir():
-            ignored = {"build", ".gradle", ".git"} if isinstance(project, GradleProject) else {"target", ".git"}
+        if isinstance(suite, JUnitSuite) and cls.matches(source, project, overlays):
             try:
-                if cls._inputs(source, ignored) == cls._inputs(project.workdir, ignored, copy=True):
-                    return suite.tests()
+                return suite.tests()
             except (OSError, RuntimeError):
-                # A missing classpath or a broken discovery helper needs a clean build.
+                # A broken discovery helper needs a clean build.
                 return None
         return None
+
+    @classmethod
+    def matches(cls, source: Path, project: BuiltProject, overlays: tuple[Overlay, ...]) -> bool:
+        """Check that later commands still have the compiled copy of these inputs.
+
+        Returns:
+            True when the build outputs are present and all copied inputs match.
+        """
+        ignored = {"build", ".gradle", ".git"} if isinstance(project, GradleProject) else {"target", ".git"}
+        try:
+            if not project.classpath or not any(
+                path.is_file() for root in project.test_roots for path in root.rglob("*.class")
+            ):
+                return False
+            expected = cls._inputs(source, ignored)
+            if overlays:
+                with TemporaryDirectory() as folder:
+                    for overlay in overlays:
+                        overlay.apply(Path(folder))
+                        expected = {p: value for p, value in expected.items() if not p.is_relative_to(overlay.target)}
+                    expected.update(cls._inputs(Path(folder), set()))
+            return expected == cls._inputs(project.workdir, ignored, copy=True)
+        except OSError:
+            return False
 
     @staticmethod
     def _inputs(root: Path, ignored: set[str], copy: bool = False) -> dict[Path, bytes]:

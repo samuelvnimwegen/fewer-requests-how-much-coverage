@@ -8,7 +8,16 @@ from lesstests.coverage.jacoco import AgentCoverage
 from lesstests.record.discovery import ResumeDiscovery
 from lesstests.record.proxy import RecordingProxy
 from lesstests.record.recording import RecordedTest, Recorder, Recording
-from lesstests.subject.java import JavaSuite, JavaTest, JUnitSuite, JvmRunner, MavenProject, Outcome, RunResult
+from lesstests.subject.java import (
+    JavaSuite,
+    JavaTest,
+    JUnitSuite,
+    JvmRunner,
+    MavenProject,
+    Outcome,
+    ProjectCopy,
+    RunResult,
+)
 from lesstests.subject.service import DockerService
 from lesstests.subject.subjects import Runners
 
@@ -34,7 +43,10 @@ def _finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Recordin
     ]
 
     def prepare(proj: MavenProject) -> None:
-        proj.overlays[0].apply(proj.workdir)
+        ProjectCopy(proj.source, proj.workdir, proj.overlays, ("target", ".git")).make()
+        (proj.workdir / "classpath.txt").write_text("generated")
+        proj.test_roots[0].mkdir(parents=True)
+        (proj.test_roots[0] / "Api.class").touch()
 
     monkeypatch.setattr(MavenProject, "prepare", prepare)
     rec.save(RecordedTest(TEST, Outcome.SKIPPED, 1))
@@ -98,7 +110,8 @@ def test_junit_uses_discovery_only_for_matching_inputs(tmp_path: Path) -> None:
     for folder in (source, copy):
         folder.mkdir()
         (folder / "test.java").write_text("first")
-    (copy / "target").mkdir()
+    (copy / "target/test-classes").mkdir(parents=True)
+    (copy / "target/test-classes/Api.class").touch()
     (copy / "classpath.txt").write_text("generated")
     built = MavenProject(source, copy)
     suite = JUnitSuite(built, "generations")
@@ -136,3 +149,30 @@ def test_finished_with_coverage_checks_dumps_and_only_starts_for_missing_idle(tm
     rec.idle_file.touch()
     recorder.run({}, tests=[TEST])
     service.start.assert_called_once()
+
+
+@pytest.mark.parametrize("change", ["project", "classes", "classpath", "build", "source", "copy"])
+def test_finished_repairs_copy_for_later_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+    rec, source, args = _finished(tmp_path, monkeypatch)
+    copy = rec.project_folder
+    if change == "project":
+        copy.rename(tmp_path / "old")
+    elif change == "classes":
+        (copy / "target/test-classes/Api.class").unlink()
+    elif change == "classpath":
+        (copy / "classpath.txt").unlink()
+    elif change == "build":
+        (source.parents[1] / "pom.xml").write_text("changed")
+    elif change == "source":
+        source.write_text(source.read_text().replace("a() {}", "a() { check(); }"))
+    else:
+        (copy / "src/test/java/generations/Api.java").write_text("stale")
+    with (
+        patch.object(MavenProject, "prepare", autospec=True, side_effect=MavenProject.prepare) as prepare,
+        patch.object(DockerService, "start", side_effect=AssertionError),
+    ):
+        cli.main(args)
+        prepare.assert_called_once()
+        cli.main(args)
+        prepare.assert_called_once()
+    assert (copy / "src/test/java/generations/Api.java").read_bytes() == source.read_bytes()

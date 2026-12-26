@@ -196,6 +196,7 @@ class RecordCommand:
         """
         from lesstests.record.discovery import ResumeDiscovery
         from lesstests.record.recording import Recorder, Recording
+        from lesstests.subject.java import JUnitSuite
         from lesstests.subject.subjects import Runners, SuiteCatalog
 
         subject = SuiteCatalog.subject(args.subject, args.suite)
@@ -229,7 +230,11 @@ class RecordCommand:
                 if pattern is not None:
                     found = [test for test in found if pattern.search(test.id)]
                 recording.check_resume({**meta, **reset.facts(), **connection.code.facts()}, found)
-                finished = not recording.pending(found, reset) and recording.complete(found, connection.code)
+                finished = (
+                    not recording.pending(found, reset)
+                    and recording.complete(found, connection.code)
+                    and (isinstance(suite, JUnitSuite) or ResumeDiscovery.matches(project, built, overlays))
+                )
         if not finished:
             print(f"Compiling a copy of {project} ...", flush=True)
             built.prepare()
