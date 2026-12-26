@@ -788,6 +788,27 @@ class ReduceCommand:
         print(ReductionReport(summary).markdown())
 
 
+class DailyCommand:
+    """Save exclusions for future suite runs."""
+
+    name = "daily"
+    help = "save covered tests to leave out while their files and covering tests stay unchanged"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the run folder, kept list and new plan file."""
+        parser.add_argument("--run", type=Path, required=True, help="recording folder made with LESSTESTS_SOURCES=1")
+        parser.add_argument("--kept", type=Path, required=True, help="cover.txt or repaired.txt from this run")
+        parser.add_argument("--out", type=Path, required=True, help="new JSON file for the daily run")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Export the exclusions and explain how many tests they cover."""
+        from lesstests.suite.daily import DailyPick
+
+        plan = DailyPick(args.run, RepairCommand.ids(args.kept))
+        plan.save(args.out)
+        print(f"Up to {len(plan.dropped)} of {len(plan.sources)} tests can be left out. Review ids before committing.")
+
+
 class CodeCeilingCommand:
     """Compare a saved selection study with a white box yardstick."""
 
@@ -1375,6 +1396,7 @@ COMMANDS: tuple[Command, ...] = (
     CoverageCommand(),
     SelectCommand(),
     ReduceCommand(),
+    DailyCommand(),
     CodeCeilingCommand(),
     MergeCommand(),
     PlanCommand(),
@@ -1403,7 +1425,7 @@ def main(argv: list[str] | None = None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"auto", "watch", "join", "reduce", "repair"}:
+    if args.command not in {"auto", "watch", "join", "reduce", "daily", "repair"}:
         command.run(args)
         return
     try:

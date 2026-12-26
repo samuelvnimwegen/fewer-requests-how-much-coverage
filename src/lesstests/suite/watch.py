@@ -151,6 +151,7 @@ class Mark:
     start_ns: int
     end_ns: int
     outcome: str
+    source: str | None = None
 
 
 class SuiteJoin:
@@ -185,7 +186,12 @@ class SuiteJoin:
         """
         with path.open(encoding="utf-8") as file:
             rows = (json.loads(line) for line in file if line.strip())
-            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
+            return cls(
+                [
+                    Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"], row.get("source"))
+                    for row in rows
+                ]
+            )
 
     def owner(self, ns: int) -> str | None:
         """Find the test that was running at a time.

@@ -13,6 +13,9 @@ class Marks {
   starts = new Map();
   suites = new Map();
   rows = [];
+  digests = new Map();
+  sources = new Map();
+  omitted = [];
 
   constructor() {
     if (process.env.LESSTESTS_FILE) {
@@ -27,8 +30,33 @@ class Marks {
     this.counts.set(name, count);
     const id = process.env.LESSTESTS_RUNNER + "#" + name + "@" + count;
     if (this.pick && !this.pick.has(id)) return false;
+    if (process.env.LESSTESTS_SOURCES === "1" || process.env.LESSTESTS_DAILY) {
+      if (!this.digests.has(file)) {
+        let digest = null;
+        try {
+          digest = require("node:crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+        } catch {
+          // A virtual or unreadable file can never justify an omission.
+        }
+        this.digests.set(file, digest);
+      }
+      this.sources.set(id, this.digests.get(file));
+    }
     this.ids.set(test, id);
     return true;
+  }
+
+  applyDaily(omit) {
+    if (!process.env.LESSTESTS_DAILY) return;
+    const { sources, dropped } = JSON.parse(fs.readFileSync(process.env.LESSTESTS_DAILY, "utf8"));
+    const same = id => this.sources.get(id) && this.sources.get(id) === sources[id];
+    for (const [test, id] of this.ids) {
+      if (same(id) && dropped[id]?.every(same)) {
+        omit(test);
+        this.ids.delete(test);
+        this.omitted.push({ test: id, outcome: "omitted" });
+      }
+    }
   }
 
   enter(suite) {
@@ -69,7 +97,9 @@ class Marks {
     for (const [test, id] of this.ids) {
       if (!seen.has(id)) this.end(test, "skipped");
     }
-    fs.appendFileSync(process.env.LESSTESTS_MARKS, this.rows.map(row => JSON.stringify(row) + "\n").join(""));
+    const lines = [...this.rows, ...this.omitted].map(row =>
+      JSON.stringify({ ...row, source: this.sources.get(row.test) }) + "\n");
+    fs.appendFileSync(process.env.LESSTESTS_MARKS, lines.join(""));
   }
 }
 

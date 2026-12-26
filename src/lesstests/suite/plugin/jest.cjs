@@ -20,7 +20,10 @@ module.exports = class extends TestEnvironment {
 
   handleTestEvent({ name, test, describeBlock, hook }, state) {
     switch (name) {
-      case "run_start": this.collect(state.rootDescribeBlock, []); break;
+      case "run_start":
+        this.collect(state.rootDescribeBlock, []);
+        this.marks.applyDaily(test => { test.mode = "skip"; });
+        break;
       case "run_describe_start": this.marks.enter(describeBlock); break;
       case "test_started": this.marks.start(test); break;
       case "test_skip":

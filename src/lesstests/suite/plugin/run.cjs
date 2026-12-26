@@ -63,12 +63,51 @@ function report(marks, file, xml, status) {
   fs.writeFileSync(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");
 }
 
+function readDaily(file) {
+  const plan = JSON.parse(fs.readFileSync(file, "utf8"));
+  const { version, recorded, sources, dropped } = plan;
+  if (version !== 1 || !Number.isInteger(recorded) || !sources || !dropped ||
+      typeof sources !== "object" || typeof dropped !== "object" ||
+      Array.isArray(sources) || Array.isArray(dropped) ||
+      Object.entries(dropped).some(([test, ids]) => !Object.hasOwn(sources, test) || !Array.isArray(ids) ||
+        !ids.length || ids.some(id => typeof id !== "string" || id in dropped || !Object.hasOwn(sources, id)))) {
+    throw new Error("Invalid daily plan");
+  }
+  return plan;
+}
+
+function dailySummary(plan, marks) {
+  const cases = new Map();
+  for (const line of fs.readFileSync(marks, "utf8").split("\n").filter(Boolean)) {
+    const row = JSON.parse(line);
+    cases.set(row.test, row);
+  }
+  const rows = [...cases.values()];
+  const ran = rows.filter(row => ["passed", "failed"].includes(row.outcome));
+  const omitted = rows.filter(row => row.outcome === "omitted");
+  const changed = rows.filter(row => !row.source || row.source !== plan.sources[row.test]);
+  const hours = Math.max(0, Math.floor((Date.now() / 1000 - plan.recorded) / 3600));
+  console.log(`lesstests: ${ran.length} ran, ${omitted.length} left out, ${changed.length} new or changed, ` +
+    `recording ${Math.floor(hours / 24)}d ${hours % 24}h old`);
+  if (!rows.length) throw new Error("No tests reported. Check the runner configuration.");
+  if (omitted.some(row => plan.dropped[row.test].some(id => cases.get(id)?.outcome !== "passed"))) {
+    throw new Error("A covering test did not pass. Run the full suite without --daily.");
+  }
+}
+
 async function main() {
-  const { positionals: [runner, ...args], values: { marks, file, report: xml } } = parseArgs({
-    allowPositionals: true, options: { marks: { type: "string" }, file: { type: "string" }, report: { type: "string" } },
+  const { positionals: [runner, ...args], values: { marks, file, daily, report: xml } } = parseArgs({
+    allowPositionals: true, options: {
+      marks: { type: "string" }, file: { type: "string" }, report: { type: "string" }, daily: { type: "string" },
+    },
   });
-  if (!!marks === !!file || (xml && !file)) throw new Error("Use --marks PATH or --file PATH [--report PATH]");
-  const temp = file && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
+  if ([marks, file, daily].filter(Boolean).length !== 1 || (xml && !file)) {
+    throw new Error("Use --marks PATH, --daily PATH or --file PATH [--report PATH]");
+  }
+  if (daily && runner === "playwright") throw new Error("Playwright does not support --daily.");
+  const plan = daily && readDaily(daily);
+  process.env.LESSTESTS_DAILY = daily ? path.resolve(daily) : "";
+  const temp = !marks && fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-"));
   try {
     const output = marks ? path.resolve(marks) : path.join(temp, "marks.jsonl");
     process.env.LESSTESTS_MARKS = output;
@@ -78,6 +117,7 @@ async function main() {
     if (file && !fs.readFileSync(file, "utf8").trim()) return report(output, file, xml, 0);
     const status = await run(runner, args);
     if (file) report(output, file, xml, status);
+    if (plan) dailySummary(plan, output);
     process.exitCode = status;
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
