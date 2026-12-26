@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from request_owners import RequestOwners
 
 from lesstests.record.proxy import Address
 from lesstests.suite.control import Control
@@ -16,8 +17,7 @@ def test_control_retry_only_keeps_the_final_window(tmp_path: Path) -> None:
             Control.send(watch.control_port, event, "example#test")
     joined = SuiteJoin.read(tmp_path / MARKS)
     first, last = joined.marks
-    assert joined.owner(first.start_ns) is None
-    assert joined.owner(last.start_ns) == "example#test"
+    assert RequestOwners.at(joined, tmp_path, first.start_ns, last.start_ns) == [None, "example#test"]
     assert last.outcome == "passed"
 
 

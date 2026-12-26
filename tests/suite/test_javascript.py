@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+from request_owners import RequestOwners
 
 from lesstests import cli
 from lesstests.repair.runner import CommandRunner, JUnitIds
@@ -259,8 +260,7 @@ runner.onAfterRunFiles();
     first, failed, passed, last = join.marks
     assert [first.outcome, failed.outcome, passed.outcome, last.outcome] == ["skipped", "failed", "passed", "skipped"]
     assert failed.test == passed.test
-    assert join.owner(failed.start_ns) is None
-    assert join.owner(passed.start_ns) == passed.test
+    assert RequestOwners.at(join, tmp_path, failed.start_ns, passed.start_ns) == [None, passed.test]
 
 
 def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
@@ -350,7 +350,7 @@ reporter.onEnd();
     assert (first.outcome, retry.outcome) == ("failed", "passed")
     assert first.start_ns == 100_000_000
     assert first.end_ns == retry.start_ns == 113_000_000
-    assert join.owner(124_999_999) == retry.test
+    assert RequestOwners.at(join, tmp_path, 124_999_999) == [retry.test]
 
 
 def test_playwright_shared_cleanup_can_arrive_with_a_trailing_skip(node: str, tmp_path: Path) -> None:
@@ -365,7 +365,7 @@ reporter.onTestEnd({ ...test, id: "four" }, { status: "passed", startTime: new D
 reporter.onEnd();
 """
     join = _reporter(node, tmp_path, "playwright", script)
-    assert join.owner(110_000_000) == join.marks[0].test
+    assert RequestOwners.at(join, tmp_path, 110_000_000) == [join.marks[0].test]
     assert [mark.outcome for mark in join.marks] == ["passed", "skipped", "skipped", "passed"]
 
 
