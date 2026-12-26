@@ -22,6 +22,20 @@ DIRECT = "--lesstests-in-process"
 DAILY = "--lesstests-daily"
 
 
+def coding(value: str | None) -> str:
+    """Classify a content coding without copying arbitrary header values.
+
+    Returns:
+        A fixed label or an empty string for identity.
+    """
+    label = value.strip().lower() if isinstance(value, str) else ""
+    if not label or label == "identity":
+        return ""
+    if "," in label:
+        return "stacked"
+    return label if label in {"br", "gzip", "deflate", "zstd"} else "other"
+
+
 def private_file(path: Path, *, append: bool = False) -> TextIO:
     """Open a private log even when only the standalone plugin is installed.
 

@@ -25,7 +25,7 @@ from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
 from lesstests.suite.layout import SERVICE, Call, SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import LogStatus
+from lesstests.suite.plugin.lesstests_marks import LogStatus, coding
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -94,6 +94,12 @@ class ArrivalLog(ExchangeLog):
             "request_body": base64.b64encode(exchange.request.body.data).decode("ascii"),
             "answer_body": base64.b64encode(exchange.response.body.data).decode("ascii"),
         }
+        labels = [
+            coding(",".join(v for k, v in side.headers.pairs if k.lower() == "content-encoding"))
+            for side in (exchange.request, exchange.response)
+        ]
+        if any(labels):
+            row["codings"] = labels
         if exchange.sent_ns is not None:
             row["sent_ns"] = exchange.sent_ns
         self._line(row)

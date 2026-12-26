@@ -1,6 +1,6 @@
 """The coverage items of every test, read from the traffic of a recording alone."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import parse_qsl, urlsplit
@@ -102,6 +102,7 @@ class TrafficItems:
         calls = source if source is not None else recording.calls
         self.shapes = openapi or RouteShapes.learn(calls)
         self.counts = source.requests if source is not None else recording.requests
+        self.unreadable: Counter[str] = Counter()
         observed = checks or {}
         found = {test: set(observed.get(test, ())) for test in self.recording.by_test}
         remaining = self.counts.copy()
@@ -114,9 +115,10 @@ class TrafficItems:
             test = call.test
             key = call.service, call.method, call.target, call.status, call.request_body, call.answer_body
             short = len(call.service) + len(call.target) + len(call.request_body) + len(call.answer_body) <= 1024
+            short = short and not any(call.codings)
             saved = repeated.get(key) if short else None
             operation, items = saved or (self.shapes.operation(call), [])
-            requests = [Request(call.exchange, operation)]
+            requests = [Request(call.open_exchange(self.unreadable), operation)]
             if saved is None:
                 items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
                 if short and len(repeated) < 4096:

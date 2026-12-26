@@ -3,6 +3,7 @@
 import gzip
 import json
 import re
+import warnings
 import zlib
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
@@ -14,6 +15,7 @@ from typing import Any, Protocol, Self, override
 from lesstests.cases.case import Case, Inputs, Json, SentRequest
 from lesstests.cases.origins import RunIds
 from lesstests.cases.run import RecordingCases
+from lesstests.http.coding import Brotli
 from lesstests.http.exchange import Body, HttpResponse
 from lesstests.privacy import CREDENTIAL
 from lesstests.record.recording import RecordedTest, Recording
@@ -177,7 +179,7 @@ class Answer:
 
     @classmethod
     def read(cls, response: HttpResponse, number: int, display: ValueFilter) -> Self:
-        """Read gzip and JSON while keeping unreadable bodies as one leaf.
+        """Read JSON, including gzip and Brotli, keeping unreadable bodies as one leaf.
 
         Returns:
             The response to compare.
@@ -185,7 +187,14 @@ class Answer:
         data = response.body.data
         root = "$"
         try:
-            if data.startswith(b"\x1f\x8b") or (response.headers.get("content-encoding") or "").lower() == "gzip":
+            coding = ",".join(v for k, v in response.headers.pairs if k.lower() == "content-encoding").strip().lower()
+            if data and coding == "br":
+                decoded = Brotli.read(data)
+                if decoded is None:
+                    warnings.warn("Could not decode a br answer. " + Brotli.HELP, stacklevel=2)
+                    return cls(response.status, *next(iter(Body(data).to_dict().items())), number, display)
+                data = decoded
+            elif data.startswith(b"\x1f\x8b") or coding == "gzip":
                 data = gzip.decompress(data)
             value = json.loads(data, parse_int=Decimal, parse_float=Decimal)
         except (ValueError, OSError, EOFError, zlib.error, RecursionError):

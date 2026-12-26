@@ -14,12 +14,13 @@ from pathlib import Path
 from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from lesstests.http.coding import Brotli
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.privacy import private_file
 
 PASSED = "passed"
 SERVICE = re.compile(r"[A-Za-z0-9_-]+")
-type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str]
+type _PackedCall = tuple[tuple[str, str, str, int], int, bytes, str, tuple[str, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,15 +37,20 @@ class Call:
     request_body: bytes = b""
     answer_body: bytes = b""
     service: str = ""
+    codings: tuple[str, str] = ("", "")
 
     def __post_init__(self) -> None:
-        """Check the service label before using it in an operation name.
+        """Validate the service name and both coding labels.
 
         Raises:
-            ValueError: If the label contains a separator or unexpected character.
+            ValueError: If a label is invalid.
         """
         if not isinstance(self.service, str) or (self.service and not SERVICE.fullmatch(self.service)):
             raise ValueError("Invalid service name.")
+        if len(self.codings) != 2 or any(
+            c not in ("", "br", "gzip", "zstd", "deflate", "stacked", "other") for c in self.codings
+        ):
+            raise ValueError("Invalid body coding labels.")
 
     @property
     def raw_path(self) -> str:
@@ -64,25 +70,34 @@ class Call:
         return parse_qsl(urlsplit(self.target).query, keep_blank_values=True, errors="surrogateescape")
 
     @staticmethod
-    def plain(data: bytes) -> bytes:
-        """Open a gzip body. A body that only looks like gzip stays as it is.
+    def plain(data: bytes, coding: str = "", unreadable: Counter[str] | None = None) -> bytes:
+        """Open a recorded body, preserving the gzip fallback for old files.
 
         Returns:
-            The plain bytes.
+            The plain bytes, or an empty body for unreadable labelled data.
         """
-        try:
-            return gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
-        except (OSError, EOFError, zlib.error):
+        if not data:
             return data
+        if not coding or coding == "gzip":
+            try:
+                return gzip.decompress(data) if coding or data[:2] == b"\x1f\x8b" else data
+            except (OSError, EOFError, zlib.error):
+                if not coding:
+                    return data
+        if coding == "br" and (plain := Brotli.read(data)) is not None:
+            return plain
+        if unreadable is not None:
+            unreadable[coding] += 1
+        return b""
 
     @classmethod
-    def json_of(cls, data: bytes) -> Any:
+    def json_of(cls, data: bytes, coding: str = "") -> Any:
         """Read a body as JSON.
 
         Returns:
             The value, or None when the body is empty or no JSON.
         """
-        data = cls.plain(data)
+        data = cls.plain(data, coding)
         try:
             return json.loads(data) if data else None
         except (ValueError, RecursionError):
@@ -91,18 +106,28 @@ class Call:
     @property
     def request_json(self) -> Any:
         """The request body as JSON, or None."""
-        return self.json_of(self.request_body)
+        return self.json_of(self.request_body, self.codings[0])
 
     @property
     def answer_json(self) -> Any:
         """The answer body as JSON, or None."""
-        return self.json_of(self.answer_body)
+        return self.json_of(self.answer_body, self.codings[1])
 
     @property
     def exchange(self) -> Exchange:
         """The call as an exchange with plain bodies and no headers, which the traffic families read."""
-        request = HttpRequest(self.method, self.target, Headers(), Body(self.plain(self.request_body)))
-        return Exchange(request, HttpResponse(self.status, "", Headers(), Body(self.plain(self.answer_body))))
+        return self.open_exchange()
+
+    def open_exchange(self, unreadable: Counter[str] | None = None) -> Exchange:
+        """Count unreadable bodies on the coverage pass only.
+
+        Returns:
+            The exchange with its decoded bodies.
+        """
+        sent = Body(self.plain(self.request_body, self.codings[0], unreadable))
+        received = Body(self.plain(self.answer_body, self.codings[1], unreadable))
+        request = HttpRequest(self.method, self.target, Headers(), sent)
+        return Exchange(request, HttpResponse(self.status, "", Headers(), received))
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the call into one JSON line of the layout.
@@ -112,6 +137,7 @@ class Call:
         """
         return {
             **({"service": self.service} if self.service else {}),
+            **({"codings": self.codings} if any(self.codings) else {}),
             "test": self.test,
             "method": self.method,
             "target": self.target,
@@ -155,6 +181,7 @@ class Call:
             cls._body(raw, "request_body"),
             cls._body(raw, "answer_body"),
             raw.get("service", ""),
+            tuple(raw.get("codings", ("", ""))),
         )
 
 
@@ -286,9 +313,9 @@ class SuiteFile:
                 if isinstance(saved, Call):
                     yield saved
                 else:
-                    head, split, payload, service = saved
+                    head, split, payload, service, codings = saved
                     data = zlib.decompress(payload, -15)
-                    yield Call(*head, data[:split], data[split:], service)
+                    yield Call(*head, data[:split], data[split:], service, codings)
         if self._version() != self._initial:
             raise ValueError(f"{self.file.name} changed while reading. Wait for recording to finish and try again.")
         SuiteRecording.check_count(self._raw_head, self.requests.total())
@@ -318,7 +345,7 @@ class SuiteFile:
                     if length > 4096:
                         payload = zlib.compress(call.request_body + call.answer_body, 1, -15)
                         head = call.test, call.method, call.target, call.status
-                        cache.append((head, len(call.request_body), payload, call.service))
+                        cache.append((head, len(call.request_body), payload, call.service, call.codings))
                         size += len(payload)
                         self._remember = len(payload) < length
                     else:

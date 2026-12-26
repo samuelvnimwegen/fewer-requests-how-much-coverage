@@ -801,3 +801,16 @@ def pytest_sessionstart(session):
     plan = out / "plan.json"
     cli.main(["daily", "--run", str(out), "--kept", str(out / "checked/repaired.txt"), "--out", str(plan)])
     assert all(json.loads(plan.read_text())["sources"].values())
+
+
+def test_standalone_httpx_plugin_carries_coding_labels_without_headers(tmp_path: Path) -> None:
+    fake = HTTPX.replace("status_code=201,", "status_code=201, headers={'Content-Encoding': 'BR'},")
+    suite = SUITE.replace("method=method, url=url", "method=method, url=url, headers={'Content-Encoding':'deflate'}")
+    (tmp_path / "httpx.py").write_text(fake)
+    (tmp_path / "test_api.py").write_text(suite)
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "run/suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    suite_file = tmp_path / "run/suite.jsonl"
+    calls = SuiteRecording.load(suite_file).calls
+    assert calls and all(c.codings == ("deflate", "br") for c in calls)
+    assert "Content-Encoding" not in suite_file.read_text()

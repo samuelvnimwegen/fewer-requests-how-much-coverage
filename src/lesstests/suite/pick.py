@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from lesstests.http.coding import Brotli
 from lesstests.privacy import write_private
 from lesstests.select.selection import (
     Budget,
@@ -278,6 +279,8 @@ class SuitePicker:
             "items": dict(sorted(self.families(self.tests).items())),
             "picks": {pick.budget: pick.to_dict() for pick in picks},
         }
+        if self.traffic.unreadable:
+            summary["unreadable"] = dict(sorted(self.traffic.unreadable.items()))
         if self.checks is not None:
             summary["observed_checks"] = self.families(self.tests)["check"]
         if isinstance(self.traffic.shapes, OpenApiRoutes):
@@ -325,6 +328,10 @@ class ReductionReport:
             ]
         else:
             lines.insert(1, "Even 100% of recorded traffic items can miss assertions.")
+        if missed := self.summary.get("unreadable"):
+            counts = ", ".join(f"{n} {label}" for label, n in missed.items())
+            hint = " " + Brotli.HELP if "br" in missed else ""
+            lines.insert(1, f"Could not decode {sum(missed.values())} recorded bodies ({counts}).{hint}")
         if unowned := self.summary.get("unowned"):
             subject = "request belongs" if unowned == 1 else "requests belong"
             lines.insert(1, f"{unowned} {subject} to no test. Requests from suite setup run again with every pick.")
