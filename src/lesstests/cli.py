@@ -1654,11 +1654,13 @@ class LooksCommand:
 
         parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl written by join")
         parser.add_argument("--out", type=Path, required=True, help="new folder for results and runner logs")
-        parser.add_argument(
-            "--run", required=True, help="as in repair, run {tests} or {file} and write {report} or {reports}"
-        )
+        runner = parser.add_mutually_exclusive_group(required=True)
+        runner.add_argument("--run", help="as in repair, run {tests} or {file} and write {report} or {reports}")
+        runner.add_argument("--junit-classpath", help="run compiled JUnit Jupiter methods directly on this classpath")
         parser.add_argument("--cwd", type=Path, help="folder for the runner")
-        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest")
+        parser.add_argument(
+            "--ids", choices=sorted(ID_STYLES), help="default pytest for --run, junit for compiled tests"
+        )
         parser.add_argument("--max-runs", type=BenchCommand.at_least_one, default=200, help="total run limit (200)")
         parser.add_argument("--timeout", type=float, help="seconds allowed per command")
         parser.add_argument("--upstream", type=WatchCommand.address, help="use a live test API instead of replay")
@@ -1672,17 +1674,30 @@ class LooksCommand:
 
         Raises:
             SystemExit: If a reset command failed or the recording is invalid.
+            ValueError: If compiled tests are given pytest ids.
         """
+        from contextlib import ExitStack
+        from tempfile import TemporaryDirectory
+
         from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.suite.jvm import JUnitProbe
         from lesstests.suite.looks import Looks
         from lesstests.suite.replay import Replay
 
-        runner = CommandRunner(
-            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
-        )
-        study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
         try:
-            study.run(args.recording, args.out)
+            with ExitStack() as stack:
+                command, ids = args.run, args.ids or "pytest"
+                if args.junit_classpath is not None:
+                    if args.ids == "pytest":
+                        raise ValueError("--junit-classpath requires JUnit ids, not --ids pytest.")
+                    folder = Path(stack.enter_context(TemporaryDirectory()))
+                    command = JUnitProbe.command(args.junit_classpath, args.cwd, folder)
+                    ids = "junit"
+                runner = CommandRunner(
+                    command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
+                )
+                study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
+                study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:

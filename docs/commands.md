@@ -701,6 +701,28 @@ An XML error, skip or unexpected test makes the result unusable. A failure can s
 parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
+### Compiled JUnit Jupiter tests
+
+Use `--junit-classpath` instead of `--run` to run a compiled project without a build command per change.
+Use a JDK from 17 onwards. Put the test and application classes, resources, dependencies, JUnit Jupiter
+API and engine, and JUnit Platform launcher on the test classpath. For example, with Maven and
+a launcher dependency in the project, run
+
+```bash
+mvn test-compile dependency:build-classpath -Dmdep.outputFile=target/test-path
+lesstests looks --recording run/suite.jsonl --out observed --url-env BASE_URL \
+    --junit-classpath "target/test-classes:target/classes:$(cat target/test-path)"
+```
+
+Use the `Class#method` ids from the [JUnit listener](any-suite.md#recording-a-java-or-kotlin-suite).
+Relative paths start at `--cwd` or the current folder. The tool compiles its helper once in a
+temporary folder and starts a fresh JVM per run. It disables parallel Jupiter execution.
+All invocations of a parameterized method count together. A failure only counts if the selected
+method appears on the assertion stack. A skipped row, an abort, a fixture failure, an exception,
+an empty factory or a missing or overloaded method leaves the run unjudged. A dynamic test or
+an asynchronous assertion can lack the method on its stack. Use `--run` if you need a different
+engine, build settings or a custom launcher.
+
 ## repair
 
 When you repeat a repair in the same folder, the earlier result and numbered run folders move
