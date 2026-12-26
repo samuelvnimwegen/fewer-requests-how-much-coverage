@@ -102,3 +102,27 @@ def test_cover_report_replaces_previous_budget_limits(tmp_path: Path) -> None:
     other = SuiteRecording(["new"], {"new": "passed"}, [Call("new", "GET", "/other", 200)])
     SuitePicker(other).reduce([CoverBudget()], tmp_path, report=True)
     assert json.loads(limits.read_text()) == {}
+
+
+def test_reduce_retires_only_old_picks_and_its_own_report(tmp_path: Path) -> None:
+    picker = SuitePicker(_suite())
+    picker.reduce([Budget(0.5), Budget(0.125), Budget(1e-8)], tmp_path, report=True)
+    (tmp_path / "75.txt").write_text("unrelated\n")
+    picker.reduce([CoverBudget()], tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["75.txt", "cover.txt", "order.txt", "reduction.json"]
+    assert (tmp_path / "75.txt").read_text() == "unrelated\n"
+    picker.reduce([Budget(0.5)], tmp_path)
+    assert not (tmp_path / "cover.txt").exists()
+
+
+def test_reduce_does_not_treat_arbitrary_summary_entries_as_paths(tmp_path: Path) -> None:
+    out = tmp_path / "picks"
+    picker = SuitePicker(_suite())
+    summary = picker.reduce([Budget(0.5)], out)
+    summary["picks"]["../private%"] = summary["picks"]["50%"]
+    (out / "reduction.json").write_text(json.dumps(summary))
+    (tmp_path / "private.txt").write_text("private\n")
+    (out / "report.md").write_text("notes\n")
+    picker.reduce([CoverBudget()], out)
+    assert (tmp_path / "private.txt").read_text() == "private\n"
+    assert (out / "report.md").read_text() == "notes\n"

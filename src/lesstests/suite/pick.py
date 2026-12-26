@@ -1,6 +1,7 @@
 """Pick the tests of a smaller suite from a recording of any framework."""
 
 import json
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -73,6 +74,26 @@ class SuitePicker:
         """
         return Counter(item[0] for item in self.traffic.of(tests).items)
 
+    @staticmethod
+    def _retire(out: Path, current: set[str]) -> None:
+        """Remove obsolete lists named by the previous reduction and its optional report."""
+        summary = out / "reduction.json"
+        if not summary.is_file() or summary.is_symlink():
+            return
+        previous = json.loads(summary.read_text(encoding="utf-8"))
+        if not isinstance(previous, dict) or not isinstance(previous.get("picks"), dict):
+            return
+        for label in previous["picks"].keys() - current:
+            # A saved label is data. Only a budget can name an output file.
+            if re.fullmatch(r"cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?%", label):
+                (out / f"{label.removesuffix('%')}.txt").unlink(missing_ok=True)
+        markdown = out / "report.md"
+        if markdown.is_file() and not markdown.is_symlink():
+            with markdown.open("rb") as stream:
+                if stream.readline(64).strip() == b"# REST API test reduction":
+                    for name in ("report.md", "report.html", "limits.json"):
+                        (out / name).unlink(missing_ok=True)
+
     def reduce(self, budgets: list[Budget | CoverBudget], out: Path, *, report: bool = False) -> dict[str, Any]:
         """Pick at every budget and write one list per budget, the run order and `reduction.json`.
 
@@ -81,6 +102,7 @@ class SuitePicker:
         """
         out.mkdir(parents=True, exist_ok=True)
         picks = [self.pick(budget) for budget in budgets]
+        self._retire(out, {pick.budget for pick in picks})
         for pick in picks:
             (out / f"{pick.budget.rstrip('%')}.txt").write_text("".join(f"{test}\n" for test in pick.tests), "utf-8")
         recorded = self.recording.tests
