@@ -227,7 +227,7 @@ class SuiteJoin:
             recording = self._recording([])
             calls.seek(0)
             with (folder / LAYOUT).open("w", encoding="utf-8") as file:
-                file.write(json.dumps(recording.head) + "\n")
+                recording.write_head(file, count)
                 shutil.copyfileobj(calls, file)
         return recording, count
 

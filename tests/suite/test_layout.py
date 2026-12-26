@@ -80,3 +80,42 @@ def test_an_empty_file_stops_the_load(tmp_path: Path) -> None:
     (tmp_path / "suite.jsonl").write_text("\n")
     with pytest.raises(ValueError, match="no head line"):
         SuiteRecording.load(tmp_path / "suite.jsonl")
+
+
+def test_reduce_refuses_a_recording_cut_after_a_complete_request(tmp_path: Path) -> None:
+    from lesstests import cli
+
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(path), "--out", str(tmp_path / "pick")])
+    assert stopped.value.code == 2
+    assert not (tmp_path / "pick").exists()
+
+
+@pytest.mark.parametrize("count", [None, -1, True, 1.0, "1", 0, 2])
+def test_request_count_must_match_the_complete_rows(tmp_path: Path, count: object) -> None:
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    head, first, _ = path.read_text().splitlines()
+    path.write_text(json.dumps({**json.loads(head), "request_count": count}) + "\n" + first + "\n")
+    with pytest.raises(ValueError, match="request_count"):
+        SuiteRecording.load(path)
+
+
+def test_old_recordings_can_still_omit_the_count(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    head, *calls = path.read_text().splitlines()
+    raw = json.loads(head)
+    assert raw.pop("request_count") == len(calls) == 2
+    path.write_text("\n\n".join([json.dumps(raw), *calls]))
+    assert len(SuiteRecording.load(path).calls) == 2
+
+
+def test_an_empty_recording_has_zero_request_rows(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording([], {}, [], unowned=5).save(path)
+    assert json.loads(path.read_text())["request_count"] == 0
+    assert SuiteRecording.load(path).unowned == 5

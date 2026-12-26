@@ -7,7 +7,7 @@ import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Self
+from typing import Any, Self, TextIO
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
@@ -150,11 +150,26 @@ class SuiteRecording:
         """The first line of the layout, before the calls."""
         return {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
 
+    def write_head(self, file: TextIO, count: int) -> None:
+        """Declare how many owned requests follow, including when join spooled them to disk."""
+        file.write(json.dumps({**self.head, "request_count": count}) + "\n")
+
+    @staticmethod
+    def check_count(head: dict[str, Any], actual: int) -> None:
+        """Check the request count when the writer supplied one.
+
+        Raises:
+            ValueError: If the count is invalid or does not match the number of requests.
+        """
+        expected = head.get("request_count", actual)
+        if type(expected) is not int or expected != actual:
+            raise ValueError(f"Invalid request_count or incomplete recording. Found {actual} requests. Record again.")
+
     def save(self, path: Path) -> None:
         """Write the layout as JSON lines: one head line, then one line per request."""
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("w", encoding="utf-8") as file:
-            file.write(json.dumps(self.head) + "\n")
+            self.write_head(file, len(self.calls))
             file.writelines(json.dumps(call.to_dict()) + "\n" for call in self.calls)
 
     @classmethod
@@ -165,13 +180,16 @@ class SuiteRecording:
             The recording.
 
         Raises:
-            ValueError: If the file is empty or a request names a test the head does not list.
+            ValueError: If the file is empty, the request count is wrong or a request names an unknown test.
         """
         with path.open(encoding="utf-8") as file:
             lines = [line for line in file if line.strip()]
         if not lines:
             raise ValueError(f"{path} holds no head line")
         head = json.loads(lines[0])
+        if not isinstance(head, dict):
+            raise ValueError(f"{path} needs a recording head object")
+        cls.check_count(head, len(lines) - 1)
         calls = [Call.from_dict(json.loads(line)) for line in lines[1:]]
         unknown = {call.test for call in calls}.difference(head["tests"])
         if unknown:
