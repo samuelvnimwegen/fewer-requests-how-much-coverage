@@ -122,8 +122,9 @@ class DailyPick:
         """Read the source hashes for the recording that supplied the item numbers.
 
         Raises:
-            ValueError: If the recording lacks hashes or the pick does not match.
+            ValueError: If the recording lacks hashes, was not joined again or does not match the pick.
         """
+        join = None
         if head := DailyItems.direct(folder / LAYOUT):
             self.recorded = head["recorded"]
             sources = head["sources"]
@@ -131,9 +132,10 @@ class DailyPick:
             if not (folder / MARKS).is_file():
                 raise ValueError("Missing marks or in process hashes. Record again with LESSTESTS_SOURCES=1.")
             try:
-                marks = SuiteJoin.read(folder / MARKS).marks
+                join = SuiteJoin.read(folder / MARKS)
             except (TypeError, KeyError) as error:
                 raise ValueError("Invalid marks. Record again.") from error
+            marks = join.marks
             counts = Counter(mark.test for mark in marks)
             sources = {mark.test: mark.source if counts[mark.test] == 1 else None for mark in marks}
             self.recorded = marks[0].start_ns // 10**9 if marks else 0
@@ -146,6 +148,8 @@ class DailyPick:
         if not kept or set(kept).difference(self.sources):
             raise ValueError("Give a nonempty --kept list from the same recording.")
         reached = DailyItems.read(pick or folder / "pick", folder, list(self.sources), kept)
+        if join and not join.made(folder):
+            raise ValueError(f"{LAYOUT} does not match {MARKS} and {EXCHANGES}. Run join and reduce again.")
         owners = {}
         for test in kept:
             if self.sources[test]:
