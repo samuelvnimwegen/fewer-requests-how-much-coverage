@@ -17,7 +17,8 @@ application takes the same time in both, and a daily run also compares files.
 | Your suite | What to do |
 |---|---|
 | Runs in seconds | Run everything on each push. A daily run can take just as long |
-| Most commits change shared helpers, or a helper computes the name of an import | Run everything. The plan is out of use after a few commits |
+| Most commits change shared test helpers | Run everything. The plan is out of use after a few commits |
+| A JavaScript test helper computes the name of an import | Run everything. A daily run would do the same each time |
 | Every bug must show on the push itself | Run everything |
 | Takes minutes, and most commits leave the test files alone | Use a daily run on a push and a full run at night |
 | The same, but with no full run at night | Add [`--rotate`](#run-left-out-tests-in-turns), and run everything before a release |
@@ -31,6 +32,7 @@ On a busy day the plan of last night can be out of use after the first commits.
 
 For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
 For Supertest, see [Jest](javascript.md#jest-and-supertest-in-one-process) or [Vitest](javascript.md#vitest).
+For Java, see [JUnit and TestNG](#junit-and-testng).
 
 For a separate HTTP server, [install the wheel](quick-start.md#install-in-your-project) in the pytest
 environment. Run from the project root. Start a clean API on port 8000.
@@ -74,16 +76,16 @@ On later pushes run only the last line with the same settings. See the
 For a manual recording, set `LESSTESTS_SOURCES=1` on pytest, keep `run/suite.jsonl` separate
 from proxy logs and skip `join`.
 
-You can [record with pytest-xdist](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
-Run the daily plan serially with `-n 0` if you use xdist.
+You can also [record with several workers](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
+Only the daily run itself has to be serial then, so add `-n 0` there.
 
 Review `daily.json` before committing it. A checksum catches accidental edits.
 If a merge changes the file or an earlier plan has no checksum, make a new plan
 with `lesstests daily` as shown above. Use plans only from a trusted source.
 It holds the recording time, test ids,
 SHA256 hashes of test files, a list of covering ids for each dropped test and the
-relative paths of Python files that the suite read as data. A JavaScript plan holds the
-relative paths and hashes of the helpers, data, snapshots and settings of the tests.
+relative paths of Python files that the suite read as data. A JavaScript or Java plan holds the
+relative paths and hashes of the helpers, data and settings of the tests.
 Even an id can expose a secret in a parameter. Never commit or upload the run
 folder, logs, reports or credentials. Ignore them in Git.
 
@@ -112,13 +114,15 @@ lesstests daily --check daily.json
 ```
 
 For JVM plans, compile first. With Gradle test fixtures or test jars, build those jars too, for example with
-`./gradlew testClasses testFixturesJar`.
+`./gradlew testClasses testFixturesJar`. With several modules the check counts a change in one module
+for all of them, so it can ask for a new recording while the daily run still leaves out tests elsewhere.
 
 The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
 number of planned omissions. Missing files include unreadable files and paths
 outside the current folder. A test in an edited file is **changed or possibly
-removed**. If a shared file brings back every test, a second line names it.
+removed**. If a shared file brings back every test, a second line names it. For pytest that line
+only covers Python files that the suite read as data.
 For exact counts of gone ids, add `--current ids.txt` with a complete
 current list, one runner id per line. Without discovery the check cannot see
 new tests or tell which methods remain in an edited file.
@@ -163,7 +167,7 @@ port. Replace the server setup for your API. Keep the two jobs in the same proje
 For a direct client, remove the two port variables and replace `--upstream "$API_PORT"`
 with `--in-process`. If pytest starts workers by default, put `PYTEST_ADDOPTS: "-n 0"`
 under the workflow's `env` so both jobs use the same serial setup. Otherwise remove
-the empty `env` block. Run the full suite after changing a login fixture in `conftest.py`.
+the empty `env` block.
 
 ```yaml
 name: REST tests
@@ -295,16 +299,19 @@ while still discovering new ones.
 A change of a helper, a data file, a snapshot or the settings brings back every JavaScript test. The run
 prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
 import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
-a test file this holds only for the tests of that file. Make the plan again after an update of lesstests, since an older
-JavaScript plan holds only the test files.
+a test file this holds only for the tests of that file.
 
 ### What counts as a change
 
-Application code never counts, because the tests are there to check it.
+Application code does not count, because the tests are there to check it. With pytest and
+JavaScript a file that only tests import counts as a helper though. For example, if only `conftest.py` imports your
+`app.py`, each change of it brings its tests back. A start file such as `wsgi.py` that also imports it makes it application code.
+
+Record again and make a new plan after an update of lesstests. An older plan can hold fewer files.
 
 | Runner | Brings tests back | Goes unseen |
 | --- | --- | --- |
-| pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See the [limits](#limits). | Other data files, packages and settings outside the test folder. |
+| pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See [pytest](#pytest). | Other data files, packages and settings outside the test folder. |
 | Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
 | JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties` and version catalog of the project, with all files in `buildSrc`, `build-logic` and `.mvn`. | Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
@@ -316,10 +323,17 @@ tests import counts as a helper, even in `src/`.
 
 ### JUnit and TestNG
 
-Follow the [Java recording steps](jvm.md).
-Set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle command. Join, reduce
-and export with `daily` as above. Point tests directly at a clean API. Use
-one test task at a time. For example, choose one of these commands.
+For tests that read the port of a separate server from `API_PORT`, one command records and checks the pick.
+
+```bash
+LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out run --repair -- mvn test &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json
+```
+
+For other clients and Gradle, follow the [Java recording steps](jvm.md) and set `LESSTESTS_SOURCES=1` on the
+printed command. Join, reduce and export with `daily` as above.
+
+For the daily run, point the tests directly at a clean API. Use one test task at a time and choose one of these commands.
 
 ```bash
 lesstests daily-jvm --runner junit --plan daily.json -- mvn test
@@ -336,40 +350,44 @@ Surefire 3 for JUnit. Surefire 2.22.2 ignores the plan, runs every test and repo
 The listener hashes the compiled test class. This works for
 Java and Kotlin without guessing the source path. A change to that class, or to a class nested in it,
 brings back its methods. The plan also holds every other file in the folders with the compiled tests and their
-resources, except test classes that no other class names. If one of those files changes, every method runs and
+resources, except test classes that no other class names. If one of those files changes, every method of that module runs and
 the output names the file. A class without a test annotation of its own counts as such a file, so an edit of a
 test class that only inherits its tests brings back everything. Classes named only in a suite class do not count as named.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
-Make the plan again after an update of lesstests, since an older plan holds only the test classes.
 A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
 names it. Give it a fixed value in test builds and make the plan again.
-Several modules can share one plan. A change in a module then brings back the tests of that module only. If a module
+Several modules can share one plan. A change in the test files of a module then brings back the tests of that module only. If a module
 uses the test classes, test jar or Gradle test fixtures of another one, these count for both. The normal classes of
 another module count when one of them names JUnit, TestNG or REST Assured. If the test process does not show which
 classes it uses, every test of the module runs. A test whose covering test sits in another module only stays out if
 that module ran earlier in the same build and the covering test passed unchanged.
 
+### pytest
+
+A test counts the `conftest.py` files that pytest loaded for it, from its root down to the test folder.
+
+**In a `test/` or `tests/` folder.** The outermost one on the path counts. All helpers and all JSON, YAML and CSV files in
+it count, also below a linked folder. Files matching pytest's `python_files` count when the test, a fixture or
+a helper imports them. Star imports and dynamic imports can bring back extra tests.
+
+**Outside such a folder,** for example in `e2e/` or a Django app. The test file counts, and tests at the root also check
+the Python files there. If an import depends on running the code, such as `import_module(name)`, the test always runs.
+Data files next to these tests go unseen.
+
+**Helpers in other folders** count for both. A helper is a Python file that a test, its `conftest.py` files or their
+helpers import, in any folder of the project, and that no application file imports or names in text such as `"shop.urls"`.
+In a test folder an import that depends on running the code adds nothing to this list.
+
+**Python files read as data.** If the recorded suite read a Python file of the project this way, or listed a folder below
+`test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. Reads by
+other programs go unseen.
+
 ### Limits
 
 Only passing tests with requests and with every recorded item covered can
-be left out, even with a percentage budget. Matching traffic does not prove
-matching assertions. Skipping an earlier test can leave the client or server in a
+be left out, even with a percentage budget. Skipping an earlier test can leave the client or server in a
 different state during the daily run even if every remaining test passes.
-Older pytest plans count all tests as changed. Record again. Each test includes
-the `conftest.py` files pytest loaded from its root down to the test folder.
-In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
-and CSV files count for the whole folder, also below a linked folder there. Files matching pytest's `python_files`
-count when the test, a fixture or a helper imports them. Star imports and dynamic
-imports can bring back extra tests. Root tests also check Python files at the root.
-If the recorded suite read a project's Python file as data, or listed a folder below `test/` or `tests/`, a change of that
-file or of the Python file names in that folder brings back every test. Reads by other programs go unseen.
-For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
-files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
-application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that
-only tests import counts as a helper. If an import depends on running the code, such as `import_module(name)`,
-the test always runs. A test inside a test folder
-counts its helpers from other folders the same way, but an unclear import there changes nothing.
-Data files next to these tests go unseen. `daily --check` can miss command line settings.
-Other files, indirect loading and the API can change unseen. Run the full suite after
-such changes. Record again then and periodically, review the new plan and
+
+Other files, indirect loading and the API can change unseen, and `daily --check` can miss command line settings.
+Run the full suite after such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.

@@ -9,7 +9,7 @@
 * **Routes are kept apart better.** API versions, encoded slashes, final slashes and collections that share a lookup path no longer fall together. A list can grow.
 * **More of a request counts.** XML elements and attributes, form fields and file uploads are items now, also when a form holds raw characters such as `@`. JSON fields already counted.
 * **Percentage picks are exact.** The tool solves each budget fully. Two lists of the same size can still tie.
-* **Some tests always stay.** A passing test stays in every pick when one of its requests could not be recorded in full, such as a cut upload or a TLS tunnel through the proxy. A test that opens a WebSocket also stays, because the recording does not hold its messages. If a budget is too small for these tests, the other picks are still written and the exit code is 2.
+* **Some tests always stay.** A passing test stays in every pick when one of its requests could not be recorded in full, such as a cut upload or a TLS tunnel through the proxy. A test that opens a WebSocket also stays, because the recording does not hold its messages. With pytest and Node this also holds for most WebSockets that go around the proxy. If a budget is too small for these tests, the other picks are still written and the exit code is 2.
 
 A new recording can also differ from an old one.
 
@@ -33,7 +33,7 @@ A new recording can also differ from an old one.
 * There are guides for [Bun and Deno](docs/javascript.md), [Karate](docs/karate.md), [Hurl](docs/hurl.md), [containers](docs/containers.md) and [other REST test tools](docs/rest-tools.md). Any other runner can use the [control port](docs/control.md).
 * `postman` runs a Postman collection and exports a smaller one. `har` reads a HAR file.
 * `watch` can record several APIs, parallel workers and an HTTPS API. It lets WebSockets through and notes that they opened.
-* `daily` makes a [plan for every push](docs/daily.md). New tests and tests with detected changes still run. A change in a test helper, a data file or the settings of the runner brings tests back too. With `--rotate 7` each left out test runs on one of every 7 workdays.
+* `daily` makes a [plan for every push](docs/daily.md). New tests and tests with detected changes still run. A change in a test helper, a data file, the settings of the runner or a Maven or Gradle build file brings tests back too. `daily --check` says when to record again. The guide starts with [when a daily run is worth it](docs/daily.md#is-it-worth-it-for-your-suite). With `--rotate 7` each left out test runs on one of every 7 workdays.
 * `reduce` can read [routes from an OpenAPI file](docs/any-suite.md#operations-from-a-description), keep named tests with `--keep`, combine recordings of one API with `--same-api` and explain the pick with `--report`.
 * `why` shows which kept tests cover a test. `gaps` lists documented operations that the suite missed. `looks` finds which changed answers make a test fail.
 * The Java study commands gained `rerun`, `compare`, `boundary` and `known-bugs`.
@@ -42,9 +42,11 @@ A new recording can also differ from an old one.
 
 * `repair` could call a list green when the command also ran the tests that the list leaves out, for example because of a path in the pytest `addopts`. It now stops and names such a test.
 * `repair` could call a list green when a pytest or JVM test passed only on a retry. Such a test now counts as red, unless the recording shows that it needed a retry there too.
-* A test sees nearly the same through the proxy as without it. Streams and large uploads go on while they arrive, slow answers have no limit of 60 seconds, and paths, body lengths, trailers and early answers stay as they were. The API also hears when a client gives up on a call. It also works with IPv6. The guide lists [what it still cannot pass on](docs/any-suite.md#what-the-proxy-cannot-pass-on).
+* A test sees nearly the same through the proxy as without it. Streams and large uploads go on while they arrive, slow answers have no limit of 60 seconds, and paths, body lengths, trailers and early answers stay as they were. Over HTTP the API also hears at once when a client gives up on a call. IPv6 works too. The guide lists [what it still cannot pass on](docs/any-suite.md#what-the-proxy-cannot-pass-on).
 * `watch` warns when an answer links to the real address of the API, because a test that follows the link skips the proxy.
 * `repair` can check a pick of thousands of pytest tests. The command was too long for Linux before.
+* `repair` stops after one repeat when a run says nothing about a missing test, for example when the test command does not exist or a coverage limit fails. It prints the reason.
+* `repair` prints a line when a run takes longer than the tests of the recording did, and at least a minute. A connection that stays open can keep a runner waiting forever.
 * `repair` can find a dropped test whose absence makes the whole test process crash. It first tries tests from the same file or class.
 * `repair` prints a line when the runner uses another order than the list and when no `--before` command resets the API.
 * When a time limit, a cancelled CI job or a closed terminal ends `repair`, the test command ends too.

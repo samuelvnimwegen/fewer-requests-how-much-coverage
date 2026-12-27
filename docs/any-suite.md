@@ -153,7 +153,8 @@ Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
 * **Uploads to an HTTPS API.** The proxy sends an upload on once it is complete, and it answers
   `Expect: 100-continue` itself. The API cannot refuse the upload early.
 * **Trailers without a notice.** The proxy drops a trailer field of an upload if no `Trailer` header names it.
-* **Tests that stop waiting.** The API does not notice that the test left. Its work goes on as usual.
+* **Tests that stop waiting on an HTTPS API.** The API does not notice that the test left before the answer
+  starts. During the answer it hears that about a second later.
 * **APIs that break HTTP rules.** The proxy can repair an answer that a strict client refuses, such as a
   `100 Continue` that nobody asked for. Such a test fails without the proxy and passes with it.
 

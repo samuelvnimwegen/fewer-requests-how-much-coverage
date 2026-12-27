@@ -62,7 +62,7 @@ Three counter tests run and one stays out. Run the full suite regularly. A pick 
 | With 1.0.0 | Now | What to do |
 |---|---|---|
 | `repair` gives exit code 0 for a red list | Exit code 1 | Use `&&` and read the list only on success |
-| The `--run` command may fail while all tests pass | The run does not count | Turn off coverage limits and similar checks for this command |
+| The `--run` command may fail while all tests pass | `repair` runs the list once more and then stops | Turn off coverage limits and similar checks for this command |
 | The `--run` command may also run tests outside the list | `repair` stops and names one | Remove a path or filter that adds tests, such as a path in `addopts` |
 | A pytest or JVM test that passes only on a retry is green in `repair` | It is red, unless the recording shows a retry too | Record again if the test is flaky by itself |
 | `repair --max-runs` lower than `--repeats` runs once and then stops | It stops before the first run | Use at least the number of `--repeats` |
