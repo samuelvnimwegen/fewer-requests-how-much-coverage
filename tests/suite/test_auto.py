@@ -203,6 +203,45 @@ def test_auto_uses_the_description_and_base_path_override(project: list[str]) ->
 
 
 @pytest.mark.parametrize(
+    ("text", "message"), [(None, "missing.json"), ("{", "Check --openapi"), ("[]", "Check --openapi")]
+)
+def test_auto_checks_the_description_before_the_suite_runs(
+    project: list[str], capsys: pytest.CaptureFixture[str], text: str | None, message: str
+) -> None:
+    """Requirement: a typing error in --openapi costs no full run and leaves the run folder free."""
+    if text is not None:
+        Path("missing.json").write_text(text)
+    Path("test_ran.py").write_text("def test_ran(): open('ran', 'w').close()")
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, "--openapi", "missing.json", *PYTEST, "test_ran.py"])
+    assert stopped.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not Path("ran").exists() and not Path("my run").exists()
+
+
+def test_the_reset_can_write_the_description(project: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: --before runs before the check of --openapi, and a missing file still stops the suite."""
+    Path("source.json").write_text('{"swagger": "2.0", "paths": {"/counter": {"get": {}}}}')
+    options = ["--openapi", "api.json", "--before"]
+    with pytest.raises(SystemExit):
+        cli.main([*project, *options, "touch other.json", *PYTEST, "test counter.py"])
+    assert "Recording" not in (output := capsys.readouterr()).out and "api.json" in output.err
+    cli.main([*project, "--out", "run", *options, "cp source.json api.json", *PYTEST, "test counter.py"])
+    assert Path("run/pick/cover.txt").is_file()
+
+
+@pytest.mark.parametrize("option", ["--budgets", "--keep", "--looks"])
+def test_auto_names_reduce_for_its_options(project: list[str], capsys: pytest.CaptureFixture[str], option: str) -> None:
+    """Requirement: an option of reduce says how to use it after auto instead of being an unknown argument."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.main([*project, option, "50", "75", *PYTEST, "test counter.py"])
+    assert stopped.value.code == 2
+    assert f"auto has no {option}. " in (error := capsys.readouterr().err)
+    assert "lesstests reduce --recording 'my run/suite.jsonl'" in error
+    assert not Path("my run").exists()
+
+
+@pytest.mark.parametrize(
     "options",
     [
         [],

@@ -42,6 +42,15 @@ class AutoRun:
         value = f"http://{host}:{address.port}" if self.url else str(address.port)
         return {**os.environ, self.variable: value}
 
+    def _check_description(self) -> None:
+        """Read a description file before the suite runs, so a mistake costs no full run."""
+        if self.openapi in (None, "app"):
+            return
+        path = Path(self.openapi)
+        # A URL or a path of the API gives its own error when it is fetched, also before the suite.
+        if "://" not in str(self.openapi) and (path.exists() or not self.upstream or not path.is_absolute()):
+            OpenApiRoutes.load(path, [], self.base_path)
+
     def run(self, suite: Suite, budget: Budget | CoverBudget, repair: str | None, before: str | None) -> int:
         """Record once, then use the saved traffic to pick and optionally check tests.
 
@@ -68,6 +77,8 @@ class AutoRun:
             suite = replace(suite, variable=self.variable, direct=direct.get(self.variable, ""))
         checked = self.out / "checked"
         runner = suite.runner(repair, self.out, direct, before) if repair is not None else None
+        if not before:
+            self._check_description()
         try:
             self.out.mkdir(mode=0o700, parents=True)
         except FileExistsError as error:
@@ -181,6 +192,7 @@ class AutoRun:
                 )
                 if CommandRunner.wait(reset):
                     raise RuntimeError("The --before command failed. The suite did not run.")
+                self._check_description()
             environment = self._environment(proxy)
             source = f"with {self.variable}={environment[self.variable]}" if proxy else "in process"
             print(f"Recording {source} into {self.out}", flush=True)
