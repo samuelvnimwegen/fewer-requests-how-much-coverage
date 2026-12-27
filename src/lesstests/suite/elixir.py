@@ -45,6 +45,7 @@ class PhoenixTests:
         """
         events = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
         owners: list[str] = []
+        others: set[str] = set()
         outcomes: dict[str, str] = {}
         calls: list[Call] = []
         pending = False
@@ -69,15 +70,21 @@ class PhoenixTests:
                 action, test = event
                 if action == "owner":
                     owners.append(test)
+                elif action == "other":
+                    others.add(test)
                 elif test not in outcomes and action in ("passed", "failed", "skipped"):
                     outcomes[test] = action
                 else:
                     raise ValueError("Unexpected ExUnit result.")
             else:
                 raise ValueError("Unexpected Phoenix event.")
+        expected_code = 2 if "failed" in outcomes.values() else 0
+
+        # The hook refused these tests, because they share a line with a test of the list.
+        outcomes = {test: end for test, end in outcomes.items() if test not in others}
         hooked = set(owners)
         completed = [test for test, end in outcomes.items() if end != "skipped" and (strict or test in hooked)]
-        if not outcomes or pending or owners != completed or code != (2 if "failed" in outcomes.values() else 0):
+        if not outcomes or pending or owners != completed or code != expected_code:
             raise ValueError("Check the ConnCase hook, test order and Mix exit code. Discard this run.")
         return SuiteRecording(list(outcomes), outcomes, calls)
 

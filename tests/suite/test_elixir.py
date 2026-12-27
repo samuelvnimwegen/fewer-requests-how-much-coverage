@@ -49,6 +49,13 @@ def test_incomplete_or_uncertain_recording(tmp_path: Path, events: list[object],
         PhoenixTests.read(write_events(tmp_path / "events", events), code)
 
 
+def test_a_refused_test_leaves_the_result_of_the_list(tmp_path: Path) -> None:
+    log = write_events(tmp_path / "events", [["other", TWO], ["failed", TWO], *PASS, "done"])
+    assert PhoenixTests.read(log, 2, strict=True).outcomes == {ONE: "passed"}
+    with pytest.raises(ValueError):
+        PhoenixTests.read(log, 0, strict=True)
+
+
 def test_a_late_result_may_stand_inside_the_next_request(tmp_path: Path) -> None:
     late = [["owner", ONE], "request", CALL.to_dict(), ["owner", TWO], "request", ["passed", ONE], POST.to_dict()]
     suite = PhoenixTests.read(write_events(tmp_path / "events", [*late, ["passed", TWO], "done"]), 0)
@@ -337,6 +344,37 @@ def test_exunit_may_report_a_test_after_the_next_one_started(tmp_path: Path) -> 
     assert log[log.index("request") + 1][0] == "passed"
     suite = PhoenixTests.read(events, 0)
     assert [(call.test.partition(".test ")[2], call.target) for call in suite.calls] == [("second", "/second")]
+
+
+# A loop gives its tests one line, so Mix cannot select only one of them.
+LOOP = """
+ExUnit.start(formatters: [LessTests.Formatter], max_cases: 1, seed: 0)
+defmodule PetsTest do
+  use ExUnit.Case
+  import Phoenix.ConnTest
+  LessTests.install(__MODULE__)
+  @endpoint Endpoint
+  for name <- ["cat", "dog", "cow"] do
+    test "get #{name}", do: get(build_conn(), "/" <> unquote(name))
+  end
+end
+"""
+
+
+@pytest.mark.skipif(shutil.which("elixir") is None, reason="Elixir is not installed")
+def test_a_picked_test_of_a_loop_runs_without_the_others(tmp_path: Path) -> None:
+    library, script = tmp_path / "library.ex", tmp_path / "pets_test.exs"
+    events, expected = tmp_path / "events", tmp_path / "expected"
+    library.write_text(ENDPOINT.partition("defmodule Phoenix.ConnTest")[0] + CONN_TEST, "utf-8")
+    script.write_text(LOOP, "utf-8")
+    subprocess.run(["elixirc", str(library)], cwd=tmp_path, check=True)
+    expected.write_text("pets_test.exs:9#PetsTest.test get dog", "utf-8")
+    env = dict(os.environ, LESSTESTS_EVENTS=str(events), LESSTESTS_EXPECT=str(expected))
+    command = ["elixir", "-pa", ".", "-r", str(HOOK), str(script)]
+    done = subprocess.run(command, cwd=tmp_path, env=env, check=False, capture_output=True)
+    suite = PhoenixTests.read(events, done.returncode, strict=True)
+    assert suite.outcomes == {"pets_test.exs:9#PetsTest.test get dog": "passed"}
+    assert [call.target for call in suite.calls] == ["/dog"]
 
 
 def test_a_recording_without_requests_says_which_files_to_choose(
