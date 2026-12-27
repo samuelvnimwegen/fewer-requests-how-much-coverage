@@ -297,7 +297,7 @@ final class SuiteFiles {
             + "|(rootProject|project)\\.(rootDir|projectDir)|maven\\.multiModuleProjectDirectory"
             + "|session\\.executionRootDirectory)\\})/");
     private static final Pattern NAMED = Pattern.compile("(?<=[>\"'])[^<>\"'$*?|:\\\\\\x00]{1,500}(?=[<\"'])");
-    private static final Pattern PACKAGES = Pattern.compile("node_modules|\\.m2|\\.gradle");
+    private static final Pattern PACKAGES = Pattern.compile("node_modules|\\.m2|\\.gradle|\\.git|\\.idea");
     // A build or a compiler reads the sources. The rest comes from an editor or the system.
     private static final Pattern NO_DATA = Pattern.compile(".*(\\.(java|kt|groovy)|~)|\\.DS_Store|Thumbs\\.db");
     private static final Map<Path, SuiteFiles> modules = new HashMap<>();

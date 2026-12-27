@@ -29,7 +29,7 @@ class JvmFiles:
     )
     _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
     _output = frozenset({"target", "build", "out"})
-    _packages = frozenset({"node_modules", ".m2", ".gradle"})
+    _packages = frozenset({"node_modules", ".m2", ".gradle", ".git", ".idea"})
     _script = re.compile(r"pom\.xml|.*\.gradle(\.kts)?")
     _place = re.compile(
         r"\$(rootDir|projectDir|\{(rootDir|projectDir|(project\.)?basedir|(rootProject|project)\.(rootDir|projectDir)"
@@ -146,7 +146,7 @@ class JvmFiles:
             if any(module.written(file) for module in cls.modules([cls.PREFIX + folder], Path.cwd())):
                 yield (
                     f"The build itself writes {file}. If it changes in every build, for example by the build time, "
-                    "no test can stay out. Give it a fixed value in test builds and make the plan again."
+                    "no test can stay out. Give it a fixed value in test builds and record again."
                 )
 
     def written(self, name: str) -> bool:
@@ -198,14 +198,16 @@ class JvmFiles:
                     found[f"build file {name}"] = hashlib.sha256(data).hexdigest()
                     if self._script.fullmatch(path.name):
                         text = self._place.sub("", data.decode(errors="replace"))
-                        words = {match.strip() for match in self._named.findall(text)}
+                        words = {os.path.normpath(match.strip()) for match in self._named.findall(text)}
 
                         # A parent can name a file that each module has in its own folder.
-                        named |= {
-                            os.path.normpath(folder / word)
-                            for folder in (path.parent, self.project, home)
-                            for word in words
-                        }
+                        for folder in {path.parent, self.project, home}:
+                            inside = {entry.casefold() for entry in os.listdir(folder)} | {"", ".", ".."}
+                            named |= {
+                                os.path.normpath(folder / word)
+                                for word in words
+                                if word.partition("/")[0].casefold() in inside
+                            }
         for path in map(Path, named):
             if self._counts(path):
                 name = path.relative_to(self.project).as_posix()

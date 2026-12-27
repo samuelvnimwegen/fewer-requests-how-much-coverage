@@ -370,6 +370,7 @@ def test_a_resource_that_the_build_writes_gets_advice(
     left_out, output = project.daily(monkeypatch, capsys)
     assert not left_out
     assert "run, since info.properties changed.\nThe build itself writes info.properties." in output
+    assert "in test builds and record again." in output
     source = project.folder / "src/test/resources/info.properties"
     source.parent.mkdir(parents=True)
     source.write_text("time=2")
@@ -577,6 +578,7 @@ def _name(project: Project, name: str, text: str) -> None:
         ("config/test.properties", "config/test.properties"),
         ("testng.xml", "testng.xml"),
         ("./config/some file", "config/some file"),
+        ("config/../fixtures/pets.json", "fixtures/pets.json"),
         ("${project.basedir}/fixtures/pets.json", "fixtures/pets.json"),
         ("$rootDir/.config/pets.json", ".config/pets.json"),
         ("${projectDir}/fixtures/pets.json", "fixtures/pets.json"),
@@ -605,6 +607,8 @@ def test_a_file_that_the_build_names_counts(
         ("config/*.json", "config/pets.json"),
         ("target/pets.json", "target/pets.json"),
         ("build/tmp/pets.json", "build/tmp/pets.json"),
+        (".git/HEAD", ".git/HEAD"),
+        ("$rootDir/.idea/workspace.xml", ".idea/workspace.xml"),
         ("config/gone.json", "config/pets.json"),
         ("../outside.json", "../outside.json"),
         ("bad\0name", "config/pets.json"),
@@ -621,6 +625,19 @@ def test_other_names_in_the_build_add_nothing(
     assert [item for item in opened if "build file" in item] == [f"jvm/{project.label}//build file {script}"]
     (project.folder / file).write_text("2")
     assert project.daily(monkeypatch, capsys)[0]
+
+
+def test_a_module_can_name_a_file_of_the_folder_above(build: Build, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: a name with ../ counts as long as the file is inside the project."""
+    script = build.one.folder / ("build.gradle" if build.one.gradle else "pom.xml")
+    script.write_text("x file('../shared/pets.json')" if build.one.gradle else "<x>../shared/pets.json</x>")
+    path = build.folder / "shared/pets.json"
+    path.parent.mkdir()
+    path.write_text("1")
+    build.record()
+    assert not build.back(monkeypatch)
+    path.write_text("2")
+    assert build.back(monkeypatch) == {"pets", "shop"}
 
 
 def test_an_older_plan_without_the_named_files_leaves_out_nothing(
