@@ -6,6 +6,8 @@ import subprocess
 import time
 import zipfile
 from collections.abc import Iterator
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -401,7 +403,10 @@ class Build:
         assert daily._check(self.folder / "daily.jsonl") == 0
         out = {row["test"].partition(".")[0] for row in rows if row.get("outcome") == "omitted"}
         monkeypatch.chdir(self.folder)
-        assert plan.stale(None) == (len(out) < 2)
+        with redirect_stdout(StringIO()) as text:
+            assert plan.stale(None) == (len(out) < 2)
+        print(text.getvalue())
+        assert f" {4 - 2 * len(out)} of 4 (" in text.getvalue()
         assert bool(plan.edited(self.folder)) == (len(out) < 2)
         return {"pets", "shop"} - out
 
