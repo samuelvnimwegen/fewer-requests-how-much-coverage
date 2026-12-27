@@ -286,7 +286,7 @@ def test_auto_explains_deselection_during_default_repair(
         "import pytest\ndef pytest_collection_modifyitems(items):\n"
         "    for item in items: item.add_marker(pytest.mark.http_api)\n"
     )
-    with pytest.raises(SystemExit, match="usable report"):
+    with pytest.raises(SystemExit, match="no tests collected"):
         cli.main([*project, "--repair", *PYTEST, "-m", "http_api", "test counter.py::test_reset"])
     error = capsys.readouterr().err
     assert "no tests collected" in error
@@ -328,7 +328,7 @@ def test_repair_hint_hides_private_values(capsys: pytest.CaptureFixture[str]) ->
 
 
 def test_custom_repair_does_not_suggest_options(project: list[str], capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit, match="usable report"):
+    with pytest.raises(SystemExit, match="no tests collected"):
         cli.main(
             [*project, "--repair", "exit 5 # {tests} {report}", *PYTEST, "-p", "no:cacheprovider", "test counter.py"]
         )

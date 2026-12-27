@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, RunStoppedError, refuse
 from lesstests.suite.control import Control
 
 RECORD = "LESSTESTS_RUST_RECORD"
@@ -80,7 +80,7 @@ class RustTests:
             The outcome of the single selected test.
 
         Raises:
-            ValueError: If the harness did not finish exactly this test.
+            RunStoppedError: If the harness did not finish exactly this test.
         """
         lines = text.strip().splitlines()
         if len(lines) >= 3 and lines[0] == "running 1 test":
@@ -100,7 +100,7 @@ class RustTests:
                 }.get((status[1].partition(",")[0], counts[1], counts[2], counts[3], counts[4], code))
                 if outcome:
                     return outcome
-        raise ValueError(f"Rust did not finish exactly {name!r} with a consistent result. Discard this run.")
+        raise RunStoppedError(f"Rust did not finish exactly {name!r} with a consistent result. Discard this run.")
 
     mark = staticmethod(Control.send)
 
@@ -233,7 +233,7 @@ def main() -> None:
         if not (tests.record(args.record) if args.record else tests.run(args.control, selected, args.report)):
             raise SystemExit(1)
     except (OSError, ValueError, http.client.HTTPException) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

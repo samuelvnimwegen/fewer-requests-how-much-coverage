@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, RunStoppedError, refuse
 from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
@@ -23,6 +23,7 @@ class Dotnet:
 
         Raises:
             ValueError: If the marks and completed tests disagree or calls have ambiguous owners.
+            RunStoppedError: If a test has no end.
         """
         self.windows: list[tuple[str, int, int]] = []
         self.calls: list[str] = []
@@ -52,7 +53,7 @@ class Dotnet:
                 else:
                     raise ValueError("Overlapping tests or HTTP outside a test. Run serially and await all calls.")
         if active or not self.windows:
-            raise ValueError("Incomplete test run. Check the hook and test log.")
+            raise RunStoppedError("Incomplete test run. Check the hook and test log.")
         self._check(trx, code)
 
     @staticmethod
@@ -229,7 +230,7 @@ def main() -> None:
             if code:
                 raise SystemExit(code)
     except (OSError, ValueError, KeyError, ET.ParseError) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

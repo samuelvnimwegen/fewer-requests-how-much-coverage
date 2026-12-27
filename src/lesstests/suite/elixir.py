@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, RunStoppedError, refuse
 from lesstests.suite.layout import Call, SuiteRecording
 
 HOOK = Path(__file__).resolve().parents[1] / "support" / "phoenix.exs"
@@ -41,7 +41,8 @@ class PhoenixTests:
             The tests and their recorded calls.
 
         Raises:
-            ValueError: If the events disagree or recording stopped early.
+            ValueError: If the events disagree.
+            RunStoppedError: If the suite has no end.
         """
         events = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
         owners: list[str] = []
@@ -50,7 +51,7 @@ class PhoenixTests:
         calls: list[Call] = []
         pending = False
         if not events or events.pop() != "done":
-            raise ValueError("Missing ExUnit suite result.")
+            raise RunStoppedError("Missing ExUnit suite result.")
         for number, event in enumerate(events):
             if event == "unknown":
                 # The hook refuses such a request, so the test that sent it is the next one to fail.
@@ -202,7 +203,7 @@ def main() -> None:
         if not ok:
             raise SystemExit(1)
     except (OSError, ValueError) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

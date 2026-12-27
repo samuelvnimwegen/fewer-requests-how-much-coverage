@@ -149,7 +149,7 @@ class AutoRun:
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
             runner.prefix = suite.prefix(recording.tests, root)
-        study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner)
+        study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner.trial)
         try:
             result = study.repair(checked)
         except RuntimeError as error:
