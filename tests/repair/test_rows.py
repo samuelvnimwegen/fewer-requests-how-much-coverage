@@ -57,10 +57,13 @@ def test_a_runner_that_runs_every_row_of_a_method_is_named(tmp_path: Path, order
         ("GET pets {id} gives a pet", "GET pets {id} gives a pet()"),
         ("GET pets {id}", "GET pets {id}()"),
         ("GET pets {} twice", "GET pets {} twice(int)[1]"),
+        ("GET pets (new)", "GET pets (new)()"),
+        ("GET pets (new) twice", "GET pets (new) twice(int, List)[1]"),
         # Surefire 3
         ("GET pets {id}", "GET pets {id}"),
         ("GET pets {id}", "GET pets {id}(int)[2]"),
         ("GET pets {id}", "GET pets {id}[1]"),
+        ("GET pets (new)", "GET pets (new)[1]"),
         # Surefire 2
         ("GET pets {id}", "GET pets {id}{int}[1]"),
         ("many", "many{int}[2]"),
@@ -70,8 +73,8 @@ def test_a_runner_that_runs_every_row_of_a_method_is_named(tmp_path: Path, order
         ("many", "many[1](a {b})"),
     ],
 )
-def test_a_name_with_braces_is_found(tmp_path: Path, method: str, name: str) -> None:
-    """Requirement: Kotlin, Groovy and Spock tests can have a path such as /pets/{id} in their name."""
+def test_a_name_with_brackets_is_found(tmp_path: Path, method: str, name: str) -> None:
+    """Requirement: Kotlin, Groovy and Spock tests can have brackets in their name, as in GET pets {id}."""
     report = _report(tmp_path, [name])
     test = f"Api#{method}"
     assert report.red([test], JUnitIds()) == set()

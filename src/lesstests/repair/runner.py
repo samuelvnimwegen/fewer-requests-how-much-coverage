@@ -127,15 +127,16 @@ class JUnitReport:
         """Drop the row from a name that is no test itself.
 
         Surefire writes factory()[1], many(int)[2] and before 3.0 many{int}[2]. TestNG writes many[1](value).
-        Kotlin, Groovy and Spock names can hold braces of their own, so only types at the end are cut there.
+        Kotlin, Groovy and Spock names can hold brackets of their own, so the end goes first, one part at a time.
 
         Returns:
             The class name and the name of the method.
         """
-        plain = name.partition("(")[0].partition("[")[0]
-        if (class_name, plain) not in known:
-            plain = re.sub(r"\{[^{}]*\}(\[\d+\])?$", "", name)
-        return class_name, plain
+        row = re.sub(r"\[\d+\]$", "", name)
+        types = re.sub(r"(\([^()]*\)|\{[^{}]*\})$", "", row)
+        first = name.partition("(")[0].partition("[")[0]
+        cases = [(class_name, plain) for plain in (row, types, first)]
+        return next((case for case in cases if case in known), (class_name, name))
 
     def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
         """List the outcomes per test and per name in the report, in the order of the report.
