@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -129,7 +130,7 @@ def test_a_jvm_build_that_fails_once_shows_in_the_result(
     """Requirement: A build that sometimes fails after its tests never stays hidden."""
     row = json.dumps({"test": "A#a", "outcome": "passed", "start_ns": 1, "end_ns": 2})
     write = f"echo '{row}' > {{reports}}/{MARKS}"
-    flag = tmp_path / "flag"
+    flag = shlex.quote(str(tmp_path / "flag"))
     command = f"[ -e {flag} ] || {{{{ touch {flag}; {first.format(write=write)}; }}}}; {write}"
     runner = MarkedRunner(command.replace("{{", "{").replace("}}", "}"), tmp_path / "runs", JUnitIds())
     study = AloneStudy(["A#a"], ["A#a"], Scope(), runner.trial, not_counted=runner.not_counted)
