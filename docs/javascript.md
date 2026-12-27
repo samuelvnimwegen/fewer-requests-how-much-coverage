@@ -28,6 +28,8 @@ A failed test stops the chain at the Node command, even when the runner hides it
 exit code. If all tests finished and only tests failed, continue at `lesstests join`.
 The pick uses passing tests with requests. Discard an interrupted run.
 
+For many test files, read how to [keep repair short](#check-the-pick).
+
 Use a new run folder and plan each time. On later pushes, set the three variables and run
 only the last line. To run just the finished list, replace `--daily daily.json` there with `--file checked/repaired.txt`.
 Give the last line a test directory instead of one file if it should discover new files.
@@ -298,7 +300,9 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 The last line [runs the finished list](commands.md#run-the-finished-list), also in a CI job.
 
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
-* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
+* With Jest and Vitest, `--file` loads only the test files that the list names. If a test needs something that another file does while it loads, it turns red and repair brings back a test of that file. Every file loads if a named file is gone, if your Jest config or command has its own `filter`, or if you filter Vitest by line. A daily run also loads every file.
+* If repair takes long in a suite with many files, add `--scope '#([^/]+)/'` to `lesstests repair` with Jest, Vitest, Mocha, `node:test` or Bun. Each trial then runs only the picked tests of one file. The first and last checks still run the whole list. A test that needs a test of another file stays red. Then run repair again without `--scope`.
+* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Repair counts it as [red](commands.md#how-repair-works) if the full run did not need the retry. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Tests with the same title are told apart by their number, so record again after adding or moving one.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.

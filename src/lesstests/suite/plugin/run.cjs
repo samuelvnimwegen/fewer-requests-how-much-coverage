@@ -89,7 +89,9 @@ async function run(runner, args, workers) {
 
       // A minimum for the whole suite says nothing about a part of it.
       if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
-      if (process.env.LESSTESTS_FILE) return launch("jest/bin/jest", flags);
+      if (process.env.LESSTESTS_FILE) {
+        return launch("jest/bin/jest", [...flags, ...await require("./picked-files.cjs").jestFlags(args, local)]);
+      }
       if (process.env.LESSTESTS_DAILY) shareFiles(listJest(args));
       const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "lesstests-jest-"));
       try {
@@ -129,7 +131,8 @@ async function run(runner, args, workers) {
           const files = await ctx.getRelevantTestSpecifications?.(filter).catch(() => []);
           shareFiles((files || []).map(file => file.moduleId));
         }
-        await ctx.start(filter);
+        const own = process.env.LESSTESTS_FILE && await require("./picked-files.cjs").vitestFilter(ctx, filter);
+        await ctx.start(own || filter);
         if (ctx.isCancelling) throw Error("Vitest stopped early. Record again without bail.");
         if (ctx.state?.getUnhandledErrors?.().length || ctx.state?.getFiles?.().some(f => f.result?.errors?.length)) {
           throw new Error("Vitest failed outside a test. Check its output and record again.");
