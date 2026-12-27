@@ -639,8 +639,9 @@ await test("parent", async t => {
 });
 """)
     marks = tmp_path / "marks.jsonl"
-    result = subprocess.run([*command, "--marks", marks, "--", "api.mjs"], cwd=tmp_path)
+    result = subprocess.run([*command, "--marks", marks, "--", "api.mjs"], cwd=tmp_path, stderr=subprocess.PIPE)
     assert result.returncode == 1
+    assert b"the recording is complete" in result.stderr
     rows = SuiteJoin.read(marks).marks
     assert [row.outcome for row in rows] == ["passed", "passed", "passed", "failed", "skipped"]
     assert len({row.test for row in rows}) == 5

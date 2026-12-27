@@ -146,7 +146,20 @@ def test_the_application_and_other_tests_keep_the_plan(
 
 
 @pytest.mark.parametrize(
-    "load", ['require("./gone")', "require(name)", 'import x from "not-installed"', "require(`./${x}`)"]
+    "load",
+    [
+        'require("./gone")',
+        "require(name)",
+        'import x from "not-installed"',
+        "require(`./${x}`)",
+        "import {\n  a, // One\n} from './gone'",
+        'import type { A } from "./gone"',
+        'import type A from "./gone"',
+        'import a, * as b from "./gone"',
+        'import a /* one */ from "./gone"',
+        'export * from"./gone"',
+        'import {a}from"./gone"',
+    ],
 )
 def test_an_import_that_nobody_can_follow_keeps_the_tests_in(
     load: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
@@ -165,6 +178,23 @@ def test_an_import_that_nobody_can_follow_keeps_the_tests_in(
     sources = {mark.test: mark.source for mark in SuiteJoin.read(tmp_path / "marks.jsonl").marks}
     assert sources[COPY] is None
     assert sources[KEPT]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'const spans = [0, 11]; // Spans from "Master" into the text',
+        "it('reads a user from \"cache\"', () => {});",
+        "/* Copied from 'elsewhere'. */",
+    ],
+)
+def test_the_word_from_in_a_comment_or_title_is_no_import(
+    text: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: one word in a comment does not turn the daily plan off for a whole test file."""
+    _write(tmp_path, {**FILES, "test/api.js": FILES["test/api.js"] + text, "test/lib/deeper.ts": text})
+    _record(tmp_path, monkeypatch)
+    assert _daily(capsys)[0]
 
 
 def test_an_edit_during_the_recording_is_no_recorded_file(

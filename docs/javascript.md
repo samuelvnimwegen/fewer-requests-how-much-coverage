@@ -6,7 +6,7 @@ set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
 
 ## Jest and Supertest in one process
 
-Use this block with Jest 30, the default runner and a fresh app for every run.
+Use this block with Jest 29 or 30, the default runner and a fresh app for every run.
 Change the test path once. Run from the project root with the Python environment active.
 For a persistent database, add [a reset command](commands.md#repair) and reset before daily too.
 

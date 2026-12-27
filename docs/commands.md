@@ -544,7 +544,9 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 ## why
 
 `lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
-Give a full test id or a unique part. A folder uses `cover.txt` or the sole percentage list.
+After `auto` the folder is `--pick run/pick`.
+Give a full test id or a unique part. For JavaScript tests, part of the readable title works too.
+A folder uses `cover.txt` or the sole percentage list.
 Use `--pick pick/50.txt` to choose a percentage.
 Keep the original recording. For a single recording, `why` compares its SHA256 hash with the one in
 `reduction.json`. Even a change to line endings matters. Older picks without a hash still work with a warning.
@@ -779,6 +781,9 @@ lesstests looks --recording run/suite.jsonl --out observed \
     --run 'python -m pytest -q {tests} --junitxml={report}'
 cat observed/looks.md
 ```
+
+A suite that calls its app in process, such as `TestClient`, `Supertest(app)` or MockMvc, cannot use `looks`,
+since its requests never reach the replay.
 
 The counter tests read the port from `API_PORT`. Use `--port-env NAME` for another name or
 `--url-env BASE_URL` for a full HTTP URL. The runner must use this address for every API call.

@@ -365,3 +365,12 @@ paths:
 """
     result = run_gaps(tmp_path, doc, [Call("green", "GET", "/pets", 200)])
     assert json.loads(result.read_text())["status"]["passed"] == 1
+
+
+def test_a_missing_description_says_where_to_get_one(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: a recording without a description leads to the next step instead of a system error."""
+    recording = tmp_path / "suite.jsonl"
+    SuiteRecording(["a"], {"a": "passed"}, [Call("a", "GET", "/x", 200)]).save(recording)
+    with pytest.raises(SystemExit):
+        main(["gaps", "--recording", str(recording), "--openapi", str(tmp_path / "openapi.json")])
+    assert "No API description at" in capsys.readouterr().err

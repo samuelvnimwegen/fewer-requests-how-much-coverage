@@ -199,6 +199,23 @@ pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{ta
     assert rows["T#stable"]["untried"] == 1
 
 
+def test_a_suite_that_never_uses_the_address_stops_early(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: an in process suite hears why nothing was tried and does not use up the run limit."""
+    (tmp_path / "test_api.py").write_text("import pytest\n@pytest.mark.parametrize('n', range(8))\ndef test_a(n): pass")
+    tests = [f"test_api.py::test_a[{n}]" for n in range(8)]
+    path = tmp_path / "suite.jsonl"
+    calls = [Call(test, "GET", "/x", 200, answer_body=b'{"a":1}') for test in tests]
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(path)
+    command = shlex.quote(sys.executable) + " -m pytest -q {tests} --junitxml={report}"
+    out = tmp_path / "out"
+    main(["looks", "--run", command, "--cwd", str(tmp_path), "--recording", str(path), "--out", str(out)])
+    output = capsys.readouterr().out
+    assert "5 runs" in output
+    assert "5 (unchanged replay: no request arrived), 3 (not tried)" in output
+    assert "No request arrived at the address in API_PORT." in output
+    assert "Raise --max-runs" not in (out / "looks.md").read_text()
+
+
 def test_compressed_empty_body_does_not_get_an_empty_body_edit() -> None:
     call = Call("one", "GET", "/x", 200, answer_body=gzip.compress(b""))
     assert [g.changes[0].change for g in Probe.groups(0, "GET /x", call)] == ["status"]

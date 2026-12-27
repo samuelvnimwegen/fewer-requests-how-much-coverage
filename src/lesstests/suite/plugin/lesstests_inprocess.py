@@ -97,6 +97,7 @@ class Recorder(PlainIds):
         self.opened: dict[str, str] = {}
         self._received_sources = False
         self.recorded = 0
+        self.problem = ""
         self.current: TestWindow | None = None
         self.running: dict[str, TestWindow] = {}
         self.workers: dict[str, str] = {}
@@ -261,7 +262,7 @@ class Recorder(PlainIds):
             try:
                 self._save_description()
             except (pytest.UsageError, OSError) as error:
-                print(f"Cannot save --openapi app. {error}", file=sys.stderr)
+                self.problem = f"Cannot save --openapi app. {error}"
                 session.exitstatus = pytest.ExitCode.USAGE_ERROR
 
     @staticmethod
@@ -308,7 +309,7 @@ class Recorder(PlainIds):
         for identity in apps:
             _, other = self._description(self.apps.pop(identity))
             if difference := operations ^ other:
-                raise pytest.UsageError(f"Apps disagree on {min(difference)}. Record them separately.")
+                raise pytest.UsageError(f"Apps disagree on {min(difference)}. Give an OpenAPI file instead.")
         path = self.path.with_name("openapi.json")
         file = os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
         try:
@@ -320,6 +321,8 @@ class Recorder(PlainIds):
 
     def pytest_terminal_summary(self, terminalreporter: Any) -> None:
         """Show requests that could not be recorded in full."""
+        if self.problem:
+            print(f"\n{self.problem}", file=sys.stderr)
         if self.pending or self.conflict is not None:
             return
         if not self.rows and any(window and window.outcome == "passed" for window in self.last.values()):
