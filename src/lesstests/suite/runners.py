@@ -103,6 +103,23 @@ class Wrapper:
 
 
 WRAPPERS = {
+    "php": Wrapper(
+        "php",
+        "--out",
+        "keep",
+        False,
+        "Check the LessTests Recorder listener on the Laravel or Symfony kernel.",
+        fresh=True,
+    ),
+    "rails": Wrapper(
+        "ruby",
+        "--out",
+        "keep",
+        False,
+        "Use ActionDispatch integration requests or RSpec request specs. Add --rack for Rack::Test.",
+        ("--rspec", "--rack"),
+        fresh=True,
+    ),
     "go": Wrapper(
         "go",
         "--record",
@@ -120,6 +137,7 @@ WRAPPERS = {
         ("--runner", "--filter"),
         fresh=True,
     ),
+    "phoenix": Wrapper("elixir", "--out", "drop", False, "Check LessTests.install in the shared Phoenix ConnCase.", ()),
     "rust": Wrapper(
         "rust", "--control", "keep", True, "Point the Cargo test target at the API address from auto.", ("--test",)
     ),
@@ -139,6 +157,11 @@ class WrapperSuite(Suite):
 
     def _args(self, address: str, *, replay: bool = False) -> list[str]:
         args = self.command.copy()
+        if self.spec.module == "php":
+            options = [args.pop(0)] if args[:1] == ["--pest"] else []
+            return [*options, "--", *(args[1:] if args[:1] == ["--"] else args)]
+        if replay and self.spec.replay == "drop":
+            return []
         if replay and self.spec.replay.startswith("--"):
             for i, arg in enumerate(args):
                 if arg.partition("=")[0] == self.spec.replay:

@@ -15,7 +15,10 @@ from fake_runner import FAKE_RUNNER
 from lesstests import cli
 from lesstests.repair.runner import REFUSED, CommandRunner, JUnitIds, PytestIds, RunStoppedError, refuse
 from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
+from lesstests.suite.elixir import PhoenixTests
 from lesstests.suite.go import GoTests
+from lesstests.suite.php import PhpTests
+from lesstests.suite.ruby import RailsTests
 from lesstests.suite.runners import MarkedRunner
 from lesstests.suite.rust import RustTests
 from lesstests.suite.watch import MARKS, Watch
@@ -182,6 +185,9 @@ def test_only_a_repair_run_of_a_wrapper_has_the_exit_code_for_a_refusal(capsys: 
 @pytest.mark.parametrize(
     ("module", "test", "options"),
     [
+        ("elixir", "a_test.exs:3#A.test a", []),
+        ("ruby", "A#test_a", ["a_test.rb"]),
+        ("php", "A#a", []),
         ("go", "go#TestA", []),
         ("dotnet", "A#a", []),
         ("rust", "rust#a", ["--lib"]),
@@ -202,11 +208,21 @@ def test_every_wrapper_says_that_it_refused_a_list(tmp_path: Path, module: str, 
     assert f"{module}.py: error: " in done.stderr.splitlines()[-1]
 
 
-def test_wrappers_tell_a_runner_that_ended_early_from_a_refusal(tmp_path: Path) -> None:
+def test_wrappers_tell_a_runner_that_ended_early_from_a_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "events").write_text('["owner", "a"]\n')
+    with pytest.raises(RunStoppedError):
+        PhoenixTests.read(tmp_path / "events", 1)
+    with pytest.raises(RunStoppedError):
+        PhpTests.results(tmp_path / "missing.xml", 255)
     with pytest.raises(RunStoppedError):
         RustTests.outcome("a", "running 1 test\n", 134)
     with pytest.raises(RunStoppedError):
         GoTests(["go#TestA", "go#TestB"]).report(['{"Action": "run", "Test": "TestA"}'], 1, tmp_path / "report.xml")
+    monkeypatch.setattr(RailsTests, "_invoke", lambda *args: 1)
+    with pytest.raises(RunStoppedError):
+        RailsTests("minitest", []).run(["A#test_a"], tmp_path / "report.xml")
 
 
 @pytest.mark.parametrize(

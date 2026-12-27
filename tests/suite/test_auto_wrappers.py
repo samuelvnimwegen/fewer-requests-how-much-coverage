@@ -9,12 +9,17 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.layout import SuiteRecording
-from lesstests.suite.runners import suite_for
+from lesstests.suite.runners import WrapperSuite, suite_for
 
 
 @pytest.mark.parametrize(
     ("runner", "module", "args", "record", "replay"),
     [
+        ("php", "php", ["tests/api suite"], ["--", "tests/api suite"], ["--", "tests/api suite"]),
+        ("php", "php", ["--pest", "--", "test"], ["--pest", "--", "test"], ["--pest", "--", "test"]),
+        ("rails", "ruby", ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"], ["--rspec", "a'b.rb"]),
+        ("rails", "ruby", ["--rack", "a.rb"], ["--rack", "a.rb"], ["--rack", "a.rb"]),
+        ("rails", "ruby", ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"], ["--rack", "--rspec", "a.rb"]),
         (
             "go",
             "go",
@@ -30,6 +35,7 @@ from lesstests.suite.runners import suite_for
             ["--filter=Class", "--runner", "nunit"],
             ["--runner", "nunit"],
         ),
+        ("phoenix", "elixir", ["test/a.exs"], ["test/a.exs"], []),
         ("rust", "rust", ["--test", "api"], ["--test", "api"], ["--test", "api"]),
     ],
 )
@@ -71,7 +77,7 @@ def _executable(path: Path, body: str) -> None:
     path.chmod(0o700)
 
 
-@pytest.mark.parametrize("runner", ["dotnet"])
+@pytest.mark.parametrize("runner", ["dotnet", "phoenix"])
 def test_direct_wrappers_join_once_and_repair_twice(project: Path, runner: str) -> None:
     _executable(
         project / "dotnet",
@@ -86,7 +92,16 @@ assert sys.argv[-1] == ("FullyQualifiedName=App.Tests.List" if replay else "Clas
 <Results><UnitTestResult testId="a" outcome="Passed" /></Results></TestRun>''')
 """,
     )
-    args = ["--filter", "Class"]
+    _executable(
+        project / "elixir",
+        """
+test = "test/pets_test.exs:8#PetsTest.test list"
+assert sys.argv[-1] == ("test/pets_test.exs:8" if os.environ.get("LESSTESTS_EXPECT") else "test")
+events = [["owner", test], "request", {"test":test,"method":"GET","target":"/p","status":200},["passed",test],"done"]
+Path(os.environ["LESSTESTS_EVENTS"]).write_text("".join(json.dumps(x) + "\\n" for x in events))
+""",
+    )
+    args = ["--filter", "Class"] if runner == "dotnet" else ["test"]
     cli.main(["auto", "--out", "my run", "--runner", runner, "--report", "--repair", "--", *args])
     _check(project / "my run")
 
@@ -193,3 +208,38 @@ def test_control_without_marks_preserves_reset_error(project: Path) -> None:
         cli.main(
             ["auto", "--runner", "rust", "--upstream", "1", "--out", "run", "--before", "exit 1", "--", "--test", "api"]
         )
+
+
+def test_wrapper_failure_leaves_recording_without_a_pick(project: Path) -> None:
+    _executable(
+        project / "elixir",
+        """
+test = "test/pets_test.exs:8#PetsTest.test list"
+events = [["owner", test], "request", {"test":test,"method":"GET","target":"/p","status":200},["passed",test],
+          ["owner", "red"], ["failed", "red"], "done"]
+Path(os.environ["LESSTESTS_EVENTS"]).write_text("".join(json.dumps(x) + "\\n" for x in events))
+raise SystemExit(2)
+""",
+    )
+    with pytest.raises(SystemExit) as error:
+        cli.main(["auto", "--runner", "phoenix", "--out", "run", "--repair", "--", "test"])
+    assert error.value.code == 1
+    assert SuiteRecording.load(project / "run/suite.jsonl").outcomes["red"] == "failed"
+    assert not (project / "run/pick").exists()
+    assert not (project / "run/checked").exists()
+
+
+def test_wrapper_can_leave_an_extra_file(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(WrapperSuite, "_launcher", lambda self: [sys.executable, "wrapper.py"])
+    (project / "wrapper.py").write_text("""
+import sys
+from pathlib import Path
+from lesstests.suite.layout import Call, SuiteRecording
+out = Path(sys.argv[2])
+SuiteRecording(["pets"], {"pets": "passed"}, [Call("pets", "GET", "/pets", 200)]).save(out / "suite.jsonl")
+(out / "results.xml").write_text("<testsuite/>")
+""")
+    cli.main(["auto", "--runner", "php", "--out", "run", "--", "tests/Feature"])
+    assert (project / "run/recording/results.xml").read_text() == "<testsuite/>"
+    assert (project / "run/pick/cover.txt").read_text().splitlines() == ["pets"]
+    assert SuiteRecording.load(project / "run/suite.jsonl").tests == ["pets"]

@@ -1182,14 +1182,15 @@ def test_b():
         assert not path.exists() and not Path("run/pick").exists()
 
 
-@pytest.mark.parametrize("args", [["--upstream", "8000"], ["--in-process", "--runner", "mocha"]])
+@pytest.mark.parametrize("args", [["--upstream", "8000"], ["--in-process", "--runner", "mocha"], ["--runner", "rails"]])
 def test_app_option_requires_in_process_pytest(
     tmp_path: Path, args: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
     from lesstests import cli
 
+    suite = ["test/api_test.rb"] if "rails" in args else [sys.executable, "-V"]
     with pytest.raises(SystemExit):
-        cli.main(["auto", *args, "--out", str(tmp_path / "run"), "--openapi", "app", "--", sys.executable, "-V"])
+        cli.main(["auto", *args, "--out", str(tmp_path / "run"), "--openapi", "app", "--", *suite])
     assert "--openapi app" in capsys.readouterr().err
     assert not (tmp_path / "run").exists()
 

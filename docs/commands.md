@@ -277,14 +277,19 @@ Use a new folder to try again.
 
 Set up the hooks in the project first. Give the wrapper name to `--runner`
 and put its test options and paths after `--`. Choose a new output folder each time.
-These two wrappers record in process without a proxy.
+These five wrappers record in process without a proxy.
 
 | Setup | Example |
 |---|---|
+| [PHPUnit or Pest](php.md) | `lesstests auto --runner php --out run --repair -- tests/Feature` |
+| [Rails](rails.md) | `lesstests auto --runner rails --out run --repair -- test/integration/*_test.rb` |
 | [Go handlers](control.md#go-handlers-without-a-network-server) | `lesstests auto --runner go --out run --repair -- --run '^TestPets'` |
 | [ASP.NET Core](dotnet.md) | `lesstests auto --runner dotnet --out run --repair -- --runner nunit --filter Pets` |
+| [Phoenix](phoenix.md) | `lesstests auto --runner phoenix --out run --repair -- test/api_web` |
 
-Go's `--run` and the .NET filter apply only to recording.
+For Pest, put `--pest` before the PHP paths. For RSpec, use `--rspec spec/requests/*_spec.rb`
+after `--`. Add `--rack` for [Sinatra, Grape and other Rack apps](rails.md#sinatra-grape-and-other-rack-apps).
+Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
 Repair uses the exact ids in the pick.
 
 For [Rust](rust.md), start the API first.
@@ -294,7 +299,7 @@ The tests must read the address from the variable you name.
 lesstests auto --runner rust --upstream 7701 --url-env API --out run --repair -- --test api
 ```
 
-All three wrappers stop on a nonzero recording exit code and return it without a pick.
+All six wrappers stop on a nonzero recording exit code and return it without a pick.
 On success, `auto` joins the files when needed, writes the pick under `run/pick`
 and uses the same wrapper for each requested check under `run/checked`.
 
@@ -903,6 +908,7 @@ the output file. It does not stop the run. A connection, thread or process that 
 forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job a time limit. This happens when the pick leaves out the test or class whose last hook closes it:
 
 * pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
+* PHPUnit waits for a child process that `popen` started.
 * Go waits 60 seconds for a child process that writes to the test output, and then fails. Start and stop it in `TestMain`.
 
 The helpers for Jest, Mocha and `node:test` do not wait for an open server. If the pick leaves a client connection

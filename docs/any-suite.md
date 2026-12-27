@@ -1,6 +1,7 @@
 # Suites of any framework
 
 Start with the [quick start](quick-start.md) for a working example. This page explains the recording format and how to use your own suite. You need no API description or RESTCov.
+For PHPUnit or Pest tests that call the application directly, see [Laravel and Symfony](php.md).
 
 ## Keep the run private
 
@@ -160,6 +161,10 @@ Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
   `100 Continue` that nobody asked for. Such a test fails without the proxy and passes with it.
 
 Record tests about these cases without the proxy, or keep them with `--keep`.
+
+## Recording Rails tests
+
+For Rails tests that call the application directly, see [Minitest and RSpec](rails.md).
 
 ## Recording a pytest suite
 
