@@ -32,9 +32,11 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 
 A suite can use one client for REST calls and another for WebSockets. If only the first
 one follows the settings, the proxy sees the REST calls of a test and not its WebSocket.
-The pytest plugin notices this for Tornado, aiohttp and `websockets`. `join` names such a
-test and every pick keeps it. With another client or runner, check that `reduce` reports
-your WebSocket calls.
+The pytest plugin notices this for Tornado, aiohttp and `websockets`. The Node helper
+notices it in Jest, Vitest, Mocha and `node:test` (tried with Node 18.20 and newer) for
+`ws`, socket.io and Node's own `WebSocket`. `join` names such a test and every pick keeps
+it. With another client or runner, such as Playwright, check that `reduce` reports your
+WebSocket calls.
 
 Use this only for tests that call one API. The proxy sends every request to
 `--upstream`, even if the client names a different host. Node fetch and Netty
@@ -68,8 +70,8 @@ All ports count as one API. To keep two APIs separate, use one
 
 The `ws` package opens its own connection and ignores `http_proxy`. The
 socket.io client uses `ws`. The tests still pass, but the proxy never sees
-their WebSockets. `lesstests join` then reports passing tests with no recorded
-request.
+their WebSockets. `lesstests join` then names the first of those tests, and every
+pick keeps them.
 
 If the server runs inside the test process, record with
 [`--in-process`](javascript.md#a-server-in-the-test-process) and skip this section. Otherwise save this as

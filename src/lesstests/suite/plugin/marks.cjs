@@ -57,6 +57,23 @@ function now() {
   throw new Error("The system clock changed during measurement. Retry the run.");
 }
 
+// The WebSockets that this process opened, for the tests of the next write.
+const opened = [];
+
+// Only a proxy recording needs them. The in process recorder sees every WebSocket itself.
+if (process.env.LESSTESTS_MARKS && !process.env.LESSTESTS_EXCHANGES) {
+  const diagnostics = require("node:diagnostics_channel");
+  // Without this function Node also has no such channel, and the tests run as before.
+  const watch = (name, upgrade) => diagnostics.subscribe?.(name, ({ request }) => {
+    if (!/^websocket$/i.test(upgrade(request))) return;
+    // Through a proxy the path can be a full address. Keep a hash, since an address can hold a token.
+    const target = request.path.replace(/^\w+:\/\/[^/?]*/, "").replace(/^(?!\/)/, "/");
+    opened.push({ time: now(), hash: require("node:crypto").createHash("sha256").update(target).digest("hex") });
+  });
+  watch("http.client.request.start", request => request.getHeader("upgrade"));
+  watch("undici:request:create", request => request.upgrade);
+}
+
 class Marks {
   ids = new Map();
   counts = new Map();
@@ -150,8 +167,19 @@ class Marks {
     if (failed) rows[last].outcome = "failed";
   }
 
+  // Overlapping tests all get the WebSocket. One outside every test must not count for a neighbour.
+  assign() {
+    if (!this.rows.length) return;
+    for (const { time, hash } of opened.splice(0)) {
+      const tests = this.rows.filter(row => row.start_ns < row.end_ns && row.start_ns <= time && time <= row.end_ns);
+      for (const row of tests) (row.websockets ??= []).push(hash);
+      if (!tests.length) (this.rows[0].websockets_before ??= []).push(hash);
+    }
+  }
+
   write() {
     this.stop?.();
+    this.assign();
     // Some runners never start the children of a skipped suite.
     const seen = new Set();
     for (const row of this.rows) {
