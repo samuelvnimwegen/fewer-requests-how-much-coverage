@@ -147,6 +147,68 @@ def test_a_test_folder_without_such_a_helper_keeps_its_plan(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
+    ("files", "changed"),
+    [
+        ({"app.py": "from flask import Flask\napp = Flask(__name__)"}, "app.py"),
+        ({"app.py": "import fastapi, store\napp = fastapi.FastAPI()", "store.py": ""}, "store.py"),
+        ({"app.py": "class ShopFlask(Flask):\n    pass\napp = ShopFlask('shop')"}, "app.py"),
+        ({"app.py": "def create():\n    from litestar import Litestar\n    return Litestar([])"}, "app.py"),
+        ({"app.py": "from api.web import make\napp = make()", "Procfile": "web: gunicorn app:app"}, "app.py"),
+        ({"app.py": "", "Dockerfile": 'CMD ["python", "app.py"]'}, "app.py"),
+        ({"app.py": "", "compose.yml": "services:\n  api:\n    command: uvicorn app:api"}, "app.py"),
+        ({"app.py": "", "pyproject.toml": "[project.scripts]\nserve = 'app:main'"}, "app.py"),
+        ({"app.py": "", "pyproject.toml": "[tool.poetry.scripts]\n\nserve = 'app:main'\n\n[tool.ruff]\n"}, "app.py"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("test", "folder"), [("tests/test_api.py", "tests"), ("tests/test_api.py", "."), ("e2e/test_api.py", "e2e")]
+)
+def test_an_application_that_only_tests_import_stays_out(
+    tmp_path: Path, files: dict[str, str], changed: str, test: str, folder: str
+) -> None:
+    """Requirement: a change of the application a server starts by name brings no test back."""
+    client = {f"{folder}/client.py": "", f"{folder}/conftest.py": "import client, app"}
+    _write(tmp_path, files | client | {test: "import app, store"})
+    before = _hash(tmp_path, test)
+    assert before is not None
+    _write(tmp_path, {changed: files[changed] + "\nchanged = True"})
+    assert _hash(tmp_path, test) == before
+    _write(tmp_path, {f"{folder}/client.py": "changed = True"})
+    assert _hash(tmp_path, test) != before
+
+
+@pytest.mark.parametrize(
+    ("helper", "text", "others"),
+    [
+        ("tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
+        ("shop/tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
+        ("e2e/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/test_pets.py": ""}),
+        ("e2e/pay/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/conftest.py": ""}),
+        ("fake_pay.py", "import flask\napp = flask.Flask('pay')", {}),
+        ("mocks/pay.py", "import flask\napp = flask.Flask('pay')", {}),
+        ("shop/testing.py", "import fastapi\napp = fastapi.FastAPI()", {}),
+        ("client.py", "text = 'app = Flask(__name__)'", {}),
+        ("client.py", "from flask import Flask\ndef call(app: Flask):\n    pass", {}),
+        ("client.py", "app = Flask(__name__)\nprint 'Python 2'", {}),
+        ("pay.py", "", {"compose.test.yml": "services:\n  pay:\n    command: python pay.py"}),
+        ("pay.py", "", {"pyproject.toml": "[project.entry-points.pytest11]\npay = 'pay:plugin'"}),
+        ("pay.py", "", {"pyproject.toml": "[project.scripts"}),
+        ("pay.py", "", {"pyproject.toml": "[project.scripts]\n\n[tool.pay]\nmock = 'pay:plugin'"}),
+    ],
+)
+def test_a_helper_with_an_application_of_its_own_counts(
+    tmp_path: Path, helper: str, text: str, others: dict[str, str]
+) -> None:
+    """Requirement: a stand in for another service is no application, so its change brings the test back."""
+    module = helper.removesuffix(".py").replace("/", ".")
+    _write(tmp_path, {helper: text, "tests/test_api.py": f"import {module}"} | others)
+    before = _hash(tmp_path, "tests/test_api.py")
+    assert before is not None
+    _write(tmp_path, {helper: text + "\nchanged = 1"})
+    assert _hash(tmp_path, "tests/test_api.py") != before
+
+
+@pytest.mark.parametrize(
     ("source", "expected"),
     [
         ("import a.b as c, d", [(["a.b"], 0), (["d"], 0)]),
