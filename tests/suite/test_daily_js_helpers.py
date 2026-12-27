@@ -152,6 +152,9 @@ def test_the_application_and_other_tests_keep_the_plan(
         "require(name)",
         'import x from "not-installed"',
         "require(`./${x}`)",
+        "require(process.env.OTHER)",
+        "require(process.env.LESSTESTS_FETCH + name)",
+        "require(process.env.LESSTESTS_FETCH)(app.fetch); require(name)",
         "import {\n  a, // One\n} from './gone'",
         'import type { A } from "./gone"',
         'import type A from "./gone"',
@@ -178,6 +181,17 @@ def test_an_import_that_nobody_can_follow_keeps_the_tests_in(
     sources = {mark.test: mark.source for mark in SuiteJoin.read(tmp_path / "marks.jsonl").marks}
     assert sources[COPY] is None
     assert sources[KEPT]
+
+
+@pytest.mark.parametrize("name", ["process.env.LESSTESTS_FETCH", "process.env.LESSTESTS_FETCH!"])
+def test_the_fetch_wrapper_of_the_guide_keeps_the_plan(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: the line that the guide asks for in a test helper does not turn the daily plan off."""
+    wrapper = f"\nif (process.env.LESSTESTS_FETCH) {{\n  app.fetch = require({name})(app.fetch);\n}}\n"
+    _write(tmp_path, {**FILES, "test/api.js": FILES["test/api.js"] + wrapper, "test/lib/deeper.ts": wrapper})
+    _record(tmp_path, monkeypatch)
+    assert _daily(capsys)[0]
 
 
 @pytest.mark.parametrize(

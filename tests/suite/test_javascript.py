@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import shutil
@@ -909,6 +910,74 @@ def test_node_ends_a_file_that_breaks_while_it_loads(node: str, tmp_path: Path, 
     assert "broken file END" in output and "Node test worker failed" in output
     assert not (tmp_path / "report.xml").exists()
     assert {path.read_text() for path in tmp_path.rglob("*.status")} <= {"started\n"}
+
+
+MODES = {
+    "marks": "--marks run/marks.jsonl",
+    "in process": "--in-process run",
+    "part": "--file pick --report report.xml",
+}
+BREAK = 'test("one", () => {}); throw Error("broken");'
+BROKEN_FILES = {
+    "await never settles": 'test("one", () => {}); await new Promise(() => {}); test("two", () => { throw 1; });',
+    "await before all tests": 'await new Promise(() => {}); test("one", () => {});',
+    "exits with 0": 'test("one", () => {}); process.exit(0);',
+    "own exit code": 'process.on("exit", () => { process.exitCode = 0; });' + BREAK,
+    "exits again": 'process.on("exit", code => process.exit(code)); test("one", () => {}); process.exit(0);',
+    "silent": "process.stderr.write = () => true;" + BREAK,
+    "silent with a timer": "setInterval(() => {}, 1000); process.stderr.write = () => true;" + BREAK,
+    "exit replaced": "setInterval(() => {}, 1000); process.exit = () => {};" + BREAK,
+}
+
+
+@pytest.mark.parametrize(
+    ("case", "mode"),
+    [
+        (case, mode)
+        for case in BROKEN_FILES
+        for mode in MODES
+        if mode == "marks" or case in {"await never settles", "silent"}
+    ],
+)
+def test_node_refuses_a_file_that_never_finishes_loading(node: str, tmp_path: Path, case: str, mode: str) -> None:
+    """Requirement: no green end without all tests of a file, and the marks of the file before it stay."""
+    code = BROKEN_FILES[case]
+    (tmp_path / "run").mkdir()
+    (tmp_path / "good.cjs").write_text('require("node:test")("fine", () => {});')
+    (tmp_path / "api.mjs").write_text(f'import test from "node:test"; {code}')
+    (tmp_path / "pick").write_text("node#good.cjs/fine@1\nnode#api.mjs/one@1")
+    run = [*_node_test(node), *MODES[mode].split(), "--", "good.cjs", "api.mjs"]
+    result = subprocess.run(run, cwd=tmp_path, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1
+    assert ("never finished loading" in result.stderr) == ("await" in code)
+    assert ("Error: broken" in result.stderr) == (BREAK in code)
+    assert not (tmp_path / "report.xml").exists()
+    if mode != "part":
+        rows = [json.loads(line) for line in (tmp_path / "run/marks.jsonl").read_text().splitlines()]
+        assert rows[0]["test"] == "node#good.cjs/fine@1" and "api.mjs stopped" in rows[-1]["error"]
+        assert {path.read_text() for path in tmp_path.rglob("*.status")} == {"started\n"}
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_node_waits_for_a_file_that_loads_slowly(node: str, tmp_path: Path, mode: str) -> None:
+    (tmp_path / "run").mkdir()
+    (tmp_path / "api.mjs").write_text("""
+import test from "node:test";
+test("early", () => {});
+await new Promise(done => setTimeout(done, 300));
+await test("awaited", () => {});
+test.describe("group", async () => {
+  await new Promise(done => setTimeout(done, 50));
+  test("inner", () => {});
+});
+test("late", () => {});
+""")
+    tests = [f"node#api.mjs/{name}@1" for name in ("early", "awaited", "group@1/inner", "late")]
+    (tmp_path / "pick").write_text("\n".join(tests))
+    run = [*_node_test(node), *MODES[mode].split(), "--", "api.mjs"]
+    subprocess.run(run, cwd=tmp_path, check=True, timeout=20)
+    if mode != "part":
+        assert [mark.test for mark in SuiteJoin.read(tmp_path / "run/marks.jsonl").marks] == tests
 
 
 LATE_WORK = """

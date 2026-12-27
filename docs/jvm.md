@@ -32,6 +32,8 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" mvn test -DforkCount=1 \
 LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --rerun-tasks
 ```
 
+`-Dmaven.test.additionalClasspath` replaces `<additionalClasspathElements>` in your pom, here and in `daily-jvm`. If your
+tests need such a folder, list it as a `<testResource>` in the pom, next to `src/test/resources`.
 Run one test task at a time. The modules of one build can share the run folder. Keep tests, data rows and forks serial.
 If a test fails, the build may stop before later modules. To record them all, add
 `-Dmaven.test.failure.ignore=true` for Maven or `--continue` for Gradle.

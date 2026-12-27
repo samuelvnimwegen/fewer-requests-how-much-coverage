@@ -10,7 +10,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles, PytestSources
 
 
 def _pytest_hash(name: str, data: bytes) -> str:
@@ -146,6 +146,7 @@ runner.emit("end");
     digest = hashlib.sha256(b"original").hexdigest()
     a, b = "mocha#api.js/kept@1", "mocha#api.js/copy@1"
     plan = {"version": 1, "recorded": int(time.time()), "sources": {a: digest, b: digest}, "dropped": {b: [a]}}
+    plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(tmp_path, OpenedFiles.rule)}
     (tmp_path / "daily.json").write_bytes(DailyPlan.encode(plan).replace("\n", "\r\n").encode())
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
     result = subprocess.check_output(command, cwd=tmp_path, text=True)
