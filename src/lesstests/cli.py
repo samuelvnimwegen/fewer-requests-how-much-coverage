@@ -499,7 +499,7 @@ class WatchCommand:
         if args.service and (args.workers is not None or args.in_process):
             raise SystemExit("Use --service without --workers or --in-process.")
         if args.in_process:
-            from lesstests.suite.jvm import Listener
+            from lesstests.suite.jvm import Listener, MavenAgent
 
             proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
             jvm = ("junit", "testng", "scalatest")
@@ -510,7 +510,7 @@ class WatchCommand:
             if args.runner == "scalatest":
                 print(self._sbt(folder, "=calls"), flush=True)
                 return
-            self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
+            self._show_builds(folder, *map(shlex.quote, MavenAgent(folder / "lesstests.jar").add([])))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")

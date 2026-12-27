@@ -12,7 +12,7 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import PYTEST_CODES, CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.jvm import SERIAL, Listener
+from lesstests.suite.jvm import SERIAL, Listener, MavenAgent
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
@@ -429,20 +429,14 @@ class JvmSuite(Suite):
             The instrumented build command.
         """
         listener = Listener(self.framework)
+        command = self.launch(folder)
         if in_process:
+            if isinstance(self, MavenSuite):
+                command = MavenAgent(folder / "lesstests.jar").add(command)
             listener.build(folder, self.classpath, client=self.client())
         else:
             listener.build(folder, self.classpath)
         environment["LESSTESTS_MARKS"] = str(folder / MARKS)
-        command = self.launch(folder)
-        if in_process and isinstance(self, MavenSuite):
-            agent = f'-javaagent:"{folder / "lesstests.jar"}"'
-            for i, arg in enumerate(command):
-                if arg.startswith("-DargLine="):
-                    command[i] = f"{arg} {agent}"
-                    break
-            else:
-                command.append(f"-DargLine={agent}")
         return command
 
     def runner(self, template: str, out: Path, environment: dict[str, str], before: str | None) -> CommandRunner:

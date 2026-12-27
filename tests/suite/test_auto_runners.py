@@ -308,7 +308,9 @@ def test_spring_agent_is_only_enabled_for_the_full_suite(
     replay = suite.default_repair(out)
     assert "-javaagent" not in replay
     if build == "mvn":
-        assert f'-DargLine=-Xmx128m -javaagent:"{out / "lesstests.jar"}"' in command
+        assert "-DargLine=-Xmx128m" in command
+        for plugin in ("surefire", "failsafe"):
+            assert f'-Dmaven.{plugin}.debug=-javaagent:"{out / "lesstests.jar"}"' in command
         assert "-DargLine=-Xmx128m" in replay
     else:
         assert str(out / "lesstests.gradle") in command
