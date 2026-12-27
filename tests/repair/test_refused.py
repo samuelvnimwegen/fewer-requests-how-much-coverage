@@ -191,6 +191,8 @@ def test_only_a_repair_run_of_a_wrapper_has_the_exit_code_for_a_refusal(capsys: 
         ("go", "go#TestA", []),
         ("dotnet", "A#a", []),
         ("rust", "rust#a", ["--lib"]),
+        ("behave", "behave#a", ["--", "features"]),
+        ("robot", "robot#a", ["--", "tests"]),
     ],
 )
 def test_every_wrapper_says_that_it_refused_a_list(tmp_path: Path, module: str, test: str, options: list[str]) -> None:

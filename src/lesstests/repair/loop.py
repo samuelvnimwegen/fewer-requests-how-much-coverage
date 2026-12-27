@@ -148,7 +148,7 @@ class RepairLoop:
         if separator and file.endswith(".py"):
             return file
         owner, _, name = test.partition("#")
-        if not name or owner == "go":
+        if not name or owner in {"go", "postman"}:
             return ""
         if owner in {"jest", "vitest", "mocha", "playwright", "node"}:
             return test.partition("/")[0]

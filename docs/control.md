@@ -21,6 +21,8 @@ failed. Never send it from cleanup that also runs on interruption. Without
 `/done`, watch and join reject a run that sent `/begin`. Existing callers
 that send only test marks still work, but cannot detect a missing last test.
 
+For Karate, [record one scenario at a time](karate.md).
+
 Run serially with retries off. Duplicate ids, overlapping tests and missing ends
 invalidate the run. Stop on any callback error. Wait for all work before ending
 a test. A request first seen during the next test cannot be distinguished from
@@ -31,6 +33,8 @@ time zone is needed. A JUnit report may give only durations. Go JSON event times
 may describe output received later. Neither reliably locates every request.
 A header could separate parallel tests but needs changes to every client and
 misses outcomes and tests without requests.
+
+For Hurl, [keep every capture chain in one file](hurl.md).
 
 ## Shell and curl (run)
 

@@ -37,6 +37,7 @@ from lesstests.suite.runners import WrapperSuite, suite_for
         ),
         ("phoenix", "elixir", ["test/a.exs"], ["test/a.exs"], []),
         ("rust", "rust", ["--test", "api"], ["--test", "api"], ["--test", "api"]),
+        ("behave", "behave", ["features"], ["--", "features"], ["--", "features"]),
     ],
 )
 def test_wrapper_uses_the_same_launcher_and_only_the_replay_options(
@@ -45,7 +46,7 @@ def test_wrapper_uses_the_same_launcher_and_only_the_replay_options(
     suite = suite_for(args, runner)
     command = [sys.executable, "-m", "lesstests.suite." + module]
     actual = suite.recording(tmp_path, {"LESSTESTS_CONTROL_PORT": "1234"})
-    if runner == "rust":
+    if runner in ("rust", "behave"):
         target = ["--control", "1234"]
     elif runner in ("dotnet", "go"):
         target = ["--record", str(tmp_path / "suite.jsonl" if runner == "go" else tmp_path)]
@@ -115,7 +116,7 @@ def _check(out: Path) -> None:
     assert not (out / "recording").exists()
 
 
-@pytest.mark.parametrize("runner", ["rust"])
+@pytest.mark.parametrize("runner", ["rust", "robot", "behave"])
 def test_control_wrappers_record_with_proxy_and_repair_directly(project: Path, runner: str) -> None:
     _executable(
         project / "cargo",
@@ -136,6 +137,51 @@ else:
     print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s")
 """,
     )
+    (project / "robot").mkdir()
+    (project / "robot/__init__.py").touch()
+    (project / "robot/run.py").write_text("""
+import os, urllib.request
+from types import SimpleNamespace
+class RobotFramework:
+    def parse_arguments(self, args):
+        assert args == ["--variable", "BASE:" + os.environ["BASE"], "cases"]
+        return {}, ["cases"]
+    def execute(self, *paths, listener, prerunmodifier):
+        case = SimpleNamespace(source="api.robot", name="list")
+        suite = SimpleNamespace(all_tests=[case], tests=[case], suites=[], remove_empty_suites=lambda: None)
+        prerunmodifier[0].visit_suite(suite)
+        listener[0].start_test(case, None)
+        urllib.request.urlopen(os.environ["BASE"] + "/p").read()
+        listener[0].end_test(case, SimpleNamespace(status="PASS"))
+        return 0
+""")
+    if runner == "behave":
+        (project / "behave").mkdir()
+        (project / "behave/__init__.py").touch()
+        (project / "behave/configuration.py").write_text("""
+class Configuration:
+    jobs, dry_run, runner = 1, False, "behave.runner:Runner"
+    def __init__(self, args):
+        assert args == ["cases"]
+""")
+        (project / "behave/model.py").write_text("""
+import os, urllib.request
+from types import SimpleNamespace
+class Scenario:
+    filename, line, name, _row = "features/test.feature", 11, "", None
+    status = SimpleNamespace(name="passed")
+    def should_run(self, config):
+        return True
+    def run(self, runner):
+        urllib.request.urlopen(os.environ["BASE"] + "/p").read()
+        return False
+""")
+        (project / "behave/__main__.py").write_text("""
+from types import SimpleNamespace
+from behave.model import Scenario
+def run_behave(config):
+    return int(Scenario().run(SimpleNamespace(config=config, aborted=False)))
+""")
     paths: list[str] = []
 
     class Api(BaseHTTPRequestHandler):
@@ -149,7 +195,7 @@ else:
         thread = Thread(target=server.serve_forever)
         thread.start()
         try:
-            args = ["--test", "api"]
+            args = ["--test", "api"] if runner == "rust" else ["cases"]
             cli.main(
                 [
                     "auto",
@@ -185,7 +231,9 @@ def test_no_go_hook_explains_the_fix_and_preserves_wrapper_status(
     assert not (project / "run/pick").exists()
 
 
-@pytest.mark.parametrize("runner,args", [("go", ["--upstream", "1"]), ("go", ["--", "--install", "pets"])])
+@pytest.mark.parametrize(
+    "runner,args", [("robot", []), ("go", ["--upstream", "1"]), ("go", ["--", "--install", "pets"])]
+)
 def test_bad_options_stop_before_reset(project: Path, runner: str, args: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
         cli.main(["auto", "--runner", runner, "--out", "run", "--before", "touch reset", *args])

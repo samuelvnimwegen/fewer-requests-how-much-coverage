@@ -237,6 +237,7 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
         ("A#seed", "B#setup", "B#red"),
         ("App.Other#Seed", "App.Tests#Create", "App.Tests#Read(12)"),
         ("Tests.Other#seed", "Tests.Api#testAdd", "Tests.Api#testGet with data set #0"),
+        ("robot/a.robot#Seed", "robot/b.robot#Add", "robot/b.robot#Read *?"),
         ("A::Test#seed", "B::Test#setup", "B::Test#red"),
         ("rspec#./a.rb[1:1]", "rspec#./b.rb[1:1]", "rspec#./b.rb[1:2]"),
         ("rspec#./a.rb[1:1] Adds [a]", "rspec#./b.rb[1:1] Adds [a]", "rspec#./b.rb[1:2] Reads [b]"),
@@ -298,6 +299,7 @@ def test_explicit_scope_wins_over_the_file_preference(tmp_path: Path) -> None:
     ("other", "setup", "red"),
     [
         ("go#TestOther", "go#TestApi/seed", "go#TestApi/read#01"),
+        ("postman#/1:Other", "postman#/2:Pets/1:Add", "postman#/2:Pets/2:Read"),
         ("test/a.exs:8#A.test seed", "test/b.exs:9#B.test add", "test/b.exs:12#B.test read # pets"),
     ],
 )

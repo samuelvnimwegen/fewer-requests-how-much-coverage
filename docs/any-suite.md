@@ -552,6 +552,7 @@ pick each passed twice. See how [calls outside tests](#the-layout) count.
 | Jest `globalSetup` | Outside all tests | Yes |
 | JUnit `@BeforeAll` | Outside all tests | Yes |
 | Control port, login before `/start` | Outside all tests | Yes |
+| Postman collection script that logs in once | First request item | Yes |
 
 ## Reading the report
 

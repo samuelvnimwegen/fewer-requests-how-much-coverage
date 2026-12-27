@@ -15,6 +15,7 @@ from lesstests.suite.har import HarImport
 from lesstests.suite.items import TrafficItems
 from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.pick import SuitePicker
+from lesstests.suite.postman import PostmanRun
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 from tests.suite.test_gaps import run_gaps
 
@@ -83,6 +84,15 @@ def test_looks_explains_why_it_cannot_replay_an_unanswered_request(
         main(["looks", "--recording", str(path), "--out", str(out), "--run", "unused {tests} {report}"])
     assert "cannot replay a request without an answer" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_postman_can_store_a_call_without_an_answer() -> None:
+    row = {"method": "GET", "target": "/pets", "status": None}
+    visit = {"position": 0, "iteration": 0, "assertions": 0, "sent": True, "failed": True, "calls": [row]}
+    suite = PostmanRun(["a"], [visit]).recording
+    assert suite.unanswered == 1
+    assert suite.calls == [Call("a", "GET", "/pets", None)]
+    assert suite.outcomes == {"a": "failed"}
 
 
 def test_har_keeps_sent_fields_but_does_not_make_an_unanswered_page_pass(tmp_path: Path) -> None:

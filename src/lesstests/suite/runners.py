@@ -141,6 +141,8 @@ WRAPPERS = {
     "rust": Wrapper(
         "rust", "--control", "keep", True, "Point the Cargo test target at the API address from auto.", ("--test",)
     ),
+    "robot": Wrapper("robot", "--control", "keep", True, "Check the Robot listener and the API variable in the suite."),
+    "behave": Wrapper("behave", "--control", "keep", True, "Check the Behave scenario hooks and the API address."),
 }
 
 
@@ -160,6 +162,9 @@ class WrapperSuite(Suite):
         if self.spec.module == "php":
             options = [args.pop(0)] if args[:1] == ["--pest"] else []
             return [*options, "--", *(args[1:] if args[:1] == ["--"] else args)]
+        if self.spec.module in ("robot", "behave"):
+            variable = ["--variable", f"{self.variable}:{address}"] if self.spec.module == "robot" else []
+            return ["--", *variable, *args]
         if replay and self.spec.replay == "drop":
             return []
         if replay and self.spec.replay.startswith("--"):

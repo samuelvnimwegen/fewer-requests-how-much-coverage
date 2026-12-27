@@ -159,6 +159,9 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 ## auto
 
+See [REST test tools](rest-tools.md) for Tavern, Schemathesis, Hypothesis, pytest-bdd,
+PactumJS, Frisby and the control port recipes.
+
 Run an API suite once, record the traffic and pick tests. Add `--repair` to
 run the pick and check it. See the [quick start](quick-start.md).
 Choose **one** example and use a fresh output folder.
@@ -292,14 +295,17 @@ after `--`. Add `--rack` for [Sinatra, Grape and other Rack apps](rails.md#sinat
 Go's `--run`, the .NET filter and Phoenix paths apply only to recording.
 Repair uses the exact ids in the pick.
 
-For [Rust](rust.md), start the API first.
-The tests must read the address from the variable you name.
+For [Rust](rust.md), [Robot Framework](robot.md) and [Behave](behave.md), start the API first.
+The tests must read the address from the variable you name. For Robot, `auto`
+also sets the Robot variable of the same name.
 
 ```sh
 lesstests auto --runner rust --upstream 7701 --url-env API --out run --repair -- --test api
+lesstests auto --runner robot --upstream 7701 --url-env API_URL --out run --repair -- tests
+lesstests auto --runner behave --upstream 7701 --url-env API_URL --out run --repair -- features
 ```
 
-All six wrappers stop on a nonzero recording exit code and return it without a pick.
+All eight wrappers stop on a nonzero recording exit code and return it without a pick.
 On success, `auto` joins the files when needed, writes the pick under `run/pick`
 and uses the same wrapper for each requested check under `run/checked`.
 
@@ -324,6 +330,14 @@ uv run lesstests join --run runs/meili
 ```
 
 For [parallel recording](any-suite.md#parallel-recording), add `--workers 4` to `watch` and set `--url-env` to the variable the suite reads for its base URL (default `API_URL`). This works with pytest-xdist, Jest and Vitest.
+
+## postman
+
+[Record and check a Postman collection](postman.md) with Newman, then export a smaller collection.
+
+```bash
+lesstests postman --collection pets.json --out run
+```
 
 ## select
 
@@ -941,6 +955,7 @@ so you give the list to the runner each time. In the JavaScript command `tests` 
 | Jest, Vitest, Mocha, `node:test`, Playwright | `node "$JS" "$RUNNER" --file run/checked/repaired.txt -- tests` with [these variables](javascript.md#check-the-pick) |
 | Maven | `mvn test -Dtest="$(paste -sd, run/checked/repaired.txt)"`, with several modules [add one option](jvm.md#check-the-pick) |
 | Gradle | `LESSTESTS_TESTS="$PWD/run/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks` |
+| Postman | [Export a smaller collection](postman.md#check-the-pick-and-export-it) and run that with Newman |
 | Other runners | The command stands below the check of the pick in [your guide](README.md) |
 
 **In a CI job.** Run the list on each push and the full suite at night and before a release.

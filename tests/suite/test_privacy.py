@@ -227,9 +227,12 @@ def test_streamed_reports_hide_credentials_repeated_in_later_calls(tmp_path: Pat
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix permissions")
-def test_daily_plan_is_private_and_exclusive(tmp_path: Path) -> None:
+def test_export_and_daily_plan_are_private_and_exclusive(tmp_path: Path) -> None:
     from lesstests.suite.daily import DailyPick
+    from lesstests.suite.postman import PostmanCollection
 
+    collection = tmp_path / "collection.json"
+    collection.write_text(json.dumps({"info": {}, "item": [{"name": "a", "request": {"method": "GET"}}]}))
     (tmp_path / "marks.jsonl").write_text(
         json.dumps({"test": "a", "outcome": "passed", "source": "a" * 64, "start_ns": 10, "end_ns": 20})
     )
@@ -237,7 +240,8 @@ def test_daily_plan_is_private_and_exclusive(tmp_path: Path) -> None:
     main(["join", "--run", str(tmp_path)])
     main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(tmp_path / "pick")])
     daily = DailyPick(tmp_path, ["a"])
-    for name, save in (("daily.json", daily.save),):
+    export = PostmanCollection(collection, None)
+    for name, save in (("daily.json", daily.save), ("smaller.json", export.export)):
         target = tmp_path / name
         save(target)
         assert stat.S_IMODE(target.stat().st_mode) == 0o600
