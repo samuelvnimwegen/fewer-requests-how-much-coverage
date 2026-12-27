@@ -11,9 +11,12 @@ import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -231,6 +234,12 @@ final class SuiteFiles {
     private static final Pattern TEST = Pattern.compile("Lorg/(junit/(Test|jupiter/(api/(Test|RepeatedTest|TestFactory"
             + "|TestTemplate|Nested)|params/ParameterizedTest))|testng/annotations/Test);");
     private static final Pattern NAME = Pattern.compile("[\\w/.$\\x80-\\xff]+");
+    private static final List<String> BUILDS = List.of(
+            "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts");
+    private static final Pattern SETTINGS = Pattern.compile("(.*/)?(pom\\.xml|(?!lesstests)[^/]*\\.gradle(\\.kts)?"
+            + "|gradle(-wrapper)?\\.properties|[^/]*\\.versions\\.toml|(buildSrc|build-logic|\\.mvn)/.*)");
+    private static final Pattern SKIPPED = Pattern.compile("\\.(?!mvn$).*|node_modules");
+    private static final Pattern OUTPUT = Pattern.compile("target|build|out");
     private static boolean written;
     private static Boolean edited;
 
@@ -283,6 +292,51 @@ final class SuiteFiles {
         return roots;
     }
 
+    private static boolean builds(Path folder) {
+        return folder != null && BUILDS.stream().anyMatch(name -> Files.isRegularFile(folder.resolve(name)));
+    }
+
+    /** Give the outermost folder with a build file, but stay inside the repository. */
+    private static Path project(Path folder) {
+        Path top = folder;
+        for (Path at = folder; at != null; at = at.getParent()) {
+            if (builds(at)) top = at;
+            if (Files.exists(at.resolve(".git"))) break;
+        }
+        return top;
+    }
+
+    /** Every build file of the project counts, since a parent or another module can set a version or a property. */
+    private static Map<String, String> settings(Path project) throws IOException {
+        Map<String, String> found = new TreeMap<>();
+        Files.walkFileTree(project, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attributes) {
+                if (folder.equals(project)) return FileVisitResult.CONTINUE;
+                String name = folder.getFileName().toString();
+                boolean output = OUTPUT.matcher(name).matches() && builds(folder.getParent()) && !builds(folder);
+                boolean skipped = output || SKIPPED.matcher(name).matches();
+                return skipped ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                String name = project.relativize(file).toString().replace('\\', '/');
+                if (SETTINGS.matcher(name).matches() && Files.isRegularFile(file)) {
+                    found.put("jvm/build file " + name, hash(Files.readAllBytes(file)));
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException error) {
+                // A service in the project can keep data that only it may read.
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return found;
+    }
+
     /** Leave out the test classes, except one that another class names. DailyPlan compares the same files. */
     private static Map<String, String> read(String id) throws IOException {
         Path root = file(id);
@@ -316,7 +370,7 @@ final class SuiteFiles {
             }
         });
         tests.removeAll(used);
-        Map<String, String> result = new TreeMap<>();
+        Map<String, String> result = settings(project(root));
         found.forEach((name, digest) -> {
             if (!name.endsWith(".class") || !tests.contains(family(name))) result.put("jvm/" + name, digest);
         });
