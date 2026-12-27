@@ -516,6 +516,10 @@ class PytestSources:
 class PlainIds:
     """Keeps the group that xdist before 3.9 adds to an id on its worker out of the recording."""
 
+    def __init__(self) -> None:
+        """Start without groups."""
+        self.found: dict[str, str] = {}
+
     @staticmethod
     def of(item: Any) -> str:
         """Leave out the group, since pytest cannot select an id with it.
@@ -528,11 +532,17 @@ class PlainIds:
         plain = f"{item.parent.nodeid}::{item.name}"
         return plain if item.nodeid.startswith(f"{plain}@") else item.nodeid
 
-    def pytest_runtestloop(self, session: Any) -> None:
-        """Rename the tests after xdist has shared out the groups and before the first test."""
-        for item in getattr(session, "items", []):
-            if (plain := self.of(item)) != item.nodeid:
-                item._nodeid = plain
+    def learn(self, items: list[Any]) -> None:
+        """Note the ids with a group. An item hashes by its id, so a project loses an item that is renamed."""
+        self.found = {item.nodeid: plain for item in items if (plain := self.of(item)) != item.nodeid}
+
+    def name(self, nodeid: str) -> str:
+        """Look up an id that pytest reports.
+
+        Returns:
+            The id without the group.
+        """
+        return self.found.get(nodeid, nodeid)
 
 
 def sources(items: list[Any]) -> dict[str, str | None]:
@@ -798,7 +808,7 @@ class WorkerLog:
             self.status.finish()
 
 
-class MarkWriter(PlainIds):
+class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
     def __init__(self, path: str, worker: str | None = None, opened: dict[str, str] | None = None) -> None:
@@ -814,6 +824,7 @@ class MarkWriter(PlainIds):
         self._running: dict[str, TestWindow] = {}
         self._remaining: set[str] = set()
         self._before: list[str] = []
+        self._ids = PlainIds()
 
         # Pytest-rerunfailures starts and ends every attempt, and only the last one gets a row.
         self._retried: set[str] = set()
@@ -825,36 +836,40 @@ class MarkWriter(PlainIds):
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
-        self._remaining = {self.of(item) for item in session.items}
+        self._ids.learn(session.items)
+        self._remaining = {self._ids.name(item.nodeid) for item in session.items}
         self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Note the start, before the first fixture of the test is set up."""
-        self._running[nodeid] = TestWindow(nodeid)
+        test = self._ids.name(nodeid)
+        self._running[test] = TestWindow(test)
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome of setup, call and teardown."""
-        if mark := self._running.get(report.nodeid):
+        test = self._ids.name(report.nodeid)
+        if mark := self._running.get(test):
             mark.report(report)
             if report.outcome == "rerun":
-                self._sources.pop(report.nodeid, None)
-                self._retried.add(report.nodeid)
+                self._sources.pop(test, None)
+                self._retried.add(test)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
-        self._remaining.discard(nodeid)
-        mark = self._running.pop(nodeid, None)
+        test = self._ids.name(nodeid)
+        self._remaining.discard(test)
+        mark = self._running.pop(test, None)
         if mark is not None and mark.outcome is not None:
             row: dict[str, Any] = {
-                "test": nodeid,
+                "test": test,
                 "start_ns": mark.start_ns,
                 "outcome": mark.outcome,
                 "end_ns": time.time_ns(),
             }
-            if nodeid in self._retried:
+            if test in self._retried:
                 row["retried"] = True
-            if nodeid in self._sources:
-                row["source"] = self._sources[nodeid]
+            if test in self._sources:
+                row["source"] = self._sources[test]
             if fresh := list(self._opened.items())[self._written :]:
                 row["opened"] = dict(fresh)
                 self._written += len(fresh)
