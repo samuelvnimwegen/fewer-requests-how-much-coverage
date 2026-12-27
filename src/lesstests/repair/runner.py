@@ -312,8 +312,8 @@ class CommandRunner:
     def _late(self, output: Path) -> None:
         """Say that a run may hang. A list holds no more tests than the recording did."""
         print(
-            f"This run already takes longer than the recording ({self.recorded:.0f} s). A connection that stays open "
-            f"can cause this. Output: {output}. Stop it with Ctrl+C.",
+            f"This run already takes longer than the recording ({self.recorded:.0f} s). A connection, thread or "
+            f"process that stays open can cause this. Output: {output}. Stop it with Ctrl+C.",
             file=sys.stderr,
             flush=True,
         )
