@@ -287,7 +287,7 @@ class Helpers {
       if (this.loaded.has(file)) for (const target of imported) this.loaded.add(target);
       const rest = text.replace(HOOKS, "");
       const further = target => this.loaded.has(target) || !this.entry(target) && !/^[tj]sconfig/.test(path.basename(target)) &&
-        rest.includes(path.basename(target).split(".")[0]) && (SETTING.test(target) || /config|preset|workspace/i.test(path.basename(target)) || exported(this.code(target).text));
+        (rest.includes(path.basename(target).split(".")[0]) || path.basename(target).startsWith("jest-preset")) && (SETTING.test(target) || /config|preset|workspace/i.test(path.basename(target)) || exported(this.code(target).text));
       for (const target of [...imported, ...named]) {
         if (this.all.has(target) && !tests.has(target) && !target.endsWith("package.json") && further(target)) this.settings.add(target);
       }

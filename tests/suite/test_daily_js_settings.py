@@ -93,6 +93,14 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         ("jest", {JEST: 'module.exports = { preset: "./config/jest-preset.js" };'}, "config/jest-preset.js"),
         (
             "jest",
+            {
+                JEST: 'module.exports = { preset: "./tools/shared" };',
+                "tools/shared/jest-preset.js": 'module.exports = { setupFiles: ["./setup.js"] };',
+            },
+            "tools/shared/setup.js",
+        ),
+        (
+            "jest",
             {"package.json": '{"jest": {"rootDir": "src", "setupFilesAfterEnv": ["../ready.js"]}}'},
             "ready.js",
         ),
