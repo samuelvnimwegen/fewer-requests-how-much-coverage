@@ -145,6 +145,8 @@ Each call that fails has a row with an `error` in `run/exchanges.jsonl`.
 
 * **Dropped connections.** If the API hangs up before its answer or early in it, the test gets a 502
   and no broken connection. A test that expects a connection error can then fail.
+* **A server that still starts.** The proxy answers 502 while nothing listens on the port yet. A helper that
+  waits for any answer then goes on too early. Let it wait for a status other than 502.
 * **WebSocket and HTTP/2.** A WebSocket passes through unchanged and its messages are not recorded.
   It gets a 501 if the API uses HTTPS. Every other call stays on HTTP/1.1.
 * **Very large headers.** The proxy refuses over 100 headers or one line over 64 KB. A request gets a 4xx
