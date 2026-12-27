@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import lesstests.SuiteMark.Outcome;
 import org.testng.IInvokedMethod;
 import org.testng.IInvokedMethodListener;
@@ -20,6 +21,7 @@ public final class TestNGMarks implements ITestListener, IInvokedMethodListener 
     // Surefire runs the failed tests again in a new TestNG run of the same JVM, which gets a new listener.
     private static final Set<String> failed = new HashSet<>();
     private static final Map<String, Integer> attempts = new HashMap<>();
+    private static final String jvm = UUID.randomUUID().toString();
     private final Set<String> again = new HashSet<>(failed);
     private final Map<Thread, SuiteMark> pending = new HashMap<>();
     private final Map<String, Outcome> outcomes = new HashMap<>();
@@ -90,6 +92,7 @@ public final class TestNGMarks implements ITestListener, IInvokedMethodListener 
             failed.remove(mark.test);
             attempts.merge(mark.test, 1, Integer::sum);
         }
+        mark.jvm = jvm;
         mark.attempt = attempts.getOrDefault(mark.test, 0);
         mark.include(outcome);
         mark.include(outcomes.getOrDefault(mark.test, Outcome.passed));

@@ -127,6 +127,28 @@ def test_a_pick_does_not_trust_a_request_of_a_failed_attempt(
     assert SuiteJoin.read(Path("marks.jsonl")).again == ["T#flaky"]
 
 
+@pytest.mark.parametrize("clean_first", [False, True])
+def test_an_attempt_in_one_jvm_does_not_replace_the_test_in_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], clean_first: bool
+) -> None:
+    """Requirement: a class that runs in two builds keeps the requests of both, also if one of them runs it again."""
+    monkeypatch.chdir(tmp_path)
+    flaky = [("T#pets", "failed", 0, "a", ["/v1", "/pets"]), ("T#pets", "passed", 1, "a", ["/v1", "/pets"])]
+    clean = [("T#pets", "passed", 0, "b", ["/v2", "/pets"])]
+    rows = [*(clean + flaky if clean_first else flaky + clean), ("U#all", "passed", 0, "a", ["/v1", "/pets", "/u"])]
+    with Path("marks.jsonl").open("w") as marks, Path("exchanges.jsonl").open("w") as calls:
+        for i, (name, outcome, attempt, jvm, targets) in enumerate(rows):
+            mark = {"test": name, "row": "data", "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark | {"jvm": jvm} | ({"attempt": attempt} if attempt else {})), file=marks)
+            for j, target in enumerate(targets):
+                call = {"ns": i * 10 + 1 + j, "method": "GET", "target": target, "status": 200, "answer_body": ""}
+                print(json.dumps(call), file=calls)
+    cli.main(["join", "--run", "."])
+    cli.main(["reduce", "--recording", "suite.jsonl", "--out", "pick"])
+    assert Path("pick/cover.txt").read_text().split() == ["T#pets", "U#all"]
+    assert "2 from earlier attempts" in capsys.readouterr().out
+
+
 def test_old_jvm_marks_warn_once_and_keep_all_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "lesstests.jar").touch()
     (tmp_path / "build.status").write_text("0")

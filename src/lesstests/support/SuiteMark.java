@@ -194,6 +194,8 @@ final class SuiteMark {
     StringBuilder rows;
     // A build tool can run a failed test again in a new run of the framework.
     int attempt;
+    // Two JVMs can run the same class, and each counts its own attempts.
+    String jvm;
     private String openRow;
     long start = now();
     long end;
@@ -241,6 +243,7 @@ final class SuiteMark {
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"" + SuiteFiles.first(test);
         if (rows != null) extra += ",\"rows\":[" + rows + "]";
         if (attempt > 0) extra += ",\"attempt\":" + attempt;
+        if (jvm != null) extra += ",\"jvm\":" + text(jvm);
         String line = "{\"test\":" + text(test) + ",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);

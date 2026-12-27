@@ -397,6 +397,7 @@ class Mark:
     retried: bool = False
     rows: tuple[tuple[str, int], ...] | None = None
     attempt: int = 0
+    jvm: str = ""
 
     def parts(self) -> Iterator["Mark"]:
         """Split a method at the ends of its rows, so that a repeated row replaces only itself.
@@ -460,9 +461,10 @@ class SuiteJoin:
             elif mark.row not in ("data", "retry"):
                 self._last[mark.test, mark.row] = mark
         # A later attempt repeats the whole test, also with other data rows.
-        self._attempts: dict[str, int] = {}
+        self._attempts: dict[tuple[str, str], int] = {}
         for mark in self.marks:
-            self._attempts[mark.test] = max(mark.attempt, self._attempts.get(mark.test, 0))
+            key = mark.test, mark.jvm
+            self._attempts[key] = max(mark.attempt, self._attempts.get(key, 0))
         self.ambiguous = sum(count > 1 for count in old.values())
         self.retried = 0
 
@@ -502,6 +504,7 @@ class SuiteJoin:
                     row.get("retried") is True,
                     tuple((key, int(end)) for key, end in row["rows"]) if "rows" in row else None,
                     int(row.get("attempt", 0)),
+                    row.get("jvm", ""),
                 )
             )
         join = cls(marks)
@@ -537,7 +540,7 @@ class SuiteJoin:
         return windows[number]
 
     def _final(self, mark: Mark) -> bool:
-        last = mark.attempt == self._attempts[mark.test]
+        last = mark.attempt == self._attempts[mark.test, mark.jvm]
         return last and mark.row != "retry" and self._last.get((mark.test, mark.row), mark) is mark
 
     @property

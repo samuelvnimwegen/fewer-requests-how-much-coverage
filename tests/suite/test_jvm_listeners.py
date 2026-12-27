@@ -197,6 +197,11 @@ def test_testng_numbers_the_attempts_of_a_test_that_surefire_runs_again(classes:
         ("steady", "data", "passed", 0),
         ("rows", "data", "passed", 1),
     ]
+    assert len({row["jvm"] for row in rows}) == 1
+    subprocess.run(
+        ["java", "-cp", classes, "lesstests.Again"], env=dict(os.environ, LESSTESTS_MARKS=str(path)), check=True
+    )
+    assert len({json.loads(line)["jvm"] for line in path.read_text().splitlines()}) == 2
     join = SuiteJoin.read(path)
     names = [test.split("#")[1] for test in join.again]
     assert names == ["rows", "twice", "hard", "cleanup"]
