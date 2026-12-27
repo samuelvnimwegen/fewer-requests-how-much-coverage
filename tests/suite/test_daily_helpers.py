@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import HelperImports, PytestSources
 
 SHOP = {
     "shop/settings.py": "ROOT_URLCONF = 'shop.urls'",
@@ -111,3 +111,88 @@ def test_a_shared_helper_is_read_once(tmp_path: Path, monkeypatch: pytest.Monkey
 
     assert [sources.digest(test) for test in sorted(tests)] == alone
     assert reads.count(str(tmp_path / "tests/test_common.py")) == 1
+
+
+@pytest.mark.parametrize(
+    ("files", "helper"),
+    [
+        ({"tests/test_api.py": "from support.client import call"}, "support/client.py"),
+        ({"tests/test_api.py": "import base", "tests/base.py": "from support import client"}, "support/client.py"),
+        ({"tests/test_api.py": "", "conftest.py": "from support.client import *"}, "support/client.py"),
+        ({"tests/test_api.py": "", "tests/conftest.py": "pytest_plugins = 'support.client'"}, "support/client.py"),
+        ({"tests/test_api.py": "from shop.testing import Case", "shop/testing.py": ""}, "shop/testing.py"),
+        ({"tests/test_api.py": "from pets.tests.base import x", "pets/tests/base.py": ""}, "pets/tests/base.py"),
+        ({"tests/test_api.py": "from support.client import x\nimport_module(name)"}, "support/client.py"),
+    ],
+)
+def test_a_helper_elsewhere_counts_for_a_test_folder(tmp_path: Path, files: dict[str, str], helper: str) -> None:
+    """Requirement: a test in a test folder comes back when a helper outside that folder changes."""
+    _write(tmp_path, SHOP | {"support/client.py": ""} | files)
+    before = _hash(tmp_path, "tests/test_api.py")
+    assert before is not None
+    _write(tmp_path, {helper: "changed = True"})
+    assert _hash(tmp_path, "tests/test_api.py") != before
+
+
+def test_a_test_folder_without_such_a_helper_keeps_its_plan(tmp_path: Path) -> None:
+    """Requirement: application code brings no test back, and a hash from before this rule still holds."""
+    test = "from shop.pets.models import Pet\nimport shop.urls, base\n"
+    files = {"tests/test_api.py": test, "tests/base.py": "", "support/client.py": ""}
+    _write(tmp_path, SHOP | files)
+    before = _hash(tmp_path, "tests/test_api.py")
+    assert before == "85ce71b59bf81b7022c67f8506f7dc5c44456bbd75c62b2a00a844a5053e9b24"
+    _write(tmp_path, {name: text + "\nchanged = True" for name, text in (*SHOP.items(), ("support/client.py", ""))})
+    assert _hash(tmp_path, "tests/test_api.py") == before
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import a.b as c, d", [(["a.b"], 0), (["d"], 0)]),
+        ("if x: import a; from b import c", [(["a"], 0), (["b", "b.c"], 0)]),
+        ("from . import (  # Why\n    a,\n    b as c,\n)", [(["", ".a", ".b"], 1)]),
+        ("from .. x import y, \\\n    z", [(["x", "x.y", "x.z"], 2)]),
+        ("from a import *", [(["a", "a.*"], 0)]),
+        ("'''\nimport a\n'''\nx = \"import b\"  # import c\nimport d", [(["d"], 0)]),
+        ("x = f\"{y['import a']}\"\nx = r'\\''\nimport b", [(["b"], 0)]),
+        ("def f():\n    yield from a\n    raise A from b\n    import c", [(["c"], 0)]),
+        ("important = importlib = 1", []),
+    ],
+)
+def test_the_scan_reads_what_the_parser_reads(source: str, expected: list[tuple[list[str], int]]) -> None:
+    """Requirement: reading imports without the parser gives the same names."""
+    assert HelperImports.statements(source.encode()) == (expected, False)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        'x = f"{y["a"]}"\nimport b',
+        """x = f"{y["'''"]}"\nimport a\nz = f"{y["'''"]}"\nimport b""",
+        """x = "f" + f"{y[{}["'''"]]}"\nimport a\nz = "'''"\nimport b""",
+        "x = f'{y['import a']}'\nimport b",
+        'x = f"{\ny["import a"]}"\nimport b',
+        'x = rf"""{y["""\nimport a\n"""]}"""\nimport b',
+        "x = f'{y:{z}}' + f\"{y['a']}\"\nimport b",
+        'def f():\n    """Use it.\n\n    import a\n    """\n    import b',
+        "'''It's \"\"\" here.\nimport a'''\nimport b",
+        "import a, \\\n    b\nimport \\\n    c\nfrom d \\\n    import e\nfrom \\\r\n    f import g\r\n",
+        "# A path ends with \\\nimport b\nx = 'a \\\nimport c'",
+        "if TYPE_CHECKING:\n    from a import (\n        b,\n    )\n    import c\nelse: b = None",
+        "if TYPE_CHECKING: from a import b\nif typing.TYPE_CHECKING: import c; import d",
+    ],
+)
+def test_the_scan_and_the_parser_agree(tmp_path: Path, source: str) -> None:
+    """Requirement: a wrong scan would leave out a test in silence, so an unclear text goes to the parser."""
+    scan = HelperImports.statements(source.encode())
+    wanted, unsure = HelperImports(tmp_path, set(), [])._parsed(source.encode())
+    assert scan is None or (sorted(scan[0]), scan[1]) == (sorted(wanted), unsure)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import_module(name)", "exec(code)", "print 1\nimport a", "import {{ name }}", "import é", "import a\rimport b"],
+)
+def test_the_parser_decides_unclear_files(source: str) -> None:
+    """Requirement: Python 2, templates, loaders and other letters go to the parser."""
+    assert HelperImports.statements(source.encode()) is None

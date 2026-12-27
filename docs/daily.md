@@ -363,7 +363,9 @@ For tests outside such a folder, for example in `e2e/` or a Django app, the test
 files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
 application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that
 only tests import counts as a helper. If an import depends on running the code, such as `import_module(name)`,
-the test always runs. Data files next to these tests go unseen. `daily --check` can miss command line settings.
+the test always runs. A test inside a test folder
+counts its helpers from other folders the same way, but an unclear import there changes nothing.
+Data files next to these tests go unseen. `daily --check` can miss command line settings.
 Other files, indirect loading and the API can change unseen. Run the full suite after
 such changes. Record again then and periodically, review the new plan and
 replace the old one only after both runs pass.
