@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from java_harness import JavaHarness
 
 from lesstests.suite.watch import Watch
 
@@ -31,3 +32,34 @@ marks.write();
     first, *retry = map(json.loads, path.read_text().splitlines())
     assert len(first["source"]) == 64
     assert len(retry) == 2 and all("source" not in row for row in retry)
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_jvm_marks_do_not_offer_a_retried_test_as_a_witness(tmp_path: Path, java_harness: JavaHarness) -> None:
+    harness = tmp_path / "Attempts.java"
+    harness.write_text("""
+        package lesstests;
+        class Attempts {
+            static void send(String name, SuiteMark.Outcome result) {
+                SuiteMark mark = new SuiteMark();
+                mark.test = "lesstests.Attempts#" + name;
+                mark.outcome = result;
+                mark.end = SuiteMark.now();
+                mark.write();
+            }
+            public static void main(String[] args) {
+                send("once", SuiteMark.Outcome.passed);
+                send("twice", SuiteMark.Outcome.failed);
+                send("twice", SuiteMark.Outcome.passed);
+                send("again", SuiteMark.Outcome.skipped);
+                send("again", SuiteMark.Outcome.passed);
+            }
+        }
+    """)
+    java_harness.compile(harness, tmp_path)
+    path = tmp_path / "marks.jsonl"
+    env = dict(os.environ, LESSTESTS_MARKS=str(path), LESSTESTS_SOURCES="1")
+    subprocess.run(["java", "-cp", str(tmp_path), "lesstests.Attempts"], env=env, check=True)
+    first, *retry = map(json.loads, path.read_text().splitlines())
+    assert len(first["source"]) == 64
+    assert len(retry) == 4 and all("source" not in row for row in retry)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from lesstests.suite.daily_jvm import DailyJvm
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.watch import Watch
 
@@ -27,6 +28,8 @@ def test_damaged_daily_plan_is_rejected_before_selecting_tests(tmp_path: Path, d
     path.write_text(text)
     with pytest.raises(ValueError, match="Make the plan again"):
         DailyPlan(path)
+    with pytest.raises(ValueError, match="Make the plan again"):
+        DailyJvm(path, "junit")
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "lesstests.suite.plugin", "--lesstests-daily", str(path)],
         cwd=tmp_path,

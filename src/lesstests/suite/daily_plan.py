@@ -10,6 +10,7 @@ from collections.abc import Iterable, Set
 from pathlib import Path
 from urllib.parse import unquote
 
+from .jvm_files import JvmFiles
 from .plugin.lesstests_marks import OpenedFiles, PytestSources
 from .rotation import Rotation
 
@@ -92,6 +93,8 @@ class DailyPlan:
         Returns:
             The files and folders that differ now.
         """
+        if modules := JvmFiles.modules(self.opened, root):
+            return sorted(set[str]().union(*(module.edited(self.opened) for module in modules)))
         if self._older:
             return [OpenedFiles.rule]
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
@@ -144,6 +147,8 @@ class DailyPlan:
         runner, _, title = test.partition("#")
         if runner in {"jest", "mocha", "vitest"} and "/" in title:
             return Path(unquote(title.partition("/")[0]))
+        if title:
+            return Path(runner.replace(".", "/") + ".class")
         return Path(test)
 
     @classmethod
@@ -201,6 +206,8 @@ class DailyPlan:
     @staticmethod
     def _digest(path: Path) -> str | None:
         try:
+            if path.suffix == ".class":
+                return JvmFiles.source(path)
             if not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
                 return None
             with path.open("rb") as file:
@@ -216,7 +223,8 @@ class DailyPlan:
         """
         tests = {self._file(test).absolute() for test in self.sources if "::" in test}
         inputs = PytestSources(Path.cwd(), tests) if tests else None
-        edited = self.edited(Path.cwd())
+        edited, modules = self.edited(Path.cwd()), JvmFiles.modules(self.opened, Path.cwd())
+        dirty = [module for module in modules if any(name.startswith(module.prefix) for name in edited)]
         files: dict[Path, str | None] = {}
         gone = set()
         missing = set()
@@ -226,14 +234,17 @@ class DailyPlan:
             if current is not None and test not in current:
                 gone.add(test)
                 continue
-            path = self._file(test)
+            path, touched = self._file(test), bool(edited)
+            # An edit in a module only brings back its own tests, as in the daily run.
+            if homes := [module for module in modules if module.find(str(path))]:
+                path, touched = homes[0].find(str(path)) or path, any(module in dirty for module in homes)
             if path not in files:
                 files[path] = inputs.digest(path.absolute()) if inputs and "::" in test else self._digest(path)
             if files[path] is None:
                 missing.add(test)
             elif expected is None:
                 unknown.add(test)
-            elif files[path] != expected or edited:
+            elif files[path] != expected or touched:
                 changed.add(test)
         unavailable = gone | missing | changed | unknown
         lost = {test for test, owners in self.dropped.items() if not unavailable.isdisjoint([test, *owners])}
@@ -256,7 +267,10 @@ class DailyPlan:
             f"({len(lost) / max(total, 1):.0%}) planned omissions lost, "
             f"{restored} ({restored / max(total, 1):.0%}) affected by edits. {verdict}"
         )
-        if self._older:
+        if modules:
+            for line in JvmFiles.reasons(edited, "would run"):
+                print(line)
+        elif self._older:
             print(
                 "All tests would run, since this plan comes from an older lesstests and can miss changed files. "
                 "Record again with LESSTESTS_SOURCES=1 and make a new plan."

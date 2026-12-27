@@ -5,6 +5,7 @@ from functools import partialmethod
 from http.server import ThreadingHTTPServer
 
 import pytest
+from java_harness import JavaHarness
 
 
 def pytest_configure() -> None:
@@ -29,3 +30,9 @@ def refused_port() -> Iterator[int]:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         yield probe.getsockname()[1]
+
+
+@pytest.fixture(scope="session")
+def java_harness(tmp_path_factory: pytest.TempPathFactory) -> JavaHarness:
+    """Compile the recording classes once, since each start of javac takes seconds."""
+    return JavaHarness(tmp_path_factory.mktemp("java"))

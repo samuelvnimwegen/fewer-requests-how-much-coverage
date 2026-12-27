@@ -7,7 +7,7 @@ ROOT = Path(__file__).parents[1]
 DOCS = ROOT / "docs"
 
 
-@pytest.mark.parametrize("page", ["javascript.md"])
+@pytest.mark.parametrize("page", ["javascript.md", "jvm.md"])
 def test_runner_guides_are_linked_from_the_recording_and_daily_instructions(page: str) -> None:
     for source in ["any-suite.md", "daily.md", "commands.md"]:
         assert f"]({page}" in (DOCS / source).read_text()

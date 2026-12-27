@@ -14,6 +14,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.repair.runner import CommandRunner
+from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.layout import SuiteRecording
 
 PYTEST = ["--", sys.executable, "-m", "pytest", "-q"]
@@ -195,22 +196,28 @@ except KeyboardInterrupt:
 
 
 @pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
-@pytest.mark.parametrize("kind", ["auto", "before", "repair"])
+@pytest.mark.parametrize("kind", ["auto", "before", "repair", "daily-jvm"])
 def test_a_signal_right_after_the_start_stops_the_runner_too(
     project: list[str], kind: str, sent: signal.Signals
 ) -> None:
     """Requirement: No moment may exist in which a signal ends lesstests and leaves its runner alive."""
     runner = [sys.executable, "-c", "import time; time.sleep(30)"]
     Path("tests.txt").write_text("test.py::one\n")
+    Path("mvn").write_text("#!/bin/sh\nexec sleep 30\n")
+    Path("mvn").chmod(0o700)
+    plan = {"version": 1, "recorded": 0, "sources": {"Api#one": "d" * 64}, "dropped": {}}
+    Path("daily.json").write_text(DailyPlan.encode(plan))
     repair = ["repair", "--order", "tests.txt", "--kept", "tests.txt", "--out", "checked", "--ids", "pytest"]
     arguments = {
         "auto": [*project, "--", *runner],
         "before": [*project, "--before", "sleep 30", "--", *runner],
         "repair": [*repair, "--run", "sleep 30; : {tests} {report}"],
+        "daily-jvm": ["daily-jvm", "--runner", "junit", "--plan", "daily.json", "--", "./mvn", "test"],
     }[kind]
     script = f"""import os, subprocess, sys
 from pathlib import Path
 from lesstests import cli
+from lesstests.suite.jvm import Listener
 
 class Popen(subprocess.Popen):
     def __init__(self, *args, **options):
@@ -220,6 +227,7 @@ class Popen(subprocess.Popen):
             os.kill(os.getpid(), {int(sent)})
 
 subprocess.Popen = Popen
+Listener.build = lambda *args, **options: None
 cli.main(sys.argv[1:])
 """
     default = partial(signal.signal, signal.SIGHUP, signal.SIG_DFL)

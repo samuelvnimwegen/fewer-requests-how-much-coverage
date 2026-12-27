@@ -10,6 +10,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -225,10 +226,42 @@ def test_the_join_command_counts_what_it_wrote(tmp_path: Path, capsys: pytest.Ca
     assert (tmp_path / "suite.jsonl").is_file()
 
 
+@pytest.mark.parametrize(
+    ("jvm", "traffic", "hint"),
+    [(True, "", True), (False, "", False), (True, _exchange(50), False), (True, '{"ns":15,"error":"refused"}', False)],
+)
+def test_join_explains_empty_jvm_traffic(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], jvm: bool, traffic: str, hint: bool
+) -> None:
+    """Give port advice only when the Java listener marked tests but no traffic arrived."""
+    _marks(tmp_path / "marks.jsonl", Mark("Api#one", 10, 20, "passed"))
+    (tmp_path / "exchanges.jsonl").write_text(traffic)
+    if jvm:
+        (tmp_path / "lesstests.jar").touch()
+    cli.main(["join", "--run", str(tmp_path)])
+    output = capsys.readouterr()
+    assert "0 requests with a test" in output.out
+    assert (
+        "--listen" in output.err and "--upstream" in output.err and "docs/jvm.md#java-test-server-ports" in output.err
+    ) is hint
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").tests == ["Api#one"]
+
+
 def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
     """Requirement: A run folder the suite never wrote into gives a message, not a trace."""
     with pytest.raises(SystemExit, match="marks plugin"):
         cli.main(["join", "--run", str(tmp_path)])
+
+
+@pytest.mark.parametrize("listener", ["JUnitMarks", "TestNGMarks"])
+def test_join_says_when_a_green_build_never_reached_the_listener(tmp_path: Path, listener: str) -> None:
+    """Requirement: A JUnit 4 build passes without the JUnit Platform, so exit code 0 alone is no recording."""
+    (tmp_path / "build.status").write_text("0\n")
+    with zipfile.ZipFile(tmp_path / "lesstests.jar", "w") as jar:
+        jar.writestr(f"lesstests/{listener}.class", b"")
+    with pytest.raises(SystemExit, match="The build passed, but the listener saw no test") as stop:
+        cli.main(["join", "--run", str(tmp_path)])
+    assert ("junit-vintage-engine" in str(stop.value)) == (listener == "JUnitMarks")
 
 
 def test_watch_parses_bracketed_ipv6() -> None:
@@ -439,3 +472,14 @@ def test_join_refuses_ids_that_reduce_cannot_read(tmp_path: Path, test: str) -> 
     path.write_text(json.dumps({"test": test, "start_ns": 1, "end_ns": 2, "outcome": "passed"}) + "\n")
     with pytest.raises(ValueError, match="one line"):
         SuiteJoin.read(path)
+
+
+@pytest.mark.parametrize("exit_code", [1, 124])
+def test_join_points_to_a_failed_jvm_build_before_the_first_mark(tmp_path: Path, exit_code: int) -> None:
+    """Check the build output first when a JVM failed before writing any marks."""
+    (tmp_path / "lesstests.jar").touch()
+    (tmp_path / "build.status").write_text(f"{exit_code}\n")
+    (tmp_path / "exchanges.jsonl").touch()
+    with pytest.raises(SystemExit, match=f"build exited with {exit_code}.*build log"):
+        cli.main(["join", "--run", str(tmp_path)])
+    assert not (tmp_path / "suite.jsonl").exists()

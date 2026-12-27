@@ -8,11 +8,13 @@ import java.nio.file.Files;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import javax.xml.stream.XMLOutputFactory;
 import org.junit.jupiter.api.Disabled;
 import org.junit.platform.commons.annotation.Testable;
 import org.junit.platform.commons.support.AnnotationSupport;
@@ -59,8 +61,10 @@ public final class LesstestsJUnit {
             discover(Path.of(args[1]), roots);
         } else if (args.length == 3 && args[0].equals("run")) {
             run(Path.of(args[1]), Files.readAllLines(Path.of(args[2]), StandardCharsets.UTF_8));
+        } else if (args.length == 3 && args[0].equals("probe")) {
+            probe(args[1], Path.of(args[2]));
         } else {
-            throw new IllegalArgumentException("Use: discover OUT ROOT... | run REPORTS IDS");
+            throw new IllegalArgumentException("Use discover OUT ROOT... | run REPORTS IDS | probe ID REPORT");
         }
     }
 
@@ -114,6 +118,12 @@ public final class LesstestsJUnit {
         return AnnotationSupport.isAnnotated(element, Disabled.class);
     }
 
+    private static List<Method> methods(Class<?> type, String name) {
+        return ReflectionSupport.findMethods(type,
+                method -> method.getName().equals(name) && AnnotationSupport.isAnnotated(method, Testable.class),
+                HierarchyTraversalMode.TOP_DOWN);
+    }
+
     private static void run(Path reports, List<String> ids) throws Exception {
         Map<String, String> outcomes = new LinkedHashMap<>();
         List<DiscoverySelector> selectors = new ArrayList<>();
@@ -131,10 +141,7 @@ public final class LesstestsJUnit {
                 // One class that is gone only loses its own tests. They stay MISSING.
                 continue;
             }
-            List<Method> methods = ReflectionSupport.findMethods(type,
-                    method -> method.getName().equals(parts[1]) && AnnotationSupport.isAnnotated(method, Testable.class),
-                    HierarchyTraversalMode.TOP_DOWN);
-            for (Method method : methods) {
+            for (Method method : methods(type, parts[1])) {
                 selectors.add(DiscoverySelectors.selectMethod(type, method));
             }
         }
@@ -147,6 +154,90 @@ public final class LesstestsJUnit {
             lines.add(id + "\t" + listener.outcome(id));
         }
         save(reports.resolve("results.tsv"), lines);
+    }
+
+    /** Run only an unambiguous method. A broken fixture must never look like an observed check. */
+    private static void probe(String id, Path report) throws Exception {
+        String[] parts = id.split("#", -1);
+        if (parts.length != 2) {
+            throw new IllegalArgumentException("Expected Class#method from the JUnit listener");
+        }
+        Class<?> type = Class.forName(parts[0], false, Thread.currentThread().getContextClassLoader());
+        List<Method> matches = methods(type, parts[1]);
+        if (matches.size() != 1) {
+            throw new IllegalArgumentException("Expected exactly one JUnit method for " + id);
+        }
+        Method method = matches.get(0);
+        Probe listener = new Probe(method);
+        LauncherFactory.create().execute(LauncherDiscoveryRequestBuilder.request()
+                .configurationParameter("junit.jupiter.execution.parallel.enabled", "false")
+                .selectors(DiscoverySelectors.selectMethod(type, method)).build(), listener);
+        try (var stream = Files.newOutputStream(report)) {
+            restrict(report);
+            var xml = XMLOutputFactory.newFactory().createXMLStreamWriter(stream, "UTF-8");
+            xml.writeStartElement("testsuite");
+            xml.writeStartElement("testcase");
+            xml.writeAttribute("classname", parts[0]);
+            xml.writeAttribute("name", parts[1]);
+            if (listener.incomplete || listener.finished == 0) {
+                xml.writeEmptyElement("error");
+            } else if (listener.failed) {
+                xml.writeEmptyElement("failure");
+            }
+            xml.writeEndElement();
+            xml.writeEndElement();
+            xml.close();
+        }
+    }
+
+    private static final class Probe implements TestExecutionListener {
+        private final Method method;
+        private TestPlan plan;
+        private boolean incomplete;
+        private boolean failed;
+        private int finished;
+
+        Probe(Method method) {
+            this.method = method;
+        }
+
+        @Override
+        public void testPlanExecutionStarted(TestPlan plan) {
+            this.plan = plan;
+        }
+
+        @Override
+        public void executionSkipped(TestIdentifier node, String reason) {
+            incomplete = true;
+        }
+
+        @Override
+        public void executionFinished(TestIdentifier node, TestExecutionResult result) {
+            Throwable error = result.getThrowable().orElse(null);
+            if (error != null) {
+                error.printStackTrace();
+            }
+            if (!node.isTest()) {
+                incomplete |= result.getStatus() != TestExecutionResult.Status.SUCCESSFUL;
+                return;
+            }
+            finished++;
+            if (!(methodOf(plan, node) instanceof MethodSource source)
+                    || !method.getName().equals(source.getMethodName())) {
+                incomplete = true;
+            }
+            if (result.getStatus() != TestExecutionResult.Status.SUCCESSFUL) {
+                // A failed assertion in BeforeEach or AfterEach also belongs to this test in JUnit.
+                if (result.getStatus() == TestExecutionResult.Status.FAILED && error instanceof AssertionError
+                        && Arrays.stream(error.getStackTrace()).anyMatch(frame ->
+                        frame.getClassName().equals(method.getDeclaringClass().getName())
+                                && frame.getMethodName().equals(method.getName()))) {
+                    failed = true;
+                } else {
+                    incomplete = true;
+                }
+            }
+        }
     }
 
     /** Keeps the worst outcome per method, and which classes failed or got skipped as a whole. */
@@ -186,7 +277,7 @@ public final class LesstestsJUnit {
         }
 
         private void keep(TestIdentifier identifier, String status) {
-            TestSource source = methodOf(identifier);
+            TestSource source = methodOf(plan, identifier);
             if (source instanceof MethodSource method) {
                 String id = method.getClassName() + "\t" + method.getMethodName();
 
@@ -197,17 +288,6 @@ public final class LesstestsJUnit {
             } else if (source instanceof ClassSource type && !status.equals("PASS")) {
                 classes.merge(type.getClassName(), status, LesstestsJUnit::worse);
             }
-        }
-
-        /** Finds the method a test belongs to. A dynamic test of a factory only has one through its parents. */
-        private TestSource methodOf(TestIdentifier identifier) {
-            for (TestIdentifier current = identifier; current != null; current = plan.getParent(current).orElse(null)) {
-                TestSource source = current.getSource().orElse(null);
-                if (source instanceof MethodSource || source instanceof ClassSource) {
-                    return source;
-                }
-            }
-            return null;
         }
 
         String outcome(String id) {
@@ -229,6 +309,17 @@ public final class LesstestsJUnit {
                 type = type.substring(0, inner);
             }
         }
+    }
+
+    /** Finds the method a test belongs to. A dynamic test of a factory only has one through its parents. */
+    private static TestSource methodOf(TestPlan plan, TestIdentifier identifier) {
+        for (TestIdentifier current = identifier; current != null; current = plan.getParent(current).orElse(null)) {
+            TestSource source = current.getSource().orElse(null);
+            if (source instanceof MethodSource || source instanceof ClassSource) {
+                return source;
+            }
+        }
+        return null;
     }
 
     private static String worse(String one, String other) {

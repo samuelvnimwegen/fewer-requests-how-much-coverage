@@ -1,0 +1,60 @@
+// Use one Test task at a time. Repair can point to the listener from recording.
+gradle.projectsEvaluated {
+    gradle.rootProject.allprojects { project ->
+        project.tasks.withType(Test).configureEach { task ->
+            maxParallelForks = 1
+            systemProperty 'junit.jupiter.execution.parallel.enabled', 'false'
+            def marks = System.getenv('LESSTESTS_MARKS')
+            def tests = System.getenv('LESSTESTS_TESTS')
+            def output = System.getenv('LESSTESTS_REPORTS')
+            // The listener reads these in the test JVM. A build can give its tests a new environment until the task starts.
+            def ours = System.getenv().findAll { key, value -> key.startsWith('LESSTESTS_') }
+            task.doFirst { task.environment(ours) }
+            if (marks) {
+                // Each worker can finish its log before failFast cancels the next one.
+                task.doFirst { task.failFast = false }
+                def jar = project.file(System.getenv('LESSTESTS_JAR') ?: new File(new File(marks).parentFile, 'lesstests.jar'))
+                task.classpath = task.classpath + project.files(jar)
+                new java.util.jar.JarFile(jar).withCloseable { file ->
+                    if (!project.hasProperty('lesstestsReplay') &&
+                        file.manifest?.mainAttributes?.getValue('Premain-Class')) {
+                        task.jvmArgs("-javaagent:${jar.absolutePath}")
+                    }
+                }
+            }
+            def ids = tests ? new File(tests).readLines('UTF-8') : []
+            if (tests) {
+                // Spock keeps the # of a data variable in the feature name.
+                ids.each { id ->
+                    filter.includeTestsMatching(id.replaceFirst('#', '.'))
+                }
+            }
+            if (output) {
+                // Gradle puts display names in its XML. Use the same results with the selectable method names.
+                def cases = []
+                afterTest { descriptor, result ->
+                    // Spock names each data row. The feature above it has the name that was asked for.
+                    def named = [descriptor, descriptor.parent].find { it && ids.contains(descriptor.className + '#' + it.name) }
+                    cases.add([descriptor.className, (named ?: descriptor).name, result.resultType.name()])
+                }
+                afterSuite { suite, result ->
+                    if (suite.parent == null) {
+                        new File(output, 'TEST-lesstests.xml').withWriter('UTF-8') { writer ->
+                            new groovy.xml.MarkupBuilder(writer).testsuite {
+                                cases.each { type, method, status ->
+                                    testcase(classname: type, name: method) {
+                                        if (status == 'FAILURE') failure()
+                                        if (status == 'SKIPPED') skipped()
+                                    }
+                                }
+                                if (result.resultType.name() == 'FAILURE' && !cases.any { it[2] == 'FAILURE' }) {
+                                    testcase(name: 'suite') { error() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

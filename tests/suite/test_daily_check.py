@@ -93,6 +93,7 @@ def test_bad_plan_is_a_usage_error(project: Path, capsys: pytest.CaptureFixture[
         ("jest#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
         ("vitest#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
         ("mocha#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
+        ("sample.ApiTest$Inner#", "sample/ApiTest$Inner.class"),
     ],
 )
 def test_preserves_runner_file_names(project: Path, capsys: pytest.CaptureFixture[str], prefix: str, path: str) -> None:
@@ -102,7 +103,8 @@ def test_preserves_runner_file_names(project: Path, capsys: pytest.CaptureFixtur
     plan = json.loads(project.read_text())
     plan["sources"] = {prefix + "one": DIGEST, prefix + "two": DIGEST}
     plan["dropped"] = {prefix + "two": [prefix + "one"]}
-    plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(".", OpenedFiles.rule)}
+    if prefix.startswith(("jest", "vitest", "mocha")):
+        plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(".", OpenedFiles.rule)}
     project.write_text(DailyPlan.encode(plan))
     assert "0 of 1" in _check(capsys, 0)
     file.write_bytes(b"edited")

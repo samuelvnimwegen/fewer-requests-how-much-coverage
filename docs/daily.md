@@ -32,6 +32,7 @@ On a busy day the plan of last night can be out of use after the first commits.
 
 For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
 For Supertest, see [Jest](javascript.md#jest-and-supertest-in-one-process) or [Vitest](javascript.md#vitest).
+For Java, see [JUnit and TestNG](#junit-and-testng).
 
 For a separate HTTP server, [install the wheel](quick-start.md#install-in-your-project) in the pytest
 environment. Run from the project root. Start a clean API on port 8000.
@@ -113,6 +114,9 @@ It reads local files without importing tests, calling the API or starting a runn
 lesstests daily --check daily.json
 ```
 
+For JVM plans, compile first. With Gradle test fixtures or test jars, build those jars too, for example with
+`./gradlew testClasses testFixturesJar`.
+
 The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
 number of planned omissions. Missing files include unreadable files and paths
@@ -138,7 +142,7 @@ lesstests daily --run run --kept run/checked/repaired.txt --out daily.json --rot
 ```
 
 The turn follows from the test id and the date in UTC, so every machine chooses the same tests. Saturday and Sunday
-repeat the turns of Friday. Rows of a pytest function and of `test.each` take turns apart.
+repeat the turns of Friday. Rows of a pytest function and of `test.each` take turns apart. A JUnit or TestNG method runs with all its rows.
 The run ends with `3 of these ran because it was their turn. Repeat this choice with LESSTESTS_DAY=2026-12-28.`
 Set that variable to repeat a red run on another day. An older lesstests refuses a plan with `--rotate`.
 
@@ -322,18 +326,63 @@ The part on [pytest](#pytest) has the exact rule.
 
 Record again and make a new plan after an update of lesstests. A plan from an older recording
 can hold fewer files, and a new plan from that recording does not help. With such a plan every JavaScript test runs, and
-the output says so.
+the output says so. All tests of a Java module run if it has a file that the recording does not hold.
 
 | Runner | Brings tests back | Goes unseen |
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See [pytest](#pytest). | Other data files, packages and settings outside the test folder. |
 | Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. A data file elsewhere in the project whose name with its extension, such as `pets.json`, stands in a test or helper. If more than five files have that name, the test always runs. The bare names `package.json`, `tsconfig.json`, `README.md` and lock files do not count. With Jest and Vitest every `__mocks__` folder. Relative imports outside that folder that the application does not use, also through `jest.requireActual`, `vi.importActual`, a mock with a path or `createRequire`. The settings of the runner and of Babel, and the files they name or load. The files `.env`, `.env.local`, `.env.test` and `.env.test.local`. | Paths that a test or helper builds while it runs, a script that only `require.resolve`, `proxyquire`, `rewire` or a `@jest-environment` comment names, a setup file that the application also imports, other `.env` files, such as those of `envDir` or `--mode`, paths that the settings build in another way than named above, a settings file without `config` in its name that exports a function or the result of a call, a data file without an extension, a data file in a `build`, `dist` or `coverage` folder or in a folder that starts with a dot, snapshots that `snapshotResolver` puts outside the test folder, `tsconfig.json`, packages in `node_modules`, also if they link to a package of the same project, and files that only an environment variable names. |
+| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class or a test resource names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties`, version catalog and lock file of the project, `versions.properties`, `gradle/verification-metadata.xml` and all files in `buildSrc`, `build-logic` and `.mvn`. Every file of the project that a `pom.xml` or Gradle script names in full, such as `config/test.properties` or `testng.xml`. Data files in `src/test/java`, `src/test/kotlin` and `src/test/groovy`. | Other data files that a test reads by path, such as `fixtures/pets.json`, if no build file names them in full. Files in a folder that only the build names. Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
 
 A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
 a word in its name. The application is every script that no test reaches, an `index`, `app`, `main` or `server`
 file next to `package.json` or in its `src`, `lib` or `app` folder, and all that these import. A script that only
 tests import counts as a helper, even in `src/`.
+
+### JUnit and TestNG
+
+For tests that read the port of a separate server from `API_PORT`, one command records and checks the pick.
+
+```bash
+LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out run --repair -- mvn test &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json
+```
+
+For other clients and Gradle, follow the [Java recording steps](jvm.md) and set `LESSTESTS_SOURCES=1` on the
+printed command. Join, reduce and export with `daily` as above.
+
+For the daily run, point the tests directly at a clean API. Use one test task at a time and choose one of these commands.
+
+```bash
+lesstests daily-jvm --runner junit --plan daily.json -- mvn test
+lesstests daily-jvm --runner testng --plan daily.json -- ./gradlew test
+```
+
+Either framework works with either build tool. The command builds a temporary
+listener using the local jars or `--classpath`. It filters exact `Class#method`
+ids at discovery. New and renamed methods run. The build must report a passing
+result for each covering method or the command fails. Use serial tests and
+disable retries. JUnit containers such as test factories stay in the run. Use
+Surefire 3 for JUnit. Surefire 2.22.2 follows the plan only if `junit-platform-launcher` for your JUnit version is a
+test dependency. Without it every test runs and the output says 0 left out.
+
+The listener hashes the compiled test class. This works for
+Java and Kotlin without guessing the source path. A change to that class, or to a class nested in it,
+brings back its methods. The plan also holds every other file in the folders with the compiled tests and their
+resources, except test classes that no other class names. If one of those files changes, every method of that module runs and
+the output names the file. A class without a test annotation of its own counts as such a file, so an edit of a
+test class that only inherits its tests brings back everything. Classes named only in a suite class or a `testng.xml` do not count as named,
+nor do names in a resource of 1 MB or more. An edit of a `testng.xml` in the test resources, or of one that the build
+names, brings back everything.
+Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
+A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
+names it. Give it a fixed value in test builds and record again.
+Several modules can share one plan. A change in the test files of a module then brings back the tests of that module only. If a module
+uses the test classes, test jar or Gradle test fixtures of another one, these count for both. The normal classes of
+another module count when one of them names JUnit, TestNG or REST Assured. If the test process does not show which
+classes it uses, every test of the module runs. A test whose covering test sits in another module only stays out if
+that module ran earlier in the same build and the covering test passed unchanged.
 
 ### pytest
 

@@ -292,7 +292,12 @@ def test_bad_control_port_preserves_existing_recording(tmp_path: Path) -> None:
         ["--service", "a", "1234", "1", "--service", "b", "1234", "2"],
     ],
 )
-def test_invalid_ports_stop_before_writing_a_file(tmp_path: Path, arguments: list[str]) -> None:
+def test_invalid_ports_stop_before_building_the_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]
+) -> None:
+    from lesstests.suite.jvm import Listener
+
+    monkeypatch.setattr(Listener, "build", lambda *args: pytest.fail("Started the listener build"))
     with pytest.raises(SystemExit):
-        cli.main(["watch", "--out", str(tmp_path), *arguments])
+        cli.main(["watch", "--runner", "junit", "--out", str(tmp_path), *arguments])
     assert not list(tmp_path.iterdir())

@@ -12,7 +12,8 @@ import pytest
 from lesstests import cli
 from lesstests.repair.runner import CommandRunner, JUnitIds, JUnitReport
 from lesstests.suite.layout import SuiteRecording
-from lesstests.suite.runners import PytestSuite
+from lesstests.suite.runners import MarkedRunner, PytestSuite
+from lesstests.suite.watch import SuiteJoin
 
 # The same hooks and reports as pytest-rerunfailures with --reruns 1.
 RERUN = """
@@ -141,10 +142,10 @@ ONE, TWO = ROW.format(1, ""), ROW.format(2, "")
 def test_a_row_that_passes_only_on_a_retry_is_red_unless_the_full_run_needed_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cases: str, needed: bool
 ) -> None:
-    """Requirement: Only a retry in the marks of the full run excuses one in repair."""
+    """Requirement: Rows in the marks of the full run are no retries and must not excuse one in repair."""
     monkeypatch.chdir(tmp_path)
-    first = {"test": "A#a", "start_ns": 1, "end_ns": 9}
-    again = {"test": "A#a", "start_ns": 11, "end_ns": 19, "outcome": "passed"}
+    first = {"test": "A#a", "start_ns": 1, "end_ns": 9, "row": "m", "rows": [["1", 3], ["2", 6]]}
+    again = {"test": "A#a", "start_ns": 11, "end_ns": 19, "row": "m", "rows": [["2", 16]], "outcome": "passed"}
     marks = [first | {"outcome": "failed"}, again] if needed else [first | {"outcome": "passed"}]
     Path("marks.jsonl").write_text("".join(json.dumps(mark) + "\n" for mark in marks))
     call = {"method": "GET", "target": "/pets", "status": 200, "request_body": "", "answer_body": ""}
@@ -165,6 +166,11 @@ def test_a_row_that_passes_only_on_a_retry_is_red_unless_the_full_run_needed_one
     assert json.loads(Path("checked/repair.json").read_text())["green"] is needed
     assert ("needed a retry" if needed else "passed only after a retry") in capsys.readouterr().err
 
+    # `auto` reads the marks of the listener instead of the reports.
+    Path("marks.jsonl").write_text("".join(json.dumps(mark) + "\n" for mark in (first | {"outcome": "failed"}, again)))
+    runner = MarkedRunner("", tmp_path, JUnitIds(), retried=["A#a"] * needed)
+    assert runner.result(tmp_path, ["A#a"], 0) == (set() if needed else {"A#a"})
+
 
 def test_rows_with_one_name_are_no_retry(tmp_path: Path) -> None:
     """Requirement: The Gradle script gives all rows of a Spock feature one name."""
@@ -174,6 +180,21 @@ def test_rows_with_one_name_are_no_retry(tmp_path: Path) -> None:
     runner = CommandRunner("exit 1", tmp_path, JUnitIds(), retried=["A#a"])
     path.write_text(f"<testsuite>{CASE.format('<failure/>')}{CASE.format('')}</testsuite>")
     assert runner.result(path, ["A#a"], 1) == {"A#a"}
+
+
+def _marks(path: Path, *rows: tuple[str, str, str]) -> None:
+    with path.open("w") as file:
+        for number, (test, row, outcome) in enumerate(rows):
+            print(json.dumps(dict(test=test, row=row, start_ns=number, end_ns=number, outcome=outcome)), file=file)
+
+
+@pytest.mark.parametrize("known", [False, True])
+@pytest.mark.parametrize("rows", [("4-2", "4-2"), ("retry", "data")])
+def test_the_listener_marks_show_a_retry_too(tmp_path: Path, rows: tuple[str, str], known: bool) -> None:
+    _marks(tmp_path / "marks.jsonl", ("A#a", rows[0], "failed"), ("A#a", rows[1], "passed"), ("B#b", "data", "passed"))
+    assert SuiteJoin.read(tmp_path / "marks.jsonl").again == ["A#a"]
+    runner = MarkedRunner("", tmp_path, JUnitIds(), retried=["A#a"] * known)
+    assert runner.result(tmp_path, ["A#a", "B#b"], 0) == (set() if known else {"A#a"})
 
 
 def test_another_order_than_the_list_gets_one_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

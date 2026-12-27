@@ -409,6 +409,54 @@ class WatchCommand:
             raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
         return Address(host or "127.0.0.1", int(port))
 
+    @staticmethod
+    def _build_result(folder: Path) -> str:
+        """Save the build exit code even in a shell with errexit enabled.
+
+        Returns:
+            The shell commands to append to the build.
+        """
+        status = folder / "build.status"
+        status.unlink(missing_ok=True)
+        return (
+            " && lesstests_code=0 || lesstests_code=$?; "
+            f'(umask 077 && echo "$lesstests_code" > {shlex.quote(str(status))} && exit "$lesstests_code")'
+        )
+
+    @classmethod
+    def _show_builds(cls, folder: Path, *agent: str) -> None:
+        """Print both builds with the command that saves their exit code."""
+        from lesstests.suite.jvm import SERIAL
+
+        result = cls._build_result(folder)
+        fork, serial = SERIAL
+        jar = f"-Dmaven.test.additionalClasspath={shlex.quote(str(folder / 'lesstests.jar'))}"
+        script = shlex.quote(str(folder / "lesstests.gradle"))
+        for build in (["mvn", "test", fork, *agent, jar, serial], ["./gradlew", "-I", script, "test", "--rerun-tasks"]):
+            print(f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} {' '.join(build)}{result}", flush=True)
+
+    @classmethod
+    def _sbt(cls, folder: Path, options: str = "") -> str:
+        """Run ScalaTest in JVMs of its own, one after another, so that each loads the agent.
+
+        A client of sbt 2 joins these commands into one, and its plain `test` leaves out suites that passed before.
+
+        Returns:
+            The recording command for sbt.
+
+        Raises:
+            SystemExit: If the path holds a space.
+        """
+        # The start script of sbt splits this variable at each space and keeps any quotes.
+        if re.search(r"\s", str(folder)):
+            raise SystemExit(f"sbt cannot load an agent from a path with a space. Choose another --out than {folder}.")
+        agent = shlex.quote(f"-javaagent:{folder / 'lesstests.jar'}{options}")
+        return (
+            f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} JAVA_TOOL_OPTIONS={agent} "
+            "sbt --server 'set every fork := true' 'set every testForkedParallel := false' 'testOnly *'"
+            + cls._build_result(folder)
+        )
+
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
         parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
@@ -428,12 +476,15 @@ class WatchCommand:
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
         parser.add_argument(
             "--runner",
-            choices=("pytest", "jest", "vitest", "mocha", "playwright", "node"),
+            choices=("pytest", "jest", "vitest", "mocha", "playwright", "node", "junit", "testng", "scalatest"),
             default="pytest",
             help="show its command",
         )
+        parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--workers", type=int, help="give each local test worker its own proxy port")
         parser.add_argument("--url-env", help="base URL variable for parallel runs (default API_URL)")
+        clients = ("spring", "ktor")
+        parser.add_argument("--in-process", nargs="?", const="spring", choices=clients, help="record without a proxy")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
@@ -447,8 +498,23 @@ class WatchCommand:
         from lesstests.suite.layout import SERVICE
         from lesstests.suite.watch import MARKS, Watch
 
-        if args.service and args.workers is not None:
-            raise SystemExit("Use --service without --workers.")
+        if args.service and (args.workers is not None or args.in_process):
+            raise SystemExit("Use --service without --workers or --in-process.")
+        if args.in_process:
+            from lesstests.suite.jvm import Listener, MavenAgent
+
+            proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
+            jvm = ("junit", "testng", "scalatest")
+            if args.runner not in jvm or any(value is not None for value in proxy_options):
+                raise SystemExit("Use --in-process with --runner junit, testng or scalatest and no proxy addresses.")
+            folder = args.out.resolve()
+            options = [] if args.runner == "scalatest" else MavenAgent(folder / "lesstests.jar").add([])
+            Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
+            if args.runner == "scalatest":
+                print(self._sbt(folder, "=calls"), flush=True)
+                return
+            self._show_builds(folder, *map(shlex.quote, options))
+            return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")
         endpoints: dict[str, tuple[Address, Address | HttpsUpstream | None]] = {}
@@ -497,6 +563,10 @@ class WatchCommand:
             raise SystemExit("Set --workers to a positive number that leaves a port for the main process.")
         if args.url_env is not None and (not args.workers or not re.fullmatch(r"[a-zA-Z_]\w*", args.url_env)):
             raise SystemExit("Use --url-env with --workers and a variable name such as API_URL.")
+        if args.runner in ("junit", "testng", "scalatest"):
+            from lesstests.suite.jvm import Listener
+
+            Listener(args.runner).build(args.out, args.classpath)
         first, *others = endpoints
         watch = Watch(
             *endpoints[first],
@@ -524,6 +594,12 @@ class WatchCommand:
                     f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
                     flush=True,
                 )
+                return
+            if args.runner == "scalatest":
+                print(self._sbt(args.out.resolve()), flush=True)
+                return
+            if args.runner in ("junit", "testng"):
+                self._show_builds(args.out.resolve())
                 return
             if args.runner != "pytest":
                 script = str(watch.plugin_folder() / "run.cjs")
@@ -565,6 +641,7 @@ class AutoCommand:
             "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
         )
         parser.add_argument("--runner", choices=RUNNERS, help="override runner detection")
+        parser.add_argument("--classpath", help="runner jars for javac, by default from Maven or Gradle")
         parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
         parser.add_argument("--scope", help="regular expression that names the server a test uses during repair")
         parser.add_argument("--before", help="shell command to reset the API before each run")
@@ -598,7 +675,7 @@ class AutoCommand:
                 raise ValueError("Choose --in-process or --upstream.")
             if not args.upstream and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
                 raise ValueError("Use --in-process without --listen, --port-env or --url-env.")
-            suite = suite_for(args.suite[1:], args.runner)
+            suite = suite_for(args.suite[1:], args.runner, args.classpath)
             if args.scope is not None and args.repair is None:
                 raise ValueError("Use --scope with --repair.")
             run = AutoRun(
@@ -665,6 +742,39 @@ class JoinCommand:
         """Declare the run folder."""
         parser.add_argument("--run", type=Path, required=True, help="a run folder written by `watch` and the suite")
 
+    @staticmethod
+    def _listener_files(jar: Path) -> list[str]:
+        """Name the classes in the listener jar of a run.
+
+        Returns:
+            The file names, or nothing for a jar that cannot be read.
+        """
+        from zipfile import ZipFile, is_zipfile
+
+        if not is_zipfile(jar):
+            return []
+        with ZipFile(jar) as archive:
+            return archive.namelist()
+
+    @classmethod
+    def _advice(cls, jar: Path) -> str:
+        """Say why a JVM recording can hold tests without any request.
+
+        Returns:
+            The advice for the runner of this listener.
+        """
+        if "lesstests/ScalaCalls.class" not in cls._listener_files(jar):
+            return (
+                "With a proxy, point the test client at --listen and set --upstream to the server port. "
+                "See docs/jvm.md#java-test-server-ports."
+            )
+        return (
+            "ScalaTest with --in-process sees only route tests of Akka HTTP and Pekko HTTP. "
+            "Calls that go directly to an http4s route or a Play controller are not recorded. "
+            "Let such tests call a server, with --listen and --upstream and a client on the --listen port. "
+            "See docs/jvm.md#scalatest-with-sbt."
+        )
+
     def run(self, args: argparse.Namespace) -> None:
         """Write `suite.jsonl` and print what it holds.
 
@@ -673,12 +783,40 @@ class JoinCommand:
             ValueError: If the marks or exchanges contain invalid JSON.
         """
         from lesstests.previous import PreviousResults
+        from lesstests.suite.jvm import Listener
+        from lesstests.suite.jvm_files import JvmFiles
         from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
         if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
             PreviousResults(args.run).keep(args.run / LAYOUT)
+        jvm = (args.run / "lesstests.jar").is_file()
+        status = args.run / "build.status"
         if not (args.run / MARKS).exists():
+            if jvm and status.is_file():
+                code = status.read_bytes().strip()
+                if code.isdigit() and len(code) <= 3:
+                    if int(code):
+                        raise SystemExit(
+                            f"No marks. The build exited with {int(code)}. Check the build log and record again."
+                        )
+                    message = (
+                        "No marks. The build passed, but the listener saw no test. Check that the command ran tests."
+                    )
+                    if "lesstests/JUnitMarks.class" in self._listener_files(args.run / "lesstests.jar"):
+                        message += f" {Listener.VINTAGE}"
+                    raise SystemExit(message)
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
+        if jvm:
+            if not status.exists():
+                print(
+                    "Warning: A build stopped between JVM test plans can leave a partial recording. "
+                    "Check that the build finished. Next time include the build.status part printed by watch.",
+                    file=sys.stderr,
+                )
+            elif status.read_bytes().strip() not in (b"0", b"1"):
+                raise SystemExit("The build stopped or build.status is invalid. Record the full suite again.")
+            elif warning := JvmFiles.stopped_early(Path.cwd(), int(status.read_bytes())):
+                print(warning, file=sys.stderr)
         try:
             join = SuiteJoin.read(args.run / MARKS)
             recording, owned = join.write(args.run)
@@ -691,11 +829,29 @@ class JoinCommand:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.ambiguous:
+            print(
+                f"Warning: Older marks cannot distinguish retries from data rows for {join.ambiguous} tests. "
+                "Keeping all their requests. Record again with the new JVM listener to separate them.",
+                file=sys.stderr,
+            )
+        for engine in sorted(join.unnamed):
+            print(
+                f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "
+                "cannot keep them and a picked run leaves them out. Keep running these tests in full.",
+                file=sys.stderr,
+            )
         if join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
+        if (
+            recording.tests
+            and not (owned or recording.unowned or join.unanswered)
+            and (args.run / "lesstests.jar").is_file()
+        ):
+            print("No HTTP requests recorded.", self._advice(args.run / "lesstests.jar"), file=sys.stderr)
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
-        for notice in join.websocket_notices(recording):
+        for notice in join.notices(recording):
             print(notice)
         if join.retried:
             print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
@@ -1269,6 +1425,35 @@ class DailyCommand:
             print(f"Each of them still runs on one of every {args.rotate} workdays.")
 
 
+class DailyJvmCommand:
+    """Run a daily plan through a Java build."""
+
+    name = "daily-jvm"
+    help = "run a daily plan with a JUnit or TestNG listener"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the plan, framework and build command."""
+        parser.add_argument("--plan", type=Path, required=True, help="the file saved by daily")
+        parser.add_argument("--runner", choices=["junit", "testng"], required=True)
+        parser.add_argument("--classpath", help="runner jars for javac instead of the local cache")
+        parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- mvn test or -- ./gradlew test")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the build and check every omission.
+
+        Raises:
+            SystemExit: With the daily run status or for a missing build command.
+        """
+        from lesstests.suite.daily_jvm import DailyJvm
+
+        if len(args.suite) < 3 or args.suite[0] != "--":
+            raise SystemExit("Give a test command after --, for example -- mvn test")
+        try:
+            raise SystemExit(DailyJvm(args.plan, args.runner).run(args.suite[1:], args.classpath))
+        except KeyboardInterrupt:
+            raise SystemExit(130) from None
+
+
 class CodeCeilingCommand:
     """Compare a saved selection study with a white box yardstick."""
 
@@ -1798,11 +1983,13 @@ class LooksCommand:
 
         parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl written by join")
         parser.add_argument("--out", type=Path, required=True, help="new folder for results and runner logs")
-        parser.add_argument(
-            "--run", required=True, help="as in repair, run {tests} or {file} and write {report} or {reports}"
-        )
+        runner = parser.add_mutually_exclusive_group(required=True)
+        runner.add_argument("--run", help="as in repair, run {tests} or {file} and write {report} or {reports}")
+        runner.add_argument("--junit-classpath", help="run compiled JUnit Jupiter methods directly on this classpath")
         parser.add_argument("--cwd", type=Path, help="folder for the runner")
-        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest", help="how the report names a test")
+        parser.add_argument(
+            "--ids", choices=sorted(ID_STYLES), help="default pytest for --run, junit for compiled tests"
+        )
         parser.add_argument("--max-runs", type=BenchCommand.at_least_one, default=200, help="total run limit (200)")
         parser.add_argument("--timeout", type=float, help="seconds allowed per command")
         parser.add_argument("--upstream", type=WatchCommand.address, help="use a live test API instead of replay")
@@ -1816,17 +2003,30 @@ class LooksCommand:
 
         Raises:
             SystemExit: If a reset command failed or the recording is invalid.
+            ValueError: If compiled tests are given pytest ids.
         """
+        from contextlib import ExitStack
+        from tempfile import TemporaryDirectory
+
         from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.suite.jvm import JUnitProbe
         from lesstests.suite.looks import Looks
         from lesstests.suite.replay import Replay
 
         try:
-            runner = CommandRunner(
-                args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
-            )
-            study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
-            warning = study.run(args.recording, args.out)
+            with ExitStack() as stack:
+                command, ids = args.run, args.ids or "pytest"
+                if args.junit_classpath is not None:
+                    if args.ids == "pytest":
+                        raise ValueError("--junit-classpath requires JUnit ids, not --ids pytest.")
+                    folder = Path(stack.enter_context(TemporaryDirectory()))
+                    command = JUnitProbe.command(args.junit_classpath, args.cwd, folder)
+                    ids = "junit"
+                runner = CommandRunner(
+                    command, args.out / "runs", ID_STYLES[ids], args.before, args.cwd, args.timeout, args.max_runs
+                )
+                study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
+                warning = study.run(args.recording, args.out)
         except RuntimeError as error:
             raise SystemExit(str(error)) from error
         except (KeyError, TypeError) as error:
@@ -2048,6 +2248,7 @@ COMMANDS: tuple[Command, ...] = (
     GapsCommand(),
     WhyCommand(),
     DailyCommand(),
+    DailyJvmCommand(),
     CodeCeilingCommand(),
     MergeCommand(),
     PlanCommand(),
@@ -2108,6 +2309,7 @@ def _main(argv: list[str] | None) -> None:
         "gaps",
         "why",
         "daily",
+        "daily-jvm",
         "looks",
         "repair",
         "har",

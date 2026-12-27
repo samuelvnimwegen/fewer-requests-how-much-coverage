@@ -187,8 +187,16 @@ For Node's own test runner, list each test file explicitly.
 lesstests auto --in-process --out run --repair -- node --test test/api.test.js
 ```
 
-Use `--in-process` instead of proxy options for [pytest clients](any-suite.md)
-and [Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files.
+For JUnit with a Spring client in the test process, cache the jars with `mvn test` first.
+
+```bash
+lesstests auto --in-process --out run --runner junit --repair -- mvn test
+```
+
+Use `--in-process` instead of proxy options for [pytest clients](any-suite.md),
+[Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files,
+[Spring](jvm.md#spring-boot-without-a-proxy) with JUnit or TestNG on Maven or Gradle,
+and [Ktor](jvm.md#ktor-without-a-proxy) when a build file names `ktor-server-test-host` and no Spring library.
 Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
@@ -201,7 +209,8 @@ Only the original run records HTTP calls. Playwright needs a proxy.
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha` or `playwright` |
+| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
+| `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 | `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
 
@@ -216,6 +225,8 @@ If the API keeps state, add `--before ./reset-api` to reset it before every run.
 | Vitest | `npx vitest run tests/api` |
 | Mocha | `npx mocha test/api.js` |
 | Playwright Test | `npx playwright test api.spec.ts` |
+| Maven | `./mvnw test` or `mvn test` |
+| Gradle | `./gradlew test` or `gradle test` |
 
 For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
 `PYTEST_ADDOPTS`. Default repair keeps the launcher and drops the original options
@@ -232,6 +243,20 @@ For [Node suites](javascript.md), install the
 runner locally. Give the runner name directly or through `npx`, `npm exec --`,
 `pnpm exec` or `yarn`. The Node helper runs the local package with the same
 filters for recording and repair. Give the underlying command for a package script.
+
+For [Java and Kotlin](jvm.md), run the tests
+normally once to cache the jars. The tool looks for JUnit or TestNG dependencies
+in the root POM, or `useJUnitPlatform` or `useTestNG` in the Gradle build file.
+Choose the listener explicitly if the build uses a parent or a separate module.
+
+```bash
+lesstests auto --upstream 8000 --out run --runner junit --before ./reset-api --repair --report -- mvn test
+```
+
+Use one framework per run and keep class and method names unique across Maven
+modules. Use one Gradle test task. Keep the output outside folders the build cleans.
+Repair reads fresh method results from the listener and requires exactly the selected
+methods. The build still decides their order.
 
 When tests fail, the command still picks from passing tests with requests and
 runs any requested repair. It returns 1 even if the launcher hid the failure or
@@ -476,6 +501,9 @@ Older versions refuse a recording with this field and ask for an update.
 A passing test in pytest or Node can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
 `unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
 
+A retried JUnit test can leave open [which data row sent a request](jvm.md#retries). `join` counts those requests in
+`mixed_rows`, with the same effect.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
@@ -500,6 +528,11 @@ Record with `LESSTESTS_SOURCES=1` first.
 Use [`lesstests daily --check daily.json`](daily.md#check-whether-to-record-again)
 to check a saved plan offline. Add [`--rotate 7`](daily.md#run-left-out-tests-in-turns) to run
 each left out test on one of every 7 workdays.
+
+## daily-jvm
+
+[Run a daily plan with JUnit or TestNG](daily.md#junit-and-testng) with
+`lesstests daily-jvm --runner junit --plan daily.json -- mvn test`.
 
 ## known-bugs
 
@@ -760,6 +793,28 @@ ends with exit code 1 and says how many changes had no usable report.
 A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
 Keep reports and logs private, just like the recording.
 
+### Compiled JUnit Jupiter tests
+
+Use `--junit-classpath` instead of `--run` to run a compiled project without a build command per change.
+Use a JDK from 17 onwards. Put the test and application classes, resources, dependencies, JUnit Jupiter
+API and engine, and JUnit Platform launcher on the test classpath. For example, with Maven and
+a launcher dependency in the project, run
+
+```bash
+mvn test-compile dependency:build-classpath -Dmdep.outputFile=target/test-path
+lesstests looks --recording run/suite.jsonl --out observed --url-env BASE_URL \
+    --junit-classpath "target/test-classes:target/classes:$(cat target/test-path)"
+```
+
+Use the `Class#method` ids from the [JUnit listener](jvm.md#use-a-proxy).
+Relative paths start at `--cwd` or the current folder. The tool compiles its helper once in a
+temporary folder and starts a fresh JVM per run. It disables parallel Jupiter execution.
+All invocations of a parameterized method count together. A failure only counts if the selected
+method appears on the assertion stack. A skipped row, an abort, a fixture failure, an exception,
+an empty factory or a missing or overloaded method leaves the run unjudged. A dynamic test or
+an asynchronous assertion can lack the method on its stack. Use `--run` if you need a different
+engine, build settings or a custom launcher.
+
 ## repair
 
 When you repeat a repair in the same folder, the earlier result and numbered run folders move
@@ -778,7 +833,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 |---|---|
 | `--order` | Every test id of the suite in the order the suite runs them, one per line |
 | `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
-| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of reports named `TEST-*.xml`. |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of [JVM reports](jvm.md) named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
 | `--scope` | The first group in the regular expression names the scope, or the whole match if there are no groups. Unmatched ids share a scope. By default all tests share one scope. |
@@ -812,6 +867,7 @@ If that run cannot be used either, it stops and prints the reason and the path o
 |---|---|
 | A wrapper refuses the run, for example because tests overlap (exit code 78) | Stop after one repeat. Once a list has given a result, a refused list is only a failed trial |
 | The command does not exist, or pytest exits with code 4 or 5 | The same |
+| In `auto`, a Maven or Gradle build fails before any test ran. `repair` with your own command cannot see this and treats it as a missing report | The same |
 | All listed tests pass but the command fails, for example on a coverage limit | Stop after one repeat, also later in a search. More tests can lift the coverage, so a search would add tests that no test needs |
 | A listed test has no result, the report is missing or broken, or the time is up | Add dropped tests back. A test can end the process or wait forever because an earlier test is missing |
 | A listed test failed, also in a hook that the runner counts for that test | Repair that test |
@@ -850,14 +906,17 @@ so you give the list to the runner each time. In the JavaScript command `tests` 
 |---|---|
 | pytest 8.2 or newer | `python -m pytest @run/checked/repaired.txt` |
 | Jest, Vitest, Mocha, `node:test`, Playwright | `node "$JS" "$RUNNER" --file run/checked/repaired.txt -- tests` with [these variables](javascript.md#check-the-pick) |
+| Maven | `mvn test -Dtest="$(paste -sd, run/checked/repaired.txt)"`, with several modules [add one option](jvm.md#check-the-pick) |
+| Gradle | `LESSTESTS_TESTS="$PWD/run/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks` |
 | Other runners | The command stands below the check of the pick in [your guide](README.md) |
 
 **In a CI job.** Run the list on each push and the full suite at night and before a release.
 Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.
 Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
-lesstests for each command that starts with `python -m lesstests.suite` or uses `$JS`.
+lesstests for each command that starts with `python -m lesstests.suite` or uses `$JS`. For Gradle, commit `run/lesstests.gradle` too.
+For sbt, let the job build `lesstests.jar` with the `watch` command of [its guide](jvm.md#scalatest-with-sbt).
 
-A fixed list never runs a new test. For pytest, Jest, Vitest and Mocha use a
+A fixed list never runs a new test. For pytest, Jest, Vitest, Mocha, JUnit and TestNG use a
 [daily plan](daily.md), which does. With another runner, record again after you add, rename or move tests.
 
 ## boundary

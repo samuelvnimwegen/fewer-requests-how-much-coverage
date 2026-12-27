@@ -179,7 +179,7 @@ lesstests join --run runs/meili
 |---|---|---|
 | `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
 | `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome. `websockets` holds a hash of the path and query of each WebSocket the test opened with Tornado, aiohttp or `websockets`. |
-| `*.jsonl.status` | `watch`, pytest and the Node helper | A start line and, after a clean stop, the line count and checksum of the log |
+| `*.jsonl.status` | `watch`, pytest, the Node helper and the JVM listeners | A start line and, after a clean stop, the line count and checksum of the log |
 | `suite.jsonl` | `join` | [Recording layout](any-suite.md#the-layout) |
 
 * The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves or stops sending before or during a plain HTTP answer, the API hears it at once, as without a proxy. If the API goes on, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.

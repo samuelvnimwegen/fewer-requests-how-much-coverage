@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from lesstests import cli
+from lesstests.suite.daily_jvm import DailyJvm
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.plugin.lesstests_marks import OpenedFiles, PytestSources
 from lesstests.suite.rotation import Rotation
@@ -130,6 +131,22 @@ def test_a_changed_test_does_not_count_as_a_turn(project: Path) -> None:
     _, ran, output = _pytest(project, "2026-12-28")
     assert len(ran) == 21
     assert "0 of these ran because it was their turn." in output
+
+
+def test_the_jvm_gets_only_the_tests_that_stay_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a JUnit or TestNG method runs on its turn and the output says so."""
+    _save(tmp_path / "daily.json", "pets.ApiTest#kept", ["pets.ApiTest#copy"], "a" * 64)
+    rows = [{"test": f"pets.ApiTest#{name}", "outcome": "passed", "source": "a" * 64} for name in ("kept", "copy")]
+    (tmp_path / "marks").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    for day in ("2026-12-28", "2026-12-29"):
+        monkeypatch.setenv("LESSTESTS_DAY", day)
+        daily = DailyJvm(tmp_path / "daily.json", "junit")
+        assert bool(daily.plan.dropped) == (day not in TURNS["pets.ApiTest#copy"])
+    assert daily._check(tmp_path / "marks") == 0
+    assert "2 ran, 0 left out" in (output := capsys.readouterr().out)
+    assert "1 of these ran because it was their turn. Repeat this choice with LESSTESTS_DAY=2026-12-29." in output
 
 
 @pytest.mark.parametrize("more", [{"rotate": 1}, {"rotate": True}, {"rotate": "7"}, {"version": 1}, {"rotate": None}])

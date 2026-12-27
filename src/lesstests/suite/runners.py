@@ -4,6 +4,7 @@ import os
 import re
 import shlex
 import sys
+import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,9 +12,11 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import PYTEST_CODES, CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.watch import LAYOUT, MARKS, Watch
+from lesstests.suite.jvm import SERIAL, Listener, MavenAgent
+from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 NODE = ("jest", "vitest", "mocha", "playwright")
+BUILDS = {"mvn": "maven", "mvnw": "maven", "gradle": "gradle", "gradlew": "gradle"}
 
 
 def _literal(arguments: list[str]) -> str:
@@ -81,7 +84,7 @@ class Suite(ABC):
         return code == 1
 
 
-RUNNERS = ("pytest", "node", *NODE)
+RUNNERS = ("pytest", "node", *NODE, *Listener.SERVICES, "maven", "gradle")
 
 
 class PytestSuite(Suite):
@@ -247,16 +250,179 @@ class NodeSuite(Suite):
         return code == 1 or (self.name == "mocha" and 1 < code <= 255)
 
 
-def suite_for(command: list[str], runner: str | None = None) -> Suite:
+class MarkedRunner(CommandRunner):
+    """Read fresh JVM method outcomes across modules, without scanning old XML reports."""
+
+    def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
+        """Require exactly the selected methods and a usable build result.
+
+        Returns:
+            The red methods or None if the build failed outside the tests or the list was incomplete.
+        """
+        if code not in (0, 1):
+            return None
+        if not (report / MARKS).exists():
+            self.refused = "The build ended before any test ran"
+            return None
+        try:
+            join = SuiteJoin.read(report / MARKS)
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        outcomes = {mark.test: mark.outcome for mark in join.marks}
+        if outcomes.keys() != set(tests) or (code and "failed" not in outcomes.values()):
+            # Without the result of a listed test, that test may have ended the JVM.
+            if outcomes.keys() >= set(tests):
+                self.refused = "The build failed outside the tests or ran tests that are not in the list"
+                self._usable = False
+            return None
+        red = {test for test, outcome in outcomes.items() if outcome != "passed"}
+        return self.after_retries(red, [test for test in join.again if test not in red], code)
+
+
+@dataclass(frozen=True)
+class JvmSuite(Suite):
+    """The same method listener for the original suite and each selected list."""
+
+    framework: str
+    classpath: str | None
+    hint = "Check --runner junit or --runner testng and that the build loads the listener."
+
+    @abstractmethod
+    def launch(self, out: Path) -> list[str]:
+        """Add the listener and serial execution options.
+
+        Returns:
+            The build command with the listener enabled.
+        """
+
+    @staticmethod
+    def client() -> str:
+        """Look for Ktor's test host in the build files here and one folder down. Spring wins when a build names both.
+
+        Returns:
+            The client to record in process.
+        """
+        names = ("pom.xml", "build.gradle", "build.gradle.kts", "gradle/libs.versions.toml")
+        files = [path for name in names for path in (Path(name), *Path().glob(f"*/{name}")) if path.is_file()]
+        text = "".join(path.read_text("utf-8", errors="replace") for path in files)
+        ktor = re.search(r"\bktor[-.]server[-.]test", text)
+        return "ktor" if ktor and "springframework" not in text else "spring"
+
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
+        """Compile and enable the chosen listener.
+
+        Returns:
+            The instrumented build command.
+        """
+        listener = Listener(self.framework)
+        command = self.launch(folder)
+        if in_process:
+            if isinstance(self, MavenSuite):
+                command = MavenAgent(folder / "lesstests.jar").add(command)
+            listener.build(folder, self.classpath, client=self.client())
+        else:
+            listener.build(folder, self.classpath)
+        environment["LESSTESTS_MARKS"] = str(folder / MARKS)
+        return command
+
+    def runner(self, template: str, out: Path, environment: dict[str, str], before: str | None) -> CommandRunner:
+        """Use listener results unless the user supplies a report command.
+
+        Returns:
+            The runner for the selected methods.
+        """
+        if template:
+            return super().runner(template, out, environment, before)
+        command = "LESSTESTS_MARKS={reports}/marks.jsonl " + self.default_repair(out.resolve())
+        return MarkedRunner(command, out / "checked/runs", self.ids, before, environment=environment)
+
+
+class MavenSuite(JvmSuite):
+    """Surefire selects methods by class and name."""
+
+    def launch(self, out: Path) -> list[str]:
+        """Enable the listener in the test fork.
+
+        Returns:
+            The Maven command.
+        """
+        return [*self.command, *SERIAL, f"-Dmaven.test.additionalClasspath={out / 'lesstests.jar'}"]
+
+    def default_repair(self, out: Path) -> str:
+        """Allow modules without a selected test to finish.
+
+        Returns:
+            The Surefire filter command.
+        """
+        args = [arg for arg in self.launch(out) if not arg.startswith("-Dtest=")]
+        return _literal(args) + ' -Dsurefire.failIfNoSpecifiedTests=false -Dtest="$(paste -sd, {file})"'
+
+
+class GradleSuite(JvmSuite):
+    """Gradle uses an init script to filter the test task."""
+
+    def launch(self, out: Path) -> list[str]:
+        """Force the test task to run and load the listener.
+
+        Returns:
+            The Gradle command.
+        """
+        return [*self.command, "-I", str(out / "lesstests.gradle"), "--rerun-tasks", "--no-parallel"]
+
+    def default_repair(self, out: Path) -> str:
+        """Run with the selected methods.
+
+        Returns:
+            The filtered Gradle command.
+        """
+        jar = _literal([str(out / "lesstests.jar")])
+        return f"LESSTESTS_JAR={jar} LESSTESTS_TESTS={{file}} " + _literal([*self.launch(out), "-PlesstestsReplay"])
+
+
+def _framework(build: str) -> str:
+    """Look for a single framework in the root build file.
+
+    Returns:
+        The listener name.
+
+    Raises:
+        ValueError: If the build does not identify a single framework.
+    """
+    if build == "maven":
+        try:
+            root = ET.parse("pom.xml")
+            artifacts = {node.text or "" for node in root.findall(".//{*}dependency/{*}artifactId")}
+        except (FileNotFoundError, ET.ParseError):
+            artifacts = set()
+        junit = any(name.startswith("junit-") or name == "junit" for name in artifacts)
+        testng = "testng" in artifacts
+    else:
+        text = next((p.read_text("utf-8") for p in map(Path, ("build.gradle", "build.gradle.kts")) if p.is_file()), "")
+        junit, testng = "useJUnitPlatform" in text, "useTestNG" in text
+    if junit == testng:
+        raise ValueError("Cannot tell which JVM listener to use. Give --runner junit or --runner testng.")
+    return "junit" if junit else "testng"
+
+
+def suite_for(command: list[str], runner: str | None = None, classpath: str | None = None) -> Suite:
     """Recognise the launcher once, before creating any output.
 
     Returns:
         The adapter for recording and checking this command.
 
     Raises:
-        ValueError: If the command is unclear.
+        ValueError: If the command or JVM framework is unclear.
     """
     name = Path(command[0]).name
+    build = runner if runner in ("maven", "gradle") else BUILDS.get(name)
+    if runner in Listener.SERVICES or (build and runner in (None, "maven", "gradle")):
+        if not build:
+            raise ValueError("Give a Maven or Gradle command after --, for example -- ./mvnw test.")
+        framework = runner if runner in Listener.SERVICES else _framework(build)
+        adapter = MavenSuite if build == "maven" else GradleSuite
+        return adapter(command, framework, classpath)
+    if classpath:
+        raise ValueError("--classpath needs a Maven or Gradle command.")
     python = command[2:] if name == "uv" and command[1:2] == ["run"] else command
     python_name = Path(python[0]).name if python else ""
     if runner == "pytest" or (

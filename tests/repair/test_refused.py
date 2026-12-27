@@ -13,8 +13,10 @@ import pytest
 from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
-from lesstests.repair.runner import REFUSED, CommandRunner, PytestIds, RunStoppedError, refuse
-from lesstests.suite.watch import Watch
+from lesstests.repair.runner import REFUSED, CommandRunner, JUnitIds, PytestIds, RunStoppedError, refuse
+from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
+from lesstests.suite.runners import MarkedRunner
+from lesstests.suite.watch import MARKS, Watch
 
 ORDER = [f"t.py::a{number}" for number in range(6)] + ["t.py::setup", "t.py::kept"]
 # A short list fails as with a coverage limit. The whole list passes, so a search would find a way out.
@@ -109,6 +111,29 @@ def test_a_second_refused_run_is_only_in_the_error(tmp_path: Path, capsys: pytes
     assert capsys.readouterr().err.count("did not count") == 1
 
 
+@pytest.mark.parametrize(
+    ("first", "reason"),
+    [
+        ("exit 1", "The build ended before any test ran."),
+        ("{write}; exit 1", "The build failed outside the tests or ran tests that are not in the list."),
+    ],
+)
+def test_a_jvm_build_that_fails_once_shows_in_the_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], first: str, reason: str
+) -> None:
+    """Requirement: A build that sometimes fails after its tests never stays hidden."""
+    row = json.dumps({"test": "A#a", "outcome": "passed", "start_ns": 1, "end_ns": 2})
+    write = f"echo '{row}' > {{reports}}/{MARKS}"
+    flag = shlex.quote(str(tmp_path / "flag"))
+    command = f"[ -e {flag} ] || {{{{ touch {flag}; {first.format(write=write)}; }}}}; {write}"
+    runner = MarkedRunner(command.replace("{{", "{").replace("}}", "}"), tmp_path / "runs", JUnitIds())
+    study = AloneStudy(["A#a"], ["A#a"], Scope(), runner.trial, not_counted=runner.not_counted)
+    verdict = RepairReport(study.repair(tmp_path / "out")).markdown()
+    assert "green in 2 of 3 runs, 1 run did not count." in verdict
+    line = f"Run 1 did not count, exit code 1. {reason} See {tmp_path / 'runs/run-001/output.txt'}."
+    assert capsys.readouterr().err.splitlines() == [line]
+
+
 def test_the_run_limit_also_counts_the_repeat(tmp_path: Path) -> None:
     with pytest.raises(SystemExit, match="usable report"):
         _repair(tmp_path, _script(tmp_path, f"sys.exit({REFUSED})\n"), "--repeats", "1", "--max-runs", "1")
@@ -150,6 +175,27 @@ def test_only_a_repair_run_of_a_wrapper_has_the_exit_code_for_a_refusal(capsys: 
             refuse(parser, error, repair)
         assert stopped.value.code == code
         assert capsys.readouterr().err.endswith("go.py: error: Overlap.\n")
+
+
+@pytest.mark.parametrize(
+    ("marks", "code", "reason"),
+    [
+        (None, 1, "before any test"),
+        ("ab", 1, "outside the tests"),
+        ("abc", 0, "outside the tests"),
+        ("a", 1, ""),
+        ("a", 137, ""),
+    ],
+)
+def test_a_jvm_build_that_fails_outside_the_tests_is_refused(
+    tmp_path: Path, marks: str | None, code: int, reason: str
+) -> None:
+    if marks is not None:
+        rows = [f'{{"test":"A#{t}","outcome":"passed","start_ns":{i},"end_ns":{i}}}\n' for i, t in enumerate(marks)]
+        (tmp_path / MARKS).write_text("".join(rows))
+    runner = MarkedRunner("", tmp_path, JUnitIds())
+    assert runner.result(tmp_path, ["A#a", "A#b"], code) is None
+    assert reason in runner.refused and bool(reason) == bool(runner.refused)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")

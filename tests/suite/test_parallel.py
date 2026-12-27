@@ -258,10 +258,13 @@ def test_delayed_worker_answers_use_request_time_when_available(tmp_path: Path) 
     assert join.unanswered == 0
 
 
-@pytest.mark.parametrize("runner", ["mocha", "playwright"])
+@pytest.mark.parametrize("runner", ["mocha", "playwright", "junit", "testng"])
 def test_workers_require_a_runner_with_worker_urls(
     tmp_path: Path, runner: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from lesstests.suite.jvm import Listener
+
+    monkeypatch.setattr(Listener, "build", lambda *args: pytest.fail("Started the listener"))
     monkeypatch.setattr(Watch, "serve", lambda *args: pytest.fail("Started the proxy"))
     with pytest.raises(SystemExit, match="--workers.*pytest.*jest.*vitest"):
         cli.main(

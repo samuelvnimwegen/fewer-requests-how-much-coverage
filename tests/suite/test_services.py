@@ -138,9 +138,10 @@ def test_successful_readbacks_are_distinct_per_service() -> None:
     }
 
 
-def test_named_service_rejects_workers(tmp_path: Path) -> None:
-    with pytest.raises(SystemExit, match="--service"):
-        cli.main(["watch", "--out", str(tmp_path), "--service", "a", "0", "1", "--workers", "2"])
+def test_named_service_rejects_workers_and_in_process(tmp_path: Path) -> None:
+    for extra in [["--workers", "2"], ["--runner", "junit", "--in-process"]]:
+        with pytest.raises(SystemExit, match="--service"):
+            cli.main(["watch", "--out", str(tmp_path), "--service", "a", "0", "1", *extra])
     assert not list(tmp_path.iterdir())
 
 

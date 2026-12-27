@@ -191,6 +191,10 @@ Run `repair` serially (with `-n 0` for pytest) because it checks one order and c
 
 See [Node runners and servers in the test process](javascript.md).
 
+## Recording a Java or Kotlin suite
+
+See [JUnit, TestNG and Spring clients](jvm.md).
+
 ## The items
 
 Every item starts with the name of its family.
@@ -541,6 +545,7 @@ pick each passed twice. See how [calls outside tests](#the-layout) count.
 | pytest module fixture | First test using it in the module | Yes |
 | Jest `beforeAll` | First test in the group | Yes |
 | Jest `globalSetup` | Outside all tests | Yes |
+| JUnit `@BeforeAll` | Outside all tests | Yes |
 | Control port, login before `/start` | Outside all tests | Yes |
 
 ## Reading the report

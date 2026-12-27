@@ -13,10 +13,11 @@ from lesstests.repair.runner import CommandRunner
 from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.display import Display
+from lesstests.suite.jvm_files import JvmFiles
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import NodeSuite, PytestSuite, Suite
+from lesstests.suite.runners import JvmSuite, NodeSuite, PytestSuite, Suite
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 
@@ -112,8 +113,12 @@ class AutoRun:
         if failed:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
+            if isinstance(suite, JvmSuite) and (warning := JvmFiles.stopped_early(Path.cwd(), code)):
+                print(warning, file=sys.stderr)
             code = 1
-        if not (recording.calls or recording.incomplete_requests or recording.unseen_websockets):
+        if not (
+            recording.calls or recording.incomplete_requests or recording.unseen_websockets or recording.mixed_rows
+        ):
             if not self.upstream:
                 print("No HTTP requests recorded for the tests.", file=sys.stderr)
             return 1
@@ -206,7 +211,7 @@ class AutoRun:
         join = SuiteJoin.read(marks)
         recording = join.run_folder(self.out)
         print(f"{len(recording.calls)} requests in tests, {join.unowned} outside, {join.unanswered} unanswered.")
-        for notice in join.websocket_notices(recording):
+        for notice in join.notices(recording):
             print(notice)
         if not self.upstream and join.incomplete:
             print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
