@@ -156,7 +156,7 @@ def test_a_test_folder_without_such_a_helper_keeps_its_plan(tmp_path: Path) -> N
         ({"app.py": "", "Dockerfile": 'CMD ["python", "app.py"]'}, "app.py"),
         ({"app.py": "", "compose.yml": "services:\n  api:\n    command: uvicorn app:api"}, "app.py"),
         ({"app.py": "", "pyproject.toml": "[project.scripts]\nserve = 'app:main'"}, "app.py"),
-        ({"app.py": "", "pyproject.toml": "[tool.poetry.scripts]\nserve = 'app:main'"}, "app.py"),
+        ({"app.py": "", "pyproject.toml": "[tool.poetry.scripts]\n\nserve = 'app:main'\n\n[tool.ruff]\n"}, "app.py"),
     ],
 )
 @pytest.mark.parametrize(
@@ -192,6 +192,7 @@ def test_an_application_that_only_tests_import_stays_out(
         ("pay.py", "", {"compose.test.yml": "services:\n  pay:\n    command: python pay.py"}),
         ("pay.py", "", {"pyproject.toml": "[project.entry-points.pytest11]\npay = 'pay:plugin'"}),
         ("pay.py", "", {"pyproject.toml": "[project.scripts"}),
+        ("pay.py", "", {"pyproject.toml": "[project.scripts]\n\n[tool.pay]\nmock = 'pay:plugin'"}),
     ],
 )
 def test_a_helper_with_an_application_of_its_own_counts(

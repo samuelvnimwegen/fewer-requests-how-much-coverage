@@ -89,6 +89,8 @@ class HelperImports:
     _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
     # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
     _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
+    # Python 3.10 has no tomllib, and all versions have to give the same hash.
+    _scripts = re.compile(r"^\[(?:project|tool\.poetry)\.scripts\][^\n]*((?:\n(?!\s*\[)[^\n]*)*)", re.MULTILINE)
     _start = re.compile(r"([A-Za-z_][\w./]*?)(?:\.py\b|:[A-Za-z_])")
 
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
@@ -147,10 +149,8 @@ class HelperImports:
     def _started(self) -> set[Path]:
         files = [p for n in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(n) if p.is_file()]
         texts = [p.read_text("utf-8", "replace") for p in files if not self._stand_in.search(p.name.lower())]
-        with contextlib.suppress(OSError, ValueError, AttributeError):
-            table = tomllib.loads((self.root / "pyproject.toml").read_text("utf-8"))
-            for part in (table.get("project", {}), table.get("tool", {}).get("poetry", {})):
-                texts += map(str, part.get("scripts", {}).values())
+        if (config := self.root / "pyproject.toml").is_file():
+            texts += self._scripts.findall(config.read_text("utf-8", "replace"))
         names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
         return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
 
