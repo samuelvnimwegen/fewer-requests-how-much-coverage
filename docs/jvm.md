@@ -152,8 +152,10 @@ lesstests watch --runner junit --in-process --out run
 
 This command exits after building a test agent and the listener in one jar.
 The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
-as well as the runner jars. Keep Surefire's default system class loader. If you already
-use `argLine`, add the printed `-javaagent` option to your existing options.
+as well as the runner jars. Keep Surefire's default system class loader. The agent goes in through
+`maven.surefire.debug` and `maven.failsafe.debug`, so the JVM options in your pom stay as they are, also with `@{argLine}`.
+Forks and time limits stay the same. Leave these two options out of your own command. If your pom sets
+`debugForkedProcess`, the agent goes in through `-DargLine`, and you then add it to an `argLine` in the pom yourself.
 The Gradle init script adds the agent to each test worker when the listener jar
 contains it. No project edit is needed with the default setup.
 
