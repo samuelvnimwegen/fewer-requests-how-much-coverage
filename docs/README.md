@@ -1,82 +1,67 @@
 # lesstests
 
-Start with the [pytest quick start](quick-start.md). It takes a small REST API suite from four tests to a checked list of three.
+[Install the wheel and try four pytest tests](quick-start.md). The default pick
+keeps recorded traffic items such as a route and its status. A smaller suite
+can [miss a bug](../README.md#what-the-tool-does-not-see) even at 100%.
+[Repair](commands.md#repair) checks whether the picked tests still run together.
 
-* [Record your own suite](any-suite.md) with `watch` and `join`, then choose tests with `reduce`.
-* [Check the pick with `repair`](commands.md#repair) and see which dropped tests it needs.
-* [Java suites and thesis subjects](setup.md) have a separate setup and workflow.
+Choose **once** for a single pick. For **every push**, set `LESSTESTS_SOURCES=1`
+on the recording command first. See [daily plans and supported runners](daily.md).
+
+## What do you use?
+
+[Install the wheel in your project](quick-start.md#install-in-your-project).
+Use a fresh private folder for each run. If you have an OpenAPI file, add
+`--openapi openapi.json` to `auto` or `reduce`. The tool then guesses fewer routes.
+For FastAPI, you can save `/openapi.json` from your app first.
+
+Once the setup of your guide is done, [one `auto` command](commands.md#suite-wrappers)
+can record, pick and check for most runners. The separate steps give you more control.
+
+| What do you use? | First step | Guide |
+|---|---|---|
+| pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](pytest.md#local-http-server) |
+| FastAPI, Flask, Django or aiohttp with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Tornado default client and test server with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](javascript.md#jest-and-supertest-in-one-process) |
+| Vitest, Mocha or node:test with Supertest and an app object | Use `auto --in-process` with your runner | [Vitest projects](javascript.md#vitest) or [other runners](javascript.md#a-server-in-the-test-process) |
+| Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](javascript.md#requests-sent-straight-to-a-handler) |
+| Jest, Vitest, Mocha, node:test or Playwright | For a separate server, including Supertest with a URL, start `lesstests watch --listen 0 --upstream 8000 --out run --runner jest` with your runner | [JavaScript and TypeScript](javascript.md#choose-where-the-server-runs) |
+| Spring MockMvc, WebTestClient or REST Assured | Cache jars with `mvn test` or `./gradlew test`, then `lesstests watch --runner junit --in-process --out run` | [Spring without a proxy](jvm.md#spring-boot-without-a-proxy) |
+| Ktor `testApplication` with JUnit 5 | Cache jars with `./gradlew test`, then `lesstests watch --runner junit --in-process ktor --out run` | [Ktor without a proxy](jvm.md#ktor-without-a-proxy) |
+| ScalaTest with sbt, with Akka HTTP or Pekko HTTP route tests | Cache jars with `sbt test`, then `lesstests watch --runner scalatest --in-process --out run` | [ScalaTest](jvm.md#scalatest-with-sbt) |
+| JUnit or TestNG against a server | Cache jars, then `lesstests watch --runner junit --listen 0 --upstream 8000 --out run` | [Java and Kotlin](jvm.md) |
+| Postman v2 collection | `npm install --save-dev newman@6` | [Record and export](postman.md) |
+| PHPUnit with Laravel or Symfony | Register the listener before `python -m lesstests.suite.php --out run -- tests/Feature` | [PHP](php.md) |
+| Pest with Laravel | Register the listener before `python -m lesstests.suite.php --pest --out run -- tests/Feature` | [Pest](php.md#pest-with-laravel) |
+| Phoenix ConnTest with ExUnit | Add the hook to ConnCase, then run `python -m lesstests.suite.elixir --out run test/api_web` | [Phoenix](phoenix.md) |
+| Rails with Minitest | `python -m lesstests.suite.ruby --out run test/integration/*_test.rb` | [Integration tests](rails.md#minitest) |
+| Rails RSpec request specs through ActionDispatch | `python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb` | [Request specs and limits](rails.md#rspec) |
+| Sinatra, Grape or another Rack app with Rack::Test | `python -m lesstests.suite.ruby --rack --rspec --out run spec/api/*_spec.rb` | [Rack apps](rails.md#sinatra-grape-and-other-rack-apps) |
+| ASP.NET Core with xUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --install` | [xUnit](dotnet.md) |
+| ASP.NET Core with NUnit and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner nunit --install` | [NUnit](dotnet.md#nunit-and-mstest) |
+| ASP.NET Core with MSTest and WebApplicationFactory | `dotnet restore`, then `python -m lesstests.suite.dotnet --runner mstest --install` | [MSTest](dotnet.md#nunit-and-mstest) |
+| Robot Framework with RequestsLibrary | `python -m lesstests.suite.robot --control 7702 -- tests` after watch | [Small demo suites](robot.md) |
+| Go tests and handlers | `python -m lesstests.suite.go --install pets` with your package name | [Go](control.md#go-run-with-go-12612) |
+| Rust integration tests | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Cargo targets](rust.md) |
+| Rust axum tests with `oneshot` | `python -m lesstests.suite.rust --install src/lesstests.rs` | [The layer](rust.md#axum-without-a-port) |
+| Rust Actix tests with `call_service` | `python -m lesstests.suite.rust --install src/lesstests.rs --actix` | [The layer](rust.md#actix-web-without-a-port) |
+| Several APIs in one run | `lesstests watch --service login 7703 7701 --service shop 7704 7702 --out run` | [One proxy per API](any-suite.md#recording-several-apis-in-one-run) |
+| pytest with containers on Linux | For an API in Docker Compose, set `API_PORT`, then `docker compose up -d --wait --no-build --pull never api` | [Containers](containers.md) |
+| Fixed HTTP address | `lesstests watch --listen 7700 --upstream 7701 --out run` | [Proxy settings](fixed-address.md) |
+| Changing HTTP ports on a trusted local machine | `lesstests watch --listen 7700 --upstream any-local --out run` | [Loopback proxy](fixed-address.md) |
+| Behave scenarios and example rows | `python -m lesstests.suite.behave --control 7702 -- features` after watch | [Small demo suites](behave.md) |
+| Hurl, Karate or a custom runner | `lesstests watch --listen 7700 --upstream 7701 --out run --control 7702` | [Hurl](hurl.md), [Karate](karate.md), [control port](control.md) |
 
 ## Where to read more
 
 | Page | What it explains |
 |---|---|
+| [Upgrade from 1.0.0](upgrade.md) | Compare the picks, check the new list and make a daily plan |
 | [How it works](how-it-works.md) | What every step does, and why it does it that way |
 | [Java setup](setup.md) | What to install for each thesis subject |
 | [Commands](commands.md) | Every command with its options |
 | [Suites of any framework](any-suite.md) | The one file layout for a suite in any language, the items read from it, and `reduce` |
 | [Output](output.md) | The files a run writes |
-
-## Where the code is
-
-Everything is in `src/lesstests`, with one folder per step. The tests in `tests/` use the same folders.
-
-| Path | What it holds |
-|---|---|
-| `cli.py` | The command line, with one class per command |
-| `api_traffic/request_response.py` | One request with its answer |
-| `api_traffic/api_specification.py` | The API description, and which operation a request belongs to |
-| `record/proxy.py` | The proxies between the tests and the API |
-| `record/tls.py` | The certificates the intercepting proxy shows to the tests |
-| `record/test_recorder.py` | The Record step: every test alone, with its traffic |
-| `record/recorded_test.py` | What one test did: its outcome and its exchanges |
-| `record/recording_storage.py` | The recording folder with its records and facts |
-| `record/recording_reset.py` | When the service is reset: before every test or every class |
-| `record/restcov_logs.py` | The log files RESTCov reads |
-| `record/policies.py` | The reset policies that look at the traffic since the last reset |
-| `rerun/run.py` | Runs a recording's tests again in an order under a reset policy, and times each reset |
-| `rerun/order.py` | The order of the tests in a run, from the recording, a file or a seeded shuffle |
-| `rerun/compare.py` | Compares two runs test by test |
-| `subject/java.py` | The Java tests, the compiled copy of their project and the JVM that runs them |
-| `subject/service.py` | The server under test: a container, a container with a database, or a live API |
-| `subject/subjects.py` | PetStore, VAmPI, Restful Booker, Google Drive and Fineract |
-| `coverage/restcov.py` | Black box coverage, measured by RESTCov |
-| `coverage/values.py` | Parameter value coverage, the eighth criterion, counted by the tool |
-| `coverage/comparison.py` | The coverage of all saved traffic next to that of the tests with a verdict |
-| `coverage/traffic.py` | The traffic items: commands, modes, fields, readbacks and disagreements |
-| `coverage/failures.py` | Why a red test failed, read from the TestNG or JUnit XML report of its run |
-| `suite/layout.py` | The recording of a suite in any framework: its tests and every request with its owner |
-| `suite/watch.py` | `watch` and `join`: the traffic of a whole suite run, joined with the times of its tests |
-| `suite/plugin/` | The pytest plugin that writes those times |
-| `suite/routes.py` | Route shapes learned from traffic, for a suite with no API description |
-| `suite/items.py` | The items of every test, read from that recording alone |
-| `suite/pick.py` | `reduce`: the smallest cover or a budget pick from that recording |
-| `coverage/jacoco.py` | The JaCoCo agent in the server, its dumps and the counting |
-| `coverage/code.py` | The code coverage of recordings, plans and benchmark runs |
-| `select/selection.py` | The selectors: random, by coverage at a budget, and the smallest cover |
-| `select/solver_constraints.py` | The constraints of the selection programs: coverage, budget and prerequisites |
-| `select/solver_results.py` | A cover with its lower bound, and the errors for a timeout or a budget that is too small |
-| `select/baselines.py` | The baselines: Random, Greedy and FAST++ |
-| `select/tied.py` | The tied picks: other suites that are exactly as good as Selected |
-| `select/named.py` | The regression suite and the smoke suite |
-| `select/selection_comparison.py` | Selected against the baselines on a recording, and the report |
-| `select/removal.py` | Removal of whole tests under a request budget, scored by request cases |
-| `cases/` | Request cases, where their values came from, and the cases one recording loses against another |
-| `labels/labels.py` | The labels file: one hand label per test, and the distinct fault a test shows |
-| `labels/known_bug_retention.py` | The labelled faults each saved version of a Select run keeps, and the report |
-| `merge/merger.py` | The Merge step |
-| `merge/merge_and_plan.py` | Runs Merge or Plan on a recording and writes the folder Bench reads |
-| `bench/versions.py` | The versions of a suite: Original, Select, and Select + Merge |
-| `bench/benchmark.py` | The benchmark and its report |
-| `repair/loop.py` | The loop that adds dropped tests back until a red kept test is green |
-| `repair/runner.py` | Runs a list with the suite's own runner and reads its JUnit report |
-| `repair/suite_repair.py` | `repair`: the picked list alone, the loop and the check of the repaired list |
-| `support/` | The Java helpers the tool compiles next to a project |
-
-## Checks
-
-```bash
-uv run ruff check src tests
-uv run ruff format --check src tests
-uv run basedpyright
-uv run pytest
-```
+| [Boundary values](boundary.md) | Where the edges of a request value come from |
+| [Contributor guide](contributors.md) | Code map and development checks |

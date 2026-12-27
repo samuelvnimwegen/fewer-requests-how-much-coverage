@@ -1,6 +1,6 @@
 # Java suites and thesis subjects
 
-Use this page for the Java projects run by `lesstests record`. For your own REST API suite, follow the [quick start](quick-start.md). It only needs Python.
+Use this page for the Java projects run by `lesstests record`. For your own project see [JUnit, TestNG and Spring](jvm.md) or [choose another runner](README.md#what-do-you-use).
 
 See [the full run](commands.md#a-full-run) for the commands after setup.
 
@@ -38,7 +38,7 @@ flowchart LR
 
 ## What to install
 
-* Python 3.12 with [uv](https://docs.astral.sh/uv/)
+* Python 3.12 or newer with [uv](https://docs.astral.sh/uv/)
 * Java 21 and Maven
 * Docker
 * Java 25, only for Fineract

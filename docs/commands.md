@@ -956,7 +956,7 @@ so you give the list to the runner each time. In the JavaScript command `tests` 
 | Maven | `mvn test -Dtest="$(paste -sd, run/checked/repaired.txt)"`, with several modules [add one option](jvm.md#check-the-pick) |
 | Gradle | `LESSTESTS_TESTS="$PWD/run/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks` |
 | Postman | [Export a smaller collection](postman.md#check-the-pick-and-export-it) and run that with Newman |
-| Other runners | The command stands below the check of the pick in [your guide](README.md) |
+| Other runners | The command stands below the check of the pick in [your guide](README.md#what-do-you-use) |
 
 **In a CI job.** Run the list on each push and the full suite at night and before a release.
 Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.

@@ -169,7 +169,7 @@ For Rails tests that call the application directly, see [Minitest and RSpec](rai
 ## Recording a pytest suite
 
 See [pytest with a local server or an in-process client](pytest.md).
-For other runners, [choose a guide](README.md).
+For other runners, [choose a guide](README.md#what-do-you-use).
 
 ## Parallel recording
 

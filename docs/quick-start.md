@@ -60,7 +60,7 @@ your project root. Open a terminal there. Activate your Python test environment.
 The wheel needs Python 3.12 or newer.
 For Node, create one with `uv venv` and activate it with `. .venv/bin/activate`.
 Run `uv pip install ./lesstests-*.whl` and check for `auto` and `daily` in
-`lesstests --help`. Continue with [your runner](../README.md).
+`lesstests --help`. Continue with [your runner](../README.md#what-do-you-use).
 
 ## Use your own API
 
