@@ -24,7 +24,6 @@ from lesstests.suite.rust import RustTests
 from lesstests.suite.watch import MARKS, Watch
 
 ORDER = [f"t.py::a{number}" for number in range(6)] + ["t.py::setup", "t.py::kept"]
-RUN = f"{sys.executable} {{script}} {{{{file}}}} {{{{report}}}}"
 # A short list fails as with a coverage limit. The whole list passes, so a search would find a way out.
 LIMIT = "\nif len(tests) < 5: print('Coverage is 41%'); sys.exit(1)\n"
 
@@ -40,7 +39,7 @@ def _script(folder: Path, before: str = "", after: str = "") -> str:
     head = "import os, sys\nfrom pathlib import Path\ntests = Path(sys.argv[1]).read_text().split()\n"
     tail = FAKE_RUNNER.replace('sys.exit(1 if "<failure/>" in "".join(cases) else 0)', "")
     (folder / "run.py").write_text(head + before + tail + after)
-    return RUN.format(script=folder / "run.py")
+    return f"{shlex.join([sys.executable, str(folder / 'run.py')])} {{file}} {{report}}"
 
 
 @pytest.mark.parametrize(

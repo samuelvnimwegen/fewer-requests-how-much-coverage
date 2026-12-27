@@ -141,6 +141,8 @@ def test_scalatest_windows_hold_the_fixture_and_the_calls_of_one_test(tmp_path: 
 def test_scalatest_command_attaches_an_agent_with_the_asm_of_the_scala_compiler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    if len(str(tmp_path).split()) > 1:
+        pytest.skip("sbt cannot load an agent from a temporary folder with a space")
     monkeypatch.setenv("COURSIER_CACHE", str(tmp_path / "v1"))
     folder = tmp_path / "run"
     command = ["watch", "--runner", "scalatest", "--in-process", "--out", str(folder)]

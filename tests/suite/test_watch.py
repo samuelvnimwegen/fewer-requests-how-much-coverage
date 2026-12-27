@@ -3,6 +3,7 @@ import base64
 import http.client
 import json
 import os
+import shlex
 import ssl
 import subprocess
 import sys
@@ -145,7 +146,8 @@ def test_an_exchange_that_comes_back_after_the_stop_is_dropped_quietly(api: Addr
 def test_a_watch_names_the_plugin_and_the_marks_file(api: Address, tmp_path: Path) -> None:
     """Requirement: The printed pytest arguments point into the run folder, and the plugin folder holds the plugin."""
     watch = Watch(Address("127.0.0.1", 0), api, tmp_path)
-    assert watch.pytest_arguments == f"-p lesstests_marks --lesstests-marks {tmp_path / 'marks.jsonl'}"
+    marks = shlex.quote(str(tmp_path / "marks.jsonl"))
+    assert watch.pytest_arguments == f"-p lesstests_marks --lesstests-marks {marks}"
     assert (Watch.plugin_folder() / "lesstests_marks.py").is_file()
 
 

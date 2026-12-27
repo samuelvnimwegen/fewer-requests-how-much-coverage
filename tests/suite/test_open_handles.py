@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -167,7 +168,7 @@ class PartRun:
         plan = {"version": 1, "recorded": 1, "sources": sources, "dropped": dropped}
         (self.folder / "picked").write_text(f"{self.part}\n" if mode == "--file" else DailyPlan.encode(plan))
         (self.folder / "preload.cjs").write_text(preload)
-        env = os.environ | {"NODE_OPTIONS": f"--require={self.folder / 'preload.cjs'}"}
+        env = os.environ | {"NODE_OPTIONS": f'--require="{self.folder / "preload.cjs"}"'}
         report = ["--report", "report.xml"] if mode == "--file" else []
         command = self.command(mode, "picked", *report, "--", *flags)
         return subprocess.run(command, cwd=self.folder, env=env, capture_output=True, text=True, timeout=20)
@@ -247,7 +248,7 @@ def test_repair_brings_back_the_test_that_stops_the_work(tmp_path: Path, runner:
     (tmp_path / "kept").write_text(f"{project.part}\n")
     # Otherwise a retry is red by itself.
     (tmp_path / "reduction.json").write_text(json.dumps({"retried": [project.part, project.closer]}))
-    run = " ".join(project.command("--file", "{file}", "--report", "{report}"))
+    run = f"{shlex.join(project.command())} --file {{file}} --report {{report}}"
     paths = [f"--{name}={tmp_path / name}" for name in ("order", "kept", "out")]
     main(["repair", *paths, f"--cwd={tmp_path}", f"--run={run}", "--ids=junit", "--repeats=1"])
     lists = [path.read_text().split() for path in (tmp_path / "out").glob("*.txt")]

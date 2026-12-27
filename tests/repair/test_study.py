@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -194,7 +195,7 @@ def test_the_repair_command_runs_the_suites_own_runner(tmp_path: Path, capsys: p
     (tmp_path / "fake_runner.py").write_text(FAKE_RUNNER)
     (tmp_path / "order.txt").write_text("\n".join(ORDER) + "\n")
     (tmp_path / "kept.txt").write_text("t.py::last\n\nt.py::needs_setup\n")
-    command = f"{sys.executable} {tmp_path / 'fake_runner.py'} {{file}} {{report}}"
+    command = f"{shlex.join([sys.executable, str(tmp_path / 'fake_runner.py')])} {{file}} {{report}}"
     args = ["repair", "--order", str(tmp_path / "order.txt"), "--kept", str(tmp_path / "kept.txt")]
     cli.main([*args, "--out", str(tmp_path / "out"), "--run", command, "--scope", r"^(.*)::"])
     assert (tmp_path / "out" / "repaired.txt").read_text() == "t.py::setup\nt.py::needs_setup\nt.py::last\n"
