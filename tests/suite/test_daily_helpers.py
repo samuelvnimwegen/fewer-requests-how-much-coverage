@@ -1,3 +1,4 @@
+import hashlib
 import warnings
 from pathlib import Path
 
@@ -95,3 +96,18 @@ def test_warnings_of_the_project_do_not_change_the_hash(tmp_path: Path) -> None:
     with warnings.catch_warnings(action="error"):
         strict = _hash(tmp_path, "e2e/test_api.py")
     assert strict is not None and strict == _hash(tmp_path, "e2e/test_api.py")
+
+
+def test_a_shared_helper_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    names = [f"tests/test_{i}.py" for i in range(5)]
+    _write(tmp_path, dict.fromkeys(names, "import test_common") | {"tests/test_common.py": "x = 1"})
+    tests = {tmp_path / name for name in names}
+    alone = [PytestSources(tmp_path, tests).digest(test) for test in sorted(tests)]
+    reads = []
+    real = hashlib.file_digest
+    monkeypatch.setattr(hashlib, "file_digest", lambda file, name: reads.append(file.name) or real(file, name))
+
+    sources = PytestSources(tmp_path, tests)
+
+    assert [sources.digest(test) for test in sorted(tests)] == alone
+    assert reads.count(str(tmp_path / "tests/test_common.py")) == 1
