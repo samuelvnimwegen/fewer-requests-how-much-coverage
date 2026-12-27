@@ -105,7 +105,7 @@ class DailySuite:
             name: hashlib.sha256((self.root / name).read_bytes()).hexdigest() for name in ("b.test.js", "c.test.js")
         }
         sources = {self.copy: digests["b.test.js"], self.own: digests["b.test.js"], self.owner: digests["c.test.js"]}
-        opened = {"helper.js": OpenedFiles.digest(self.root, "helper.js")}
+        opened = {name: OpenedFiles.digest(self.root, name) for name in ("helper.js", OpenedFiles.rule)}
         covers = {test: [self.owner] for test in dropped}
         plan = {"version": 1, "recorded": 1, "sources": sources, "opened": opened, "dropped": covers}
         return DailyPlan.encode(plan | more)

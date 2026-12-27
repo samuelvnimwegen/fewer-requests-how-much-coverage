@@ -12,7 +12,7 @@ import pytest
 from lesstests import cli
 from lesstests.suite.daily_jvm import DailyJvm
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles, PytestSources
 from lesstests.suite.rotation import Rotation
 from lesstests.suite.watch import Watch
 
@@ -76,7 +76,8 @@ def test_node_follows_the_table(tmp_path: Path) -> None:
 const plan = JSON.parse(require("node:fs").readFileSync(process.env.LESSTESTS_DAILY));
 console.log("due", JSON.stringify(Object.keys(plan.due)), "out", Object.keys(plan.dropped).length);
 """)
-    _save(tmp_path / "daily.json", "mocha#test%2Fapi.js/kept", list(TURNS), "a" * 64)
+    opened = {OpenedFiles.rule: OpenedFiles.digest(tmp_path, OpenedFiles.rule)}
+    _save(tmp_path / "daily.json", "mocha#test%2Fapi.js/kept", list(TURNS), "a" * 64, opened=opened)
     command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
     found = {test: [] for test in TURNS}
     for day in WEEK:

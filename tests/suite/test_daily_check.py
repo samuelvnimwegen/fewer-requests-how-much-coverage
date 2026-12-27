@@ -7,6 +7,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 
 KEPT = "test_owner.py::test_kept"
 COPIES = [f"test_{i}.py::test_copy[{i}]" for i in range(4)]
@@ -102,6 +103,8 @@ def test_preserves_runner_file_names(project: Path, capsys: pytest.CaptureFixtur
     plan = json.loads(project.read_text())
     plan["sources"] = {prefix + "one": DIGEST, prefix + "two": DIGEST}
     plan["dropped"] = {prefix + "two": [prefix + "one"]}
+    if prefix.startswith(("jest", "vitest", "mocha")):
+        plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(".", OpenedFiles.rule)}
     project.write_text(DailyPlan.encode(plan))
     assert "0 of 1" in _check(capsys, 0)
     file.write_bytes(b"edited")

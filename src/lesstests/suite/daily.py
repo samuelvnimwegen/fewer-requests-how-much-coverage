@@ -6,9 +6,11 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import unquote
 
 from lesstests.privacy import private_file
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
 if TYPE_CHECKING:
@@ -145,6 +147,12 @@ class DailyPick:
             test: value if isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) else None
             for test, value in sources.items()
         }
+        if OpenedFiles.rule in self.opened and not any(self.sources.values()):
+            files = sorted({unquote(test.partition("#")[2].split("/")[0]) for test in self.sources})
+            raise ValueError(
+                "No test can stay out, since each test file has an import that lesstests cannot follow, such as "
+                f"require(name) or an alias of the settings. Write its path out. Files: {', '.join(files[:5])}"
+            )
         if not any(self.sources.values()):
             raise ValueError("Record again with LESSTESTS_SOURCES=1 using a supported runner.")
         if not kept or set(kept).difference(self.sources):
