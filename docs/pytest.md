@@ -15,6 +15,12 @@ your client reads. For a stateful API, add [a reset command](commands.md#auto).
 lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests
 ```
 
+Then [run the finished list](commands.md#run-the-finished-list) with pytest 8.2 or newer, also in a CI job.
+
+```bash
+python -m pytest @run/checked/repaired.txt
+```
+
 **Every push**. Instead start with [the daily recipe](daily.md#make-the-plan-locally).
 It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that variable
 on pytest and pass the folder from `reduce` to `daily --pick`.
@@ -66,6 +72,8 @@ lesstests reduce --recording run/suite.jsonl --out pick
 
 This writes the joined layout directly. You can also put the plugin folder on `PYTHONPATH` and
 use `-p lesstests_marks` in the suite's environment. Keep the whole plugin folder together.
+The suite's environment needs Python 3.10 or newer. I checked it with Python 3.10 to 3.14, pytest 7.0 to 9.2,
+pytest-xdist 2.5 to 3.9 and pytest-asyncio 0.18 to 1.5.
 Use a fresh output file and keep it private. URLs and bodies can hold secrets.
 If a test starts another pytest process, record that child suite separately with the plugin.
 

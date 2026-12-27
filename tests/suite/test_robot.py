@@ -26,7 +26,9 @@ def test_literal_name_and_retry_outcome(tmp_path: Path) -> None:
     cases.finish(0, report)
     (row,) = ElementTree.parse(report).getroot().findall("testcase")
     assert row.attrib == {"classname": "robot/tests/pets.robot", "name": "Account *"}
-    assert not list(row)
+
+    # Repair counts this as red, unless the full run needed a retry too.
+    assert [child.tag for child in row] == ["flakyFailure"]
 
 
 def test_folder_suites_are_selected_without_the_all_tests_of_robot_6_1() -> None:

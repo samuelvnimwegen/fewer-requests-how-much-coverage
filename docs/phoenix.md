@@ -22,6 +22,12 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
   --run 'python -m lesstests.suite.elixir --file {file} --report {report}'
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.elixir --file checked/repaired.txt --report report.xml
+```
+
 The recorder sets one case at a time and seed zero. A call needs the owner
 set in the test process. A request from another process or from a
 test without the line, or an unfinished request, invalidates the run. An exception that leaves

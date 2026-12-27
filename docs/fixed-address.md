@@ -23,7 +23,7 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | aiohttp | The same variables work only if the session trusts the environment with `trust_env=True`. |
 | WebSocket in Python | `websockets` 17.4 and `websocket-client` 1.9.2 use the variables above. aiohttp 3.14.5 needs `trust_env=True` and also `ws_proxy=http://127.0.0.1:7700`. |
 | Tornado 6.6.2 | Its HTTP client and its `websocket_connect` ignore the variables. For a server in the test process use [`--in-process`](pytest.md). Otherwise change the address in the tests. |
-| Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. |
+| Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. Node then prints a warning. If a test compares the error output, also set `NODE_OPTIONS=--disable-warning=UNDICI-EHPA`. |
 | WebSocket in Node 22.23.5, `ws` 7 and 8, socket.io 4 | Node's own `WebSocket` needs `NODE_USE_ENV_PROXY=1`. The packages also need [a small file](#websocket-packages-on-node). |
 | Rust reqwest 0.12.23 | Use the variables above with system proxy support enabled. Clear any conflicting `HTTP_PROXY`. |
 | Java HttpClient, HttpURLConnection and OkHttp | Use `-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts=` in the test JVM. The last option clears the local bypass. |
@@ -63,6 +63,8 @@ lesstests watch --listen 7700 --upstream any-local --out run
 any HTTP service on loopback through the proxy. The listener and destinations
 must use `127.0.0.0/8`, `::1` or `localhost` (always treated as `127.0.0.1`).
 Other host names, remote addresses and requests back to the proxy are refused.
+A request whose `Host` header differs from its address gets a 403. A relay that copies
+this header can cause that too. Run such tests without the proxy.
 
 The client must send a full HTTP URL or use CONNECT followed by plain HTTP.
 Calling the proxy directly with just a path gives it no destination.

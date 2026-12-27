@@ -499,7 +499,7 @@ class WatchCommand:
         if args.service and (args.workers is not None or args.in_process):
             raise SystemExit("Use --service without --workers or --in-process.")
         if args.in_process:
-            from lesstests.suite.jvm import Listener
+            from lesstests.suite.jvm import Listener, MavenAgent
 
             proxy_options = (args.listen, args.upstream, args.upstream_ca, args.control, args.workers, args.url_env)
             jvm = ("junit", "testng", "scalatest")
@@ -510,7 +510,7 @@ class WatchCommand:
             if args.runner == "scalatest":
                 print(self._sbt(folder, "=calls"), flush=True)
                 return
-            self._show_builds(folder, shlex.quote(f'-DargLine=-javaagent:"{folder / "lesstests.jar"}"'))
+            self._show_builds(folder, *map(shlex.quote, MavenAgent(folder / "lesstests.jar").add([])))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")
@@ -834,7 +834,7 @@ class JoinCommand:
             print("No HTTP requests recorded.", self._advice(args.run / "lesstests.jar"), file=sys.stderr)
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
-        for notice in join.websocket_notices(recording):
+        for notice in join.notices(recording):
             print(notice)
         if join.retried:
             print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
@@ -1179,6 +1179,11 @@ class GapsCommand:
         except (KeyError, TypeError) as error:
             raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         path = OpenApiRoutes.source(args.openapi, args.recording)
+        if not path.exists():
+            raise ValueError(
+                f"No API description at {path}. Give --openapi an OpenAPI file from the project, "
+                "or http://127.0.0.1:PORT/openapi.json of the running API."
+            )
         routes = OpenApiRoutes.load(path, recording.calls, args.base_path, with_sources=True)
         GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
 
@@ -1432,12 +1437,15 @@ class DailyCommand:
         if args.rotate is not None and args.rotate < 2:
             raise ValueError("--rotate needs at least 2 workdays. With 1 every test runs each time.")
         from lesstests.suite.daily import DailyPick
+        from lesstests.suite.daily_plan import DailyPlan
 
         pick = args.pick or args.kept.parent
         if not args.pick and args.kept.resolve() == (args.run / "checked/repaired.txt").resolve():
             pick = args.run / "pick"
         plan = DailyPick(args.run, RepairCommand.ids(args.kept), pick)
         plan.save(args.out, args.rotate)
+        if always := DailyPlan.always(plan.sources):
+            print(always)
         if not plan.dropped:
             print("This plan leaves out no tests. Run the full suite until it changes.")
             return

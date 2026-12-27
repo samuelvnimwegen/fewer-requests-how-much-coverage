@@ -10,7 +10,7 @@ import pytest
 from java_harness import JavaHarness
 
 from lesstests import cli
-from lesstests.suite.jvm import SUPPORT, Listener
+from lesstests.suite.jvm import SUPPORT, Listener, MavenAgent
 from lesstests.suite.watch import SuiteJoin, Watch
 
 
@@ -20,8 +20,9 @@ def test_listener_uses_the_cache_and_packages_just_its_own_classes(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "gradle"))
-    with pytest.raises(ValueError, match="--classpath"):
+    with pytest.raises(ValueError, match="--classpath") as missing:
         Listener(framework).classpath()
+    assert ("junit-vintage-engine" in str(missing.value)) == (framework == "junit")
     if framework == "junit":
         jar = tmp_path / ".m2/repository/org/junit/platform/junit-platform-launcher/1.10/launcher.jar"
         service, name = "org.junit.platform.launcher.TestExecutionListener", "JUnitMarks"
@@ -157,13 +158,39 @@ def test_spring_command_needs_no_proxy_and_keeps_old_exchanges(
         "$lesstests_code)",
     ]
     assert f"LESSTESTS_MARKS={folder / 'marks.jsonl'}" in args
-    assert "-javaagent:" in " ".join(args)
+    agent = f'-javaagent:"{folder / "lesstests.jar"}"'
+    assert {f"-Dmaven.surefire.debug={agent}", f"-Dmaven.failsafe.debug={agent}"} < set(args)
+    assert "argLine" not in " ".join(args)
     exchanges = folder / "exchanges.jsonl"
     exchanges.write_text("previous")
     with pytest.raises(SystemExit):
         cli.main(command)
     assert "fresh run folder" in capsys.readouterr().err
     assert exchanges.read_text() == "previous"
+
+
+def test_agent_goes_through_arg_line_when_the_pom_has_its_own_debug_option(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "api").mkdir()
+    (tmp_path / "api/pom.xml").write_text("<debugForkedProcess>${debug}</debugForkedProcess>")
+    agent = MavenAgent(tmp_path / "run it/lesstests.jar")
+    option = f'-javaagent:"{tmp_path / "run it/lesstests.jar"}"'
+    assert agent.add(["mvn", "test"]) == ["mvn", "test", f"-DargLine={option}"]
+    assert agent.add(["mvn", "-DargLine=-Xmx1g", "test"]) == ["mvn", f"-DargLine=-Xmx1g {option}", "test"]
+
+
+@pytest.mark.parametrize(
+    "given", [["-Dmaven.surefire.debug"], ["-Dmaven.failsafe.debug=-Xint"], ["-D", "maven.surefire.debug=true"]]
+)
+def test_a_debug_option_in_the_command_stops_the_recording(given: list[str], tmp_path: Path) -> None:
+    from lesstests.suite.runners import suite_for
+
+    suite = suite_for(["mvn", "test", *given], "junit", "spring.jar")
+    with pytest.raises(ValueError, match=r"Leave out -Dmaven\.\w+\.debug"):
+        suite.recording(tmp_path / "run", {}, in_process=True)
+    assert not (tmp_path / "run").exists()
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")

@@ -2,6 +2,7 @@ const test = require("node:test");
 const { registerHooks } = require("node:module");
 const { pathToFileURL } = require("node:url");
 const { AsyncLocalStorage } = require("node:async_hooks");
+const net = require("node:net");
 const path = require("node:path");
 const Marks = require("./marks.cjs");
 const later = setTimeout;
@@ -22,6 +23,19 @@ for (const id of marks.pick || []) {
     selected.add(parts.join("/"));
     parts.pop();
   }
+}
+
+// The requests of a picked list that still wait for their answer or its body.
+const requests = new Set();
+if (marks.pick) {
+  const { subscribe } = require("node:diagnostics_channel");
+  subscribe("http.client.request.created", ({ request }) => {
+    requests.add(request);
+    request.once("close", () => requests.delete(request));
+  });
+  // An open WebSocket is a connection and no request.
+  subscribe("undici:request:create", ({ request }) => request.upgrade || requests.add(request));
+  for (const end of ["trailers", "error"]) subscribe("undici:request:" + end, ({ request }) => requests.delete(request));
 }
 
 function reject(message) {
@@ -93,14 +107,24 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
   let cleanupFailed = false;
   const reported = new Set();
 
-  // A part can leave out the hook that closes a connection, and then Node waits forever. This timer keeps
-  // nothing alive, so it only fires in that case.
-  const leave = () => marks.pick && later(() => {
-    if (complete) return;
-    if (!invalid && (stack.length > 1 || root.children.length)) return leave();
-    try { finish(); } catch (error) { console.error(error); }
-    process.stdout.write("", () => process.stderr.write("", () => process.exit()));
+  // A part can leave out the hook that closes a connection, and then Node waits forever. A second after the last
+  // hook, open connections stop keeping Node alive. All other work and open requests still do, so a late failure counts.
+  const release = () => later(() => {
+    const idle = !requests.size && (invalid || stack.length === 1 && !root.children.length);
+    // A child process also has sockets, but without an address. Their last output must still arrive.
+    // Node may drop this private function one day. Then an open connection makes the run wait.
+    const handles = idle && process._getActiveHandles?.() || [];
+    const open = handles.filter(item => item instanceof net.Server || item.remoteAddress);
+    for (const item of open) item.unref();
+    // Node itself lets go of an idle HTTP connection. Any other client, such as a database, can still get an answer.
+    const client = open.some(item => !(item instanceof net.Server || item.server));
+    const reason = `The picked tests of ${path.relative(process.cwd(), file)} leave a ${client ? "client connection" : "server"} open.`;
+    if (client) invalid ??= Error(reason + " A late answer could still fail a test, so this run does not count.");
+    else if (open.length && !told) console.error(reason + " Node does not wait for it.");
+    told ||= open.length;
+    release();
   }, 1000).unref();
+  let told = 0;
 
   // A file hook can fail without a matching test:complete.
   stream.on("test:fail", data => {
@@ -108,7 +132,8 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     cleanupFailed = true;
     process.exitCode = 1;
     console.error(data.name, data.details.error);
-    leave();
+    // Then Node skips the last hook.
+    if (marks.pick) release();
   });
   stream.on("test:dequeue", data => {
     const item = stack.at(-1).children.shift();
@@ -145,23 +170,22 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
       marks.end(item, skipped ? "skipped" : failed ? "failed" : "passed");
     }
   });
-  function finish() {
+  stream.on("end", () => {
     if (invalid || stack.length !== 1 || root.children.length) throw invalid || Error("Incomplete node:test run");
     marks.leave(root, cleanupFailed);
     marks.write();
     complete = true;
-  }
-  stream.on("end", () => complete || finish());
+  });
   stream.resume();
   // A file can await test() at the top level. Load it before Node defers execution until all files load.
   try {
     if (!marks.pick || selected.has(root.id)) await import(pathToFileURL(file));
     // The last hook of the file runs after its tests and other hooks.
-    if (marks.pick) test.after(leave);
+    if (marks.pick) test.after(() => { release(); });
   } catch (error) {
     invalid = error;
     console.error(error);
     process.exitCode = 2;
-    leave();
+    if (marks.pick) release();
   }
 } });

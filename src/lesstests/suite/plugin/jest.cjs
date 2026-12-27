@@ -1,5 +1,8 @@
 const Marks = require("./marks.cjs");
+const connections = require("./connections.cjs");
 const node = require(require.resolve("jest-environment-node", { paths: [process.cwd()] }));
+
+connections.guard();
 
 // Jest 27 exports the class itself.
 module.exports = class extends (node.TestEnvironment ?? node) {
@@ -12,6 +15,16 @@ module.exports = class extends (node.TestEnvironment ?? node) {
     this.file = context.testPath;
     // Two projects can run one file with the same titles, which looks like a retry in the marks.
     if (config.globalConfig?.projects.length > 1) this.marks.project = config.projectConfig.id;
+  }
+
+  async setup() {
+    connections.hold();
+    await super.setup();
+  }
+
+  async teardown() {
+    await super.teardown();
+    connections.release();
   }
 
   collect(suite, titles) {

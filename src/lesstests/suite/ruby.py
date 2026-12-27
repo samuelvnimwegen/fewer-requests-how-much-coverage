@@ -114,7 +114,7 @@ class RailsTests:
                 "Rails ran a different list or order. Check files and test discovery. "
                 "Record again if the tests changed."
             )
-        JUnitReport(report).write((mark.test, mark.outcome) for mark in join.marks)
+        JUnitReport(report).write(((mark.test, mark.outcome) for mark in join.marks), join.again)
         return code
 
 

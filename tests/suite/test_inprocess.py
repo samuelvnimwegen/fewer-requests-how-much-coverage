@@ -1043,6 +1043,32 @@ def test_twice():
     assert suite.unanswered == 1
 
 
+def test_standalone_plugin_needs_nothing_newer_than_python_3_10(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A suite with its own environment can use an older Python than lesstests."""
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    (tmp_path / "old.py").write_text("""
+import datetime, hashlib, sys, warnings
+import pytest
+
+class OldWarnings(warnings.catch_warnings):
+    def __init__(self, *, record=False, module=None):
+        super().__init__(record=record, module=module)
+
+sys.modules["tomllib"] = None
+del hashlib.file_digest, datetime.UTC
+warnings.catch_warnings = OldWarnings
+import lesstests.suite.plugin.daily
+""")
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_api.py").write_text(SUITE)
+    result = _pytest(tmp_path, "-p", "old", "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl")
+    assert result.returncode == 0, result.stdout + result.stderr
+    head = json.loads((tmp_path / "suite.jsonl").read_text().splitlines()[0])
+    assert all(head["sources"].values())
+
+
 def test_standalone_httpx_plugin_carries_coding_labels_without_headers(tmp_path: Path) -> None:
     fake = HTTPX.replace("status_code=201,", "status_code=201, headers={'Content-Encoding': 'BR'},")
     suite = SUITE.replace("method=method, url=url", "method=method, url=url, headers={'Content-Encoding':'deflate'}")
@@ -1054,6 +1080,23 @@ def test_standalone_httpx_plugin_carries_coding_labels_without_headers(tmp_path:
     calls = SuiteRecording.load(suite_file).calls
     assert calls and all(c.codings == ("deflate", "br" if c.status else "") for c in calls)
     assert "Content-Encoding" not in suite_file.read_text()
+
+
+def test_workers_record_without_items_on_the_controller(tmp_path: Path) -> None:
+    """Before pytest 8 only a session that collects tests itself has items."""
+    (tmp_path / "httpx.py").write_text(HTTPX)
+    (tmp_path / "test_api.py").write_text(SUITE)
+    (tmp_path / "conftest.py").write_text("""
+def pytest_sessionstart(session):
+    if not hasattr(session.config, "workerinput"):
+        del session.items
+""")
+    result = _pytest(tmp_path, "-p", "lesstests_marks", "--lesstests-in-process", "suite.jsonl", "-n", "2")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert SuiteRecording.load(tmp_path / "suite.jsonl").outcomes.keys() == {
+        "test_api.py::test_a",
+        "test_api.py::test_b",
+    }
 
 
 @pytest.mark.parametrize("case", ["one", "two", "missing", "broken", "off"])

@@ -19,6 +19,7 @@ from lesstests.suite.routes import RouteShapes
 
 MISSING = "no usable report"
 STOPPED = "error or skip"
+SILENT = "no request arrived"
 
 
 @dataclass
@@ -101,7 +102,8 @@ class Looks:
             raise ValueError("looks cannot replay an incomplete upload.")
         if any(call.status == 101 for call in self.recording.calls):
             raise ValueError("looks cannot replay a WebSocket.")
-        if any(call.status is None for call in self.recording.calls):
+        unanswered = {call.test for call in self.recording.calls if call.status is None}
+        if unanswered and unanswered.issuperset(call.test for call in self.recording.calls):
             raise ValueError("looks cannot replay a request without an answer.")
         if any(call.service for call in self.recording.calls):
             raise ValueError("The looks replay accepts only a single API without named services.")
@@ -118,17 +120,27 @@ class Looks:
             limit = self.runner.max_runs
             ready: deque[Evidence] = deque()
             sizes: dict[tuple[str, str, bytes], int] = {}
+            outcomes: set[str] = set()
+            tried = 0
             for row in rows:
                 if row.test in self.recording.incomplete_requests:
                     row.reason = "incomplete request"
+                    continue
+                if row.test in unanswered:
+                    row.reason = "request without an answer"
+                    continue
+                if row.test in self.recording.mixed_rows:
+                    row.reason = "data rows mixed by a retry"
                     continue
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:
                     row.reason = "did not pass" if calls else "no requests"
                     continue
+                # Five tests without any request show that the suite does not use the given address.
+                astray = tried >= 5 and outcomes == {SILENT}
                 # Reserve a first edit for every test that passes both controls.
-                if limit is not None and self.runner.runs + 3 + len(ready) > limit:
-                    row.reason = "run limit"
+                if astray or limit is not None and self.runner.runs + 3 + len(ready) > limit:
+                    row.reason = "not tried" if astray else "run limit"
                     # The count depends on the method, coding and answer bytes. No edit will run for these tests.
                     for call in calls:
                         key = call.method, call.codings[1], call.answer_body
@@ -139,8 +151,10 @@ class Looks:
                 for index, call in enumerate(calls):
                     row.groups.extend(Probe.groups(index, shapes.operation(call), call))
                 row.groups = deque(sorted(row.groups, key=lambda group: group.late))
+                tried += 1
                 for _ in range(2):
                     outcome = self._run(row.test)
+                    outcomes.add(outcome)
                     if outcome != "passed":
                         row.reason = f"unchanged replay: {outcome}"
                         break
@@ -162,6 +176,8 @@ class Looks:
         self.replay.probe = probe
         red = self.runner([test])
         _, errors = self.replay.log.take()
+        if not (errors or probe or red is None or self.replay.diverged or self.replay.index):
+            return SILENT
         if errors or self.replay.diverged or (red is not None and self.replay.index != len(self.replay.calls)):
             return "replay diverged"
         if red is None:
@@ -199,6 +215,14 @@ class Looks:
         print(f"Read {out / 'looks.md'} for exclusions and changes that could not be judged.")
         doc.text(summary)
         doc.text(coverage)
+        astray = not tested and excluded[f"unchanged replay: {SILENT}"]
+        if astray:
+            line = (
+                f"No request arrived at the address in {self.variable}. Let the tests read it for every call. "
+                "A suite that calls its app in process cannot use looks."
+            )
+            print(line)
+            doc.text(line)
         if stopped := sum(row.counts[STOPPED] for row in rows):
             line = f"{self._changes(stopped)} ended in an error or skip and could not be judged."
             print(line)
@@ -210,7 +234,7 @@ class Looks:
                 f"See the logs in {self.runner.folder}."
             )
             doc.text(warning)
-        if excluded["run limit"] or any(row.remaining and not row.reason for row in rows):
+        if not astray and (excluded["run limit"] or any(row.remaining and not row.reason for row in rows)):
             doc.text("Raise --max-runs and use a new output folder to try more changes.")
         if any(row.checks for row in rows):
             doc.text("Use reduce with --looks pointing to this looks.json to keep the observed checks.")

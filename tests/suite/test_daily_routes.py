@@ -131,3 +131,16 @@ def test_direct_sources_require_a_positive_recording_time(tmp_path: Path) -> Non
     layout.write_text(json.dumps({"tests": ["a"], "sources": {"a": "a" * 64}, "recorded": 0}))
     with pytest.raises(ValueError, match="Invalid in process sources"):
         DailyItems.direct(layout)
+
+
+def test_the_plan_names_files_whose_tests_always_run(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: a file without a hash costs its savings in the open, not under the word changed."""
+    marks = [json.loads(line) for line in Path("marks.jsonl").read_text().splitlines()]
+    marks[1] |= {"test": "jest#src%2Fapi.test.ts/second@1", "source": None}
+    Path("marks.jsonl").write_text("".join(json.dumps(mark) + "\n" for mark in marks))
+    main(["join", "--run", "."])
+    main(["reduce", "--recording", str(run), "--out", "pick"])
+    _daily("pick/cover.txt")
+    output = capsys.readouterr().out
+    assert "1 of 2 tests run every time" in output
+    assert "src/api.test.ts (1)" in output

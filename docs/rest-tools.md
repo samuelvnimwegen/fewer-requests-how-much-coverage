@@ -79,6 +79,12 @@ LESSTESTS_SOURCES=1 lesstests auto --upstream "$PORT" --url-env API --out run \
   -- python -m pytest tests
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with the same plugin.
+
+```sh
+API="http://127.0.0.1:$PORT" python -m pytest tests -p lesstests.suite.plugin.lesstests_select --lesstests-file run/checked/repaired.txt
+```
+
 Repeat the comparison after changing generator versions, strategies or the API.
 Keep running the full suite with fresh examples to explore new inputs.
 
@@ -191,4 +197,10 @@ lesstests join --run manual &&
 lesstests reduce --recording manual/suite.jsonl --out manual/pick &&
 lesstests repair --order manual/pick/order.txt --kept manual/pick/cover.txt \
   --out manual/checked --ids junit --run 'sh suite.sh {report} {tests}'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+sh suite.sh report.xml $(cat manual/checked/repaired.txt)
 ```

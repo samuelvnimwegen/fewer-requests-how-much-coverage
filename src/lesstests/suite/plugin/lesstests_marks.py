@@ -15,7 +15,6 @@ import re
 import stat
 import sys
 import time
-import tomllib
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -85,6 +84,14 @@ class HelperImports:
         map(re.compile, (rb"print\s+[^\s(=.,)\]:]", rb"except\s[^\n:(]*,", rb"\{\{", rb"\{%", rb"\r(?!\n)"))
     )
 
+    _makers = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
+    _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+    # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
+    _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
+    # Python 3.10 has no tomllib, and all versions have to give the same hash.
+    _scripts = re.compile(r"^\[(?:project|tool\.poetry)\.scripts\][^\n]*((?:\n(?!\s*\[)[^\n]*)*)", re.MULTILINE)
+    _start = re.compile(r"([A-Za-z_][\w./]*?)(?:\.py\b|:[A-Za-z_])")
+
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
         """Index the Python files and tell helpers from application code."""
         self.root, self.names, self.words = root, dict[str, set[Path]](), {""}
@@ -117,6 +124,34 @@ class HelperImports:
         named = re.compile(b"|".join(sorted(set(words))))
         users = {p for p in self.files - reached if named.search(p.read_bytes())}
         self.helpers = reached - (self._follow(users, reached - self.tests, code=True) - self.tests)
+        outside = self.helpers - self.tests
+        self.helpers -= self._follow(self._applications(outside), outside, code=True)
+
+    def _applications(self, helpers: set[Path]) -> set[Path]:
+        """Find the application in a project where only the tests import it and a server starts it by name.
+
+        Returns:
+            The files that make an application or that a start file names, without a possible stand in for a service.
+        """
+        beside, started = {p.parent for p in self.tests} - {self.root}, self._started()
+        own = {p for p in helpers if beside.isdisjoint(p.parents)}
+        own -= {p for p in own if self._stand_in.search(p.relative_to(self.root).as_posix().lower())}
+        return {p for p in own if p in started or self._makes(p.read_bytes())}
+
+    def _makes(self, source: bytes) -> bool:
+        if any(name.encode() in source for name in self._makers):
+            with contextlib.suppress(SyntaxError, ValueError, RecursionError):
+                calls = [node.func for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
+                return any(ast.unparse(call).endswith(self._makers) for call in calls)
+        return False
+
+    def _started(self) -> set[Path]:
+        files = [p for n in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(n) if p.is_file()]
+        texts = [p.read_text("utf-8", "replace") for p in files if not self._stand_in.search(p.name.lower())]
+        if (config := self.root / "pyproject.toml").is_file():
+            texts += self._scripts.findall(config.read_text("utf-8", "replace"))
+        names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
+        return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
 
     def of(self, inputs: set[Path]) -> set[Path]:
         """List what these files import, without application code.
@@ -303,6 +338,9 @@ class PytestSources:
                 continue
             try:
                 if name.endswith(".toml"):
+                    # Python 3.10 has no tomllib, and pytest answers for itself where this file runs as its plugin.
+                    import tomllib
+
                     table = tomllib.loads(path.read_text(encoding="utf-8"))
                     if name == "pyproject.toml":
                         table = table["tool"]
@@ -431,9 +469,11 @@ class PytestSources:
         if path not in self.hashes:
             if not path.resolve().is_relative_to(self.root) or not path.is_file():
                 raise ValueError("Expected a file inside the project.")
+            digest = hashlib.sha256()
             with path.open("rb") as file:
-                name = path.relative_to(self.root).as_posix().encode()
-                self.hashes[path] = name + b"\0" + hashlib.file_digest(file, "sha256").digest()
+                while part := file.read(1 << 20):
+                    digest.update(part)
+            self.hashes[path] = path.relative_to(self.root).as_posix().encode() + b"\0" + digest.digest()
         return self.hashes[path]
 
     def digest(self, path: Path) -> str | None:
@@ -457,7 +497,8 @@ class PytestSources:
                     inputs.add(conf)
             needed = common | self._dependencies(inputs, candidates)
             # Parsing repeats the warnings of the project's own code, which pytest can turn into errors.
-            with warnings.catch_warnings(action="ignore"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
                 self.helpers = self.helpers or HelperImports(self.root, self.tests, self.patterns)
                 if suite is None:
                     needed |= self.helpers.of(inputs)
@@ -470,6 +511,28 @@ class PytestSources:
             return digest.hexdigest()
         except (OSError, RuntimeError, ValueError):
             return None
+
+
+class PlainIds:
+    """Keeps the group that xdist before 3.9 adds to an id on its worker out of the recording."""
+
+    @staticmethod
+    def of(item: Any) -> str:
+        """Leave out the group, since pytest cannot select an id with it.
+
+        Returns:
+            The id of the test in a run without workers.
+        """
+        if "@" not in item.nodeid or not item.config.getoption("loadgroup", False):
+            return item.nodeid
+        plain = f"{item.parent.nodeid}::{item.name}"
+        return plain if item.nodeid.startswith(f"{plain}@") else item.nodeid
+
+    def pytest_runtestloop(self, session: Any) -> None:
+        """Rename the tests after xdist has shared out the groups and before the first test."""
+        for item in getattr(session, "items", []):
+            if (plain := self.of(item)) != item.nodeid:
+                item._nodeid = plain
 
 
 def sources(items: list[Any]) -> dict[str, str | None]:
@@ -487,7 +550,8 @@ def sources(items: list[Any]) -> dict[str, str | None]:
     for item in items:
         if item.path not in files:
             files[item.path] = inputs.digest(item.path)
-        found[item.nodeid] = files[item.path] if item.nodeid not in found else None
+        name = PlainIds.of(item)
+        found[name] = files[item.path] if name not in found else None
     return found
 
 
@@ -734,7 +798,7 @@ class WorkerLog:
             self.status.finish()
 
 
-class MarkWriter:
+class MarkWriter(PlainIds):
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
     def __init__(self, path: str, worker: str | None = None, opened: dict[str, str] | None = None) -> None:
@@ -761,7 +825,7 @@ class MarkWriter:
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
-        self._remaining = {item.nodeid for item in session.items}
+        self._remaining = {self.of(item) for item in session.items}
         self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:

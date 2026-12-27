@@ -24,8 +24,8 @@ class JvmFiles:
     _builds = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 
     _settings = re.compile(
-        r"(.*/)?(pom\.xml|(?!lesstests)[^/]*\.gradle(\.kts)?|gradle(-wrapper)?\.properties|[^/]*\.versions\.toml"
-        r"|(buildSrc|build-logic|\.mvn)/.*)"
+        r"(.*/)?(pom\.xml|(?!lesstests)[^/]*\.gradle(\.kts)?|(gradle(-wrapper)?|versions)\.properties"
+        r"|[^/]*(\.versions\.toml|\.lockfile)|gradle/verification-metadata\.xml|(buildSrc|build-logic|\.mvn)/.*)"
     )
     _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
 
@@ -193,6 +193,7 @@ class JvmFiles:
         """
         found: dict[str, str] = {}
         classes: dict[str, bytes] = {}
+        resources: dict[str, bytes] = {}
         places = [("", root) for root in self._roots()] + [(f"{name}//", self.project / name) for name in others]
         for prefix, place in places:
             files = {
@@ -210,11 +211,16 @@ class JvmFiles:
                 found[name] = hashlib.sha256((found[name] + digest).encode()).hexdigest() if name in found else digest
             for name, data in texts.items():
                 classes[name] = classes.get(name, b"") + data
+            for name, data in files.items():
+                # A testng.xml only lists its test classes.
+                if name not in texts and len(data) < 1 << 20 and b"<suite" not in data:
+                    resources[name] = resources.get(name, b"") + data
         found |= self.settings()
         tests = {self._family(name) for name, data in classes.items() if self._test.search(data)}
         names = {test.rpartition("//")[2].encode() for test in tests}
         used = set[bytes]()
-        for name, data in classes.items():
+        # A service file or spring.factories can name a class inside a test class.
+        for name, data in (resources | classes).items():
             # A suite only lists its test classes.
             if b"/Suite;" in data:
                 continue

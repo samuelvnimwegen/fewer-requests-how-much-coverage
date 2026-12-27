@@ -11,8 +11,8 @@ on the recording command first. See [daily plans and supported runners](daily.md
 ## What do you use?
 
 [Install the wheel in your project](quick-start.md#install-in-your-project).
-Use a fresh private folder for each run. If you have an OpenAPI file, start with
-`lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
+Use a fresh private folder for each run. If you have an OpenAPI file, add
+`--openapi openapi.json` to `auto` or `reduce`. The tool then guesses fewer routes.
 For FastAPI, you can save `/openapi.json` from your app first.
 
 Once the setup of your guide is done, [one `auto` command](commands.md#suite-wrappers)
@@ -21,8 +21,8 @@ can record, pick and check for most runners. The separate steps give you more co
 | What do you use? | First step | Guide |
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](pytest.md#local-http-server) |
-| FastAPI, Flask, Django or aiohttp with pytest | Use `auto --in-process` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
-| Tornado default client and test server with pytest | Use `auto --in-process` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| FastAPI, Flask, Django or aiohttp with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Tornado default client and test server with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](daily.md#direct-pytest-clients) or [one run](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](javascript.md#jest-and-supertest-in-one-process) |
 | Vitest, Mocha or node:test with Supertest and an app object | Use `auto --in-process` with your runner | [Vitest projects](javascript.md#vitest) or [other runners](javascript.md#a-server-in-the-test-process) |
 | Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](javascript.md#requests-sent-straight-to-a-handler) |

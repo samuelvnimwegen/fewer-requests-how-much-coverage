@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import numpy as np
 from scipy.optimize import Bounds, milp
@@ -206,6 +207,8 @@ class PickReport:
             doc.text(ReductionReport.websocket_notice(websockets))
         if recording.unseen_websockets:
             doc.text(ReductionReport.unseen_notice(len(recording.unseen_websockets)))
+        if recording.mixed_rows:
+            doc.text(ReductionReport.mixed_notice(len(recording.mixed_rows)))
         if self.picker.incomplete:
             tests = len(self.picker.incomplete) if recording.incomplete_requests else 0
             doc.text(ReductionReport.keep_notice(self.picker.traffic.incomplete_uploads.total(), tests))
@@ -403,7 +406,11 @@ class PickExplanation:
             ValueError: If the test id is missing or ambiguous.
         """
         recording = self.picker.recording
-        matches = [query] if query in recording.tests else [test for test in recording.tests if query in test]
+        matches = (
+            [query]
+            if query in recording.tests
+            else [test for test in recording.tests if query in test or query in unquote(test)]
+        )
         if not matches:
             raise ValueError("No test matches that id.")
         if len(matches) > 1:
@@ -436,6 +443,8 @@ class PickExplanation:
             print("Every pick keeps this test because it has an incomplete upload.")
         elif test in recording.unseen_websockets:
             print("Every pick keeps this test because it opened a WebSocket that went around the proxy.")
+        elif test in recording.mixed_rows:
+            print("Every pick keeps this test because a retry does not tell which data row sent a request.")
         elif test in self.picker.automatic:
             print("Every pick keeps this test because it opened a WebSocket.")
         for index, call in enumerate((c for c in calls if c.test == test), 1):

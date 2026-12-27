@@ -6,7 +6,7 @@ set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
 
 ## Jest and Supertest in one process
 
-Use this block with Jest 30, the default runner and a fresh app for every run.
+Use this block with Jest 29 or 30, the default runner and a fresh app for every run.
 Change the test path once. Run from the project root with the Python environment active.
 For a persistent database, add [a reset command](commands.md#repair) and reset before daily too.
 
@@ -29,7 +29,8 @@ exit code. If all tests finished and only tests failed, continue at `lesstests j
 The pick uses passing tests with requests. Discard an interrupted run.
 
 Use a new run folder and plan each time. On later pushes, set the three variables and run
-only the last line. Give it a test directory instead of one file if it should discover new files.
+only the last line. To run just the finished list, replace `--daily daily.json` there with `--file checked/repaired.txt`.
+Give the last line a test directory instead of one file if it should discover new files.
 Keep the same path for recording and daily. [Keep the run private](any-suite.md#keep-the-run-private).
 
 ## Choose where the server runs
@@ -294,9 +295,11 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 node "$JS" "$RUNNER" --file checked/repaired.txt
 ```
 
+The last line [runs the finished list](commands.md#run-the-finished-list), also in a CI job.
+
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
-* Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
+* Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Repair counts it as [red](commands.md#how-repair-works) if the full run did not need the retry. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Tests with the same title are told apart by their number, so record again after adding or moving one.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
 * Use Jest 30.2 or newer for a file with both `test.concurrent` and plain tests. Jest 30.0 and 30.1 run them at the same time, so `join` refuses the recording. Jest 29.7 works.

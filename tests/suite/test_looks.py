@@ -199,6 +199,23 @@ pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{ta
     assert rows["T#stable"]["untried"] == 1
 
 
+def test_a_suite_that_never_uses_the_address_stops_early(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: an in process suite hears why nothing was tried and does not use up the run limit."""
+    (tmp_path / "test_api.py").write_text("import pytest\n@pytest.mark.parametrize('n', range(8))\ndef test_a(n): pass")
+    tests = [f"test_api.py::test_a[{n}]" for n in range(8)]
+    path = tmp_path / "suite.jsonl"
+    calls = [Call(test, "GET", "/x", 200, answer_body=b'{"a":1}') for test in tests]
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls).save(path)
+    command = shlex.quote(sys.executable) + " -m pytest -q {tests} --junitxml={report}"
+    out = tmp_path / "out"
+    main(["looks", "--run", command, "--cwd", str(tmp_path), "--recording", str(path), "--out", str(out)])
+    output = capsys.readouterr().out
+    assert "5 runs" in output
+    assert "5 (unchanged replay: no request arrived), 3 (not tried)" in output
+    assert "No request arrived at the address in API_PORT." in output
+    assert "Raise --max-runs" not in (out / "looks.md").read_text()
+
+
 def test_compressed_empty_body_does_not_get_an_empty_body_edit() -> None:
     call = Call("one", "GET", "/x", 200, answer_body=gzip.compress(b""))
     assert [g.changes[0].change for g in Probe.groups(0, "GET /x", call)] == ["status"]
@@ -446,3 +463,30 @@ pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{ta
         pick = ["--looks", str(out / "looks.json"), "--out", str(tmp_path / "pick")]
         main(["reduce", "--recording", str(path), *pick])
         assert (tmp_path / "pick/cover.txt").read_text().split() == ["T#a", "T#b"]
+
+
+def test_a_request_without_an_answer_only_leaves_out_its_own_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: one lost answer does not stop the check of all other tests."""
+    (tmp_path / "test_api.py").write_text("""
+import json, os, urllib.request
+
+def test_one():
+    with urllib.request.urlopen(os.environ['BASE'] + '/x') as response:
+        assert json.load(response)['b'] == 2
+
+def test_lost():
+    pass
+""")
+    tests = ["test_api.py::test_one", "test_api.py::test_lost"]
+    calls = [Call(tests[0], "GET", "/x", 200, answer_body=b'{"b":2}'), Call(tests[1], "GET", "/slow", None)]
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls, unanswered=1).save(path)
+    command = shlex.quote(sys.executable) + " -m pytest -q {tests} --junitxml={report}"
+    options = ["--cwd", str(tmp_path), "--out", str(tmp_path / "out"), "--url-env", "BASE"]
+    main(["looks", "--run", command, "--recording", str(path), *options])
+    rows = json.loads((tmp_path / "out" / "looks.json").read_text())["tests"]
+    assert rows[tests[0]]["checks"]
+    assert rows[tests[1]]["reason"] == "request without an answer"
+    assert "Excluded 1 (request without an answer)." in capsys.readouterr().out

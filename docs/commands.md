@@ -534,6 +534,9 @@ Older versions refuse a recording with this field and ask for an update.
 A passing test in pytest or Node can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
 `unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
 
+A retried JUnit test can leave open [which data row sent a request](jvm.md#retries). `join` counts those requests in
+`mixed_rows`, with the same effect.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
@@ -541,7 +544,9 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 ## why
 
 `lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
-Give a full test id or a unique part. A folder uses `cover.txt` or the sole percentage list.
+After `auto` the folder is `--pick run/pick`.
+Give a full test id or a unique part. For JavaScript tests, part of the readable title works too.
+A folder uses `cover.txt` or the sole percentage list.
 Use `--pick pick/50.txt` to choose a percentage.
 Keep the original recording. For a single recording, `why` compares its SHA256 hash with the one in
 `reduction.json`. Even a change to line endings matters. Older picks without a hash still work with a warning.
@@ -777,6 +782,9 @@ lesstests looks --recording run/suite.jsonl --out observed \
 cat observed/looks.md
 ```
 
+A suite that calls its app in process, such as `TestClient`, `Supertest(app)` or MockMvc, cannot use `looks`,
+since its requests never reach the replay.
+
 The counter tests read the port from `API_PORT`. Use `--port-env NAME` for another name or
 `--url-env BASE_URL` for a full HTTP URL. The runner must use this address for every API call.
 Use the same `--run`, `--ids`, `--cwd`, `--timeout` and report options as [repair](#repair).
@@ -867,7 +875,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 
 ### How repair works
 
-1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks. For pytest and JVM tests, a test that passes only after a retry counts as red when the full run did not need that retry. If the full run needed one too, the test stays green with a warning.
+1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks. A test that passes only after a retry counts as red when the full run did not need that retry. If the full run needed one too, the test stays green with a warning. This works for pytest, Maven, Gradle and the helpers in these guides. With your own `--run` command the report has to show the earlier attempt.
 2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative. It repairs one red test at a time and only with tests that ran before it. If a fixed test makes a later test fail and only a dropped test in between would clean up, the list stays red and the exit code is 1. Add that test to the list by hand then.
 3. If an earlier repair added tests in this scope, it checks whether the red test now passes before adding more.
 4. If the list changed, it runs it `--repeats` times. Otherwise it reuses the first checks. Incomplete checks with no observed failure give an unverified verdict.
@@ -915,6 +923,29 @@ if the suite needs longer. A missing report without a timeout means you should c
 * A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
 * If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.
 * If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
+
+## Run the finished list
+
+`repaired.txt` holds one test id per line. After `auto` it is `run/checked/repaired.txt`. Your tests stay as they are,
+so you give the list to the runner each time. In the JavaScript command `tests` stands for the arguments of your own suite.
+
+| Runner | Command |
+|---|---|
+| pytest 8.2 or newer | `python -m pytest @run/checked/repaired.txt` |
+| Jest, Vitest, Mocha, `node:test`, Playwright | `node "$JS" "$RUNNER" --file run/checked/repaired.txt -- tests` with [these variables](javascript.md#check-the-pick) |
+| Maven | `mvn test -Dtest="$(paste -sd, run/checked/repaired.txt)"`, with several modules [add one option](jvm.md#check-the-pick) |
+| Gradle | `LESSTESTS_TESTS="$PWD/run/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks` |
+| Postman | [Export a smaller collection](postman.md#check-the-pick-and-export-it) and run that with Newman |
+| Other runners | The command stands below the check of the pick in [your guide](README.md#what-do-you-use) |
+
+**In a CI job.** Run the list on each push and the full suite at night and before a release.
+Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.
+Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
+lesstests for each command that starts with `python -m lesstests.suite` or uses `$JS`. For Gradle, commit `run/lesstests.gradle` too.
+For sbt, let the job build `lesstests.jar` with the `watch` command of [its guide](jvm.md#scalatest-with-sbt).
+
+A fixed list never runs a new test. For pytest, Jest, Vitest, Mocha, JUnit and TestNG use a
+[daily plan](daily.md), which does. With another runner, record again after you add, rename or move tests.
 
 ## boundary
 

@@ -15,6 +15,8 @@ set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
 Use a JDK from 11 onwards and a fresh run folder.
 Point the suite at the proxy port and start `watch`,
 with `testng` for TestNG 7 or `junit` for JUnit 5 and JUnit 4 through Vintage.
+For JUnit 4 add `org.junit.vintage:junit-vintage-engine` to the test classpath. In Gradle also add
+`org.junit.platform:junit-platform-launcher` and `useJUnitPlatform()`, then run the suite once.
 
 ```bash
 lesstests watch --runner junit --listen 7700 --upstream 7701 --out run
@@ -63,6 +65,10 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 mvn test -Dtest="$(paste -sd, checked/repaired.txt)"
 ```
 
+With several Maven modules, add `-Dsurefire.failIfNoSpecifiedTests=false` to both commands, since a module without a picked test fails otherwise.
+Copy the reports with `cp */target/surefire-reports/TEST-*.xml {reports}/`.
+See [where a CI job runs the finished list](commands.md#run-the-finished-list).
+
 The Gradle script uses `Class.method` filters and writes XML with method names in place of display names.
 
 ```bash
@@ -76,6 +82,20 @@ Spock features keep their full names, with all rows of a `where` block under one
 Custom display names can prevent a match. Check the report before trusting the pick.
 Repair counts a test as red when it [passes only on a retry](commands.md#how-repair-works)
 that the full run did not need. Turn retries off or run that test apart from the pick.
+
+### Retries
+
+Surefire `rerunFailingTestsCount` runs only the failed rows of a JUnit test again. The recording keeps the last
+attempt of every row. Two cases do not tell which row sent a request:
+
+* A test runs its rows at the same time. Run them one after another when you record.
+* An older development version of the listener made the recording. Record again.
+
+If such a test needed a retry, `join` names it and every pick keeps it.
+
+I checked this with JUnit 5.8, 5.14 and 6.1 and with Surefire 3.0 and 3.7. Surefire 3.0 can report the attempts in
+the wrong order, and then repair calls a retried test red. Surefire 2.22 does not run failed JUnit 5 tests again and
+cannot run JUnit 6. Gradle test-retry runs the whole method again.
 
 ### Java test server ports
 
@@ -138,8 +158,10 @@ lesstests watch --runner junit --in-process --out run
 
 This command exits after building a test agent and the listener in one jar.
 The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
-as well as the runner jars. Keep Surefire's default system class loader. If you already
-use `argLine`, add the printed `-javaagent` option to your existing options.
+as well as the runner jars. Keep Surefire's default system class loader. The agent goes in through
+`maven.surefire.debug` and `maven.failsafe.debug`, so the JVM options in your pom stay as they are, also with `@{argLine}`.
+Forks and time limits stay the same. Leave these two options out of your own command. If your pom sets
+`debugForkedProcess`, the agent goes in through `-DargLine`, and you then add it to an `argLine` in the pom yourself.
 The Gradle init script adds the agent to each test worker when the listener jar
 contains it. No project edit is needed with the default setup.
 
@@ -212,6 +234,13 @@ Repair starts the same agent without a recording. It leaves out every test that 
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'rm -f target/test-reports/*.xml; LESSTESTS_TESTS={file} JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
     sbt --server "set every fork := true" "testOnly *"; cp target/test-reports/TEST-*.xml {reports}/'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```bash
+LESSTESTS_TESTS="$PWD/checked/repaired.txt" JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
+    sbt --server "set every fork := true" "testOnly *"
 ```
 
 * A test starts before its `beforeEach`. Requests in `afterEach`, `beforeAll` and `afterAll` stay outside the tests.

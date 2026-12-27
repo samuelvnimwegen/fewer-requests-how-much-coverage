@@ -70,9 +70,6 @@ async function run(runner, args, workers) {
     return result.status ?? 1;
   }
 
-  // A file can close its database in an after hook. Jest and Mocha skip that hook when no test of the file
-  // runs, and then they wait for the open connection forever.
-  const quit = flag => (process.env.LESSTESTS_FILE || process.env.LESSTESTS_DAILY) && !args.includes(flag) ? [flag] : [];
   switch (runner) {
     case "bun": return require("./bun-run.cjs").run(args, results);
     case "deno": return require("./deno-run.cjs").run(args);
@@ -88,8 +85,7 @@ async function run(runner, args, workers) {
       return status;
     }
     case "jest": {
-      const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs"),
-        ...quit("--forceExit")];
+      const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
 
       // A minimum for the whole suite says nothing about a part of it.
       if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
@@ -144,7 +140,7 @@ async function run(runner, args, workers) {
     }
     case "mocha":
       // Mocha up to 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
-      return launch("mocha/bin/mocha", [...quit("--exit"), "--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
@@ -170,6 +166,8 @@ function results(marks) {
       const file = decodeURIComponent(row.test.split("#")[1].split("/")[0]);
       throw Error(`Jest ran ${file} in more than one project. Choose one with --selectProjects or --projects after --.`);
     }
+    const before = cases.get(row.test);
+    row.retried = !!before && (before.retried || before.outcome === "failed");
     cases.set(row.test, row);
   }
   return cases;
@@ -189,9 +187,9 @@ function report(cases, file, xml) {
     throw new Error("The runner did not report exactly the picked tests. Check the suite and runner options.");
   }
   if (!xml) return;
-  const rows = [...cases].map(([test, { outcome }]) => {
+  const rows = [...cases].map(([test, { outcome, retried }]) => {
     const [runner, name] = test.split("#");
-    const result = outcome === "passed" ? "" : outcome === "failed" ? "<failure/>" : "<skipped/>";
+    const result = outcome === "passed" ? (retried ? "<flakyFailure/>" : "") : outcome === "failed" ? "<failure/>" : "<skipped/>";
     return `<testcase classname="${runner}" name="${name}">${result}</testcase>`;
   });
   writePrivate(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");
@@ -380,6 +378,7 @@ async function main() {
       if (helpers) writePrivate(output, helpers.add(output));
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
+      if (failed) console.error("Some tests failed, but the recording is complete and lesstests join can read it.");
     }
     process.exitCode = status || Number(failed);
   } catch (error) {

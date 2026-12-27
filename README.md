@@ -1,14 +1,15 @@
 # Fewer Requests, How Much Coverage?
 
-[Choose your runner](#what-do-you-use) or try the [pytest quick start](docs/quick-start.md).
+[Try it with four tests](#try-it-with-four-tests) or [choose your runner](#what-do-you-use).
 
 `lesstests` records HTTP requests from REST API tests and chooses a smaller set
 of passing tests. It can run that set and restore tests it needs. It leaves
 your tests in place. **A pick can keep 100% of recorded traffic items and still miss bugs.**
-Two tests can get the same response and make different assertions.
+Two tests can get the same response and make different assertions. An item is one observed
+fact, such as a status on a route or a field in a response.
 
-Decide before recording. To try the tool **once**, stop after `auto`. For
-**every push**, set `LESSTESTS_SOURCES=1` on the recording command for a
+Use the smaller list **once**, or make a plan for **every push** that also runs new tests.
+If you are not sure, set `LESSTESTS_SOURCES=1` on the recording command. A plan needs it, and a
 [supported daily runner](docs/daily.md). Keep a full run at night.
 
 Already using 1.0.0? [Compare your old pick and upgrade](docs/upgrade.md).
@@ -18,7 +19,7 @@ Already using 1.0.0? [Compare your old pick and upgrade](docs/upgrade.md).
 Use [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer on Linux or macOS.
 Clone this repository and start at its root. This builds the wheel and copies
 [the example](examples/test_counter.py) into a new temporary folder.
-The original 1.0.0 release lacks `auto`.
+The original 1.0.0 release lacks `auto`. The example starts its own API on `COUNTER_PORT`.
 
 ```bash
 demo=$(mktemp -d) &&
@@ -41,11 +42,15 @@ Four tests make five requests. The pick keeps two tests. One needs an earlier
 increment, so repair restores it. The daily run should pass three tests and
 leave one out. Keep the run folder private. URLs and bodies can contain secrets.
 
+The smaller list is in `run/checked/repaired.txt`. With pytest 8.2 or newer you run it with
+`python -m pytest @run/checked/repaired.txt`. [Other runners](docs/commands.md#run-the-finished-list) have their own command.
+The [quick start](docs/quick-start.md) explains this example step by step.
+
 ## What do you use?
 
 [Install the wheel in your project](docs/quick-start.md#install-in-your-project).
-Use a fresh private folder for each run. If you have an OpenAPI file, start with
-`lesstests auto --openapi openapi.json` or `lesstests reduce --openapi openapi.json` to match routes.
+Use a fresh private folder for each run. If you have an OpenAPI file, add
+`--openapi openapi.json` to `auto` or `reduce`. The tool then guesses fewer routes.
 For FastAPI, you can save `/openapi.json` from your app first.
 
 Once the setup of your guide is done, [one `auto` command](docs/commands.md#suite-wrappers)
@@ -54,8 +59,8 @@ can record, pick and check for most runners. The separate steps give you more co
 | What do you use? | First step | Guide |
 |---|---|---|
 | pytest against a local HTTP server | `lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests` | [Client reads API_PORT or a URL](docs/pytest.md#local-http-server) |
-| FastAPI, Flask, Django or aiohttp with pytest | Use `auto --in-process` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
-| Tornado default client and test server with pytest | Use `auto --in-process` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| FastAPI, Flask, Django or aiohttp with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
+| Tornado default client and test server with pytest | `lesstests auto --in-process --out run --repair -- python -m pytest tests` | [Every push](docs/daily.md#direct-pytest-clients) or [one run](docs/pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server) |
 | Jest with Supertest(app) | Set `JS` and `RUNNER` in the linked block, then use `node "$JS" jest --in-process run -- tests/app.test.js` | [One block through daily](docs/javascript.md#jest-and-supertest-in-one-process) |
 | Vitest, Mocha or node:test with Supertest and an app object | Use `auto --in-process` with your runner | [Vitest projects](docs/javascript.md#vitest) or [other runners](docs/javascript.md#a-server-in-the-test-process) |
 | Direct Fetch handlers such as Hono | Wrap the handler with `LESSTESTS_FETCH` before recording in process | [Fetch handler setup](docs/javascript.md#requests-sent-straight-to-a-handler) |
@@ -97,8 +102,8 @@ headers. On one project in our tests, random lists of the same size found more
 planted faults on average than the pick. Run the full suite now and then,
 for example every night or before a release.
 
-If you ask for a percentage below the size of the full `cover`, the pick leaves
-recorded items out. There is no proof that such a short list finds more faults
+The default pick, `cover`, is the shortest list that keeps every item. If you ask
+for a percentage below its size, the pick leaves items out. There is no proof that such a short list finds more faults
 than a random list of the same size. Use `cover` if you can.
 
 ## Thesis

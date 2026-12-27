@@ -220,7 +220,7 @@ A 502 from the API is an answer. A 502 that the proxy sends because it could
 not reach the API is not. A file made by an older version can hold only a count
 of these calls. Record again to give them items.
 `gaps` gives no credit for a response, even a default one.
-`looks` cannot replay a recording with a request that has no answer.
+`looks` leaves out every test with a request that has no answer and names them in `looks.md`.
 If a test gives up on a call that the API still answers, the row can hold that answer as if the test had read it.
 
 The first four stand in for what RESTCov reads from an API description.
@@ -270,6 +270,8 @@ An operation is the method plus a route shape learned from the whole recording. 
 1. It is an integer (including negative numbers), a UUID or a token of ten or more ASCII letters, digits, hyphens or underscores with at least one letter and one digit. These three kinds have separate shapes, distinct from learned names.
 2. Its text occurred as a query value or JSON string value of at least three characters in a request or answer. This evidence does not count if the text occurs under three different prefixes that have the same learned shape.
 3. It shares an inner child with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`. The shared child must be a word. An id under both, as in `/pets/1/tags` and `/owners/2/pets`, does not count.
+   Neither does text that occurred as a value, as in `/jobs/DEFAULT/a` and `/triggers/DEFAULT/b` with `"group": "DEFAULT"` in an answer.
+   If no recorded value shows that, the two still count as one operation. Give `--openapi` to be sure.
 
 For rule 2, the tool groups integers, UUIDs and mixed tokens before it counts prefixes,
 but counts different names separately before replacing them with `{name}`.
@@ -357,6 +359,9 @@ links to other path definitions. The other items still come from the recording.
 ```bash
 lesstests gaps --recording run/suite.jsonl --openapi api.yaml
 ```
+
+`api.yaml` stands for the OpenAPI file of the project. Without one, use the URL of the running API or
+record a pytest suite [with `--openapi app`](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
 
 Check what the whole suite missed before choosing a smaller suite. The table
 counts documented items once per operation. The command creates a private
@@ -521,6 +526,13 @@ the required tests.
 A second recording can keep different tests even when the item counts stay the same.
 For example, an optional answer field may appear in a different test. To check a pick,
 record twice from the same starting state and compare the test ids in both `cover.txt` files.
+
+```bash
+diff <(sort run/pick/cover.txt) <(sort second/pick/cover.txt)
+```
+
+Do not give both recordings to one `reduce`. Several `--recording` options are for
+[parts with different tests](#reduce-parts-together).
 
 ## Shared login
 

@@ -6,6 +6,8 @@ import subprocess
 import time
 import zipfile
 from collections.abc import Iterator
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -283,6 +285,28 @@ def test_a_changed_file_brings_back_the_tests(
         assert change in output
 
 
+@pytest.mark.parametrize(
+    ("text", "named"), [("pets.FarTest$Names # x", True), ('<suite><class name="pets.FarTest"/>', False)]
+)
+def test_a_resource_can_name_a_class_in_a_test_class(
+    project: Project, text: str, named: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: JUnit loads an extension that only a service file names, but a TestNG suite only lists tests."""
+    path = project.resources / "META-INF/services/org.junit.jupiter.api.extension.Extension"
+    path.parent.mkdir(parents=True)
+    path.write_text(text)
+    names = {"FarTest": SOURCES["FarTest"][:-1] + "static class Names { int n = 1; } }"}
+    project.compile(names)
+    (project.folder / "recorded.jsonl").unlink()
+    (project.folder / "recorded.jsonl.status").unlink()
+    project.record()
+    assert project.daily(monkeypatch, capsys)[0]
+    project.compile({"FarTest": names["FarTest"].replace("1", "2")})
+    assert project.daily(monkeypatch, capsys)[0] != named
+    path.write_text(text + " ")
+    assert not project.daily(monkeypatch, capsys)[0]
+
+
 def test_every_build_file_of_the_project_counts(
     project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -299,6 +323,11 @@ def test_every_build_file_of_the_project_counts(
         "buildSrc/src/main/java/build/Rules.java",
         ".mvn/maven.config",
         ".mvn/jvm.config",
+        "gradle.lockfile",
+        "one/buildscript-gradle.lockfile",
+        "gradle/dependency-locks/test.lockfile",
+        "versions.properties",
+        "gradle/verification-metadata.xml",
     }
     others = {"target/x/pom.xml", ".m2/x/pom.xml", "node_modules/x/build.gradle", "run/lesstests.gradle", "App.java"}
     for name in settings | others:
@@ -401,7 +430,10 @@ class Build:
         assert daily._check(self.folder / "daily.jsonl") == 0
         out = {row["test"].partition(".")[0] for row in rows if row.get("outcome") == "omitted"}
         monkeypatch.chdir(self.folder)
-        assert plan.stale(None) == (len(out) < 2)
+        with redirect_stdout(StringIO()) as text:
+            assert plan.stale(None) == (len(out) < 2)
+        print(text.getvalue())
+        assert f" {4 - 2 * len(out)} of 4 (" in text.getvalue()
         assert bool(plan.edited(self.folder)) == (len(out) < 2)
         return {"pets", "shop"} - out
 

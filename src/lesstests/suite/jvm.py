@@ -61,7 +61,11 @@ class Listener:
         if self.name == "TestNGMarks":
             jars = [jar for jar in jars if not jar.name.startswith("testng-6.")]
         if not jars:
-            raise ValueError(f"No {group} jars found. Run your suite first or give --classpath.")
+            hint = f"No {group} jars found. Run your suite first or give --classpath."
+            if self.name == "JUnitMarks":
+                hint += " A JUnit 4 suite needs junit-vintage-engine, and useJUnitPlatform() in Gradle."
+                hint += " See docs/jvm.md#use-a-proxy."
+            raise ValueError(hint)
         if self.name == "JUnitMarks":
             jars.extend(maven.glob("org/apiguardian/apiguardian-api/*/*.jar"))
             jars.extend(gradle.glob("org.apiguardian/apiguardian-api/*/*/*.jar"))
@@ -143,6 +147,46 @@ class Listener:
         with ZipFile(max(jars, key=lambda path: [int(part) for part in re.findall(r"\d+", path.name)])) as compiler:
             asm = re.compile(rf"{package}/[^/]+\.class")
             compiler.extractall(folder, filter(asm.fullmatch, compiler.namelist()))
+
+
+class MavenAgent:
+    """Load the agent in the test JVM of Surefire and Failsafe.
+
+    Maven ignores `-DargLine` if the pom has its own `argLine` in a plugin, and drops an `argLine` property for it.
+    The debug options come on top of both.
+    """
+
+    _options = ("-Dmaven.surefire.debug", "-Dmaven.failsafe.debug")
+
+    def __init__(self, jar: Path) -> None:
+        """Quote the path, since Maven splits the value at each space."""
+        self._agent = f'-javaagent:"{jar}"'
+
+    @staticmethod
+    def _debugs() -> bool:
+        """Look for a pom that sets the debug option, since Maven then ignores the command line.
+
+        Returns:
+            True if a pom here or one folder down sets it.
+        """
+        poms = [path for path in (Path("pom.xml"), *Path().glob("*/pom.xml")) if path.is_file()]
+        return any("<debugForkedProcess>" in path.read_text("utf-8", errors="replace") for path in poms)
+
+    def add(self, command: list[str]) -> list[str]:
+        """Add the agent and keep the other options.
+
+        Returns:
+            The Maven command.
+
+        Raises:
+            ValueError: If the command has a debug option of its own.
+        """
+        if used := next((name for name in self._options if any(name[2:] in arg for arg in command)), None):
+            raise ValueError(f"Leave out {used}. The recording needs it to load the test agent.")
+        if not self._debugs():
+            return [*command, *(f"{name}={self._agent}" for name in self._options)]
+        merged = [f"{arg} {self._agent}" if arg.startswith("-DargLine=") else arg for arg in command]
+        return merged if merged != command else [*command, f"-DargLine={self._agent}"]
 
 
 class JUnitProbe:

@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -105,6 +106,23 @@ class DailyPlan:
             return Path(runner.replace(".", "/") + ".class")
         return Path(test)
 
+    @classmethod
+    def always(cls, sources: dict[str, str | None]) -> str:
+        """Name the files that a plan cannot check for changes.
+
+        Returns:
+            One sentence, or an empty text if every test has a hash.
+        """
+        files = Counter(str(cls._file(test)) for test, digest in sources.items() if not digest)
+        if not files:
+            return ""
+        names = ", ".join(f"{name} ({count})" for name, count in files.most_common(3))
+        more = f" and {len(files) - 3} more files" if len(files) > 3 else ""
+        return (
+            f"{files.total()} of {len(sources)} tests run every time, since their file cannot be checked for "
+            f"changes: {names}{more}. Look there for a computed or missing import, or a repeated test id."
+        )
+
     @staticmethod
     def _digest(path: Path) -> str | None:
         try:
@@ -126,6 +144,7 @@ class DailyPlan:
         tests = {self._file(test).absolute() for test in self.sources if "::" in test}
         inputs = PytestSources(Path.cwd(), tests) if tests else None
         edited, modules = self.edited(Path.cwd()), JvmFiles.modules(self.opened, Path.cwd())
+        dirty = [module for module in modules if any(name.startswith(module.prefix) for name in edited)]
         files: dict[Path, str | None] = {}
         gone = set()
         missing = set()
@@ -135,16 +154,17 @@ class DailyPlan:
             if current is not None and test not in current:
                 gone.add(test)
                 continue
-            path = self._file(test)
-            if path.suffix == ".class":
-                path = next((found for module in modules if (found := module.find(str(path)))), path)
+            path, touched = self._file(test), bool(edited)
+            # An edit in a module only brings back its own tests, as in the daily run.
+            if homes := [module for module in modules if module.find(str(path))]:
+                path, touched = homes[0].find(str(path)) or path, any(module in dirty for module in homes)
             if path not in files:
                 files[path] = inputs.digest(path.absolute()) if inputs and "::" in test else self._digest(path)
             if files[path] is None:
                 missing.add(test)
             elif expected is None:
                 unknown.add(test)
-            elif files[path] != expected or edited:
+            elif files[path] != expected or touched:
                 changed.add(test)
         unavailable = gone | missing | changed | unknown
         lost = {test for test, owners in self.dropped.items() if not unavailable.isdisjoint([test, *owners])}

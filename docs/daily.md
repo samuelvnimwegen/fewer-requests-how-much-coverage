@@ -71,6 +71,7 @@ lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
 python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
 ```
 
+To see why a test can stay out, run `lesstests why test_name --recording run/suite.jsonl --pick run/pick`.
 On later pushes run only the last line with the same settings. See the
 [GitHub Actions example](#github-actions) for a nightly recording and a daily run.
 For a manual recording, set `LESSTESTS_SOURCES=1` on pytest, keep `run/suite.jsonl` separate
@@ -114,8 +115,7 @@ lesstests daily --check daily.json
 ```
 
 For JVM plans, compile first. With Gradle test fixtures or test jars, build those jars too, for example with
-`./gradlew testClasses testFixturesJar`. With several modules the check counts a change in one module
-for all of them, so it can ask for a new recording while the daily run still leaves out tests elsewhere.
+`./gradlew testClasses testFixturesJar`.
 
 The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
@@ -299,13 +299,14 @@ while still discovering new ones.
 A change of a helper, a data file, a snapshot or the settings brings back every JavaScript test. The run
 prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
 import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
-a test file this holds only for the tests of that file.
+a test file this holds only for the tests of that file. `lesstests daily --run` names such test files.
 
 ### What counts as a change
 
 Application code does not count, because the tests are there to check it. With pytest and
-JavaScript a file that only tests import counts as a helper though. For example, if only `conftest.py` imports your
-`app.py`, each change of it brings its tests back. A start file such as `wsgi.py` that also imports it makes it application code.
+JavaScript a file that only tests import counts as a helper though, so each change of it brings its tests back.
+With pytest, a file that makes the application, such as an `app.py` with `Flask(...)`, is application code even then.
+The part on [pytest](#pytest) has the exact rule.
 
 Record again and make a new plan after an update of lesstests. An older plan can hold fewer files.
 
@@ -313,7 +314,7 @@ Record again and make a new plan after an update of lesstests. An older plan can
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See [pytest](#pytest). | Other data files, packages and settings outside the test folder. |
 | Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
-| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties` and version catalog of the project, with all files in `buildSrc`, `build-logic` and `.mvn`. | Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
+| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class or a test resource names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties`, version catalog and lock file of the project, `versions.properties`, `gradle/verification-metadata.xml` and all files in `buildSrc`, `build-logic` and `.mvn`. | Data files that a test reads by path outside its compiled classes and resources, such as `fixtures/pets.json` or a `testng.xml` in the project folder. Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
 
 A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
@@ -352,7 +353,8 @@ Java and Kotlin without guessing the source path. A change to that class, or to 
 brings back its methods. The plan also holds every other file in the folders with the compiled tests and their
 resources, except test classes that no other class names. If one of those files changes, every method of that module runs and
 the output names the file. A class without a test annotation of its own counts as such a file, so an edit of a
-test class that only inherits its tests brings back everything. Classes named only in a suite class do not count as named.
+test class that only inherits its tests brings back everything. Classes named only in a suite class or a `testng.xml` do not count as named,
+nor do names in a resource of 1 MB or more. An edit of a `testng.xml` in the test resources brings back everything.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
 A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
 names it. Give it a fixed value in test builds and make the plan again.
@@ -377,6 +379,12 @@ Data files next to these tests go unseen.
 **Helpers in other folders** count for both. A helper is a Python file that a test, its `conftest.py` files or their
 helpers import, in any folder of the project, and that no application file imports or names in text such as `"shop.urls"`.
 In a test folder an import that depends on running the code adds nothing to this list.
+
+**A file that makes the application** is no helper, also when only tests import it. The same holds for all that it
+imports. Such a file calls `Flask(...)`, `FastAPI(...)` or the like, or a `Procfile`, `Dockerfile`, compose file or
+`[project.scripts]` names it. It still counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper`
+in its path. **Give a helper outside the test folders such a name if it builds a small application for the tests, or
+its changes go unseen.**
 
 **Python files read as data.** If the recorded suite read a Python file of the project this way, or listed a folder below
 `test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. Reads by

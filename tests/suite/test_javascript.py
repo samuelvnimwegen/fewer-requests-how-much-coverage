@@ -264,7 +264,9 @@ runner.onAfterRunFiles();
     assert RequestOwners.at(join, tmp_path, failed.start_ns, passed.start_ns) == [None, passed.test]
 
 
-def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
+def test_repair_can_select_one_duplicate_and_read_its_final_outcome(
+    node: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # Mimic the Jest event stream without installing any npm packages.
     modules = tmp_path / "node_modules"
     (modules / "jest-environment-node").mkdir(parents=True)
@@ -301,7 +303,11 @@ emit("run_finish");
     test = "jest#api.test.js/same@2"
     assert runner([test]) == {test}
     runner.command += " -- retry"
+    assert runner([test]) == {test}
+    assert "passed only after a retry" in capsys.readouterr().err
+    runner.retried = [test]
     assert runner([test]) == set()
+    assert "needed a retry, as in the full run" in capsys.readouterr().err
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 
@@ -633,8 +639,9 @@ await test("parent", async t => {
 });
 """)
     marks = tmp_path / "marks.jsonl"
-    result = subprocess.run([*command, "--marks", marks, "--", "api.mjs"], cwd=tmp_path)
+    result = subprocess.run([*command, "--marks", marks, "--", "api.mjs"], cwd=tmp_path, stderr=subprocess.PIPE)
     assert result.returncode == 1
+    assert b"the recording is complete" in result.stderr
     rows = SuiteJoin.read(marks).marks
     assert [row.outcome for row in rows] == ["passed", "passed", "passed", "failed", "skipped"]
     assert len({row.test for row in rows}) == 5
@@ -883,6 +890,128 @@ def test_node_part_of_a_broken_file_ends_with_an_open_connection(node: str, tmp_
     run = [*command, "--file", "pick", "--report", "report.xml", "--", "api.cjs"]
     assert subprocess.run(run, cwd=tmp_path, timeout=20).returncode == 1
     assert not (tmp_path / "report.xml").exists()
+
+
+LATE_WORK = """
+const test = require("node:test");
+const http = require("node:http");
+const later = work => setTimeout(work, 1500);
+const fail = () => { throw Error("late"); };
+const slow = (extra = "") => new Promise(resolve => {
+  const server = http.createServer((request, answer) => {
+    if (extra) answer.write(extra);
+    later(() => answer.end("late"));
+  });
+  server.listen(0, () => resolve("http://127.0.0.1:" + server.address().port));
+});
+const open = require("node:net").createServer().listen(0);
+test("part", async () => { %s });
+"""
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        "later(fail);",
+        'later(() => Promise.reject(Error("late")));',
+        """require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => process.exit(1), 1500)"])
+             .on("exit", code => code && fail());""",
+        """require("node:child_process").exec(`"${process.execPath}" -e "setTimeout(() => {}, 1500)"`, fail);""",
+        'new (require("node:worker_threads").Worker)("setTimeout(() => { throw 1 }, 1500)", { eval: true });',
+        'require("node:crypto").pbkdf2("a", "b", 25e5, 64, "sha512", fail);',
+        "http.get(await slow(), fail);",
+        'http.get(await slow("first"), answer => answer.resume().on("end", fail));',
+        "fetch(await slow()).then(fail);",
+        'fetch(await slow("first")).then(answer => answer.text()).then(fail);',
+    ],
+    ids=["timer", "rejection", "child", "exec", "worker", "thread pool", "http", "http body", "fetch", "fetch body"],
+)
+def test_node_part_waits_for_work_that_can_still_fail(node: str, tmp_path: Path, work: str) -> None:
+    """Requirement: A check that fails after the last hook makes a part red, also next to an open connection."""
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text(LATE_WORK % work)
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path, timeout=30)
+    assert runner(["node#api.cjs/part@1"]) is None
+
+
+def test_node_part_lets_late_work_finish(node: str, tmp_path: Path) -> None:
+    """Requirement: A check on exit sees the work that a test left behind, as in a plain run."""
+    command = _node_test(node)
+    work = 'let done; later(() => { done = true; }); process.on("exit", () => { if (!done) process.exitCode = 3; });'
+    (tmp_path / "api.cjs").write_text(LATE_WORK % work)
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    assert (
+        CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path, timeout=20)(["node#api.cjs/part@1"])
+        == set()
+    )
+
+
+def test_node_part_waits_when_node_cannot_list_the_connections(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    work = "process._getActiveHandles = undefined; setTimeout(() => open.close(), 2500);"
+    (tmp_path / "api.cjs").write_text(LATE_WORK % work)
+    (tmp_path / "pick").write_text("node#api.cjs/part@1")
+    done = subprocess.run([*command, "--file", "pick", "--", "api.cjs"], cwd=tmp_path, timeout=20, capture_output=True)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        "",
+        """http.get({ port: http.createServer((request, answer) => answer.end("x")).listen(0).address().port,
+             agent: new http.Agent({ keepAlive: true }) }, answer => answer.resume());""",
+    ],
+    ids=["server", "answered request"],
+)
+def test_node_part_names_a_server_that_it_does_not_wait_for(node: str, tmp_path: Path, work: str) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text(LATE_WORK % work)
+    (tmp_path / "pick").write_text("node#api.cjs/part@1")
+    done = subprocess.run([*command, "--file", "pick", "--", "api.cjs"], cwd=tmp_path, timeout=20, capture_output=True)
+    assert done.returncode == 0, done.stderr
+    assert b"The picked tests of api.cjs leave a server open. Node does not wait for it." in done.stderr
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        """const query = require("node:net").connect(await slow().then(url => new URL(url).port));
+        query.write("GET / HTTP/1.1\\r\\nHost: a\\r\\n\\r\\n");
+        query.on("data", fail);""",
+        'require("node:net").connect(open.address().port);',
+        """const url = "ws://127.0.0.1:" + http.createServer().on("upgrade", (request, socket) => {
+             const key = request.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+             const accept = require("node:crypto").createHash("sha1").update(key).digest("base64");
+             socket.write("HTTP/1.1 101 x\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n" +
+               `Sec-WebSocket-Accept: ${accept}\\r\\n\\r\\n`);
+           }).listen(0).address().port;
+           await new Promise(resolve => { new WebSocket(url).onopen = resolve; });""",
+    ],
+    ids=["open query", "idle", "websocket"],
+)
+def test_node_part_with_an_open_client_brings_back_the_test_that_closes_it(
+    node: str, tmp_path: Path, work: str
+) -> None:
+    """Requirement: Nobody can tell if such a connection still gets an answer, so the part never counts as green."""
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text(
+        LATE_WORK % work
+        + """
+let ran = false;
+test("closes", () => { ran = true; });
+test.after(async () => {
+  await new Promise(resolve => setTimeout(resolve, 200));
+  if (ran) for (const item of process._getActiveHandles()) if (item.remoteAddress) item.destroy();
+});
+"""
+    )
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path, timeout=20)
+    assert runner(["node#api.cjs/part@1"]) is None
+    assert "leave a client connection open" in next(tmp_path.glob("attempts/**/output.txt")).read_text()
+    assert runner(["node#api.cjs/part@1", "node#api.cjs/closes@1"]) == set()
 
 
 def test_node_full_suite_still_waits_for_an_open_connection(node: str, tmp_path: Path) -> None:

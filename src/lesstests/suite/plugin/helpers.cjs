@@ -15,7 +15,9 @@ const SETTINGS = {
   mocha: ".mocharc.{js,cjs,mjs,yaml,yml,jsonc,json} package.json#mocha test/mocha.opts",
   vitest: ["vitest.config", "vite.config", "vitest.workspace"].map(name => name + ".{ts,mts,cts,js,mjs,cjs,json}").join(" "),
 };
-const IMPORT = /\b(?:from|import)\s*["']([^"'\n]+)["']|\b(?:require|import)\s*\(\s*(["'`])([^"'`\n$]+)\2\s*[,)]/g;
+
+// Before "from" stands a brace, a star, a comment or a name after import, export or as. Other text is no import.
+const IMPORT = /(?:(?:[}*/]|\b(?:import|export)(?:\s+\w+)?\s+[^\s"'`;(){},]+|\bas\s+[^\s"'`;(){},]+)\s*\bfrom|\bimport)\s*["']([^"'\n]+)["']|\b(?:require|import)\s*\(\s*(["'`])([^"'`\n$]+)\2\s*[,)]/g;
 const COMPUTED = /(?<![.\w$])(?:require|import)\s*\(\s*(?!(["'`])[^"'`\n$]*\1\s*[,)])[^)\s]|\bimport\.meta\.glob|\brequire\.context/;
 const NAME = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 
