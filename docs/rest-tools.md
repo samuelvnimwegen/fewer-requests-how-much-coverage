@@ -91,8 +91,8 @@ Keep running the full suite with fresh examples to explore new inputs.
 ### Check the pytest pick on later runs
 
 After a successful repair, use the same test environment, API and generator settings.
-Refresh the [daily plan](daily.md) when a separate feature file or step helper changes.
-The Python file hash alone cannot detect those edits.
+In the `tests` folder a change of a step helper or a YAML file brings the tests back.
+A change of a `.feature` file goes unseen. Refresh the [daily plan](daily.md) after such an edit.
 
 ```sh
 lesstests daily --run run --kept run/checked/repaired.txt --out run-daily.json

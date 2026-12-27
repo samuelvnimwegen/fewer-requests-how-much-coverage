@@ -24,7 +24,7 @@ Everything is in `src/lesstests`, with one folder per step. The tests in `tests/
 | `record/request.py` | Read one request of a test |
 | `record/forwarding.py` | Pass a request on to the API and its answer back to the test |
 | `record/loopback.py` | Forward to whatever port on this machine a request names |
-| `record/tunnel.py` | Read the HTTPS requests inside a CONNECT tunnel |
+| `record/tunnel.py` | Read the HTTPS requests inside a CONNECT tunnel, for `record` only |
 | `record/tls.py` | The certificates the intercepting proxy shows to the tests |
 | `record/recording.py` | The Record step and the recording folder |
 | `record/policies.py` | The reset policies that look at the traffic since the last reset |

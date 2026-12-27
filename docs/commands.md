@@ -255,7 +255,8 @@ runs any requested repair. It returns 1 even if the launcher hid the failure or
 the repaired list passes. Mocha can return a count of failures. The tool treats
 that as 1 when the recording shows failures. A runner error without a recorded
 failure stops the run without a pick. No requests in passing tests or a final
-list that fails a check also gives 1.
+list that fails a check also gives 1. The [suite wrappers](#suite-wrappers) below
+stop without a pick when a test fails or the runner reports an error.
 
 Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in
@@ -293,7 +294,7 @@ lesstests auto --runner robot --upstream 7701 --url-env API_URL --out run --repa
 lesstests auto --runner behave --upstream 7701 --url-env API_URL --out run --repair -- features
 ```
 
-These wrappers stop on a nonzero recording exit code and return it without a pick.
+All eight wrappers stop on a nonzero recording exit code and return it without a pick.
 On success, `auto` joins the files when needed, writes the pick under `run/pick`
 and uses the same wrapper for each requested check under `run/checked`.
 
@@ -902,7 +903,7 @@ If that run cannot be used either, it stops and prints the reason and the path o
 
 If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
 the output file. It does not stop the run. A connection, thread or process that stays open can keep a runner waiting
-forever, so set `--timeout` in CI. This happens when the pick leaves out the test or class whose last hook closes it:
+forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job a time limit. This happens when the pick leaves out the test or class whose last hook closes it:
 
 * pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
 * PHPUnit waits for a child process that `popen` started.
@@ -920,7 +921,7 @@ if the suite needs longer. A missing report without a timeout means you should c
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
 * `repair` supplies ids in recorded order. If a single report shows another order, it prints one line. Check that your runner respects the order. A different order can break the pick.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
-* A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
+* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.
 * If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.
 * If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
 
