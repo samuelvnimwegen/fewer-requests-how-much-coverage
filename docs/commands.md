@@ -879,6 +879,9 @@ If no initial run gives a usable report, for example because a test ended the wh
 the tool adds all dropped tests back once. If that run has a report, it looks for the few
 dropped tests that the pick needs. If not, it stops and only the run logs are available.
 A test without a result in the report never counts as passed.
+If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
+the output file. It does not stop the run. A connection that stays open can keep a runner waiting forever, so set
+`--timeout` in CI.
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 

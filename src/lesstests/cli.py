@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -2100,6 +2101,25 @@ class RepairCommand:
         summary = order.with_name("reduction.json")
         return json.loads(summary.read_text(encoding="utf-8")).get("retried", []) if summary.is_file() else []
 
+    @staticmethod
+    def recorded(order: Path) -> float | None:
+        """Find how long the tests took in the recording of this pick, in the folder around it or in `run`.
+
+        Returns:
+            The seconds, or None without that recording.
+        """
+        from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin
+
+        summary = order.with_name("reduction.json")
+        if not summary.is_file():
+            return None
+        digest = json.loads(summary.read_text(encoding="utf-8")).get("recording_sha256")
+        for folder in (order.parent.parent, order.parent.parent / "run"):
+            layout = folder / LAYOUT
+            if layout.is_file() and hashlib.sha256(layout.read_bytes()).hexdigest() == digest:
+                return SuiteJoin.seconds(folder / MARKS)
+        return None
+
     def run(self, args: argparse.Namespace) -> None:
         """Write the repaired list and print what was added back.
 
@@ -2139,6 +2159,7 @@ class RepairCommand:
             explain_missing=True,
             order=order,
             retried=self.retried(args.order),
+            recorded=self.recorded(args.order),
         )
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:
