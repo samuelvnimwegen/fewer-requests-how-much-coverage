@@ -73,8 +73,8 @@ class DailyPlan:
         Returns:
             The files and folders that differ now.
         """
-        if any(name.startswith(JvmFiles.PREFIX) for name in self.opened):
-            return sorted(name for name, _ in self.opened.items() ^ JvmFiles(root).opened().items())
+        if modules := JvmFiles.modules(self.opened, root):
+            return sorted(set[str]().union(*(module.edited(self.opened) for module in modules)))
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
 
     @staticmethod
@@ -91,10 +91,10 @@ class DailyPlan:
     @staticmethod
     def _digest(path: Path) -> str | None:
         try:
-            if not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
-                return None
             if path.suffix == ".class":
                 return JvmFiles.source(path)
+            if not path.resolve().is_relative_to(Path.cwd()) or not path.is_file():
+                return None
             with path.open("rb") as file:
                 return hashlib.file_digest(file, "sha256").hexdigest()
         except (OSError, RuntimeError, ValueError):
@@ -108,7 +108,7 @@ class DailyPlan:
         """
         tests = {self._file(test).absolute() for test in self.sources if "::" in test}
         inputs = PytestSources(Path.cwd(), tests) if tests else None
-        edited = self.edited(Path.cwd())
+        edited, modules = self.edited(Path.cwd()), JvmFiles.modules(self.opened, Path.cwd())
         files: dict[Path, str | None] = {}
         gone = set()
         missing = set()
@@ -119,6 +119,8 @@ class DailyPlan:
                 gone.add(test)
                 continue
             path = self._file(test)
+            if path.suffix == ".class":
+                path = next((found for module in modules if (found := module.find(str(path)))), path)
             if path not in files:
                 files[path] = inputs.digest(path.absolute()) if inputs and "::" in test else self._digest(path)
             if files[path] is None:

@@ -88,9 +88,7 @@ It reads local files without importing tests, calling the API or starting a runn
 lesstests daily --check daily.json
 ```
 
-For JVM plans, compile first and run the check from the test class root, for
-example `target/test-classes` or `build/classes/java/test`. Give the plan path
-relative to that folder or use an absolute path.
+For JVM plans, compile first.
 
 The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
@@ -263,7 +261,7 @@ Application code never counts, because the tests are there to check it.
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See the [limits](#limits). | Other data files, packages and settings outside the test folder. |
 | Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
-| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class names. All resources of the tests, such as JSON, SQL or `application-test.yml`. | Classes and resources of another module, test fixtures of Gradle, packages and build settings. |
+| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties` and version catalog of the project. | Normal classes of another module that name no test library, packages without a fixed version and files in `.mvn`. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
 
 A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
@@ -276,7 +274,7 @@ tests import counts as a helper, even in `src/`.
 Follow the [Java recording steps](jvm.md).
 Set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle command. Join, reduce
 and export with `daily` as above. Point tests directly at a clean API. Use
-one module and test task at a time. For example, choose one of these commands.
+one test task at a time. For example, choose one of these commands.
 
 ```bash
 lesstests daily-jvm --runner junit --plan daily.json -- mvn test
@@ -298,9 +296,13 @@ the output names the file. A class without a test annotation of its own counts a
 test class that only inherits its tests brings back everything. Classes named only in a suite class do not count as named.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
 Make the plan again after an update of lesstests, since an older plan holds only the test classes.
-A build with several modules that have different helpers or resources runs every test each time, since the plan holds the
-files of all modules together. Run `daily` for one module at a time there.
-Run the full suite when a file outside those folders changes, for example in a shared test module.
+A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
+names it. Give it a fixed value in test builds and make the plan again.
+Several modules can share one plan. A change in a module then brings back the tests of that module only. If a module
+uses the test classes, test jar or Gradle test fixtures of another one, these count for both. The normal classes of
+another module count when one of them names JUnit, TestNG or REST Assured. If the test process does not show which
+classes it uses, every test of the module runs. A test whose covering test sits in another module only stays out if
+that module ran earlier in the same build and the covering test passed unchanged.
 
 ### Limits
 

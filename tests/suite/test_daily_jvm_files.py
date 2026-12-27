@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from java_harness import JavaHarness
 
 from lesstests.suite.daily_jvm import DailyJvm
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 
 pytestmark = pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
 
@@ -57,15 +59,18 @@ SOURCES = {
 class Project:
     """Compiled test classes in the folders of Maven or Gradle."""
 
-    def __init__(self, folder: Path, gradle: bool) -> None:
-        self.folder, self.gradle = folder, gradle
+    def __init__(self, folder: Path, gradle: bool, package: str = "pets") -> None:
+        self.folder, self.gradle, self.package = folder, gradle, package
+        self.label = "build/classes/java/test" if gradle else "target/test-classes"
+        self.paths = list[Path]()
         self.classes = folder / ("build/classes/java/test" if gradle else "target/test-classes")
         self.resources = folder / "build/resources/test" if gradle else self.classes
-        self.tools, self.stubs = folder / "tools", folder / "stubs"
+        self.tools, self.stubs = folder / "tools", folder / ".m2/stubs"
 
     def build(self, harness: JavaHarness) -> None:
         """Compile the runner, two annotations of JUnit and the test classes."""
         folder = self.folder
+        (folder / ("build.gradle" if self.gradle else "pom.xml")).write_text("")
         for path in (self.classes, self.resources, self.tools, self.stubs):
             path.mkdir(parents=True, exist_ok=True)
         (folder / "Program.java").write_text(PROGRAM)
@@ -85,14 +90,17 @@ class Project:
         source = self.folder / "source"
         source.mkdir(exist_ok=True)
         for name, text in {**SOURCES, **changes}.items():
-            (source / f"{name}.java").write_text("package pets;\n" + text)
-        subprocess.run(["javac", "-cp", self.stubs, "-d", self.classes, *source.glob("*.java")], check=True)
+            text = f"package {self.package};\n" + text.replace("pets.", f"{self.package}.")
+            (source / f"{name}.java").write_text(text)
+        paths = os.pathsep.join(map(str, [self.stubs, *self.paths]))
+        subprocess.run(["javac", "-cp", paths, "-d", self.classes, *source.glob("*.java")], check=True)
 
     def run(self, marks: Path, **env: str) -> list[dict]:
         """Run three tests in the listener and return its rows."""
-        paths = os.pathsep.join(map(str, [self.tools, self.stubs, self.classes, self.resources]))
+        paths = os.pathsep.join(map(str, [self.tools, self.stubs, self.classes, self.resources, *self.paths]))
         env = {**os.environ, "LESSTESTS_MARKS": str(marks), "LESSTESTS_SOURCES": "1", **env}
-        subprocess.run(["java", "-cp", paths, "lesstests.Program", KEPT, COPY, INNER], env=env, check=True)
+        ids = [test.replace("pets", self.package) for test in (KEPT, COPY, INNER)]
+        subprocess.run(["java", "-cp", paths, "lesstests.Program", *ids], env=env, check=True)
         return [json.loads(line) for line in marks.read_text().splitlines()]
 
     def record(self) -> None:
@@ -119,10 +127,10 @@ class Project:
         rows = self.run(self.folder / "daily.jsonl", LESSTESTS_OMIT=str(self.folder / "rules"))
         left_out = sum(row.get("outcome") == "omitted" for row in rows)
         assert left_out in (0, 2)
+        monkeypatch.chdir(self.folder)
         assert daily._check(self.folder / "daily.jsonl") == 0
         output = capsys.readouterr().out
         assert ("3 ran, 0 left out, 3 new or changed" in output) == (not left_out)
-        monkeypatch.chdir(self.classes)
         assert DailyPlan(self.folder / "daily.json").stale(None) == (not left_out), capsys.readouterr().out
         return bool(left_out), output
 
@@ -148,9 +156,15 @@ def test_the_plan_holds_every_file_that_is_no_other_test(
     project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Requirement: application code and tests that only a suite lists bring back nothing."""
-    names = {f"jvm/pets/{name}.class" for name in ("AllSuite", "Base", "Data", "Deep", "Kit", "Other2Test", "Rows")}
+    names = {f"pets/{name}.class" for name in ("AllSuite", "Base", "Data", "Deep", "Kit", "Other2Test", "Rows")}
     opened = DailyPlan(project.folder / "daily.json").opened
-    assert opened.keys() == names | {"jvm/application-test.yml", "jvm/db/rows.sql"}
+    names |= {
+        "",
+        "application-test.yml",
+        "db/rows.sql",
+        f"build file {'build.gradle' if project.gradle else 'pom.xml'}",
+    }
+    assert opened.keys() == {f"jvm/{project.label}//{name}" for name in names}
     project.compile({"FarTest": SOURCES["FarTest"].replace("a()", "b()")})
     main = project.folder / ("build/classes/java/main" if project.gradle else "target/classes")
     main.mkdir(parents=True)
@@ -174,8 +188,22 @@ def test_a_changed_file_brings_back_the_tests(
     left_out, output = project.daily(monkeypatch, capsys)
     assert not left_out
     if change != "ApiTest":
-        assert "All tests run, since " in output
+        assert f"All tests in {project.label} run, since " in output
         assert change in output
+
+
+def test_a_resource_that_the_build_writes_gets_advice(
+    project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a build time in a resource brings back all tests each time, so the output says what to do."""
+    (project.resources / "info.properties").write_text("time=2")
+    left_out, output = project.daily(monkeypatch, capsys)
+    assert not left_out
+    assert "run, since info.properties changed.\nThe build itself writes info.properties." in output
+    source = project.folder / "src/test/resources/info.properties"
+    source.parent.mkdir(parents=True)
+    source.write_text("time=2")
+    assert "The build itself" not in project.daily(monkeypatch, capsys)[1]
 
 
 def test_a_change_brings_back_the_tests_of_every_process(
@@ -186,3 +214,161 @@ def test_a_change_brings_back_the_tests_of_every_process(
     assert not project.daily(monkeypatch, capsys)[0]
     rows = project.run(project.folder / "daily.jsonl", LESSTESTS_OMIT=str(project.folder / "rules"))
     assert [row.get("outcome", "changed") for row in rows] == ["changed", *["passed"] * 3] * 2
+
+
+class Build:
+    """Two modules with one plan. The second one can use files of the first."""
+
+    def __init__(self, folder: Path, recorded: Project) -> None:
+        self.folder, gradle = folder, recorded.gradle
+        self.one, self.two = Project(folder / "one", gradle), Project(folder / "two", gradle, "shop")
+        for module in (self.one, self.two):
+            shutil.copytree(recorded.folder, module.folder)
+        shutil.rmtree(self.two.classes / "pets")
+        self.two.compile({})
+        (folder / ("settings.gradle" if gradle else "pom.xml")).write_text("")
+
+    def run(self, name: str, **env: str) -> list[dict]:
+        """Run the modules after each other, as Maven and Gradle do."""
+        marks = self.folder / name
+        for path in (marks, marks.with_name(f"{name}.status")):
+            path.unlink(missing_ok=True)
+        self.one.run(marks, **env)
+        return self.two.run(marks, **env)
+
+    def record(self, owner: str = KEPT.replace("pets", "shop")) -> None:
+        """Save one plan for both modules. The owner covers the tests that the second one leaves out."""
+        rows = self.run("recorded.jsonl")
+        opened = dict[str, str]()
+        for row in rows:
+            OpenedFiles.merge(opened, row.get("opened", {}))
+        sources = {row["test"]: row["source"] for row in rows}
+        dropped = {test: [KEPT] for test in (COPY, INNER)}
+        dropped |= {test.replace("pets", "shop"): [owner] for test in dropped}
+        plan = {"version": 1, "recorded": int(time.time()), "sources": sources, "dropped": dropped, "opened": opened}
+        (self.folder / "daily.json").write_text(DailyPlan.encode(plan))
+
+    def back(self, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+        """Give the packages whose tests all run. The run and the check must agree."""
+        daily = DailyJvm(self.folder / "daily.json", "junit")
+        plan = daily.plan
+        rules = ["\t".join(["", *(part for item in plan.opened.items() for part in item)])]
+        rules += ["\t".join(f"{t}\t{plan.sources[t]}" for t in [test, *kept]) for test, kept in plan.dropped.items()]
+        (self.folder / "rules").write_text("\n".join(rules) + "\n")
+        rows = self.run("daily.jsonl", LESSTESTS_OMIT=str(self.folder / "rules"))
+        assert daily._check(self.folder / "daily.jsonl") == 0
+        out = {row["test"].partition(".")[0] for row in rows if row.get("outcome") == "omitted"}
+        monkeypatch.chdir(self.folder)
+        assert plan.stale(None) == (len(out) < 2)
+        assert bool(plan.edited(self.folder)) == (len(out) < 2)
+        return {"pets", "shop"} - out
+
+
+@pytest.fixture
+def build(recorded: Project, tmp_path: Path) -> Build:
+    return Build(tmp_path, recorded)
+
+
+def test_a_module_brings_back_only_its_own_tests(
+    build: Build, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a helper or resource counts for the module that holds it."""
+    build.record()
+    assert not build.back(monkeypatch)
+    build.one.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
+    capsys.readouterr()
+    assert build.back(monkeypatch) == {"pets"}
+    assert f"All tests in one/{build.one.label} run, since pets/Kit.class changed." in capsys.readouterr().out
+    build.one.compile({})
+    (build.two.resources / "new.json").write_text("[]")
+    assert build.back(monkeypatch) == {"shop"}
+
+
+def test_a_build_file_brings_back_the_tests_of_every_module(build: Build, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: the settings of the build count, but not a copy in an output, package or run folder."""
+    build.record()
+    for name in ("two/target/classes/META-INF/maven/x/pom.xml", ".m2/junit/pom.xml", "run/lesstests.gradle"):
+        (build.folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (build.folder / name).write_text("new")
+    assert not build.back(monkeypatch)
+    for name in ("parent/pom.xml", "gradle/libs.versions.toml", "two/build.gradle.kts", "build/pom.xml"):
+        path = build.folder / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("new")
+        assert build.back(monkeypatch) == {"pets", "shop"}
+        path.unlink()
+
+
+def test_a_covering_test_in_another_module_must_have_passed(build: Build, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: such a test only stays out after its covering test passed unchanged in the same build."""
+    build.record(owner=KEPT)
+    assert not build.back(monkeypatch)
+    build.one.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
+    assert build.back(monkeypatch) == {"pets", "shop"}
+    build.one.run = lambda marks, **env: []
+    assert build.back(monkeypatch) == {"pets", "shop"}
+
+
+def _jar(folder: Path, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w") as jar:
+        # Each build of a jar has another manifest.
+        jar.writestr("META-INF/MANIFEST.MF", str(time.time_ns()))
+        for file in folder.rglob("*"):
+            jar.write(file, file.relative_to(folder).as_posix())
+
+
+@pytest.mark.parametrize("place", ["folder", "one/target/one-1-tests.jar", "one/build/libs/one-test-fixtures.jar"])
+def test_a_module_can_use_the_test_classes_of_another(
+    build: Build, place: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: a helper from a test jar, test fixtures or the test folder of another module counts for both."""
+    jar = build.folder / place
+    build.two.paths = [build.one.classes if place == "folder" else jar]
+    pack = (lambda: None) if place == "folder" else lambda: _jar(build.one.classes, jar)
+    pack()
+    build.record()
+    pack()
+    assert not build.back(monkeypatch)
+    build.one.compile({"FarTest": SOURCES["FarTest"].replace("a()", "b()")})
+    pack()
+    assert not build.back(monkeypatch)
+    build.one.compile({"Deep": SOURCES["Deep"].replace("1", "2")})
+    pack()
+    assert build.back(monkeypatch) == {"pets", "shop"}
+
+
+@pytest.mark.parametrize(("library", "back"), [("Test", {"shop"}), ("Deprecated", set[str]())])
+def test_a_module_with_helpers_as_normal_classes(
+    build: Build, library: str, back: set[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Requirement: the classes of another module count if one of them names a test library, and else not."""
+    main = build.folder / "kit/target/classes"
+    main.mkdir(parents=True)
+    source = build.folder / "Client.java"
+
+    def compile(size: int) -> None:
+        name = "org.junit.jupiter.api.Test" if library == "Test" else library
+        source.write_text(f"public class Client {{ @{name} void a() {{}} int size() {{ return {size}; }} }}")
+        (main / "users.json").write_text(f"[{size}]")
+        subprocess.run(["javac", "-cp", build.two.stubs, "-d", main, source], check=True)
+
+    compile(1)
+    build.two.paths = [main]
+    build.record()
+    assert not build.back(monkeypatch)
+    compile(2)
+    assert build.back(monkeypatch) == back
+
+
+def test_an_unknown_class_path_leaves_out_nothing(build: Build, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: if the process does not show which test classes it uses, every test of the module runs."""
+    paths = [build.two.tools, build.two.stubs, build.two.classes, build.two.resources]
+    jar = build.folder / "paths.jar"
+    with zipfile.ZipFile(jar, "w") as file:
+        lines = "".join(f" {path.as_uri()}/ \n" for path in paths)
+        file.writestr("META-INF/MANIFEST.MF", f"Manifest-Version: 1.0\nClass-Path: \n{lines}\n")
+    env = {**os.environ, "LESSTESTS_MARKS": str(build.folder / "marks"), "LESSTESTS_SOURCES": "1"}
+    subprocess.run(["java", "-cp", jar, "lesstests.Program", COPY.replace("pets", "shop")], env=env, check=True)
+    row = json.loads((build.folder / "marks").read_text())
+    assert row["opened"] == {f"jvm/two/{build.two.label}// unreadable": "0" * 64}

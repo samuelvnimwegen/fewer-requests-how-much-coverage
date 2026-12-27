@@ -1,5 +1,6 @@
 package lesstests;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.math.BigInteger;
@@ -10,10 +11,14 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.FileVisitOption;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -34,7 +39,10 @@ import java.util.regex.Pattern;
 final class SuiteMark {
     enum Outcome { passed, skipped, failed, omitted }
 
-    private static final Map<String, String[]> rules = rules();
+    private static final Pattern ROW = Pattern.compile(
+            "^\\{\"test\":\"([^\"\\\\]+)\",.*?\"outcome\":\"(?:passed\",\"source\":\"(\\w+)|\\w+)\"");
+    static final Map<String, String[]> rules = rules();
+    private static Map<String, String> passed;
     private static final java.util.Set<String> unsuccessful = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private static Map<String, String[]> rules() {
@@ -64,9 +72,11 @@ final class SuiteMark {
 
     static boolean omit(String id) {
         String[] rule = rules.get(id);
-        if (rule == null || SuiteFiles.edited(id, rules.get(""))) return false;
+        if (rule == null || SuiteFiles.edited(id)) return false;
         for (int i = 0; i < rule.length; i += 2) {
-            if (!rule[i + 1].equals(source(rule[i]))) return false;
+            String source = source(rule[i]);
+            if (i > 0 && source.isEmpty()) source = passed().getOrDefault(rule[i], "");
+            if (!rule[i + 1].equals(source)) return false;
         }
         SuiteMark mark = new SuiteMark();
         mark.test = id;
@@ -74,6 +84,24 @@ final class SuiteMark {
         mark.outcome = Outcome.omitted;
         discover(mark::write);
         return true;
+    }
+
+    /** A covering test of another module must have passed earlier in this build. Its row has a hash if it is unchanged. */
+    private static synchronized Map<String, String> passed() {
+        if (passed == null) {
+            passed = new HashMap<>();
+            String path = System.getenv("LESSTESTS_MARKS");
+            if (path == null || !Files.exists(Path.of(path))) return passed;
+            try {
+                for (String line : Files.readAllLines(Path.of(path))) {
+                    Matcher row = ROW.matcher(line);
+                    if (row.find()) passed.merge(row.group(1), row.group(2) == null ? "" : row.group(2), (a, b) -> a.equals(b) ? a : "");
+                }
+            } catch (IOException error) {
+                passed.clear();
+            }
+        }
+        return passed;
     }
 
     /** Surefire can discover methods in a process that never starts a test plan. */
@@ -188,7 +216,8 @@ final class SuiteMark {
         }
         boolean capture = "1".equals(System.getenv("LESSTESTS_SOURCES"));
         if (capture && (outcome == Outcome.failed || outcome == Outcome.skipped)) unsuccessful.add(test);
-        String digest = capture && !unsuccessful.contains(test) ? source(test) : "";
+        // A test without a hash counts as changed.
+        String digest = capture && !unsuccessful.contains(test) && !SuiteFiles.edited(test) ? source(test) : "";
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"" + SuiteFiles.first(test);
         String line = "{\"test\":" + text(test) + ",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
@@ -226,18 +255,73 @@ final class SuiteMark {
     }
 }
 
-/** The compiled classes and resources of the tests. A change of a file that is no test can change every test. */
+/**
+ * The compiled classes and resources of the tests in one module. A change of a file that is no test can change every
+ * test of the module. JvmFiles compares the same files.
+ */
 final class SuiteFiles {
     private static final Pattern TEST = Pattern.compile("Lorg/(junit/(Test|jupiter/(api/(Test|RepeatedTest|TestFactory"
             + "|TestTemplate|Nested)|params/ParameterizedTest))|testng/annotations/Test);");
+    private static final Pattern LIBRARY = Pattern.compile("org/(junit|testng)/|io/restassured/");
+    private static final Pattern TEST_JAR = Pattern.compile("-(tests?|test-fixtures)\\.jar$");
     private static final Pattern NAME = Pattern.compile("[\\w/.$\\x80-\\xff]+");
-    private static boolean written;
-    private static Boolean edited;
+    private static final List<String> BUILDS = List.of(
+            "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts");
+    private static final Pattern SETTINGS = Pattern.compile(
+            "pom\\.xml|(?!lesstests).*\\.gradle(\\.kts)?|gradle\\.properties|.*\\.versions\\.toml");
+    private static final Pattern SKIPPED = Pattern.compile("\\..*|node_modules");
+    private static final Pattern OUTPUT = Pattern.compile("target|build|out");
+    private static final Map<Path, SuiteFiles> modules = new HashMap<>();
+
+    private final List<Path> roots;
+    private final Path project;
+    private final String prefix;
+    private final Map<String, String> found = new TreeMap<>();
+    private final Map<String, String> classes = new TreeMap<>();
+    private boolean written;
+    private Boolean edited;
+
+    private SuiteFiles(List<Path> roots) {
+        this.roots = roots;
+        project = project(roots.get(0));
+        prefix = "jvm/" + label(roots.get(0)) + "//";
+    }
 
     private static Path file(String id) {
         ClassLoader loader = Thread.currentThread().getContextClassLoader();
         URL url = loader == null ? null : loader.getResource(id.split("#", 2)[0].replace('.', '/') + ".class");
         return url == null || !url.getProtocol().equals("file") ? null : Path.of(URI.create(url.toString()));
+    }
+
+    /** One process can run the tests of several folders. */
+    private static SuiteFiles of(String id) {
+        Path root = file(id);
+        if (root == null) return null;
+        for (int i = id.split("#", 2)[0].split("\\.").length; i > 0; i--) root = root.getParent();
+        try {
+            List<Path> roots = roots(root.normalize());
+            return modules.computeIfAbsent(roots.get(0), first -> new SuiteFiles(roots));
+        } catch (IOException error) {
+            return null;
+        }
+    }
+
+    private static boolean builds(Path folder) {
+        return BUILDS.stream().anyMatch(name -> Files.isRegularFile(folder.resolve(name)));
+    }
+
+    /** Give the outermost folder with a build file, but stay inside the repository. */
+    private static Path project(Path folder) {
+        Path top = folder;
+        for (Path at = folder; at != null; at = at.getParent()) {
+            if (builds(at)) top = at;
+            if (Files.exists(at.resolve(".git"))) break;
+        }
+        return top;
+    }
+
+    private String label(Path path) {
+        return project.relativize(path).toString().replace('\\', '/');
     }
 
     private static String hash(byte[] data) {
@@ -283,69 +367,141 @@ final class SuiteFiles {
         return roots;
     }
 
-    /** Leave out the test classes, except one that another class names. DailyPlan compares the same files. */
-    private static Map<String, String> read(String id) throws IOException {
-        Path root = file(id);
-        if (root == null) return Map.of();
-        for (int i = id.split("#", 2)[0].split("\\.").length; i > 0; i--) root = root.getParent();
-        Map<String, String> found = new TreeMap<>(), classes = new TreeMap<>();
-        for (Path folder : roots(root)) {
-            try (var files = Files.walk(folder, FileVisitOption.FOLLOW_LINKS)) {
-                for (Path path : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
-                    String name = folder.relativize(path).toString().replace('\\', '/');
-                    byte[] data = Files.readAllBytes(path);
-                    found.merge(name, hash(data), (one, two) -> hash((one + two).getBytes(StandardCharsets.UTF_8)));
-                    if (name.endsWith(".class")) classes.merge(name, new String(data, StandardCharsets.ISO_8859_1), String::concat);
+    /** Find what the build itself put on the class path. Packages do not count. */
+    private Map<String, Path> others() throws IOException {
+        Map<String, Path> others = new TreeMap<>();
+        boolean known = false;
+        for (String property : List.of("java.class.path", "jdk.module.path")) {
+            for (String part : System.getProperty(property, "").split(File.pathSeparator)) {
+                Path path = Path.of(part).toAbsolutePath().normalize();
+                if (part.isEmpty() || !Files.exists(path)) continue;
+                String name = String.valueOf(path.getFileName());
+                known |= roots.contains(path);
+                if (roots.contains(path)) continue;
+                // CI often keeps its packages in .m2 or .gradle inside the project.
+                if (path.startsWith(project) && !("/" + label(path)).contains("/.")) others.put(label(path), path);
+                else if (name.endsWith(".jar") && (name.contains("SNAPSHOT") || TEST_JAR.matcher(name).find())) others.put(name, path);
+            }
+        }
+        if (!known) throw new IOException("Unknown class path");
+        return others;
+    }
+
+    /** Every build file of the project counts, since a parent or another module can set a version or a property. */
+    private void settings() throws IOException {
+        Files.walkFileTree(project, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attributes) {
+                String name = String.valueOf(folder.getFileName());
+                boolean skipped = SKIPPED.matcher(name).matches() || OUTPUT.matcher(name).matches() && !builds(folder);
+                return skipped && !folder.equals(project) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                if (SETTINGS.matcher(file.getFileName().toString()).matches()) {
+                    found.put("build file " + label(file), hash(Files.readAllBytes(file)));
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
+    private void add(String prefix, Path folder) throws IOException {
+        Map<String, String> texts = new TreeMap<>(), digests = new TreeMap<>();
+        try (var files = Files.walk(folder, FileVisitOption.FOLLOW_LINKS)) {
+            for (Path path : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
+                String name = folder.relativize(path).toString().replace('\\', '/');
+                // Each build writes a new date to these files of a jar.
+                if (!prefix.isEmpty() && name.matches("META-INF/(MANIFEST\\.MF|maven/.*)")) continue;
+                byte[] data = Files.readAllBytes(path);
+                digests.put(prefix + name, hash(data));
+                if (name.endsWith(".class")) texts.put(prefix + name, new String(data, StandardCharsets.ISO_8859_1));
+            }
+        }
+        // A recording can keep the jar with this listener inside the project.
+        if (!prefix.isEmpty() && texts.containsKey(prefix + "lesstests/SuiteMark.class")) return;
+        String last = prefix.replaceFirst("//$", "").replaceFirst(".*/", "");
+        boolean tests = last.endsWith(".jar") ? TEST_JAR.matcher(last).find() : last.toLowerCase().contains("test");
+        // Other modules can also share helpers for tests as normal classes.
+        if (!prefix.isEmpty() && !tests && texts.values().stream().noneMatch(text -> LIBRARY.matcher(text).find())) return;
+        digests.forEach((name, digest) -> found.merge(name, digest, (one, two) -> hash((one + two).getBytes(StandardCharsets.UTF_8))));
+        texts.forEach((name, text) -> classes.merge(name, text, String::concat));
+    }
+
+    /** Leave out the test classes, except one that another class names. */
+    private Map<String, String> read() throws IOException {
+        found.clear();
+        classes.clear();
+        for (Path folder : roots) add("", folder);
+        settings();
+        for (var other : others().entrySet()) {
+            Path path = other.getValue();
+            if (Files.isDirectory(path)) {
+                add(other.getKey() + "//", path);
+            } else if (path.toString().endsWith(".jar")) {
+                try (var jar = FileSystems.newFileSystem(path, (ClassLoader) null)) {
+                    add(other.getKey() + "//", jar.getPath("/"));
                 }
             }
         }
-        Set<String> tests = new HashSet<>();
+        Set<String> tests = new HashSet<>(), names = new HashSet<>(), used = new HashSet<>();
         classes.forEach((name, text) -> { if (TEST.matcher(text).find()) tests.add(family(name)); });
-        Set<String> used = new HashSet<>();
+        for (String test : tests) names.add(test.replaceFirst(".*//", ""));
         classes.forEach((name, text) -> {
             // A suite only lists its test classes.
             if (text.contains("/Suite;")) return;
-            Matcher names = NAME.matcher(text);
-            while (names.find()) {
-                String word = names.group().replace('.', '/');
+            String own = family(name).replaceFirst(".*//", "");
+            Matcher words = NAME.matcher(text);
+            while (words.find()) {
+                String word = words.group().replace('.', '/');
                 // The length of a name or an L can stand right before it.
                 for (int i = 0; i < Math.min(3, word.length()); i++) {
                     String other = family(word.substring(i) + ".class");
-                    if (tests.contains(other) && !other.equals(family(name))) used.add(other);
+                    if (names.contains(other) && !other.equals(own)) used.add(other);
                 }
             }
         });
-        tests.removeAll(used);
-        Map<String, String> result = new TreeMap<>();
+        // The plan knows the folder by this line, also without any other file.
+        Map<String, String> result = new TreeMap<>(Map.of(prefix, hash(new byte[0])));
         found.forEach((name, digest) -> {
-            if (!name.endsWith(".class") || !tests.contains(family(name))) result.put("jvm/" + name, digest);
+            String test = family(name);
+            boolean left = name.endsWith(".class") && tests.contains(test) && !used.contains(test.replaceFirst(".*//", ""));
+            if (!left) result.put(prefix + name, digest);
         });
+        found.clear();
+        classes.clear();
         return result;
     }
 
-    /** Give the files once per process. */
+    /** Give the files once per module and process. */
     static synchronized String first(String id) {
-        if (written) return "";
-        written = true;
+        SuiteFiles module = of(id);
+        if (module == null || module.written) return "";
+        module.written = true;
         StringBuilder json = new StringBuilder();
         try {
-            read(id).forEach((name, digest) -> json.append(json.length() == 0 ? "" : ",").append(SuiteMark.text(name))
+            module.read().forEach((name, digest) -> json.append(json.length() == 0 ? "" : ",").append(SuiteMark.text(name))
                     .append(":\"").append(digest).append('"'));
         } catch (IOException | UncheckedIOException error) {
             // No run gives this hash, so every test stays in.
             json.setLength(0);
-            json.append("\"jvm/ unreadable\":\"").append("0".repeat(64)).append('"');
+            json.append(SuiteMark.text(module.prefix + " unreadable")).append(":\"").append("0".repeat(64)).append('"');
         }
         return ",\"opened\":{" + json + "}";
     }
 
-    static synchronized boolean edited(String id, String[] recorded) {
-        if (recorded == null) return false;
-        if (edited == null) {
+    static synchronized boolean edited(String id) {
+        String[] recorded = SuiteMark.rules.get("");
+        SuiteFiles module = recorded == null ? null : of(id);
+        if (module == null) return false;
+        if (module.edited == null) {
             Map<String, String> before = new TreeMap<>(), now;
-            for (int i = 1; i < recorded.length; i += 2) before.put(recorded[i], recorded[i + 1]);
+            for (int i = 1; i < recorded.length; i += 2) {
+                if (recorded[i].startsWith(module.prefix)) before.put(recorded[i], recorded[i + 1]);
+            }
             try {
-                now = read(id);
+                now = module.read();
             } catch (IOException | UncheckedIOException error) {
                 now = Map.of();
             }
@@ -353,13 +509,14 @@ final class SuiteFiles {
             names.addAll(now.keySet());
             Map<String, String> current = now;
             names.removeIf(name -> before.getOrDefault(name, "").equals(current.get(name)));
-            edited = !names.isEmpty();
+            module.edited = !names.isEmpty() || before.isEmpty();
             String path = System.getenv("LESSTESTS_MARKS");
-            if (edited && path != null) {
-                String line = "{\"changed\":" + SuiteMark.text(names.iterator().next()) + "}\n";
+            if (module.edited && path != null) {
+                String name = names.isEmpty() ? module.prefix : names.iterator().next();
+                String line = "{\"changed\":" + SuiteMark.text(name) + "}\n";
                 SuiteMark.discover(() -> SuiteMark.append(Path.of(path), line));
             }
         }
-        return edited;
+        return module.edited;
     }
 }
