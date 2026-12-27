@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -212,7 +213,9 @@ class Project:
         assert daily._check(self.folder / "daily.jsonl") == 0
         output = capsys.readouterr().out
         assert ("3 ran, 0 left out, 3 new or changed" in output) == (not left_out)
-        assert DailyPlan(self.folder / "daily.json").stale(None) == (not left_out), capsys.readouterr().out
+        assert DailyPlan(self.folder / "daily.json").stale(None) == (not left_out)
+        reasons, check = output.rpartition("lesstests: ")[0], capsys.readouterr().out
+        assert re.sub(" and [0-9]+ others?", "", check.partition("\n")[2]) == reasons.replace(" run, ", " would run, ")
         return bool(left_out), output
 
 
@@ -417,7 +420,15 @@ def test_a_module_brings_back_only_its_own_tests(
     build.one.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
     capsys.readouterr()
     assert build.back(monkeypatch) == {"pets"}
-    assert f"All tests in one/{build.one.label} run, since pets/Kit.class changed." in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert f"All tests in one/{build.one.label} run, since pets/Kit.class changed." in output
+    assert f"All tests in one/{build.one.label} would run, since pets/Kit.class changed." in output
+    (build.one.resources / "new.json").write_text("[]")
+    (build.one.resources / "old.json").write_text("[]")
+    DailyPlan(build.folder / "daily.json").stale(None)
+    assert f"in one/{build.one.label} would run, since new.json and 2 others changed.\n" in capsys.readouterr().out
+    for name in ("new.json", "old.json"):
+        (build.one.resources / name).unlink()
     build.one.compile({})
     (build.two.resources / "new.json").write_text("[]")
     assert build.back(monkeypatch) == {"shop"}

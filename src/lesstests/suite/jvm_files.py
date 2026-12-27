@@ -117,6 +117,27 @@ class JvmFiles:
                 (file.relative_to(path).as_posix(), file.read_bytes()) for file in map(Path(folder).joinpath, names)
             )
 
+    @classmethod
+    def reasons(cls, names: Iterable[str], run: str) -> Iterator[str]:
+        """Say which file brings back the tests of each module.
+
+        Yields:
+            One line for a module and one with advice for a file that the build itself writes.
+        """
+        folders = dict[str, list[str]]()
+        for name in names:
+            folder, _, file = name.removeprefix(cls.PREFIX).partition("//")
+            folders.setdefault(folder, []).append(file)
+        for folder, (file, *more) in folders.items():
+            others = f" and {len(more)} other{'s' * (len(more) > 1)}" if more else ""
+            reason = f"{file.replace('//', '/')}{others} changed" if file else "the plan does not hold this folder"
+            yield f"All tests in {folder or 'the test folder'} {run}, since {reason}."
+            if any(module.written(file) for module in cls.modules([cls.PREFIX + folder], Path.cwd())):
+                yield (
+                    f"The build itself writes {file}. If it changes in every build, for example by the build time, "
+                    "no test can stay out. Give it a fixed value in test builds and make the plan again."
+                )
+
     def written(self, name: str) -> bool:
         """Tell a resource that the build made or filtered from one that it only copied.
 

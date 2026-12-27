@@ -118,7 +118,8 @@ The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
 number of planned omissions. Missing files include unreadable files and paths
 outside the current folder. A test in an edited file is **changed or possibly
-removed**. For exact counts of gone ids, add `--current ids.txt` with a complete
+removed**. If a shared file brings back every test, a second line names it.
+For exact counts of gone ids, add `--current ids.txt` with a complete
 current list, one runner id per line. Without discovery the check cannot see
 new tests or tell which methods remain in an edited file.
 

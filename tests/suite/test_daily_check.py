@@ -136,3 +136,15 @@ def test_an_unchanged_plan_that_never_saved_tests_does_not_send_me_in_circles(
     line = _check(capsys, 1)
     assert "never left out" in line and "full suite" in line
     assert "Record again" not in line
+
+
+def test_names_the_shared_file_that_brings_back_every_test(project: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: one edited shared file counts for all tests, so the check says which one."""
+    plan = json.loads(project.read_text())
+    del plan["checksum"]
+    plan["opened"] = {"docs/a.py": DIGEST, "docs/b.py": DIGEST}
+    project.write_text(DailyPlan.encode(plan))
+    assert DailyPlan(project).stale(None)
+    line, reason = capsys.readouterr().out.splitlines()
+    assert "5 changed or possibly removed" in line
+    assert reason == "All tests would run, since docs/a.py and 1 other changed or cannot be followed."
