@@ -32,7 +32,9 @@ class SerialCases(ABC):
         """Remember callback errors even when the runner catches listener exceptions."""
         if event == "start" and test in self.results:
             event = "retry"
-            if self.results[test] == "failed":
+
+            # A Robot listener that retries can turn the failed attempt into a skip.
+            if self.results[test] != "passed":
                 self.retried.add(test)
         if event in ("passed", "failed", "skipped"):
             self.results[test] = event
