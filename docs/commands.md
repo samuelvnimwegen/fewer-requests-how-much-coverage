@@ -4,6 +4,20 @@ For an installed wheel, run `lesstests` directly. The examples below use `uv run
 
 ## A full run
 
+Follow the [Java setup](setup.md#what-to-install) first. PetStore needs the
+[local Docker image](setup.md#petstore) and the Maven test project
+from the reproduction package of Besjes et al. Point `--project` at
+`projects/petstore` in that package. Look for `pom.xml`,
+`specification-petstore.json` and `src/test/java/generations/single_agent/`.
+Keep the output outside that folder. For concurrent runs, choose a free
+[lane](setup.md#parallel-runs) with `LESSTESTS_LANE` and a separate output folder.
+
+Set the path to the RESTCov script in the shell that runs these commands.
+
+```bash
+export LESSTESTS_RESTCOV=/path/to/RESTCov/restcov.py
+```
+
 PetStore, with Merge:
 
 ```bash
@@ -12,6 +26,15 @@ uv run lesstests coverage --recording runs/petstore-single
 uv run lesstests select --recording runs/petstore-single
 uv run lesstests merge --recording runs/petstore-single --out runs/petstore-single-merge
 uv run lesstests bench --merge runs/petstore-single-merge --rounds 10
+```
+
+For a first check, use `--rounds 1`. Bench still runs its Original warmup.
+To benchmark without rewriting any tests, replace the last two commands with
+the following pair.
+
+```bash
+uv run lesstests plan --recording runs/petstore-single --out runs/petstore-single-plan
+uv run lesstests bench --plan runs/petstore-single-plan --rounds 1
 ```
 
 VAmPI and Restful Booker work the same way as PetStore for `record`, `coverage` and `select`. Use `--subject vampi` with the `vampi-ACM` project or `--subject restful-booker` with the `restfulBooker` project. `merge` runs on them but finds nothing to merge, since it only joins tests that send one request, and every VAmPI test also sends `/createdb`.
@@ -37,7 +60,9 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 | `--subject` | `petstore` (the default), `vampi`, `restful-booker`, `google-drive` or `fineract` |
 | `--suite` | `single-agent` or `multi-agent`, `evomaster` for PetStore, VAmPI and Restful Booker, or `integration-tests` for Fineract |
 | `--only` | Records only the tests whose id matches a regular expression, which is handy for a first try on a few classes. A later run without `--only` on the same folder records the rest. |
+| `--compact-testng` | Zip the TestNG report of each passing test |
 | `--code-coverage` | Runs the server with the JaCoCo agent |
+| `--jacoco` | Folder with `jacocoagent.jar` and `jacococli.jar`. You can also set `LESSTESTS_JACOCO` |
 | `--app-memory-mib` | Caps the application container in MiB, with no extra swap allowance |
 | `--database-memory-mib` | Caps the separate Postgres container in MiB, with no extra swap allowance |
 | `--test-heap-mib` | Sets the maximum heap of each test JVM in MiB, including JUnit discovery |
@@ -45,13 +70,39 @@ uv run lesstests bench --plan runs/fineract-plan --rounds 3
 
 * All three limits are optional and off by default. Record saves them under `memory_limits` in `meta.json`. To add, change or remove a limit, use a new recording folder. Other commands keep their own settings.
 * Leave room for native memory outside the test heap. The flags do not limit the build or the JaCoCo helper. A conflicting JVM heap setting in the project or environment stops the run. The Fineract server already asks for a 2 GiB heap, so its container needs more than that.
+* If the test JVM times out or leaves no test verdict, `record` tries once more under the same reset policy. A second missing verdict saves the test as `error` with its reason. Record lists those tests at the end and retries them on resume. Three consecutive tests without a verdict after both attempts stop the run. Check the JVM output in `testng/` before resuming.
+* Select, FAST++, Merge, Plan and Bench leave out tests with no verdict and their traffic. `coverage` reports the coverage with and without them. A failed assertion and a skip both count as verdicts. Resume a recording that stopped partway before measuring it.
 * Limits can change garbage collection, timing and test outcomes. Each limited container gets a Docker check after each attempt. A failed check or a test JVM that exits on a heap error stops the run before the attempt is saved as a test result.
 * `record` picks up where it stopped when it runs again on the same folder. It stops if the subject, suite, project, spec or image differ from the first run, or if a recorded test left the suite.
 * The project is copied without its `target/` and `.git` folders, or `build/`, `.gradle/` and `.git` for Gradle, so `--out` must be outside it.
-* TestNG tests need `@Test` on each method. A class level `@Test` stops the run.
+* For Maven, point `--project` at a project that builds its own tests. If the root only builds child modules, choose a module that builds on its own and contains the suite. A module that needs sibling projects at build time needs a standalone build first.
+* TestNG tests need `@Test` on each test method. The full name `@org.testng.annotations.Test` works too. A class level annotation stops the run. Move it and its settings to the test methods and leave helpers unannotated.
 * The single agent suites of VAmPI and Restful Booker do not compile as they were shipped. The copy gets two mechanical fixes. VAmPI files get the `java.util.Map` and `java.util.HashMap` imports they lack, and the Restful Booker classes take the names of their files, so `AuthTest` in `Auth.java` becomes `Auth`. The project itself stays as it is.
 * The `evomaster` suite is JUnit 5 under Maven. Its project holds the generated classes in the package `evomaster.petstore`, `evomaster.vampi` or `evomaster.restfulbooker`, the API description under the name the subject expects (`specification-petstore.json` or `specification.json`), and a `pom.xml` with `junit-platform-launcher` as a test dependency. The tests must call the port the proxy takes, so set `baseUrlOfSut` in each class to it. Use lane zero because the tests cannot use the TestNG proxy listener. Merge and `fault-run` do not work on this suite.
 * A recording made with `--code-coverage` and one made without it never resume into each other. `coverage`, `select`, `merge`, `plan` and `bench` count code coverage whenever the recording has it.
+
+## coverage
+
+```bash
+uv run lesstests coverage --recording runs/petstore-single
+```
+
+This reads the saved request logs and the API description named in the recording.
+Use `--restcov /path/to/RESTCov/restcov.py` if `LESSTESTS_RESTCOV` is unset.
+The command prints two columns, with the tests, the requests and the items per criterion:
+
+| Column | What it counts |
+|---|---|
+| `observed` | All saved traffic of a finished recording, also of tests without a verdict |
+| `eligible` | Only tests with a verdict. A failed assertion and a skip count as verdicts. |
+
+Every other command, such as `select` and `bench`, uses the eligible coverage. The two columns are equal when every test has a verdict, and then nothing is measured twice. An item that several tests reach counts once.
+
+* `coverage/coverage-comparison.json` holds both columns, the tests without a verdict and the items that only those tests reached. Only the owner can read it.
+* `coverage/coverage.json` holds the seven RESTCov criteria of the eligible tests. `coverage/parameter-values.json` holds their [parameter values](#parameter-values-the-eighth-criterion). Without an API description the parameter values are left out of both columns.
+* With code coverage, both columns also get the JaCoCo counts of the server classes. These include what the server covers while it starts. If a test without a verdict has no dump, only the eligible count is given.
+* Only the last attempt of a test is saved, so the traffic of an earlier attempt is in neither column.
+* A recording that stopped early is refused. Resume it with `record` and run `coverage` again. Earlier results move to a `previous-` folder inside `coverage/`.
 
 ## rerun
 
@@ -87,7 +138,19 @@ Every policy resets before the first test. For `after-writes` and `after-unsafe`
 Compares two runs of the same tests, such as two `rerun` folders, test by test.
 
 ```bash
-uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare.json
+uv run lesstests compare --base runs/petstore-single --other runs/single-writes --out compare.json
+```
+
+That uses the recording and the [rerun above](#rerun). The seed shuffles
+the order and the reset policy changes too. To keep the order the same and measure
+which fields change even under the same policy, run the reference policy twice
+with the same seed. Each rerun needs a fresh folder. A missing or empty
+input makes `compare` stop with `No records in` and the folder names.
+
+```bash
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every --policy every-test --seed 1
+uv run lesstests rerun --recording runs/petstore-single --out runs/single-every-2 --policy every-test --seed 1
+uv run lesstests compare --base runs/single-every --other runs/single-writes --noise runs/single-every runs/single-every-2 --out compare-noise.json
 ```
 
 A test differs when its outcome differs, when its list of method, path and status differs, or when a field of an answer body differs. The query pairs of a path are sorted first, since a client may send them in any order. `--noise` takes two runs of the base policy in the same order. The body fields that differ between those two, such as a server time, are left out for that test, in the same answer of the test and in every item of a list. A field that is noisy in the first answer still counts in the second. A test whose outcome or calls differ between the two noise runs is listed as unstable.
@@ -105,7 +168,15 @@ uv run lesstests join --run runs/meili
 
 ## select
 
+Repeating `select` moves the previous selection, report and measured logs into a `previous-*` folder.
+Only the new budgets appear in the current selection folder.
+
 `select` reuses the saved coverage until the recording changes.
+Repeating `coverage` moves the previous measurements and parameter counts into a `previous-*` folder.
+The recording and server coverage dumps stay in place.
+
+For `--budgets`, both `60` and `60%` mean 60 percent. A budget of `0.6` means
+0.6 percent. The tool prints a reminder for percentages below 1.
 
 | Option | What it does |
 |---|---|
@@ -118,6 +189,10 @@ uv run lesstests join --run runs/meili
 | `--filling-rule` | How the places a cover leaves free get filled (default `fewest-requests`), see below |
 | `--objective tests` | Picks the fewest tests that keep every item, see below |
 | `--parameter-values` | Selected also keeps the parameter value items, the eighth criterion, see below. Off by default, so the picks stay the same. Not with `--objective`. |
+
+For the default budget study, look in `selection/report.md` for the comparison
+and `selection/selection.json` for the test IDs in each version. Both files
+are inside the recording folder.
 
 ### Parameter values, the eighth criterion
 
@@ -163,7 +238,7 @@ FAST++ here differs from the paper and from its public code in these points:
 * The paper's text weighs a word by its count. The tool scales every vector to length 1, as the public code does.
 * The public code measures every distance to the first test only. The tool measures the distance to the nearest test already taken, as the paper's algorithm says.
 * The paper reads whole test classes for Java. The tool reads one method, so the method name and its annotation are words of the vector. Two tests with the same body and different names are close but not equal.
-* Distances are rounded to 9 decimals, so that equal texts are at distance zero exactly. A test at distance zero from a taken test is never drawn while another text is left.
+* Distances are not rounded. Proportional word counts give identical vectors. For very close vectors the tool subtracts their coordinates directly so a small difference is still counted. A test at distance zero from a taken test is never drawn while a different vector is left.
 * Draw `n` of FAST++ gets the seed of draw `n` of Random. Python gives both the same first number, so every FAST++ suite starts from the first test that Random drew in the same draw. The first test is still uniform over the pool, so the FAST++ mean is not biased. But the two baselines are tied draw by draw and are not independent.
 
 ### Tied picks
@@ -203,6 +278,30 @@ With `--passing-only` the pool is the tests that passed alone, and both suites a
 ### Filling a leftover budget
 
 With `select --filling-rule most-new-values`, Select keeps the smallest cover and spends the remaining places on request fields, values and statuses the kept tests haven't shown. `most-different` looks for request and response patterns outside the span of the kept tests. `random-fill` samples the remaining tests with the study seed. The two traffic rules break tied scores by full test ID. `cover-twice` gives as many items as possible a second hit and breaks ties by fewer requests. If the cover exceeds the budget, Select keeps the most items possible within that budget. The default, `fewest-requests`, uses the original solver at every size.
+
+### Keeping prerequisites
+
+If one test needs state left by another, give `select` or `plan` a JSON file with the exact ids in the recording.
+
+```json
+{
+  "requires": {"sample.StateTest.bRead": ["sample.StateTest.aSeed"]},
+  "failed_alone": ["sample.StateTest.bRead"]
+}
+```
+
+```bash
+uv run lesstests select --recording runs/example --prerequisites needs.json --budgets 50 cover
+uv run lesstests select --recording runs/example --prerequisites needs.json --objective tests
+uv run lesstests plan --recording runs/example --prerequisites needs.json --out runs/plan
+```
+
+* List every direct prerequisite in `requires`. A test with no entry needs nothing. Unknown ids and cycles stop the command. Use `{}` for the map to count failures alone without adding requirements.
+* A successful [repair](#repair) can suggest an entry. Check each test with and without the tests in its `added` list, starting from a fresh service each time. Translate runner ids to recording ids. A repair can rely on another test already in the pick. Its `red_alone` is for the whole pick.
+* `failed_alone` lists every test that did not pass when run separately with a fresh service, including skips and errors. If the recording reset the service before each test, you may omit this list to use its outcomes. With shared state, including a reset per class, supply the list from a separate check. One JVM per test still allows a previous test to change the server. Neither failures nor a reset policy identify prerequisites.
+* Prerequisites count towards the budget. The solver follows chains and counts a shared prerequisite once. For example, a budget of one test cannot pick the reader above. This option runs Selected only, including the regression and smoke picks in a budget study. It takes no comparison baselines, draws, seed or custom filling rule.
+* The report counts kept tests that did not pass alone. That count does not exclude them. `select --passing-only` still filters by recorded outcome. It also removes tests that need an excluded test before sizing percentage budgets. A minimum cover of the full recording may then be impossible.
+* The list controls membership only. Check the execution order and run the pick. TestNG groups methods by class and sorts ids, and the runner can impose its own order.
 
 ### Selecting the fewest tests
 
@@ -313,15 +412,40 @@ The file is checked when it is read. The command stops and names what is wrong w
 
 ## merge
 
+Check `merges.json` in the output folder for the attempts and the accepted
+tests. If none were accepted, Select + Merge can have the same tests as Select.
+The plan still works with `bench`.
+
 `merge` takes `--rounds` (default 4) and `--env-file`. It refuses an `--out` inside the recording, since the recording's project copy is the source of every merge. A copy that doesn't compile only drops itself.
+
+When a merge resumes, each round checks the source of the generated tests before reusing its records. Use a new `--out` if that source changed, if an older round has no source hashes or if the previous plan kept tests that are no longer in the merge.
 
 ## plan
 
-`plan` takes `--out` and writes the folder `bench` reads, with Original and Select only.
+Use another output folder if it already holds merge results or a benchmark of another plan.
+You can repeat the same plan over a matching benchmark.
+
+`plan` takes `--out` and writes the folder `bench` reads, with Original and Select only. It also accepts [`--prerequisites`](#keeping-prerequisites).
 
 ## bench
 
+When you resume, the old report moves to a `previous-*` folder. Saved runs and coverage dumps
+stay in place. The report counts failed attempts only for the rounds you requested.
+
 `bench --plan` reads a folder of `merge` or `plan`. `--merge` still works.
+
+In the plan or merge folder, `plan.md` gives the predictions and
+`bench/report.md` gives the measured results with the default output path.
+Record runs tests in isolation. Bench runs each version as a suite, so its
+outcomes, requests and coverage can differ.
+
+Both `merge` and `plan` pick the Select row from the recording. You can run
+either without first running the budget study with `select`.
+
+The “Value items kept” column in the plan counts observed values of documented
+query and header parameters. It skips blank query values, path IDs and body
+fields. This count can include values with no enum or boolean restriction,
+so it can differ from the parameter value count in `coverage`.
 
 | Option | What it does |
 |---|---|
@@ -344,7 +468,7 @@ uv run lesstests faults --recording runs/petstore-single --out runs/families.jso
 | Option | What it does |
 |---|---|
 | `--recording` | Read the saved tests and the API description named in the recording |
-| `--out` | Write one JSON row per family with the IDs of all tests that received a matching response |
+| `--out` | Write a JSON array with one entry per family and the IDs of all tests that received a matching response |
 | `--kept` | Read one kept test ID per line and print how many families lost every receiver |
 
 ## fault-plan
@@ -396,7 +520,7 @@ uv run lesstests cases --original runs/petstore-single --new runs/petstore-rewri
 | `--seed` | The seed of the random fills (default 1) |
 | `--subject` | Whose origins to use for both recordings, by default the subject in the original recording's `meta.json`, even when the new one names another |
 
-It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases.
+It prints one line per lost case. When the new recording sends the same operation, command and status, the line only names the inputs that differ from the closest such request. Each line ends with the test and request number in the original that sent the case. The last line counts the cases. A credential shows as `(hidden)`, and so does every value after it. The query names and the test stay visible.
 
 ```text
 POST /pet -> 200 status="sold" [new sends "available"]  [PetTest.addSoldPet #1]

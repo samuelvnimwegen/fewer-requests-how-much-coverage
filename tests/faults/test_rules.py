@@ -8,11 +8,12 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from lesstests.faults.faults import FaultFamily, ProxyFault
-from lesstests.faults.rules import CaseRule, RequestValues, TrueValue
-from lesstests.faults.run import FaultPlan, FaultRun, FaultSession, FaultTrial
-from lesstests.http.api import ApiDescription, Operation
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.api_traffic.api_specification import ApiDescription, Operation
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.faults.fault_injection_conditions import CaseRule, RequestValues, TrueValue
+from lesstests.faults.fault_injector import ProxyFault
+from lesstests.faults.fault_types import FaultFamily
+from lesstests.faults.run_fault_injection import FaultPlan, FaultRun, FaultSession, FaultTrial
 from lesstests.subject.java import JavaTest, JvmSettings, Outcome, RunResult
 
 API = ApiDescription([Operation("POST", "/loans", frozenset())], [])

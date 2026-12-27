@@ -9,9 +9,10 @@ from urllib.parse import urlencode
 import pytest
 
 from lesstests.answers import AnswerReport
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.cli import main
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 

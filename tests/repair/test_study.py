@@ -8,7 +8,7 @@ from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
 from lesstests.repair.loop import OutOfRuns
-from lesstests.repair.study import AloneStudy, RepairReport, Scope
+from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
 
 ORDER = ["t.py::setup", "t.py::other", "t.py::needs_setup", "t.py::last"]
 

@@ -6,9 +6,11 @@ from typing import Any
 import pytest
 
 from lesstests import cli
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.policies import AfterWrites
-from lesstests.record.recording import RecordedTest, Recording, ResetTime
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_reset import ResetTime
+from lesstests.record.recording_storage import Recording
 from lesstests.rerun import run
 from lesstests.rerun.order import RunOrder
 from lesstests.rerun.run import PolicyRun, ToolCommit

@@ -15,7 +15,8 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array
 
 from lesstests.bench.versions import VersionPlan
-from lesstests.select.selection import Budget, CoverageSelector, RandomSelector
+from lesstests.select.selection import Budget, RandomSelector
+from lesstests.select.solver_constraints import reach_constraint
 from lesstests.subject.java import JavaTest
 
 
@@ -58,7 +59,7 @@ class LineMatrix:
                 columns.append(bit.bit_length() - 1)
                 mask ^= bit
         incidence = csr_array((np.ones(len(rows)), (rows, columns)), shape=(len(patterns), len(self.tests)))
-        self.reach = CoverageSelector.reach_constraint(incidence)
+        self.reach = reach_constraint(incidence)
 
     def count(self, indices: list[int]) -> int:
         """Count the distinct lines reached.

@@ -1,14 +1,15 @@
 import gzip
 import json
+from decimal import Decimal
 
 import pytest
 
+from lesstests.api_traffic.api_specification import ApiDescription
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.failures import Failure
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion
 from lesstests.coverage.traffic import Request, TrafficCoverage
-from lesstests.http.api import ApiDescription
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest
+from lesstests.record.recorded_test import RecordedTest
 from lesstests.subject.java import JavaTest, Outcome
 
 
@@ -243,9 +244,9 @@ def test_fields_and_readbacks_share_decoded_bodies_within_one_exchange(monkeypat
     decoded: list[bytes] = []
     loads = json.loads
 
-    def counted(data: bytes) -> object:
+    def counted(data: bytes, *, parse_float: type[Decimal]) -> object:
         decoded.append(data)
-        return loads(data)
+        return loads(data, parse_float=parse_float)
 
     monkeypatch.setattr(json, "loads", counted)
     result = _traffic([_record("a", create, read)], "fields", "readbacks")

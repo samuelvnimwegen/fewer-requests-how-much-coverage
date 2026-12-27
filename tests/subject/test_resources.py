@@ -6,7 +6,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.record.proxy import RecordingProxy
-from lesstests.record.recording import Recording
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, JvmRunner, JvmSettings, MavenProject, Outcome
 from lesstests.subject.resources import MemoryLimits
 from lesstests.subject.service import ContainerMemory, DockerService, HealthCheck, RemoteService

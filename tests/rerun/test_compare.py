@@ -2,8 +2,9 @@ import gzip
 import json
 from pathlib import Path
 
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.rerun.compare import AnswerFields, Call, NoiseFields, RunComparison, RunDifference
 from lesstests.subject.java import JavaTest, Outcome
 

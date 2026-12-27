@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.faults.run import SUPPORT
+from lesstests.faults.run_fault_injection import SUPPORT
 
 JUNIT = """
 import org.junit.jupiter.api.*;
@@ -100,6 +100,8 @@ def test_framework_evidence(tmp_path: Path, framework: str) -> None:
             cwd=tmp_path,
             check=False,
         )
+        if junit:
+            assert (tmp_path / "results.tsv").stat().st_mode & 0o777 == 0o600
         lines = events.read_text().splitlines()
         failures = [line.split("\t") for line in lines if "\t" in line]
         if setup:

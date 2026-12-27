@@ -7,7 +7,9 @@ from lesstests import cli
 from lesstests.coverage.jacoco import AgentCoverage
 from lesstests.record.discovery import ResumeDiscovery
 from lesstests.record.proxy import RecordingProxy
-from lesstests.record.recording import RecordedTest, Recorder, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
+from lesstests.record.test_recorder import Recorder
 from lesstests.subject.java import (
     JavaSuite,
     JavaTest,
@@ -45,8 +47,10 @@ def _finished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Recordin
     def prepare(proj: MavenProject) -> None:
         ProjectCopy(proj.source, proj.workdir, proj.overlays, ("target", ".git")).make()
         (proj.workdir / "classpath.txt").write_text("generated")
-        proj.test_roots[0].mkdir(parents=True)
-        (proj.test_roots[0] / "Api.class").touch()
+        root = proj.test_roots[0]
+        (root / "generations").mkdir(parents=True)
+        (root / "generations/Api.class").write_bytes(b"\xca\xfe\xba\xbe")
+        (root / "Other.class").write_bytes(b"\xca\xfe\xba\xbe")
 
     monkeypatch.setattr(MavenProject, "prepare", prepare)
     rec.save(RecordedTest(TEST, Outcome.SKIPPED, 1))
@@ -158,7 +162,7 @@ def test_finished_repairs_copy_for_later_commands(tmp_path: Path, monkeypatch: p
     if change == "project":
         copy.rename(tmp_path / "old")
     elif change == "classes":
-        (copy / "target/test-classes/Api.class").unlink()
+        (copy / "target/test-classes/generations/Api.class").unlink()
     elif change == "classpath":
         (copy / "classpath.txt").unlink()
     elif change == "build":

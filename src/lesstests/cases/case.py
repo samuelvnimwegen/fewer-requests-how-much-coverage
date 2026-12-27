@@ -12,7 +12,7 @@ from hashlib import sha256
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from lesstests.http.exchange import Body, Exchange, Headers
+from lesstests.api_traffic.request_response import Body, Exchange, Headers
 
 
 @dataclass(frozen=True, slots=True)

@@ -5,8 +5,10 @@ from collections.abc import Callable
 from typing import ClassVar, Self
 from urllib.parse import urlsplit
 
-from lesstests.http.exchange import Exchange
-from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recording, ResetPolicy
+from lesstests.api_traffic.request_response import Exchange
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_reset import EveryClass, EveryTest, ResetPolicy
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 

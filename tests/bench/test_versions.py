@@ -1,11 +1,11 @@
 import json
 from pathlib import Path
 
+from lesstests.api_traffic.api_specification import ApiDescription
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.bench.versions import VersionPlan, VersionPlanner
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
-from lesstests.http.api import ApiDescription
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest
+from lesstests.record.recorded_test import RecordedTest
 from lesstests.subject.java import JavaTest, Outcome
 
 SPEC = {"openapi": "3.0.0", "paths": {"/files": {"get": {"parameters": [{"in": "query", "name": "corpora"}]}}}}

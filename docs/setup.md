@@ -29,7 +29,7 @@ flowchart LR
 | Select | `lesstests select` | Builds smaller suites by coverage and compares them with random suites and, on request, Greedy, FAST++ and tied picks. | `select/` |
 | Known bugs | `lesstests known-bugs` | Counts the hand labelled faults each smaller suite of Select keeps. | `labels/` |
 | Merge | `lesstests merge` | Joins tests that hit the same operation and status into one test. | `merge/` |
-| Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/study.py` |
+| Plan | `lesstests plan` | Plans Original and Select for a suite that Merge can't rewrite. | `merge/merge_and_plan.py` |
 | Bench | `lesstests bench` | Runs every version as one whole suite and times it. | `bench/` |
 | Rerun | `lesstests rerun` | Runs the tests again in a chosen order, resetting the service only when a policy says so. | `rerun/`, `record/policies.py` |
 | Compare | `lesstests compare` | Compares two runs test by test. | `rerun/compare.py` |

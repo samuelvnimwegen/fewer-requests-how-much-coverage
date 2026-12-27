@@ -6,11 +6,13 @@ import re
 import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from typing import Any, Self
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from lesstests.http.exchange import Exchange
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.api_traffic.request_response import Exchange
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,8 +31,8 @@ class Call:
             The call.
         """
         parts = urlsplit(exchange.request.target)
-        query = sorted(parse_qsl(parts.query, keep_blank_values=True))
-        target = parts.path + ("?" + "&".join(f"{key}={value}" for key, value in query) if query else "")
+        query = sorted(parse_qsl(parts.query, keep_blank_values=True, errors="surrogateescape"))
+        target = parts.path + ("?" + urlencode(query, errors="surrogateescape") if query else "")
         return cls(exchange.request.method.upper(), target, exchange.response.status)
 
     def __str__(self) -> str:
@@ -43,8 +45,9 @@ class Call:
 
 
 class AnswerFields:
-    """The leaves of an answer body as JSON text by their path, like `$.tags[0].name`. Other bodies are one leaf."""
+    """The leaves of an answer by path, with exact decimals and JSON text for other JSON values."""
 
+    _ESCAPE = str.maketrans({char: "\\" + char for char in ".[]\\"})
     _INDEX = re.compile(r"\[\d+\]")
 
     @classmethod
@@ -59,8 +62,8 @@ class AnswerFields:
         try:
             if "gzip" in (response.headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return dict(cls._leaves(json.loads(data), "$"))
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return dict(cls._leaves(json.loads(data, parse_float=Decimal), "$"))
+        except (ValueError, InvalidOperation, OSError, EOFError, zlib.error, RecursionError):
             return {"$": data}
 
     @classmethod
@@ -87,13 +90,13 @@ class AnswerFields:
     def _leaves(cls, value: Any, path: str) -> Iterator[tuple[str, Any]]:
         if isinstance(value, dict) and value:
             for key, item in value.items():
-                yield from cls._leaves(item, f"{path}.{key}")
+                yield from cls._leaves(item, f"{path}.{key.translate(cls._ESCAPE)}")
         elif isinstance(value, list) and value:
             for number, item in enumerate(value):
                 yield from cls._leaves(item, f"{path}[{number}]")
         else:
             # The JSON text keeps `true` apart from `1`, which Python counts as equal.
-            yield path, json.dumps(value)
+            yield path, value if isinstance(value, Decimal) else json.dumps(value)
 
 
 @dataclass(slots=True)

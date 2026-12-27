@@ -8,7 +8,7 @@ from typing import Any, Protocol
 from lesstests.cases.origins import Origins, RunIds
 from lesstests.coverage.jacoco import JaCoCo, NoServerCoverage, ServerCode, ServerCoverage
 from lesstests.record.proxy import Address, InterceptingProxy, Proxy, RecordingProxy
-from lesstests.record.recording import EveryClass, EveryTest, ResetPolicy
+from lesstests.record.recording_reset import EveryClass, EveryTest, ResetPolicy
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.fineract_cases import FineractOrigins
 from lesstests.subject.java import (

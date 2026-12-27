@@ -72,7 +72,7 @@ class NamedSuites:
         found = []
         for suite, criteria in self.TARGETS.items():
             target = CoverageSet(item for item in reached.items if item.criterion in criteria)
-            exact = SmallestCover().select(candidates, self._requests, target)
+            exact = SmallestCover().select(candidates, self._requests, target, requires=self._matrix.requires)
             picks = {CoverageSelector.name: exact}
             if greedy:
                 picks[Greedy.name] = Greedy().cover(self._matrix, criteria)

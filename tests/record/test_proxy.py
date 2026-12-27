@@ -11,8 +11,9 @@ from typing import Any
 
 import pytest
 
-from lesstests.faults.faults import FaultFamily, ProxyFault
-from lesstests.http.api import ApiDescription, Operation
+from lesstests.api_traffic.api_specification import ApiDescription, Operation
+from lesstests.faults.fault_injector import ProxyFault
+from lesstests.faults.fault_types import FaultFamily
 from lesstests.record.proxy import Address, InterceptingProxy, RecordingProxy, _TunnelHandler
 from lesstests.record.tls import CertificateAuthority
 

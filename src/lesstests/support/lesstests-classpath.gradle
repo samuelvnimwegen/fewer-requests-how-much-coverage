@@ -1,9 +1,7 @@
 // Adds a lesstestsClasspath task to the module named by -Plesstests.module. lesstests runs it on its own copy of a
-// Gradle project. The task builds the tests and every jar they need. Then it writes four files next to the build:
-// the test runtime classpath, the compiled test class folders, the java binary of the module's toolchain and the
-// JVM flags of the module's test task, so a test JVM of lesstests starts like one of Gradle. Java agents stay out,
-// since they belong to Gradle's own reports. A fifth file names the root the paths start from, so lesstests can
-// still read them after the copy moved.
+// Gradle project. The task builds the tests and every jar they need. Then it writes the settings for the test JVM.
+// Java agents stay out because they belong to Gradle's own reports. The root file lets lesstests find the test
+// working directory and classpath after a copy moves.
 allprojects {
     if (path == gradle.startParameter.projectProperties['lesstests.module']) {
         afterEvaluate {
@@ -16,6 +14,7 @@ allprojects {
                 dependsOn 'testClasses', classpath
                 doLast {
                     out.file('lesstests-root.txt').asFile.text = out.asFile.absolutePath
+                    out.file('lesstests-run-folder.txt').asFile.text = testTask.get().workingDir.absolutePath
                     out.file('lesstests-classpath.txt').asFile.text = classpath.asPath
                     out.file('lesstests-test-roots.txt').asFile.text = roots.asPath
                     out.file('lesstests-java.txt').asFile.text = launcher.get().executablePath.asFile.absolutePath

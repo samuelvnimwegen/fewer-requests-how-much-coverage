@@ -5,6 +5,7 @@ import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -79,7 +80,22 @@ public final class LesstestsJUnit {
                 }
             }
         }
-        Files.write(out, lines, StandardCharsets.UTF_8);
+        save(out, lines);
+    }
+
+    private static void save(Path path, Iterable<String> lines) throws IOException {
+        try (var stream = Files.newOutputStream(path)) {
+            restrict(path);
+            for (String line : lines) {
+                stream.write((line + "\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    private static void restrict(Path path) throws IOException {
+        if (path.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------"));
+        }
     }
 
     private static boolean disabled(MethodSource source) {
@@ -130,7 +146,7 @@ public final class LesstestsJUnit {
         for (String id : outcomes.keySet()) {
             lines.add(id + "\t" + listener.outcome(id));
         }
-        Files.write(reports.resolve("results.tsv"), lines, StandardCharsets.UTF_8);
+        save(reports.resolve("results.tsv"), lines);
     }
 
     /** Keeps the worst outcome per method, and which classes failed or got skipped as a whole. */

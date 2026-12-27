@@ -1,5 +1,6 @@
 """The suites Selected is compared with: Random, Greedy, FAST++ and the tied picks."""
 
+import math
 import random
 import re
 from collections import Counter, defaultdict
@@ -12,9 +13,9 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.sparse import csr_array
 
+from lesstests.api_traffic.request_response import Exchange
 from lesstests.coverage.restcov import CoverageItem, Criterion
-from lesstests.http.exchange import Exchange
-from lesstests.record.recording import Recording
+from lesstests.record.recording_storage import Recording
 from lesstests.select.selection import CoverageMatrix, RandomSelector
 from lesstests.select.tied import TiedPicks
 from lesstests.subject.java import JavaSuite, JavaTest
@@ -164,7 +165,7 @@ class SuiteTexts:
         Returns:
             The texts.
         """
-        records = recording.records()
+        records = recording.records_for_coverage()
         try:
             found = JavaSuite(recording.project_folder, recording.meta()["package"]).sources()
         except (OSError, ValueError, KeyError):
@@ -214,15 +215,26 @@ class FastPlusPlus:
         columns = {word: number for number, word in enumerate(sorted(set().union(*counts)))}
         offsets = np.cumsum([0, *map(len, counts)])
         indices = [columns[word] for words in counts for word in words]
-        values = [float(count) for words in counts for count in words.values()]
-        vectors = csr_array((values, indices, offsets), shape=(len(texts), len(columns)))
+        # Proportional word counts should become identical even before floating point normalisation.
+        values: list[float] = []
+        for words in counts:
+            divisor = math.gcd(*words.values()) or 1
+            values.extend(count // divisor for count in words.values())
+        vectors = csr_array((values, indices, offsets), shape=(len(texts), len(columns)), dtype=float)
+        vectors.sort_indices()
         lengths = np.sqrt(vectors.multiply(vectors).sum(axis=1))
         vectors = vectors.multiply(1 / np.where(lengths > 0, lengths, 1)[:, None]).tocsr()
         products = (vectors @ vectors.T).toarray()
         squares = products.diagonal()
 
-        # Rounding turns float noise between equal vectors into a true zero, so a twin of a taken test is never drawn.
-        return np.round(np.maximum(squares[:, None] + squares[None, :] - 2 * products, 0), 9)
+        distances = squares[:, None] + squares[None, :] - 2 * products
+        # For close rows the subtraction can lose the entire difference. Subtract the coordinates first instead.
+        for row in range(len(texts)):
+            close = np.flatnonzero(distances[row, :row] < 1e-8)
+            if len(close):
+                delta = vectors[close] - vectors[[row] * len(close)]
+                distances[row, close] = distances[close, row] = delta.multiply(delta).sum(axis=1)
+        return distances
 
     def draw(self, matrix: CoverageMatrix[JavaTest], selected: list[JavaTest], seed: int) -> list[JavaTest]:
         """Pick as many tests as Selected.

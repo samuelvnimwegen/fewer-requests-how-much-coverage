@@ -11,10 +11,11 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.sparse import csr_matrix
 
+from lesstests.api_traffic.api_specification import ApiDescription
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
 from lesstests.coverage.traffic_values import FieldValues, Item, Traffic
-from lesstests.http.api import ApiDescription
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.select.selection import CoverageMatrix, CoverageSelector, CoverBudget
 from lesstests.subject.java import JavaTest
 
@@ -244,7 +245,9 @@ class MostDifferent(TrafficFill):
             set(self._tokens(self.pool.records[test])) for test in sorted(self.pool.matrix.tests, key=lambda t: t.id)
         ]
         frequency = Counter(item for row in rows for item in row)
-        columns = {item: i for i, item in enumerate(sorted(frequency))}
+        # Sum equal weights in the same order so a change of token names cannot break a tie.
+        ordered = sorted(frequency, key=lambda item: (frequency[item], item))
+        columns = {item: i for i, item in enumerate(ordered)}
         weights = [1 + math.log((1 + len(rows)) / (1 + frequency[item])) for item in columns]
         indices = [sorted(columns[item] for item in row) for row in rows]
         offsets = np.cumsum([0, *map(len, indices)])

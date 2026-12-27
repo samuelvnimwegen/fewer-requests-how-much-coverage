@@ -8,11 +8,13 @@ import subprocess
 import time
 import xml.etree.ElementTree as ET
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, Protocol, Self
+
+from lesstests.privacy import private_file, write_private
 
 
 @dataclass(frozen=True, slots=True, order=True)
@@ -43,7 +45,7 @@ class MaskedJava:
 
     # Literals match before comments, so a "/*" inside a string can't open a comment.
     _LITERALS_AND_COMMENTS = re.compile(
-        r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
+        r'"""(?:\\[\s\S]|(?!""")[^\\])*"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/'
     )
 
     def __init__(self, text: str) -> None:
@@ -119,14 +121,17 @@ class JavaSuite:
     """The TestNG tests in one package of a Maven project, such as `generations.single_agent`."""
 
     _PACKAGE = re.compile(r"^\s*package\s+([\w.]+)\s*;", re.MULTILINE)
+    _TYPE = re.compile(r"\b(?:class|interface|enum|record)\s+([\w$]+)(?![\w$])[^;{}]*\{")
+    _ARGS = r"\((?:[^()]|\([^()]*\))*\)"
+    _TEST = rf"@(?:org\.testng\.annotations\.)?Test\b(?P<args>\s*{_ARGS})?\s*"
+    _NEXT = rf"(?:@[\w.]+(?:\s*{_ARGS})?\s*)*"
+    _ACCESS = r"public|protected|private"
     TEST_METHOD = re.compile(
-        r"@Test\b(?P<args>\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*"
-        r"public\s+(?:final\s+)?void\s+(?P<name>\w+)\s*\("
+        _TEST + _NEXT + rf"(?:(?:{_ACCESS}|static|final|synchronized|strictfp|default)\s+)*"
+        r"(?:<[^;{}()]+>\s*)?void\s+(?P<name>[\w$]+)\s*\("
     )
-    _CLASS_TEST = re.compile(
-        r"@Test\b(?:\s*\([^)]*\))?\s*(?:@\w+(?:\s*\([^)]*\))?\s*)*(?:public\s+)?(?:(?:final|abstract)\s+)*class\b"
-    )
-    _DISABLED = re.compile(r"enabled\s*=\s*false")
+    _CLASS_TEST = re.compile(_TEST + _NEXT + rf"(?:(?:{_ACCESS}|static|final|abstract|strictfp)\s+)*class\b")
+    _DISABLED = re.compile(r"\benabled\s*=\s*(?:\(\s*)*false\b(?:\s*\))*\s*(?=,|$)")
 
     def __init__(self, project: Path, package: str) -> None:
         """Point at a package inside the project's `src/test/java`."""
@@ -168,17 +173,41 @@ class JavaSuite:
         java = MaskedJava(path.read_text(encoding="utf-8"))
         source = java.masked
         if self._CLASS_TEST.search(source):
-            raise ValueError(f"{path} puts @Test on the class, which lesstests does not support")
-        package = self._PACKAGE.search(source)
-        class_name = f"{package.group(1)}.{path.stem}" if package else path.stem
-        return [
-            (
-                JavaTest(class_name, match.group("name")),
-                java.text[match.start() : java.closing(source.index("{", match.end())) + 1],
+            raise ValueError(
+                f"{path} puts @Test on the class. Move @Test and its settings to each test method "
+                "and leave helper methods unannotated"
             )
-            for match in self.TEST_METHOD.finditer(source)
-            if not self._DISABLED.search(match.group("args") or "")
+        package = self._PACKAGE.search(source)
+        prefix = f"{package.group(1)}." if package else ""
+        return [
+            (JavaTest(prefix + owner, match.group("name")), java.text[match.start() : java.closing(body) + 1])
+            for owner, match, body in self.methods(java)
         ]
+
+    @classmethod
+    def methods(cls, java: MaskedJava) -> Iterator[tuple[str, re.Match[str], int]]:
+        """Find enabled TestNG methods in their declaring classes.
+
+        Yields:
+            The binary class name without the package, the declaration and the opening brace of the body.
+        """
+        declarations = iter(cls._TYPE.finditer(java.masked))
+        upcoming = next(declarations, None)
+        owners: list[tuple[str, int]] = []
+        for match in cls.TEST_METHOD.finditer(java.masked):
+            if cls._DISABLED.search(match.group("args") or ""):
+                continue
+            while upcoming is not None and upcoming.start() < match.start():
+                while owners and owners[-1][1] < upcoming.start():
+                    owners.pop()
+                owners.append((upcoming.group(1), java.closing(upcoming.end() - 1)))
+                upcoming = next(declarations, None)
+            while owners and owners[-1][1] < match.start():
+                owners.pop()
+            if owners:
+                # A parameter annotation can contain an array initializer before the real body.
+                parameters_end = java.closing(match.end() - 1)
+                yield "$".join(name for name, _ in owners), match, java.masked.index("{", parameters_end)
 
 
 class SourceFix(Protocol):
@@ -464,13 +493,25 @@ class MavenProject:
         """Copy the whole project without its build output, apply the overlays, compile and write the classpath.
 
         Raises:
-            CompileError: If Maven fails.
+            CompileError: If Maven fails or builds tests only in child modules.
         """
         ProjectCopy(self.source, self.workdir, self.overlays, ("target", ".git")).make()
         command = ["mvn", "-q", "-B", "test-compile", "dependency:build-classpath", "-Dmdep.outputFile=classpath.txt"]
         result = subprocess.run(command, cwd=self.workdir, capture_output=True, text=True, errors="replace")
         if result.returncode != 0:
             raise CompileError(f"Maven failed in {self.workdir}:\n{result.stdout[-4000:]}{result.stderr[-4000:]}")
+        if not any(self.test_roots[0].rglob("*.class")):
+            # The copy had no target folders before Maven ran, so these tests belong to modules it just built.
+            modules = sorted(
+                str(root.parent.parent.relative_to(self.workdir))
+                for root in self.workdir.glob("*/**/target/test-classes")
+                if any(root.rglob("*.class"))
+            )
+            if modules:
+                raise CompileError(
+                    "Maven compiled tests in child modules only. Give --project a module that builds on its own. "
+                    f"Modules with tests: {', '.join(modules)}"
+                )
         if self.helpers:
             self._java_helpers.compile("javac", self._project_classpath)
 
@@ -529,7 +570,9 @@ class GradleProject:
 
     @property
     def run_folder(self) -> Path:
-        """The module's folder, where Gradle starts the test JVM."""
+        """The working directory Gradle gives its test JVM, or the default for older copies."""
+        if (self.workdir / "lesstests-run-folder.txt").is_file():
+            return Path(self._written("lesstests-run-folder.txt"))
         return self.workdir / self.folder_of(self.module)
 
     def prepare(self) -> None:
@@ -547,7 +590,7 @@ class GradleProject:
             "--init-script",
             str(self.INIT_SCRIPT),
             f"-Plesstests.module={self.module}",
-            f"{self.module}:lesstestsClasspath",
+            f"{self.module.rstrip(':')}:lesstestsClasspath",
         ]
         result = subprocess.run(
             command,
@@ -786,7 +829,7 @@ class TestNgLauncher:
             The arguments after the classpath.
         """
         suite_file = reports / "suite.xml"
-        suite_file.write_text(self.suite_xml(tests, name), encoding="utf-8")
+        write_private(suite_file, self.suite_xml(tests, name))
         return [self.MAIN, "-d", str(reports), *settings.testng_arguments(), str(suite_file)]
 
     def outcomes(self, reports: Path, tests: list[JavaTest]) -> dict[JavaTest, Outcome]:
@@ -794,10 +837,19 @@ class TestNgLauncher:
 
         Returns:
             The outcome of every test.
+
+        Raises:
+            ValueError: If TestNG also ran an unrequested nested test.
         """
         if not tests:
             return {}
         found = self._index(reports / "testng-results.xml")
+        # TestNG can automatically run public nested classes even with an explicit method list.
+        for extra in sorted(found.keys() - set(tests)):
+            if "$" in extra.class_name and any(extra.class_name.startswith(t.class_name + "$") for t in tests):
+                raise ValueError(
+                    f"TestNG also ran {extra.id}. Its traffic cannot be separated from the requested tests"
+                )
         return {test: found.get(test, Outcome.ERROR) for test in tests}
 
     @staticmethod
@@ -858,8 +910,10 @@ class TestNgLauncher:
         files = [reports / name for name in TestNgLauncher.SITE]
         if any(path.is_symlink() or not path.is_file() for path in files):
             return
+        site = reports / "testng-site.zip"
         try:
-            with zipfile.ZipFile(reports / "testng-site.zip", "x", zipfile.ZIP_DEFLATED) as archive:
+            private_file(site, exclusive=True).close()
+            with zipfile.ZipFile(site, "w", zipfile.ZIP_DEFLATED) as archive:
                 for path in files:
                     archive.write(path, path.name)
         except FileExistsError:
@@ -893,7 +947,7 @@ class JUnitLauncher:
             The arguments after the classpath.
         """
         selection = reports / "selection.tsv"
-        selection.write_text("".join(f"{test.class_name}\t{test.method}\n" for test in tests), encoding="utf-8")
+        write_private(selection, "".join(f"{test.class_name}\t{test.method}\n" for test in tests))
         return [self.MAIN, "run", str(reports), str(selection)]
 
     def outcomes(self, reports: Path, tests: list[JavaTest]) -> dict[JavaTest, Outcome]:
@@ -1065,7 +1119,7 @@ class JvmRunner:
         except subprocess.TimeoutExpired:
             return None
         console = self._settings.hide_secrets(result.stdout + result.stderr)
-        (reports / "console.log").write_text(console, encoding="utf-8")
+        write_private(reports / "console.log", console)
         if self._settings.heap_mib is not None and result.returncode:
             # A normal TestNG failure can have the same exit status as a JVM out of memory.
             reported = (reports / "testng-results.xml").is_file() or (reports / "results.tsv").is_file()
