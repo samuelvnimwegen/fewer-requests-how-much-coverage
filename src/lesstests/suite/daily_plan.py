@@ -3,8 +3,10 @@
 import hashlib
 import json
 import re
+import shlex
 import time
 from collections import Counter
+from collections.abc import Iterable, Set
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -94,6 +96,41 @@ class DailyPlan:
         if modules := JvmFiles.modules(self.opened, root):
             return sorted(set[str]().union(*(module.edited(self.opened) for module in modules)))
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
+
+    def misplaced(self, tests: list[str], root: Path) -> str:
+        """Say why a pytest run shares no test with the plan. Its ids start at the root folder that pytest chose.
+
+        Returns:
+            One line, or an empty text if they share a test.
+        """
+        if not self.sources.keys().isdisjoint(tests):
+            return ""
+        count = len(self.sources)
+        line = f"None of the {count} tests in the plan is in this run. Pytest uses {root} as its root folder"
+        above, below = self._prefix(self.sources, set(tests)), self._prefix(tests, self.sources.keys())
+        if below:
+            root = root / below
+        elif above and root.as_posix().endswith(f"/{above}"):
+            root = root.parents[above.count("/")]
+        else:
+            return f"{line}."
+        return f"{line}, but the plan fits {root}. Add {shlex.quote(f'--rootdir={root}')} to the command."
+
+    @staticmethod
+    def _prefix(tests: Iterable[str], others: Set[str]) -> str:
+        """Find the folder that has to go from the front of the ids to turn them into the other ids.
+
+        Returns:
+            The folder that fits most ids, or an empty text.
+        """
+        found = Counter[str]()
+        for test in tests:
+            file, _, name = test.partition("::")
+            parts = file.split("/")
+            found.update(
+                "/".join(parts[:i]) for i in range(1, len(parts)) if f"{'/'.join(parts[i:])}::{name}" in others
+            )
+        return found.most_common(1)[0][0] if found else ""
 
     @staticmethod
     def _file(test: str) -> Path:

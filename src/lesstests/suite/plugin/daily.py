@@ -32,13 +32,16 @@ class Daily:
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
         """Use only witnesses that survived other collection filters."""
-        edited = self.plan.edited(config.rootpath)
+        misplaced = self.plan.misplaced([item.nodeid for item in items], config.rootpath) if items else ""
+        if misplaced:
+            print(misplaced)
+        edited = [] if misplaced else self.plan.edited(config.rootpath)
         if edited:
             print(self.plan.brought_back(edited, len(items), "run"))
         current = {} if edited else sources(items)
         same = {test for test, digest in current.items() if digest and digest == self.plan.sources.get(test)}
         self.changed = sum(item.nodeid not in same for item in items)
-        if items and not same and not edited:
+        if items and not same and not edited and not misplaced:
             print("All tests are new or changed. An edited helper does this. Older pytest plans do too. Record again.")
         omitted = []
         remaining = []
