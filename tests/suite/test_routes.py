@@ -243,3 +243,25 @@ def test_a_three_character_name_inside_an_array_can_identify_a_resource() -> Non
     shapes = RouteShapes.learn([create, read])
     assert shapes.operation(read) == "GET /users/{name}"
     assert shapes.shaped(["users", "amy"]) == ["users", "{name}"]
+
+
+def test_a_value_below_two_words_does_not_join_them() -> None:
+    """Requirement: a shared group name does not hide that two resources are different operations."""
+    calls = [
+        Call("a", "DELETE", "/jobs/DEFAULT/daily", 204),
+        Call("b", "DELETE", "/triggers/DEFAULT/daily", 204),
+        Call("c", "GET", "/jobs", 200, answer_body=b'[{"group": "DEFAULT", "name": "daily"}]'),
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert len({shapes.operation(call) for call in calls}) == 3
+
+
+def test_a_shared_word_beside_a_value_still_joins_two_names() -> None:
+    calls = [
+        Call("a", "GET", "/collections/a/points/scroll", 200),
+        Call("a", "GET", "/collections/a/DEFAULT/scroll", 200),
+        Call("b", "GET", "/collections/b/points/scroll", 200),
+        Call("b", "GET", "/collections/b/DEFAULT/scroll", 200, answer_body=b'{"group": "DEFAULT"}'),
+    ]
+    shapes = RouteShapes.learn(calls)
+    assert shapes.operation(calls[0]) == shapes.operation(calls[2]) == "GET /collections/{name}/points/scroll"

@@ -20,6 +20,7 @@ class RouteShapes:
     A segment is a variable when one of three rules holds. `Traffic` groups it, as a number, a uuid or a long
     mixed token. Its text was sent or answered as a string value somewhere in the recording. Or it shares an
     inner child that is a word with a sibling, like `/collections/a/points/scroll` and `/collections/b/points/scroll`.
+    A child that was a string value itself is no such word, like `DEFAULT` in `/jobs/DEFAULT/a`.
     Version markers and the words immediately before them stay fixed. A shared lookup route alone
     does not make the name of a collection that creates items variable.
     A seen value under three or more different raw parents is a word of the API, like `search`.
@@ -120,10 +121,12 @@ class RouteShapes:
                 for kid, below in kids.items():
                     private = sum(counts[child] == 1 for child in below)
                     shared = len(below) - private
+                    # A child that was a value itself is a name, so it says nothing about its parent.
+                    proof = any(counts[child] > 1 and child not in seen for child in below)
                     if private >= 2 and private > shared:
                         continue
                     named = kid in seen and len(raw_parents[parent, kid]) < 3
-                    shared_lookup = shared and (parent, kid) not in creating
+                    shared_lookup = proof and (parent, kid) not in creating
                     if kid and kid not in GROUPED and (parent, kid) not in fixed and (named or shared_lookup):
                         shapes.variable.add((parent, kid))
         return shapes
