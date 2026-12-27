@@ -2,20 +2,33 @@ const test = require("node:test");
 const { registerHooks } = require("node:module");
 const { pathToFileURL } = require("node:url");
 const { AsyncLocalStorage } = require("node:async_hooks");
+const fs = require("node:fs");
 const net = require("node:net");
 const path = require("node:path");
+const { format } = require("node:util");
 const Marks = require("./marks.cjs");
 const later = setTimeout;
+// A test file can replace these two.
+const exit = process.exit.bind(process);
+const print = process.stderr.write.bind(process.stderr);
 
 if (!registerHooks) throw Error("Use Node 22.18 or newer for node:test");
 const file = process.argv[2];
 const marks = new Marks();
 const scope = new AsyncLocalStorage();
-const root = { id: "node#" + encodeURIComponent(path.relative(process.cwd(), file)), children: [] };
+const label = path.relative(process.cwd(), file);
+const root = { id: "node#" + encodeURIComponent(label), children: [] };
 const stack = [root];
 let invalid;
+let loaded = false;
 let complete = false;
-process.on("exit", () => { if (!complete) process.exitCode = 2; });
+process.on("exit", () => {
+  if (complete) return;
+  process.exitCode = 2;
+  // An exit handler of the file runs later and can change the code. A picked list already shows what is missing.
+  const row = JSON.stringify({ error: label + " stopped before its tests ended." });
+  if (!marks.pick) fs.appendFileSync(process.env.LESSTESTS_MARKS, row + "\n", { mode: 0o600 });
+});
 const selected = new Set();
 for (const id of marks.pick || []) {
   const parts = id.split("/");
@@ -118,7 +131,7 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     for (const item of open) item.unref();
     // Node itself lets go of an idle HTTP connection. Any other client, such as a database, can still get an answer.
     const client = open.some(item => !(item instanceof net.Server || item.server));
-    const reason = `The picked tests of ${path.relative(process.cwd(), file)} leave a ${client ? "client connection" : "server"} open.`;
+    const reason = `The picked tests of ${label} leave a ${client ? "client connection" : "server"} open.`;
     if (client) invalid ??= Error(reason + " A late answer could still fail a test, so this run does not count.");
     else if (open.length && !told) console.error(reason + " Node does not wait for it.");
     told ||= open.length;
@@ -171,6 +184,8 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     }
   });
   stream.on("end", () => {
+    // Node also ends the tests when nothing is left that can settle a top level await.
+    if (!loaded) reject(label + " never finished loading. Check its top level await.");
     if (invalid || stack.length !== 1 || root.children.length) throw invalid || Error("Incomplete node:test run");
     marks.leave(root, cleanupFailed);
     marks.write();
@@ -180,11 +195,11 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
   // A file can await test() at the top level. Load it before Node defers execution until all files load.
   try {
     if (!marks.pick || selected.has(root.id)) await import(pathToFileURL(file));
+    loaded = true;
     // The last hook of the file runs after its tests and other hooks.
     if (marks.pick) test.after(() => { release(); });
   } catch (error) {
-    console.error(error);
     // Node ends here too. An open server or timer would keep this worker alive. Wait until the error is written.
-    await new Promise(() => process.stderr.write("", () => process.exit(2)));
+    await new Promise(() => print(format(error) + "\n", () => exit(2)));
   }
 } });
