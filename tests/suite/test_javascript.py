@@ -295,6 +295,9 @@ for (const test of tests.slice(0, 2)) {
     }
   }
 }
+if (process.argv.includes("cleanup")) {
+  env.handleTestEvent({ name: "hook_failure", hook: { type: "afterAll", parent: rootDescribeBlock } }, {});
+}
 emit("run_describe_finish");
 emit("run_finish");
 """)
@@ -308,6 +311,10 @@ emit("run_finish");
     runner.retried = [test]
     assert runner([test]) == set()
     assert "needed a retry, as in the full run" in capsys.readouterr().err
+
+    # A cleanup that fails belongs to the last test that ran.
+    runner.command += " cleanup"
+    assert runner([test]) == {test}
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 
