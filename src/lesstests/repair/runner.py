@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
 from types import FrameType
-from typing import IO, ClassVar, NoReturn, Protocol
+from typing import IO, Any, ClassVar, NoReturn, Protocol
 
 from lesstests.privacy import message, private_file, write_private
 from lesstests.repair.loop import OutOfRuns
@@ -452,59 +452,98 @@ class CommandRunner:
             The exit code, or None when it ran out of time. Then the whole group is killed, so no test
             process lives on into the next run.
         """
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=self.cwd,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env=self.environment,
-        )
-        return self.wait(process, self.timeout)
+        try:
+            return self.run(command, self.timeout, cwd=self.cwd, env=self.environment, log=log)
+        except subprocess.TimeoutExpired:
+            return None
 
     @staticmethod
-    def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int | None:
-        """Wait for a command in its own session and stop the group on interruption.
+    def run(
+        command: str | list[str],
+        timeout: float | None = None,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        log: IO[str] | None = None,
+    ) -> int:
+        """Run a command in its own session and stop the group on interruption or timeout.
+
+        A text goes to the shell and a list does not.
 
         Returns:
-            The exit code or None on timeout.
+            The exit code.
 
         Raises:
             KeyboardInterrupt: After stopping the group on Ctrl+C, SIGTERM or a closed terminal.
+            TimeoutExpired: After stopping the group.
         """
-        with CommandRunner._ended_like_ctrl_c():
+        with CommandRunner._ended_like_ctrl_c() as started:
+            process = subprocess.Popen(
+                command,
+                shell=isinstance(command, str),
+                cwd=cwd,
+                env=env,
+                stdout=log,
+                stderr=log and subprocess.STDOUT,
+                start_new_session=True,
+            )
             try:
+                started()
                 return process.wait(timeout)
             except subprocess.TimeoutExpired:
                 CommandRunner._stop(process)
-                return None
+                raise
             except KeyboardInterrupt:
                 CommandRunner._interrupt(process)
                 raise
 
     @staticmethod
     @contextlib.contextmanager
-    def _ended_like_ctrl_c() -> Generator[None, None, None]:
-        """Raise KeyboardInterrupt for the signals that would end only this process and not the command's session."""
-        changed = list[signal.Signals]()
+    def _ended_like_ctrl_c() -> Generator[Callable[[], None], None, None]:
+        """Raise KeyboardInterrupt for the signals that would end only this process and not the command's session.
+
+        Yields:
+            A function to call when the command can be stopped. Until then a signal waits.
+
+        Raises:
+            KeyboardInterrupt: For a signal that came while the command could not start.
+        """
+        changed = dict[signal.Signals, Any]()
+        waiting: list[int] | None = []
         if threading.current_thread() is threading.main_thread():
             # Under nohup SIGHUP is ignored on purpose and stays so.
-            changed = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) is signal.SIG_DFL]
+            wanted = {
+                signal.SIGINT: signal.default_int_handler,
+                signal.SIGTERM: signal.SIG_DFL,
+                signal.SIGHUP: signal.SIG_DFL,
+            }
+            changed = {number: old for number, old in wanted.items() if signal.getsignal(number) is old}
 
-        def end(_number: int, _frame: FrameType | None) -> None:
-            # Shell and kernel can both report one closed terminal. The second must not cut the cleanup short.
-            for number in changed:
-                signal.signal(number, signal.SIG_IGN)
+        def end(number: int, _frame: FrameType | None) -> None:
+            if waiting is not None:
+                waiting.append(number)
+                return
+            if number != signal.SIGINT:
+                # Shell and kernel can both report one closed terminal. The second must not cut the cleanup short.
+                for other in changed.keys() - {signal.SIGINT}:
+                    signal.signal(other, signal.SIG_IGN)
             raise KeyboardInterrupt
+
+        def started() -> None:
+            nonlocal waiting
+            early, waiting = waiting, None
+            if early:
+                end(early[0], None)
 
         for number in changed:
             signal.signal(number, end)
         try:
-            yield
+            yield started
         finally:
-            for number in changed:
-                signal.signal(number, signal.SIG_DFL)
+            for number, old in changed.items():
+                signal.signal(number, old)
+            if waiting:
+                raise KeyboardInterrupt
 
     @staticmethod
     def _interrupt(process: subprocess.Popen[bytes]) -> None:

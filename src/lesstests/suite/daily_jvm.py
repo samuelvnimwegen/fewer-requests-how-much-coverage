@@ -1,7 +1,6 @@
 """Apply a daily plan at method discovery, then check the results across forks."""
 
 import os
-import subprocess
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -60,9 +59,7 @@ class DailyJvm:
             env.pop("LESSTESTS_TESTS", None)
             env.pop("LESSTESTS_REPORTS", None)
             env.pop("LESSTESTS_JAR", None)
-            process = subprocess.Popen([*command, *flags], env=env, start_new_session=True)
-            CommandRunner.wait(process)
-            status = process.returncode
+            status = CommandRunner.run([*command, *flags], env=env)
             checked = self._check(marks)
             return (status if status >= 0 else 128 - status) or checked
 
