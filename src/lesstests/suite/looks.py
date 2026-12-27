@@ -122,6 +122,9 @@ class Looks:
                 if row.test in self.recording.incomplete_requests:
                     row.reason = "incomplete request"
                     continue
+                if row.test in self.recording.mixed_rows:
+                    row.reason = "data rows mixed by a retry"
+                    continue
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:
                     row.reason = "did not pass" if calls else "no requests"

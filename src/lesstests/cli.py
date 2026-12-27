@@ -818,13 +818,6 @@ class JoinCommand:
                 "Keeping all their requests. Record again with the new JVM listener to separate them.",
                 file=sys.stderr,
             )
-        if unsplit := join.unsplit:
-            print(
-                f"Warning: {safe_message(unsplit[0])} was retried and its first attempt does not tell its data rows "
-                "apart. A row that ran only then loses its requests. "
-                "Record again with this version and run the rows one after another.",
-                file=sys.stderr,
-            )
         for engine in sorted(join.unnamed):
             print(
                 f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "
@@ -841,7 +834,7 @@ class JoinCommand:
             print("No HTTP requests recorded.", self._advice(args.run / "lesstests.jar"), file=sys.stderr)
         if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
             print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
-        for notice in join.websocket_notices(recording):
+        for notice in join.notices(recording):
             print(notice)
         if join.retried:
             print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")

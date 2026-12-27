@@ -8,6 +8,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.jvm import SUPPORT
+from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.watch import SuiteJoin
 
 STUBS = {
@@ -154,9 +155,7 @@ class Run {
 
 
 @pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
-def test_a_repeated_row_keeps_the_requests_of_the_rows_that_passed(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_repeated_row_keeps_the_requests_of_the_rows_that_passed(tmp_path: Path) -> None:
     """Surefire repeats only the failing row of a parameterized test."""
     write_stubs(tmp_path)
     (tmp_path / "Rows.java").write_text("""
@@ -207,8 +206,7 @@ class Rows {
         assert (recording.outcomes, recording.retried) == ({"Api#visit": "passed"}, ["Api#visit"])
         assert [call.target for call in recording.calls] == targets
         assert recording.unowned == join.retried == 6 - len(targets)
-        cli.main(["join", "--run", str(run)])
-        assert ("Api#visit was retried and its first attempt" in capsys.readouterr().err) == (kind == "parallel")
+        assert recording.mixed_rows == ({"Api#visit": 4} if kind == "parallel" else {})
 
 
 def test_a_test_with_rows_and_no_retry_is_not_retried(tmp_path: Path) -> None:
@@ -222,5 +220,26 @@ def test_a_test_with_rows_and_no_retry_is_not_retried(tmp_path: Path) -> None:
     }
     marks = tmp_path / "marks.jsonl"
     marks.write_text(json.dumps(mark))
-    join = SuiteJoin.read(marks)
-    assert (join.again, join.unsplit) == ([], [])
+    assert SuiteJoin.read(marks).again == []
+
+
+def test_a_retry_that_mixes_its_rows_keeps_the_test(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The request to /one ran only in the first attempt, and nothing says that its row passed."""
+    marks = [("Api#many", 0, "m", "failed"), ("Api#other", 10, "o", "passed"), ("Api#many", 20, "m", "passed")]
+    rows = [{"test": t, "start_ns": n, "end_ns": n + 9, "row": row, "outcome": end} for t, n, row, end in marks]
+    (tmp_path / "marks.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    calls = [{"ns": n, "method": "GET", "target": f"/{name}"} for n, name in ((1, "one"), (11, "two"), (12, "more"))]
+    calls += [{"ns": 21, "method": "GET", "target": "/two"}]
+    body = {"status": 200, "request_body": "", "answer_body": ""}
+    (tmp_path / "exchanges.jsonl").write_text("".join(json.dumps(call | body) + "\n" for call in calls))
+    recording = tmp_path / "suite.jsonl"
+    for _ in range(2):
+        cli.main(["join", "--run", str(tmp_path)])
+        text = "1 retried test does not tell which data row sent a request, such as 'Api#many'. Every pick keeps it."
+        assert text in capsys.readouterr().out
+        assert SuiteRecording.load(recording).mixed_rows == {"Api#many": 1}
+    cli.main(["reduce", "--recording", str(recording), "--out", str(tmp_path / "pick")])
+    assert (tmp_path / "pick/cover.txt").read_text().split() == ["Api#many", "Api#other"]
+    assert "It is always kept." in capsys.readouterr().out
+    cli.main(["why", "--recording", str(recording), "--pick", str(tmp_path / "pick"), "Api#many"])
+    assert "a retry does not tell which data row" in capsys.readouterr().out

@@ -209,6 +209,7 @@ class SuiteRecording:
     unanswered: int = 0
     incomplete_requests: dict[str, int] = field(default_factory=dict, kw_only=True)
     unseen_websockets: dict[str, int] = field(default_factory=dict, kw_only=True)
+    mixed_rows: dict[str, int] = field(default_factory=dict, kw_only=True)
     retried: list[str] = field(default_factory=list, kw_only=True)
     source_sha256: str | None = field(default=None, kw_only=True, repr=False, compare=False)
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
@@ -240,7 +241,11 @@ class SuiteRecording:
             head["unanswered"] = self.unanswered
         if self.retried:
             head["retried"] = self.retried
-        kept = {"incomplete_requests": self.incomplete_requests, "unseen_websockets": self.unseen_websockets}
+        kept = {
+            "incomplete_requests": self.incomplete_requests,
+            "unseen_websockets": self.unseen_websockets,
+            "mixed_rows": self.mixed_rows,
+        }
         kept = {name: counts for name, counts in kept.items() if counts}
         if kept:
             # Older versions would drop these tests. They stop on a text in `unowned` and print it.
@@ -289,6 +294,7 @@ class SuiteRecording:
                 head.unanswered,
                 incomplete_requests=head.incomplete_requests,
                 unseen_websockets=head.unseen_websockets,
+                mixed_rows=head.mixed_rows,
                 retried=head.retried,
                 source_sha256=head.source_sha256,
             )
@@ -332,6 +338,7 @@ class SuiteFile:
         self.head = SuiteRecording(tests, dict(raw["outcomes"]), [], unowned, unanswered)
         self.head.incomplete_requests = self._counts("incomplete_requests", unanswered)
         self.head.unseen_websockets = self._counts("unseen_websockets")
+        self.head.mixed_rows = self._counts("mixed_rows")
         self.head.retried = [test for test in raw.get("retried", []) if test in self.head.by_test]
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
@@ -470,6 +477,7 @@ class SuiteParts:
             sum(p.head.unanswered for p in parts),
             incomplete_requests={test: n for p in parts for test, n in p.head.incomplete_requests.items()},
             unseen_websockets={test: n for p in parts for test, n in p.head.unseen_websockets.items()},
+            mixed_rows={test: n for p in parts for test, n in p.head.mixed_rows.items()},
             retried=[test for part in parts for test in part.head.retried],
         )
 

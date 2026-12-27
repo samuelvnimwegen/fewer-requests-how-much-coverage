@@ -409,9 +409,9 @@ class Mark:
         start = self.start_ns
         for row, end in self.rows:
             # A failed row that nothing repeats fails the whole method, which the last mark of the test tells.
-            yield replace(self, start_ns=start, end_ns=end, outcome="passed", row=row, rows=None)
+            yield replace(self, start_ns=start, end_ns=end, outcome="passed", row=row, rows=())
             start = end
-        yield replace(self, start_ns=start, rows=None)
+        yield replace(self, start_ns=start, rows=())
 
 
 class SuiteJoin:
@@ -449,6 +449,7 @@ class SuiteJoin:
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
         self._incomplete_requests: Counter[str] = Counter()
+        self._mixed_rows: Counter[str] = Counter()
         self._websockets: dict[int | None, Counter[str]] = {}
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
@@ -538,11 +539,13 @@ class SuiteJoin:
         parts = sorted(chain.from_iterable(self._windows.values()), key=attrgetter("start_ns"))
         return list(dict.fromkeys(part.test for part in parts if part.retried or not self._final(part)))
 
-    @property
-    def unsplit(self) -> list[str]:
-        """The retried JUnit methods whose first attempt does not tell which row sent a request."""
-        marks = (mark for mark in self.marks if mark.rows is None and mark.row not in (None, "data", "retry"))
-        return list(dict.fromkeys(mark.test for mark in marks if not self._final(mark)))
+    def _mixed(self, mark: Mark) -> bool:
+        """Tell whether an earlier attempt of a JUnit method does not say which row sent a request.
+
+        Returns:
+            True for a recording by an older listener and for rows that ran at the same time.
+        """
+        return mark.rows is None and mark.row not in (None, "data", "retry")
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -564,6 +567,7 @@ class SuiteJoin:
             self.unanswered,
             incomplete_requests=incomplete,
             unseen_websockets=self._unseen(),
+            mixed_rows={test: n for test, n in self._mixed_rows.items() if outcomes[test] == "passed"},
             retried=self.again,
         )
 
@@ -587,12 +591,18 @@ class SuiteJoin:
                 found[mark.test] += self._missed(mark.websockets, mark.start_ns)
         return dict(+found)
 
-    def websocket_notices(self, recording: SuiteRecording) -> Iterator[str]:
-        """Say which WebSockets went around the proxy.
+    def notices(self, recording: SuiteRecording) -> Iterator[str]:
+        """Say which retried tests mix up their rows and which WebSockets went around the proxy.
 
         Yields:
-            One line for the tests and one for the time outside them, if any.
+            One line for each kind of test and one for the WebSockets outside them, if any.
         """
+        if mixed := recording.mixed_rows:
+            tests = "1 retried test does" if len(mixed) == 1 else f"{len(mixed)} retried tests do"
+            yield (
+                f"{tests} not tell which data row sent a request, such as {safe_message(next(iter(mixed)))!r}. "
+                f"Every pick keeps {'it' if len(mixed) == 1 else 'them'}. See docs/jvm.md#retries."
+            )
         if found := recording.unseen_websockets:
             tests = "1 passing test" if len(found) == 1 else f"{len(found)} passing tests"
             yield (
@@ -605,6 +615,7 @@ class SuiteJoin:
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self._incomplete_requests.clear()
+        self._mixed_rows.clear()
         self._websockets.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
         self.unnamed.clear()
@@ -621,9 +632,11 @@ class SuiteJoin:
                 seen[hashlib.sha256(row["target"].encode()).hexdigest()] += 1
             if mark is None:
                 self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
+            if "error" in row and row.get("answered"):
+                continue
+            if mark and self._mixed(mark) and not self._final(mark):
+                self._mixed_rows[mark.test] += 1
             if "error" in row:
-                if row.get("answered"):
-                    continue
                 self.unanswered += 1
                 if row.get("status") or not row.get("method") or not row.get("target"):
                     if mark and self._final(mark) and mark.outcome == "passed":
@@ -657,7 +670,8 @@ class SuiteJoin:
             both = (suite, self._calls(folder / EXCHANGES))
             old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
             same = all(before == after for before, after in zip_longest(old, new))
-            return same and suite.head.unseen_websockets == self._unseen()
+            now, kept = self._recording([]), attrgetter("unseen_websockets", "mixed_rows")
+            return same and kept(suite.head) == kept(now)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
@@ -674,7 +688,7 @@ class SuiteJoin:
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
-            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets)
+            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets, recording.mixed_rows)
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT
