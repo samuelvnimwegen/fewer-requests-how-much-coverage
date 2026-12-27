@@ -70,7 +70,12 @@ lesstests join --run run
 lesstests reduce --recording run/suite.jsonl --out pick
 API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/cover.txt \
   --out checked --ids junit --run 'python -m lesstests.suite.rust --test api --file {file} --report {report}'
-cat checked/repaired.txt
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+API=http://127.0.0.1:7701 python -m lesstests.suite.rust --test api --file checked/repaired.txt --report report.xml
 ```
 
 An id like `rust.api#pets::create` names the target and the full test name.
@@ -98,6 +103,7 @@ python -m lesstests.suite.rust --lib --record run/suite.jsonl
 lesstests reduce --recording run/suite.jsonl --out pick
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'python -m lesstests.suite.rust --lib --file {file} --report {report}'
+python -m lesstests.suite.rust --lib --file checked/repaired.txt --report report.xml
 ```
 
 Only apps with the layer record requests. If the last line counts passing tests with no

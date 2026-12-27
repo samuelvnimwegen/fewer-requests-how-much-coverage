@@ -22,6 +22,12 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
   --run 'python -m lesstests.suite.robot --file {file} --report {report} -- --variable API_URL:http://127.0.0.1:7701 tests'
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.robot --file checked/repaired.txt --report report.xml -- --variable API_URL:http://127.0.0.1:7701 tests
+```
+
 Use the same files, options and working directory. Add [a reset command](commands.md#repair)
 for persistent state. The helper matches the file and test name literally, even for
 `*` and `?`. Give tests in one file distinct names. Test setup and teardown belong

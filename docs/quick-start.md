@@ -46,7 +46,8 @@ runs the pick twice, tries earlier tests and checks the result twice. Here it
 restores `test_increment` and all three pass.
 
 `run/checked/repaired.txt` is the list to use. With pytest 8.2 or newer you run it with
-`python -m pytest @run/checked/repaired.txt`. Your test files stay as they are. Read `run/checked/repair.json`
+`python -m pytest @run/checked/repaired.txt`. [Other runners](commands.md#run-the-finished-list) have their own command,
+and that part also says how a CI job uses the list. Your test files stay as they are. Read `run/checked/repair.json`
 for the outcome of each check. Omit `--repair` to run only the original suite.
 A red or unverified list stops the command with exit code 1. In the original
 1.0.0 wheel, check that `green` is true in `repair.json` yourself. That version

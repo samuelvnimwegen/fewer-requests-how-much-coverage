@@ -29,7 +29,8 @@ exit code. If all tests finished and only tests failed, continue at `lesstests j
 The pick uses passing tests with requests. Discard an interrupted run.
 
 Use a new run folder and plan each time. On later pushes, set the three variables and run
-only the last line. Give it a test directory instead of one file if it should discover new files.
+only the last line. To run just the finished list, replace `--daily daily.json` there with `--file checked/repaired.txt`.
+Give the last line a test directory instead of one file if it should discover new files.
 Keep the same path for recording and daily. [Keep the run private](any-suite.md#keep-the-run-private).
 
 ## Choose where the server runs
@@ -293,6 +294,8 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 ./reset-api &&
 node "$JS" "$RUNNER" --file checked/repaired.txt
 ```
+
+The last line [runs the finished list](commands.md#run-the-finished-list), also in a CI job.
 
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
 * The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.

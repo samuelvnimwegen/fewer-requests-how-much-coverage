@@ -15,6 +15,12 @@ your client reads. For a stateful API, add [a reset command](commands.md#auto).
 lesstests auto --upstream 8000 --out run --repair -- python -m pytest tests
 ```
 
+Then [run the finished list](commands.md#run-the-finished-list) with pytest 8.2 or newer, also in a CI job.
+
+```bash
+python -m pytest @run/checked/repaired.txt
+```
+
 **Every push**. Instead start with [the daily recipe](daily.md#make-the-plan-locally).
 It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that variable
 on pytest and pass the folder from `reduce` to `daily --pick`.
