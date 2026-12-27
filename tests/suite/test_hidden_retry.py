@@ -130,6 +130,49 @@ def test_a_jvm_retry_is_red_unless_the_full_run_needed_one_too(
     assert ("needed a retry" if known else "passed only after a retry") in capsys.readouterr().err
 
 
+ROW = '<testcase classname="A" name="a(int)[{}]">{}</testcase>'
+ONE, TWO = ROW.format(1, ""), ROW.format(2, "")
+
+
+@pytest.mark.parametrize("needed", [False, True])
+@pytest.mark.parametrize(
+    "cases",
+    [ONE + ROW.format(2, "<flakyFailure/>"), ONE + ROW.format(2, "<failure/>") + TWO],
+    ids=["surefire", "gradle"],
+)
+def test_a_row_that_passes_only_on_a_retry_is_red_unless_the_full_run_needed_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], cases: str, needed: bool
+) -> None:
+    """Requirement: Rows in the marks of the full run are no retries and must not excuse one in repair."""
+    monkeypatch.chdir(tmp_path)
+    first = {"test": "A#a", "start_ns": 1, "end_ns": 9, "row": "m", "rows": [["1", 3], ["2", 6]]}
+    again = {"test": "A#a", "start_ns": 11, "end_ns": 19, "row": "m", "rows": [["2", 16]], "outcome": "passed"}
+    marks = [first | {"outcome": "failed"}, again] if needed else [first | {"outcome": "passed"}]
+    Path("marks.jsonl").write_text("".join(json.dumps(mark) + "\n" for mark in marks))
+    call = {"method": "GET", "target": "/pets", "status": 200, "request_body": "", "answer_body": ""}
+    calls = [call | {"ns": ns} for ns in ((2, 5, 15) if needed else (2, 5))]
+    Path("exchanges.jsonl").write_text("".join(json.dumps(row) + "\n" for row in calls))
+    cli.main(["join", "--run", "."])
+    cli.main(["reduce", "--recording", "suite.jsonl", "--out", "pick"])
+    assert json.loads(Path("pick/reduction.json").read_text()).get("retried", []) == ["A#a"] * needed
+    command = f": {{tests}}; echo {shlex.quote(f'<testsuite>{cases}</testsuite>')} > {{reports}}/TEST-A.xml"
+    repair = ["repair", "--order", "pick/order.txt", "--kept", "pick/cover.txt", "--out", "checked", "--ids", "junit"]
+    repair += ["--run", command]
+    if needed:
+        cli.main(repair)
+    else:
+        with pytest.raises(SystemExit) as stopped:
+            cli.main(repair)
+        assert stopped.value.code == 1
+    assert json.loads(Path("checked/repair.json").read_text())["green"] is needed
+    assert ("needed a retry" if needed else "passed only after a retry") in capsys.readouterr().err
+
+    # `auto` reads the marks of the listener instead of the reports.
+    Path("marks.jsonl").write_text("".join(json.dumps(mark) + "\n" for mark in (first | {"outcome": "failed"}, again)))
+    runner = MarkedRunner("", tmp_path, JUnitIds(), retried=["A#a"] * needed)
+    assert runner.result(tmp_path, ["A#a"], 0) == (set() if needed else {"A#a"})
+
+
 def test_rows_with_one_name_are_no_retry(tmp_path: Path) -> None:
     """Requirement: The Gradle script gives all rows of a Spock feature one name."""
     path = tmp_path / "report.xml"
