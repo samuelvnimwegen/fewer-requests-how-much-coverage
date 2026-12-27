@@ -69,6 +69,10 @@ async function run(runner, args, workers) {
     if (result.signal) throw new Error("Runner interrupted by " + result.signal);
     return result.status ?? 1;
   }
+
+  // A file can close its database in an after hook. Jest and Mocha skip that hook when no test of the file
+  // runs, and then they wait for the open connection forever.
+  const quit = flag => (process.env.LESSTESTS_FILE || process.env.LESSTESTS_DAILY) && !args.includes(flag) ? [flag] : [];
   switch (runner) {
     case "bun": return require("./bun-run.cjs").run(args, results);
     case "deno": return require("./deno-run.cjs").run(args);
@@ -84,7 +88,8 @@ async function run(runner, args, workers) {
       return status;
     }
     case "jest": {
-      const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs")];
+      const flags = [workers ? "--maxWorkers=" + workers : "--runInBand", "--maxConcurrency=1", "--no-cache", "--env=" + require.resolve("./jest.cjs"),
+        ...quit("--forceExit")];
 
       // A minimum for the whole suite says nothing about a part of it.
       if (!args.some(arg => /^--coverage-?threshold(=|$)/i.test(arg))) flags.push("--coverageThreshold={}");
@@ -139,7 +144,7 @@ async function run(runner, args, workers) {
     }
     case "mocha":
       // Mocha up to 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
-      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
+      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs"), ...quit("--exit")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
