@@ -2,53 +2,179 @@
 
 import base64
 import bisect
+import hashlib
 import json
 import shlex
 import shutil
 import signal
+import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryFile
-from typing import Self
+from tempfile import TemporaryDirectory, TemporaryFile
+from typing import Self, TextIO
 
-from lesstests.api_traffic.request_response import Exchange
+from lesstests.api_traffic.request_response import Exchange, Headers, HttpRequest
+from lesstests.previous import PreviousResults
 from lesstests.privacy import message as safe_message
-from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
+from lesstests.privacy import private_file
+from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, RecordingProxy
+from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
-from lesstests.suite.layout import Call, SuiteRecording
+from lesstests.suite.control import Control
+from lesstests.suite.layout import SERVICE, Call, SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
 LAYOUT = "suite.jsonl"
 
 
+Pending = dict[threading.Thread, dict[str, object]]
+
+
+def _empty(name: str) -> None:
+    if not isinstance(name, str) or not SERVICE.fullmatch(name):
+        raise ValueError("Invalid service name.")
+    print(f"Warning: No requests recorded for service {name}. Check the test client URL.", file=sys.stderr)
+
+
+class WallClock:
+    """Notice when the system clock moves back, since the test runner reads the same clock."""
+
+    def __init__(self) -> None:
+        """Compare the system clock with one that never moves back."""
+        self._checked = time.monotonic_ns()
+        self._earliest, _ = self._offset()
+
+    @staticmethod
+    def _offset() -> tuple[int, int]:
+        """Read both clocks. The thread can pause between two readings, so keep the closest pair.
+
+        Returns:
+            The smallest and largest possible difference in nanoseconds.
+        """
+        pairs: list[tuple[int, int]] = []
+        for _ in range(3):
+            before, wall, after = time.monotonic_ns(), time.time_ns(), time.monotonic_ns()
+            pairs.append((wall - after, wall - before))
+        return min(pairs, key=lambda pair: pair[1] - pair[0])
+
+    def moved_back(self) -> bool:
+        """Check the time since the last call. Some systems correct a clock slowly, by up to 0.05%.
+
+        Returns:
+            Whether the clock went back in one step.
+        """
+        checked = time.monotonic_ns()
+        slow = (checked - self._checked) // 2000
+        earliest, latest = self._offset()
+        back = latest + slow < self._earliest
+        self._checked, self._earliest = checked, earliest
+        return back
+
+
 class ArrivalLog(ExchangeLog):
     """Writes every exchange to a file when its answer is back, with the time on this machine's clock.
 
-    No header is written, so no token or authorization value reaches the file. A request that got no full
+    Headers are omitted. The target and bodies can hold secrets. A request that got no full
     answer from the API is written with its error, so it is never lost without a trace.
     """
 
-    def __init__(self, path: Path) -> None:
-        """Start a new file."""
+    def __init__(
+        self, file: TextIO, lock: threading.Lock, pending: Pending, status: LogStatus, control: Control | None = None
+    ) -> None:
+        """Share one file and lock across all proxy ports."""
         super().__init__()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = path.open("w", buffering=1, encoding="utf-8")
-        self._write = threading.Lock()
+        self._control = control
+        self._clock = None if control else WallClock()
+        self._pending = pending
+        self._status = status
+        self._file = file
+        self._write = lock
+        self._source: dict[str, object] = {}
+        self.service = ""
+        self.received = False
+
+    def listen(self, stack: ExitStack, proxy: Proxy, worker: str | None) -> None:
+        """Open a port and identify its worker before the first write."""
+        with self._write:
+            proxy.log = self
+            stack.enter_context(proxy)
+            if self.service:
+                self._source = {"service": self.service}
+            if worker is not None:
+                self._source = {"worker": worker, "port": proxy.port}
+
+    def request_time(self) -> int:
+        """Use the same clock for incoming requests and control calls.
+
+        Returns:
+            The request time in nanoseconds.
+        """
+        with self._write:
+            self.received = True
+            started = self._control.now() if self._control else super().request_time()
+            self._pending[threading.current_thread()] = {"ns": started, **self._source}
+            return started
+
+    def sent(self, request: HttpRequest) -> None:
+        """Keep the request while waiting for an answer."""
+        with self._write:
+            if pending := self._pending.get(threading.current_thread()):
+                pending["request"] = request
+
+    @staticmethod
+    def _coding(headers: Headers) -> str:
+        """Classify all content encoding headers in order.
+
+        Returns:
+            A safe label for the body.
+        """
+        return coding(",".join(v for k, v in headers.pairs if k.lower() == "content-encoding"))
+
+    @staticmethod
+    def _websocket(request: HttpRequest) -> dict[str, bool]:
+        """Mark a WebSocket request, since a refused one looks like any other.
+
+        Returns:
+            The extra field of the row, if any.
+        """
+        return {"websocket": True} if (request.headers.get("Upgrade") or "").strip().lower() == "websocket" else {}
+
+    @staticmethod
+    def _prepare_error(row: dict[str, object]) -> None:
+        """Replace the pending request with just its method, target and encoded body."""
+        if isinstance(request := row.pop("request", None), HttpRequest):
+            if label := ArrivalLog._coding(request.headers):
+                row["codings"] = [label, ""]
+            row.update(
+                method=request.method,
+                target=request.target,
+                request_body=base64.b64encode(request.body.data).decode(),
+                **ArrivalLog._websocket(request),
+            )
 
     def add(self, exchange: Exchange) -> None:
         """Write one line for the exchange."""
         row = {
-            "ns": time.time_ns(),
+            "ns": exchange.sent_ns if self._control else time.time_ns(),
             "method": exchange.request.method,
             "target": exchange.request.target,
             "status": exchange.response.status,
             "request_body": base64.b64encode(exchange.request.body.data).decode("ascii"),
             "answer_body": base64.b64encode(exchange.response.body.data).decode("ascii"),
+            **self._websocket(exchange.request),
         }
+        labels = [self._coding(exchange.request.headers), self._coding(exchange.response.headers)]
+        if any(labels):
+            row["codings"] = labels
+        if exchange.sent_ns is not None:
+            row["sent_ns"] = exchange.sent_ns
         self._line(row)
 
     def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
@@ -60,27 +186,95 @@ class ArrivalLog(ExchangeLog):
             row["answered"] = True
         self._line(row)
 
+    def _check_clock(self) -> None:
+        if self._clock and self._clock.moved_back():
+            error = "The system clock moved back during the run, so requests can belong to another test. Record again."
+            self._file.write(self._status.record(json.dumps({"unsupported": error}) + "\n"))
+
     def _line(self, row: dict[str, object]) -> None:
         with self._write:
             # A request still in flight when the watch stops comes back after the file is closed.
             if not self._file.closed:
-                self._file.write(json.dumps(row) + "\n")
+                pending = self._pending.pop(threading.current_thread(), None)
+                if pending and "error" in row:
+                    self._prepare_error(pending)
+                    row = pending | row
+                self._check_clock()
+                self._file.write(self._status.record(json.dumps(row | self._source) + "\n"))
+
+    def finish_service(self) -> None:
+        """Keep empty services in the log so join can repeat the warning."""
+        if self.service and not self.received:
+            self._line({"empty_service": True})
+            _empty(self.service)
 
     def close(self) -> None:
-        """Close the file."""
+        """Count requests still waiting for an answer when the recording stops."""
         with self._write:
+            self._check_clock()
+            for row in self._pending.values():
+                self._prepare_error(row)
+                line = json.dumps({**row, "error": "Recording stopped before the answer"}) + "\n"
+                self._file.write(self._status.record(line))
+            self._pending.clear()
             self._file.close()
+            self._status.finish()
 
 
 class Watch:
     """A reverse proxy in front of the API that writes `exchanges.jsonl` into a run folder until it is stopped."""
 
-    def __init__(self, listen: Address, upstream: Address, folder: Path) -> None:
-        """Set up the proxy without opening the port yet."""
+    def __init__(
+        self,
+        listen: Address,
+        upstream: Address | HttpsUpstream | None,
+        folder: Path,
+        workers: int = 0,
+        url_env: str = "API_URL",
+        *,
+        control: int | None = None,
+        service: str = "",
+    ) -> None:
+        """Use a fixed upstream or, with None, a proxy restricted to loopback addresses."""
+        self._control = Control(folder / MARKS, control) if control is not None else None
         self.folder = folder
-        self._log = ArrivalLog(folder / EXCHANGES)
-        self._proxy = RecordingProxy(listen, upstream)
-        self._proxy.log = self._log
+        self._host = listen.host
+        self._url_env = url_env
+        folder.mkdir(parents=True, exist_ok=True)
+        self._status = LogStatus(folder / EXCHANGES)
+        self._status.start()
+
+        # The joined file describes the exchanges this run is about to replace.
+        PreviousResults(folder).keep(folder / LAYOUT)
+        self._file = private_file(folder / EXCHANGES, buffering=1)
+        self._lock = threading.Lock()
+        self._pending: Pending = {}
+        self._services: list[tuple[Address, Proxy, ArrivalLog]] = []
+        self.add_service(service, listen, upstream)
+        _, self._proxy, self._log = self._services[0]
+        self._workers = [self._make_proxy(Address(listen.host, 0), upstream) for _ in range(workers)]
+        self._stack = ExitStack()
+
+    @staticmethod
+    def _make_proxy(listen: Address, upstream: Address | HttpsUpstream | None) -> Proxy:
+        # The test decides how long it waits, so a long poll must not end in an error of the proxy.
+        return LoopbackProxy(listen) if upstream is None else RecordingProxy(listen, upstream, None)
+
+    def add_service(self, name: str, listen: Address, upstream: Address | HttpsUpstream | None) -> None:
+        """Give each proxy its own label and share the log file, clock and lock."""
+        proxy = self._make_proxy(listen, upstream)
+        log = ArrivalLog(self._file, self._lock, self._pending, self._status, self._control)
+        log.service = name
+        proxy.log = log
+        self._services.append((listen, proxy, log))
+
+    @property
+    def service_urls(self) -> dict[str, str]:
+        """The URL for each test client."""
+        return {
+            log.service: f"http://{('[' + addr.host + ']') if ':' in addr.host else addr.host}:{proxy.port}"
+            for addr, proxy, log in self._services
+        }
 
     def __enter__(self) -> Self:
         """Open the port.
@@ -88,18 +282,51 @@ class Watch:
         Returns:
             The running watch.
         """
-        self._proxy.start()
+        with ExitStack() as stack:
+            stack.callback(self._log.close)
+            if self._control:
+                self._control.start()
+                stack.callback(self._control.stop)
+            for _, proxy, log in self._services:
+                stack.callback(log.finish_service)
+                log.listen(stack, proxy, "main" if self._workers else None)
+            for index, proxy in enumerate(self._workers):
+                ArrivalLog(self._file, self._lock, self._pending, self._status).listen(stack, proxy, f"gw{index}")
+            self._stack = stack.pop_all()
         return self
 
     def __exit__(self, *error: object) -> None:
         """Close the port and the file."""
-        self._proxy.stop()
-        self._log.close()
+        self._stack.close()
+
+    @property
+    def control_port(self) -> int | None:
+        """The local control port when requested."""
+        return self._control.port if self._control else None
 
     @property
     def port(self) -> int:
         """The port the proxy listens on."""
         return self._proxy.port
+
+    @property
+    def urls(self) -> list[str]:
+        """The main process URL followed by each worker URL."""
+        host = f"[{self._host}]" if ":" in self._host else self._host
+        return [f"http://{host}:{proxy.port}" for proxy in [self._proxy, *self._workers]]
+
+    @property
+    def _pytest_options(self) -> list[str]:
+        marks = (self.folder / MARKS).resolve()
+        # A separate path to an existing file can change pytest's root. The controller creates it before workers start.
+        if not self._workers and not marks.exists():
+            return ["--lesstests-marks", str(marks)]
+        options = [f"--lesstests-marks={marks}"]
+        if not self._workers:
+            return options
+        options.extend(["-p", "xdist", "-n", str(len(self._workers)), "--max-worker-restart=0"])
+        options.extend(["--lesstests-urls", ",".join(self.urls), "--lesstests-url-env", self._url_env])
+        return options
 
     @property
     def pytest_arguments(self) -> str:
@@ -108,7 +335,7 @@ class Watch:
         Returns:
             Shell arguments for pytest in a separate environment.
         """
-        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((self.folder / MARKS).resolve()))}"
+        return shlex.join(["-p", "lesstests_marks", *self._pytest_options])
 
     @property
     def installed_pytest(self) -> str:
@@ -117,8 +344,7 @@ class Watch:
         Returns:
             A shell command for the suite's environment.
         """
-        marks = str((self.folder / MARKS).resolve())
-        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", "--lesstests-marks", marks])
+        return shlex.join(["python", "-m", "pytest", "-p", "lesstests.suite.plugin", *self._pytest_options])
 
     @staticmethod
     def plugin_folder() -> Path:
@@ -152,20 +378,50 @@ class Mark:
     start_ns: int
     end_ns: int
     outcome: str
+    worker: str | None = None
+    row: str | None = None
+    websockets: tuple[str, ...] = ()
+    websockets_before: tuple[str, ...] = ()
+    retried: bool = False
 
 
 class SuiteJoin:
-    """Gives every recorded request the test that was running when its answer came back.
+    """Match requests by worker and request time, falling back to answer time for older recordings.
 
-    Both files carry times of one clock, so the proxy and the tests must run on one machine. Tests must run one
-    after another, or two could be running at the same moment.
+    Both files carry times of one clock, so the proxy and the tests must run on one machine.
+    Each worker must run its own tests one after another.
     """
 
     def __init__(self, marks: list[Mark]) -> None:
-        """Keep the marks in the order the tests started."""
+        """Keep the marks in the order the tests started.
+
+        Raises:
+            ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
+        """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
-        self.unowned = self.unanswered = 0
-        self._starts = [mark.start_ns for mark in self.marks]
+        self._windows: dict[str | None, list[Mark]] = {}
+        workers: dict[str, str | None] = {}
+        for mark in self.marks:
+            if not valid_id(mark.test):
+                raise ValueError("Each test id must be nonempty and fit on one line.")
+            if workers.setdefault(mark.test, mark.worker) != mark.worker:
+                raise ValueError(f"Test {mark.test!r} ran on different workers. Use a unique id for each test.")
+            if mark.end_ns < mark.start_ns:
+                raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
+            windows = self._windows.setdefault(mark.worker, [])
+            if windows and mark.start_ns < windows[-1].end_ns:
+                raise ValueError(f"Tests {windows[-1].test!r} and {mark.test!r} overlap. Run each worker serially.")
+            windows.append(mark)
+        self.unowned = self.unanswered = self.incomplete = 0
+        self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
+        self.with_requests: set[str] = set()
+        self._incomplete_requests: Counter[str] = Counter()
+        self._websockets: dict[int | None, Counter[str]] = {}
+        self._last: dict[str, Mark] = {}
+        for mark in self.marks:
+            if mark.row != "retry":
+                self._last[mark.test] = mark
+        self.retried = 0
 
     @classmethod
     def read(cls, path: Path) -> Self:
@@ -173,50 +429,146 @@ class SuiteJoin:
 
         Returns:
             The join.
-        """
-        with path.open(encoding="utf-8") as file:
-            rows = (json.loads(line) for line in file if line.strip())
-            return cls([Mark(row["test"], int(row["start_ns"]), int(row["end_ns"]), row["outcome"]) for row in rows])
 
-    def owner(self, ns: int) -> str | None:
-        """Find the test that was running at a time.
+        Raises:
+            ValueError: If the control run is incomplete or invalid.
+        """
+        marks = []
+        for row in LogStatus.rows(path):
+            if "error" in row:
+                raise ValueError(row["error"])
+            if "control_error" in row:
+                raise ValueError(row["control_error"])
+            marks.append(
+                Mark(
+                    row["test"],
+                    int(row["start_ns"]),
+                    int(row["end_ns"]),
+                    row["outcome"],
+                    row.get("worker"),
+                    row.get("row"),
+                    tuple(row.get("websockets", ())),
+                    tuple(row.get("websockets_before", ())),
+                    row.get("retried") is True,
+                )
+            )
+        join = cls(marks)
+        return join
+
+    def _window(self, ns: int, worker: str | None) -> Mark | None:
+        """Find the test running on this worker at a time.
 
         Returns:
-            The test, or None between two tests and outside the run.
+            The mark, including an earlier attempt, or None outside all windows.
         """
-        number = bisect.bisect_right(self._starts, ns) - 1
-        if number < 0 or ns > self.marks[number].end_ns:
+        windows = self._windows.get(worker)
+        if not windows:
             return None
-        return self.marks[number].test
+        number = bisect.bisect_right(self._starts[worker], ns) - 1
+        if number < 0 or ns > windows[number].end_ns:
+            return None
+        return windows[number]
+
+    def _final(self, mark: Mark) -> bool:
+        return self._last.get(mark.test) is mark
+
+    @property
+    def again(self) -> list[str]:
+        """The tests with more than one attempt, in run order."""
+        return list(dict.fromkeys(mark.test for mark in self.marks if mark.retried or not self._final(mark)))
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
 
         Returns:
             The recording. A test that ran more than once keeps its last outcome. Requests that got no
-            answer are left out and counted in `unanswered`.
+            answer count towards `unanswered` and keep their sent fields when available.
         """
         return self._recording(list(self._calls(exchanges)))
 
     def _recording(self, calls: list[Call]) -> SuiteRecording:
         outcomes = {mark.test: mark.outcome for mark in self.marks}
-        return SuiteRecording(list(outcomes), outcomes, calls, self.unowned)
+        incomplete = {test: n for test, n in self._incomplete_requests.items() if outcomes[test] == "passed"}
+        return SuiteRecording(
+            list(outcomes),
+            outcomes,
+            calls,
+            self.unowned,
+            self.unanswered,
+            incomplete_requests=incomplete,
+            unseen_websockets=self._unseen(),
+            retried=self.again,
+        )
+
+    def _missed(self, opened: Iterable[str], start_ns: int | None) -> int:
+        """Count the WebSockets that the proxy did not see in one window, or outside all of them.
+
+        Returns:
+            The number without a recorded request to the same address.
+        """
+        return (Counter(opened) - self._websockets.get(start_ns, Counter())).total()
+
+    def _unseen(self) -> dict[str, int]:
+        """Find the passing tests whose WebSocket went around the proxy.
+
+        Returns:
+            The number of such WebSockets per test.
+        """
+        found: Counter[str] = Counter()
+        for mark in self.marks:
+            if mark.websockets and mark.outcome == "passed" and self._final(mark):
+                found[mark.test] += self._missed(mark.websockets, mark.start_ns)
+        return dict(+found)
+
+    def websocket_notices(self, recording: SuiteRecording) -> Iterator[str]:
+        """Say which WebSockets went around the proxy.
+
+        Yields:
+            One line for the tests and one for the time outside them, if any.
+        """
+        if found := recording.unseen_websockets:
+            tests = "1 passing test" if len(found) == 1 else f"{len(found)} passing tests"
+            yield (
+                f"{tests} opened a WebSocket that went around the proxy, such as {safe_message(next(iter(found)))!r}. "
+                f"Every pick keeps {'it' if len(found) == 1 else 'them'}. See docs/fixed-address.md."
+            )
+        if count := self._missed((target for mark in self.marks for target in mark.websockets_before), None):
+            subject = "1 WebSocket" if count == 1 else f"{count} WebSockets"
+            yield f"{subject} opened outside every test went around the proxy."
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
-        self.unowned = self.unanswered = 0
-        with exchanges.open(encoding="utf-8") as file:
-            for line in file:
-                if not line.strip():
+        self._incomplete_requests.clear()
+        self._websockets.clear()
+        self.unowned = self.unanswered = self.incomplete = self.retried = 0
+        for row in LogStatus.rows(exchanges):
+            if row.get("empty_service"):
+                _empty(row["service"])
+                continue
+            if "unsupported" in row:
+                raise ValueError(row["unsupported"])
+            sent = int(row.get("sent_ns", row["ns"]))
+            mark = self._window(sent, row.get("worker"))
+            if "target" in row and (row.get("websocket") or row.get("status") == 101):
+                seen = self._websockets.setdefault(mark and mark.start_ns, Counter())
+                seen[hashlib.sha256(row["target"].encode()).hexdigest()] += 1
+            if "error" in row:
+                if row.get("answered"):
                     continue
-                row = json.loads(line)
-                test = self.owner(int(row["ns"]))
+                self.unanswered += 1
+                if row.get("status") or not row.get("method") or not row.get("target"):
+                    if mark and self._final(mark) and mark.outcome == "passed":
+                        self._incomplete_requests[mark.test] += 1
+                    continue
+                row["status"] = None
+            if mark is None or not self._final(mark):
                 if "error" in row:
-                    self.unanswered += 1
-                elif test is None:
-                    self.unowned += 1
-                else:
-                    row["test"] = test
-                    yield Call.from_dict(row)
+                    continue
+                self.unowned += 1
+                self.retried += mark is not None
+            else:
+                self.incomplete += row.get("incomplete") is True
+                row["test"] = mark.test
+                yield Call.from_dict(row)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
@@ -225,16 +577,22 @@ class SuiteJoin:
             The head of the recording and the number of owned requests.
         """
         count = 0
+        self.with_requests.clear()
         # The head needs the final unowned count, so spool the calls until all exchanges have been read.
         with TemporaryFile(mode="w+", encoding="utf-8", dir=folder) as calls:
             for call in self._calls(folder / EXCHANGES):
+                self.with_requests.add(call.test)
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
+            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets)
             calls.seek(0)
-            with (folder / LAYOUT).open("w", encoding="utf-8") as file:
-                file.write(json.dumps(recording.head) + "\n")
-                shutil.copyfileobj(calls, file)
+            with TemporaryDirectory(dir=folder) as temporary:
+                layout = Path(temporary) / LAYOUT
+                with private_file(layout) as file:
+                    recording.write_head(file, count)
+                    shutil.copyfileobj(calls, file)
+                layout.replace(folder / LAYOUT)
         return recording, count
 
     def run_folder(self, folder: Path) -> SuiteRecording:

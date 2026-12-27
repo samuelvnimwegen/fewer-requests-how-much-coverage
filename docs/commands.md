@@ -159,12 +159,25 @@ A test whose only differences sit in the bodies of answers with a 5xx status, su
 
 ## watch and join
 
-`watch` records a whole run of a suite in any framework through a proxy, and `join` gives every request its test. Both are on [Suites of any framework](any-suite.md).
+When you run `watch` or `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
+Only a complete new recording appears at the original path.
+
+`watch` records calls through the proxy. `join` matches them to test times and [counts calls outside tests separately](any-suite.md#the-layout).
+See [My tests have a fixed address](fixed-address.md) if you cannot change the URL in the tests.
 
 ```bash
 uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
+```
+
+Leave `watch` running. In another terminal, point the tests at port 7700 and
+run the [suite with marks](any-suite.md#recording-a-pytest-suite). After the suite finishes,
+stop `watch` with Ctrl+C in the first terminal. Then join the logs.
+
+```bash
 uv run lesstests join --run runs/meili
 ```
+
+For [parallel recording](any-suite.md#parallel-recording), add `--workers 4` to `watch` and set `--url-env` to the variable the suite reads for its base URL (default `API_URL`). This works with pytest-xdist.
 
 ## select
 
@@ -346,13 +359,44 @@ How an item is made:
 
 With `--passing-only` no red test can be picked, so no disagreement is kept, in the budget study and in the minimum cover.
 
+## har
+
+Import a browser or proxy HTTP archive with one page per REST API test.
+
+```bash
+lesstests har --har pets.har --out run
+lesstests reduce --recording run/suite.jsonl --out pick
+```
+
+* Use an API capture where each page groups the requests of one test. Leave out unrelated sites and page assets. The [recording](any-suite.md) keeps the path and query without the host. Keep both files private because URLs and bodies can hold secrets.
+* Each `log.pages` entry needs a unique `id` on one line. Each request in `log.entries` needs a `pageref` naming its page. The importer refuses missing or ambiguous groups. The pick lists use the page ids in page order.
+* HAR contains no assertion results. A page counts as passed if all its requests have HTTP answers, including error statuses. Status 0, −1, null or an interim response such as 100 or 103 means no final answer and fails the page. The request keeps a null status. A 101 protocol switch ends the HTTP exchange. A page without requests is skipped.
+* Export with content to keep body fields. The importer reads text and base64 and counts bodies known to be missing. It cannot recover omitted data. A pick describes traffic coverage only. The archive has no runner for `repair`.
+
 ## reduce
 
-`reduce` picks from a recording of a suite in any framework, with no API description. Its options, input file and output are on [Suites of any framework](any-suite.md).
+`reduce` picks from a recording of a suite in any framework. An API description is optional. Its options, input file and output are on [Suites of any framework](any-suite.md).
+
+A request can fail before its method, target or whole answer is known. An example is a TLS tunnel, which the
+proxy cannot read. `join` then counts it for the passing test that sent it, in `incomplete_requests` in the head
+of `suite.jsonl`. Every pick keeps these tests, also when they have no other request. `looks` skips them.
+Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
+Older versions refuse a recording with this field and ask for an update.
 
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```
+
+## why
+
+`lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
+Give a full test id or a unique part.
+A folder uses `cover.txt` or the sole percentage list.
+Use `--pick pick/50.txt` to choose a percentage.
+Keep the original recording. For a single recording, `why` compares its SHA256 hash with the one in
+`reduction.json`. Even a change to line endings matters. Older picks without a hash still work with a warning.
+Repeat any `--looks`, `--openapi` and `--base-path` options from `reduce`. Only here means unique in this pick.
+Matching items do not guarantee that the tests check the same things.
 
 ## known-bugs
 
@@ -559,6 +603,58 @@ It prints the requests per place, the share that hooks around a test sent and on
 
 [Compare the stable answers of recorded tests](answers.md) with `lesstests answers`.
 
+## looks
+
+Find changes to API answers that make one test fail. After the [quick start](quick-start.md), run
+
+```bash
+lesstests looks --recording run/suite.jsonl --out observed \
+    --run 'python -m pytest -q {tests} --junitxml={report}'
+cat observed/looks.md
+```
+
+A suite that calls its app in process, such as `TestClient`, `Supertest(app)` or MockMvc, cannot use `looks`,
+since its requests never reach the replay.
+
+The counter tests read the port from `API_PORT`. Use `--port-env NAME` for another name or
+`--url-env BASE_URL` for a full HTTP URL. The runner must use this address for every API call.
+Use the same `--run`, `--ids`, `--cwd`, `--timeout` and report options as [repair](#repair).
+
+By default a local service gives each test its recorded answers. It guesses JSON or plain text
+and lacks the original headers, including cookies and redirect targets. For tests that need these,
+add `--upstream 8000` to forward to a running test API. **This repeats real writes.** Use a disposable
+server and `--before './reset-api'` to reset it before each run. Point the reset command directly at
+the server. The address given to the tests leads through the proxy.
+
+1. Only passing tests with requests enter. Each must pass alone twice with unchanged answers.
+   A mismatch, a failure, a skip, an error or a missing report excludes that test.
+2. Both modes require the same requests in order, matching method, path, sorted query parts
+   and body bytes after gzip decoding. Live replies must have the recorded status.
+   A random input, a changed id used later or an early stop can cause **replay diverged**.
+   Such a run never counts as a check, even if the test failed.
+3. Each run changes one answer. It tries a status, wrong values, missing fields, empty lists
+   and an empty body for nonempty bodies the JSON editor cannot read. A path through an array
+   changes all matching elements together. The tool tries groups of fields at one depth and splits
+   groups that fail, diverge or end in an XML error or skip in half. Only a failure on a single change counts.
+4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
+   order while it can reserve a first change for each. It takes turns among those tests until the
+   budget runs out. The parts of a group that ended in an error or skip wait for the other groups. If the
+   budget runs out, the output says how many changes were never tried alone.
+   Passing groups may hide checks when changes cancel each other out.
+5. After all other changes, each `null` gets the text `changed` in its place. This finds a check like
+   `body.get("error") is None`. A client that reads a number or a date there can fail for that reason alone.
+   The report calls this change `wrong value.null`.
+
+The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
+exclusions, changes left untried and the answer number, operation, status, path and change for each
+failure. A null path component stands for an array position. An empty path means the whole answer.
+A single change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
+one that does not fit the requested test or the exit code, the command still writes both files. It then
+ends with exit code 1 and says how many changes had no usable report.
+A failure can still come from setup, parsing or a flaky test. Even a passing test can check something the change missed.
+Keep reports and logs private, just like the recording.
+
 ## repair
 
 A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
@@ -573,7 +669,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 |---|---|
 | `--order` | Every test id of the suite in the order the suite runs them, one per line |
 | `--kept` | The picked test ids, one per line, such as a list written by `reduce` |
-| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. |
+| `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of reports named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
 | `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |

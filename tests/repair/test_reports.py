@@ -52,3 +52,16 @@ def test_repeated_marks_quote_once_and_do_not_expand_an_id(tmp_path: Path, monke
     assert runner(tests) is None
     join.assert_called_once_with(tests)
     assert (tmp_path / "run-001" / "output.txt").read_text().splitlines() == tests * 2
+
+
+def test_junit_writer_keeps_runner_order_and_literal_ids(tmp_path: Path) -> None:
+    report = JUnitReport(tmp_path / "report.xml")
+    results = [("Pets#猫 & #", "passed"), ("Pets#two", "skipped"), ("Pets#one", "failed")]
+    report.write(iter(results))
+    expected = (
+        '<testsuite><testcase classname="Pets" name="猫 &amp; #" />'
+        '<testcase classname="Pets" name="two"><skipped /></testcase>'
+        '<testcase classname="Pets" name="one"><failure /></testcase></testsuite>'
+    )
+    assert report.path.read_bytes() == expected.encode()
+    assert report.red([test for test, _ in results], JUnitIds()) == {"Pets#two", "Pets#one"}

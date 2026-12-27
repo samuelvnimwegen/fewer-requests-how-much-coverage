@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from lesstests.privacy import write_private
 from lesstests.repair.loop import OutOfRuns, RepairLoop, Run
 
 
@@ -92,8 +93,8 @@ class AloneStudy:
             "green": len(final) == self.repeats and all(result == set() for result in final),
         }
         out.mkdir(parents=True, exist_ok=True)
-        (out / "repaired.txt").write_text("".join(f"{test}\n" for test in repaired), encoding="utf-8")
-        (out / "repair.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        write_private(out / "repaired.txt", "".join(f"{test}\n" for test in repaired))
+        write_private(out / "repair.json", json.dumps(summary, indent=1))
         return summary
 
 

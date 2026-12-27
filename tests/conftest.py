@@ -1,9 +1,17 @@
+import signal
 import socket
 from collections.abc import Iterator
 from functools import partialmethod
 from http.server import ThreadingHTTPServer
 
 import pytest
+
+
+def pytest_configure() -> None:
+    """Let the interrupt tests pass when a script starts pytest in the background."""
+    # Such a shell job ignores SIGINT, and every process that a test starts would inherit that.
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 @pytest.fixture(autouse=True)

@@ -62,6 +62,8 @@ target-version = "py312"
 
 [tool.ruff.per-file-target-version]
 "replication/scripts/audit.py" = "py310"
+# Pytest loads these in the environment of the suite, which can be older than the one of lesstests.
+"src/lesstests/suite/plugin/*.py" = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "D", "DOC"]

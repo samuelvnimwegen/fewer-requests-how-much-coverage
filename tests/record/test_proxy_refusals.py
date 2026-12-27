@@ -1,8 +1,11 @@
 import socket
+from pathlib import Path
 
 import pytest
 
 from lesstests.record.proxy import Address, RecordingProxy
+from lesstests.suite.plugin.lesstests_marks import LogStatus
+from lesstests.suite.watch import EXCHANGES, Watch
 
 HOST = b" HTTP/1.1\r\nHost: x\r\n"
 REFUSED = [
@@ -35,6 +38,15 @@ def test_a_request_the_proxy_cannot_read_leaves_one_error(refused_port: int, hea
     assert len(errors) == 1
     assert "refused" in errors[0]
     assert len(errors[0]) < 400
+
+
+def test_a_refused_request_is_counted_in_the_watch_log(refused_port: int, tmp_path: Path) -> None:
+    with Watch(Address("127.0.0.1", 0), Address("127.0.0.1", refused_port), tmp_path) as watch:
+        _ask(watch.port, REFUSED[2][0] + b"\r\n")
+    rows = list(LogStatus.rows(tmp_path / EXCHANGES))
+    assert len(rows) == 1
+    assert rows[0]["error"].startswith("The proxy refused GET /many")
+    assert rows[0]["sent_ns"] <= rows[0]["ns"]
 
 
 def test_an_answer_with_a_broken_header_line_is_an_error() -> None:

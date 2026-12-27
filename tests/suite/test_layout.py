@@ -18,8 +18,8 @@ def _recording() -> SuiteRecording:
 def test_a_saved_recording_reads_back_the_same(tmp_path: Path) -> None:
     """Requirement: The layout survives a round trip through its file, bodies and counts included."""
     recording = _recording()
-    recording.save(tmp_path / "run" / "suite.jsonl")
-    again = SuiteRecording.load(tmp_path / "run" / "suite.jsonl")
+    recording.save(tmp_path / "new" / "run" / "suite.jsonl")
+    again = SuiteRecording.load(tmp_path / "new" / "run" / "suite.jsonl")
     assert (again.tests, again.outcomes, again.calls, again.unowned) == (
         recording.tests,
         recording.outcomes,
@@ -80,3 +80,71 @@ def test_an_empty_file_stops_the_load(tmp_path: Path) -> None:
     (tmp_path / "suite.jsonl").write_text("\n")
     with pytest.raises(ValueError, match="no head line"):
         SuiteRecording.load(tmp_path / "suite.jsonl")
+
+
+def test_a_repeated_test_in_the_head_cannot_count_twice(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    path.write_text(json.dumps({"tests": ["a", "a"], "outcomes": {"a": "passed"}}))
+    with pytest.raises(ValueError, match="duplicate"):
+        SuiteRecording.load(path)
+
+
+@pytest.mark.parametrize("test", ["", " ", "a\nb", "a\r", "a\u2028b"])
+def test_a_test_id_must_fit_on_one_line(tmp_path: Path, test: str) -> None:
+    path = tmp_path / "suite.jsonl"
+    path.write_text(json.dumps({"tests": [test], "outcomes": {test: "passed"}}))
+    with pytest.raises(ValueError, match="one line"):
+        SuiteRecording.load(path)
+
+
+@pytest.mark.parametrize("field", ["request_body", "answer_body"])
+def test_a_broken_body_cannot_silently_lose_its_fields(field: str) -> None:
+    row = Call("a", "POST", "/", 201).to_dict()
+    row[field] = "!!"
+    with pytest.raises(ValueError, match="base64"):
+        Call.from_dict(row)
+
+
+def test_a_wrapped_base64_body_still_loads() -> None:
+    row = Call("a", "POST", "/", 201).to_dict()
+    row["request_body"] = "eyJh\r\nIjoxfQ=="
+    assert Call.from_dict(row).request_json == {"a": 1}
+
+
+def test_reduce_refuses_a_recording_cut_after_a_complete_request(tmp_path: Path) -> None:
+    from lesstests import cli
+
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:-1]))
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reduce", "--recording", str(path), "--out", str(tmp_path / "pick")])
+    assert stopped.value.code == 2
+    assert not (tmp_path / "pick").exists()
+
+
+@pytest.mark.parametrize("count", [None, -1, True, 1.0, "1", 0, 2])
+def test_request_count_must_match_the_complete_rows(tmp_path: Path, count: object) -> None:
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    head, first, _ = path.read_text().splitlines()
+    path.write_text(json.dumps({**json.loads(head), "request_count": count}) + "\n" + first + "\n")
+    with pytest.raises(ValueError, match="request_count"):
+        SuiteRecording.load(path)
+
+
+def test_old_recordings_can_still_omit_the_count(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    _recording().save(path)
+    head, *calls = path.read_text().splitlines()
+    raw = json.loads(head)
+    assert raw.pop("request_count") == len(calls) == 2
+    path.write_text("\n\n".join([json.dumps(raw), *calls]))
+    assert len(SuiteRecording.load(path).calls) == 2
+
+
+def test_an_empty_recording_has_zero_request_rows(tmp_path: Path) -> None:
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording([], {}, [], unowned=5).save(path)
+    assert json.loads(path.read_text())["request_count"] == 0
+    assert SuiteRecording.load(path).unowned == 5

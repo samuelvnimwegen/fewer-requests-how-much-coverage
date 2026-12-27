@@ -1,14 +1,16 @@
 """The coverage items of every test, read from the traffic of a recording alone."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
-from functools import cached_property
 from urllib.parse import parse_qsl, urlsplit
 
-from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, Request
-from lesstests.suite.layout import SuiteRecording
+from lesstests.coverage.traffic import FAMILIES, Family, Item, Modes, ReadbackState, Request
+from lesstests.suite.forms import SuiteRequest
+from lesstests.suite.layout import SuiteRecording, SuiteSource
+from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.routes import RouteShapes
+from lesstests.suite.xml_fields import XmlFields
 
 
 class Operations:
@@ -48,7 +50,9 @@ class Parameters:
         """
         for request in requests:
             query = urlsplit(request.exchange.request.target).query
-            for name in sorted({name for name, _ in parse_qsl(query, keep_blank_values=True)}):
+            for name in sorted(
+                {name for name, _ in parse_qsl(query, keep_blank_values=True, errors="surrogateescape")}
+            ):
                 yield request.operation, name
 
 
@@ -83,34 +87,76 @@ class ItemSet:
 
 
 class TrafficItems:
-    """Give every test its items, from its own requests and with no API description.
+    """Give every test its items, from its own requests.
 
     An item starts with the name of its family, like `("status", "GET /pets/{id}", "404")`.
     """
 
-    def __init__(self, recording: SuiteRecording) -> None:
+    def __init__(
+        self,
+        recording: SuiteRecording,
+        source: SuiteSource | None = None,
+        checks: dict[str, frozenset[Item]] | None = None,
+        openapi: OpenApiRoutes | None = None,
+    ) -> None:
         """Learn the route shapes from the whole recording."""
         self.recording = recording
-        self.shapes = RouteShapes.learn(recording.calls)
-
-    @cached_property
-    def per_test(self) -> dict[str, ItemSet]:
-        """The items of every test. The limit of `modes` counts values over the whole suite."""
-        found: dict[str, set[Item]] = {}
+        calls = source if source is not None else recording.calls
+        self.shapes = openapi or RouteShapes.learn(calls)
+        self.counts = source.requests if source is not None else recording.requests
+        self.unreadable: Counter[str] = Counter()
+        self.incomplete_uploads: Counter[str] = Counter()
+        self.websockets: Counter[str] = Counter()
+        self.unanswered = 0
+        observed = checks or {}
+        found = {test: set(observed.get(test, ())) for test in self.recording.by_test}
+        remaining = self.counts.copy()
+        readbacks: dict[str, dict[str, ReadbackState]] = defaultdict(lambda: defaultdict(ReadbackState))
+        families = STAND_INS | FAMILIES
         modes: dict[Item, set[str]] = defaultdict(set)
-        for test, calls in self.recording.by_test.items():
-            requests = [Request(call.exchange, self.shapes.operation(call)) for call in calls]
-            found[test] = set()
-            for name, family in (STAND_INS | FAMILIES).items():
-                for item in family.items(requests):
-                    if name == "modes":
-                        modes[name, *item].add(test)
-                    else:
-                        found[test].add((name, *item))
+        del families["readbacks"]
+        repeated: dict[tuple[str, str, str, int | None, bytes, bytes], tuple[str, list[Item]]] = {}
+        for call in calls:
+            test = call.test
+            if call.status is None:
+                self.unanswered += 1
+            if call.incomplete_upload and recording.passed(test):
+                self.incomplete_uploads[test] += 1
+
+            # Only a WebSocket ends with this status. Its messages are not in the recording.
+            if call.status == 101 and recording.passed(test):
+                self.websockets[test] += 1
+            key = call.service, call.method, call.target, call.status, call.request_body, call.answer_body
+            short = len(call.service) + len(call.target) + len(call.request_body) + len(call.answer_body) <= 1024
+            short = short and not any(call.codings)
+            saved = repeated.get(key) if short else None
+            operation, items = saved or (self.shapes.operation(call), [])
+            requests: list[Request] = [SuiteRequest(call.open_exchange(self.unreadable), operation)]
+            if saved is None:
+                items = [(name, *item) for name, family in families.items() for item in family.items(requests)]
+                exchange = requests[0].exchange
+                for family, body in (("fields", exchange.request.body), ("answer", exchange.response.body)):
+                    items.extend((family, operation, path) for path in XmlFields.read(body.data))
+                if call.status is None:
+                    items = [("status", operation, "no answer") if item[0] == "status" else item for item in items]
+                if short and len(repeated) < 4096:
+                    repeated[key] = operation, items
+            for item in items:
+                if item[0] == "modes":
+                    modes[item].add(test)
+                else:
+                    found[test].add(item)
+            # Even identical reads can have different earlier writes.
+            for item in readbacks[test][call.service].items(requests):
+                collection = f"{call.service}:{item[0]}" if call.service else item[0]
+                found[test].add(("readbacks", collection, *item[1:]))
+            remaining[test] -= 1
+            if not remaining[test]:
+                del readbacks[test]
         for item in Modes.bounded(modes):
             for test in modes[item]:
                 found[test].add(item)
-        return {test: ItemSet(frozenset(items)) for test, items in found.items()}
+        self.per_test = {test: ItemSet(frozenset(items)) for test, items in found.items()}
 
     def of(self, tests: list[str]) -> ItemSet:
         """Join the items of some tests.

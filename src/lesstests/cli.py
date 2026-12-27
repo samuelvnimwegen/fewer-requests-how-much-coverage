@@ -392,43 +392,167 @@ class WatchCommand:
         Raises:
             argparse.ArgumentTypeError: If the address lacks a valid port.
         """
+        from ipaddress import IPv6Address
+
         from lesstests.record.proxy import Address
 
         host, _, port = text.rpartition(":")
-        if not port.isdecimal() or int(port) > 65535 or "/" in host or ":" in host:
+        if host.startswith("[") and host.endswith("]"):
+            try:
+                host = str(IPv6Address(host[1:-1]))
+            except ValueError as error:
+                raise argparse.ArgumentTypeError(f"Invalid IPv6 address in {text!r}") from error
+        elif ":" in host:
+            raise argparse.ArgumentTypeError(f"Use brackets for IPv6, for example [::1]:8080, got {text!r}")
+        if not port.isdecimal() or int(port) > 65535 or "/" in host:
             raise argparse.ArgumentTypeError(f"Expected a port from 0 to 65535 or host:port, got {text!r}")
         return Address(host or "127.0.0.1", int(port))
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the two addresses and the run folder."""
+        parser.add_argument("--listen", type=self.address, help="the port the tests call, or 0 for a free port")
         parser.add_argument(
-            "--listen", type=self.address, required=True, help="the port the tests call, or 0 for a free port"
+            "--service",
+            nargs=3,
+            action="append",
+            metavar=("NAME", "LISTEN", "UPSTREAM"),
+            help="repeat for each API instead of --listen and --upstream",
         )
-        parser.add_argument("--upstream", type=self.address, required=True, help="where the API really listens")
+        parser.add_argument("--control", type=int, help="local port for test marks, or 0 for a free port")
+        parser.add_argument(
+            "--upstream",
+            help="API port, host:port, https://host[:port][/base] or any-local for changing loopback ports",
+        )
+        parser.add_argument("--upstream-ca", type=Path, help="PEM file of trusted CA certificates for HTTPS")
         parser.add_argument("--out", type=Path, required=True, help="the run folder")
+        parser.add_argument("--workers", type=int, help="give each local test worker its own proxy port")
+        parser.add_argument("--url-env", help="base URL variable for parallel runs (default API_URL)")
 
     def run(self, args: argparse.Namespace) -> None:
         """Say how to start the tests once the proxy is listening.
 
         Raises:
             SystemExit: If the upstream port is zero or the proxy would forward requests to itself.
+            ValueError: If the upstream address or CA option is invalid.
         """
+        from lesstests.record.proxy import Address
+        from lesstests.record.upstream import HttpsUpstream
+        from lesstests.suite.layout import SERVICE
         from lesstests.suite.watch import Watch
 
-        if not args.upstream.port:
-            raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
-        if args.listen == args.upstream:
+        if args.service and args.workers is not None:
+            raise SystemExit("Use --service without --workers.")
+        if args.service and (args.listen is not None or args.upstream is not None):
+            raise SystemExit("Use --service instead of --listen and --upstream.")
+        endpoints: dict[str, tuple[Address, Address | HttpsUpstream | None]] = {}
+        for name, local, target in args.service or [("", args.listen, args.upstream)]:
+            if not local or not target:
+                raise SystemExit("Set --listen and --upstream for a proxy.")
+            if args.service and (not SERVICE.fullmatch(name) or name in endpoints):
+                raise SystemExit("Use unique service names with letters, digits, underscores or dashes.")
+            try:
+                listen = self.address(local) if args.service else local
+                if not args.service and target == "any-local":
+                    endpoints[name] = listen.loopback(), None
+                    continue
+                upstream = (
+                    HttpsUpstream(target, args.upstream_ca)
+                    if target.lower().startswith("https://")
+                    else self.address(target)
+                )
+            except argparse.ArgumentTypeError as error:
+                raise ValueError(str(error)) from error
+            if not upstream.port:
+                raise SystemExit("Set --upstream to the port your API listens on, from 1 to 65535.")
+            endpoints[name] = listen, upstream
+        if args.upstream_ca and not any(isinstance(up, HttpsUpstream) for _, up in endpoints.values()):
+            raise ValueError("--upstream-ca requires an HTTPS upstream.")
+        fixed = [addr for addr, _ in endpoints.values() if addr.port]
+        if len(set(fixed)) != len(fixed):
+            raise ValueError("Use distinct listen addresses or port 0 for each service.")
+        if args.control is not None:
+            from lesstests.suite.control import Control
+
+            Control.validate_port(args.control)
+            if any(
+                addr.port == args.control and addr.host.lower() in {"localhost", "127.0.0.1", "0.0.0.0"}
+                for addr in fixed
+            ):
+                raise ValueError("Use different ports for --control and --listen.")
+        listeners = {addr for addr, _ in endpoints.values()}
+        if any(Address(up.host, up.port) in listeners for _, up in endpoints.values() if up is not None):
             raise SystemExit("Use different addresses for the proxy (--listen) and the API (--upstream).")
-        watch = Watch(args.listen, args.upstream, args.out)
+        if args.control is not None and args.workers is not None:
+            raise SystemExit("Use --control for a serial run without --workers.")
+        if args.workers is not None and not 1 <= args.workers < 65535:
+            raise SystemExit("Set --workers to a positive number that leaves a port for the main process.")
+        if args.url_env is not None and (not args.workers or not re.fullmatch(r"[a-zA-Z_]\w*", args.url_env)):
+            raise SystemExit("Use --url-env with --workers and a variable name such as API_URL.")
+        first, *others = endpoints
+        watch = Watch(
+            *endpoints[first],
+            args.out,
+            args.workers or 0,
+            args.url_env or "API_URL",
+            control=args.control,
+            service=first,
+        )
+        for name in others:
+            watch.add_service(name, *endpoints[name])
 
         def ready() -> None:
-            print(f"Recording {args.listen.host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if args.service:
+                for name, url in watch.service_urls.items():
+                    print(f"{name}: {url}")
+                print(
+                    f"Point each client at its URL. Calls to other addresses are invisible. Recording into {args.out}."
+                )
+            else:
+                host = f"[{args.listen.host}]" if ":" in args.listen.host else args.listen.host
+                print(f"Recording {host}:{watch.port} into {args.out}. Stop with Ctrl-C after the suite.")
+            if watch.control_port:
+                print(
+                    f"POST test id to http://127.0.0.1:{watch.control_port}/start then /passed, /failed or /skipped.",
+                    flush=True,
+                )
+                return
             print(f"With lesstests installed:\n{watch.installed_pytest}")
             folder = shlex.quote(str(watch.plugin_folder()))
             print("Without lesstests in the suite environment:")
             print(f"PYTHONPATH={folder} python -m pytest {watch.pytest_arguments}", flush=True)
 
         watch.serve(ready)
+
+
+class HarCommand:
+    """Import an HTTP archive that groups requests by API test."""
+
+    name = "har"
+    help = "record each page of a HAR file as one API test"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the capture and output folder."""
+        parser.add_argument("--har", type=Path, required=True, help="HTTP archive with one page per test")
+        parser.add_argument("--out", type=Path, required=True, help="folder for suite.jsonl")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Write the recording and report missing data.
+
+        Raises:
+            SystemExit: If the capture is invalid or a file cannot be read or written.
+        """
+        from lesstests.suite.har import HarImport
+
+        capture = HarImport()
+        try:
+            recording = capture.read(args.har)
+            recording.save(args.out / "suite.jsonl")
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"har: {error}") from error
+        print(
+            f"{len(recording.tests)} pages, {len(recording.calls) - capture.unanswered} answered requests, "
+            f"{capture.unanswered} unanswered, {capture.missing} known missing bodies. HAR has no test assertions."
+        )
 
 
 class JoinCommand:
@@ -446,22 +570,41 @@ class JoinCommand:
 
         Raises:
             SystemExit: If the suite left no marks file or a required field is invalid.
+            ValueError: If the marks or exchanges contain invalid JSON.
         """
-        from lesstests.suite.watch import MARKS, SuiteJoin
+        from lesstests.previous import PreviousResults
+        from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
+        if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
+            PreviousResults(args.run).keep(args.run / LAYOUT)
         if not (args.run / MARKS).exists():
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
         try:
             join = SuiteJoin.read(args.run / MARKS)
             recording, owned = join.write(args.run)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "Invalid JSON in marks.jsonl or exchanges.jsonl. Check free space and use one writer per file. "
+                "Record again in a fresh folder."
+            ) from error
         except (KeyError, TypeError) as error:
             raise SystemExit(
                 f"Check marks.jsonl and exchanges.jsonl in {args.run}. A required field is invalid."
             ) from error
+        if join.incomplete:
+            print(f"Warning: {join.incomplete} requests have incomplete bodies. See exchanges.jsonl.", file=sys.stderr)
+        if not owned and recording.unowned and (args.run / "exchanges.jsonl.status").exists():
+            print("No request matched a test. Check that both logs came from the same run and clock.", file=sys.stderr)
+        for notice in join.websocket_notices(recording):
+            print(notice)
+        if join.retried:
+            print(f"Outside the final test windows: {join.retried} from earlier attempts of retried tests.")
         passed = sum(recording.passed(test) for test in recording.tests)
+        quiet = sum(recording.passed(test) for test in recording.tests if test not in join.with_requests)
+        notice = f" {quiet} passing test{'s' if quiet != 1 else ''} with no recorded request." if quiet else ""
         print(
             f"{len(recording.tests)} tests ({passed} passed), {owned} requests with a test, "
-            f"{recording.unowned} outside every test, {join.unanswered} with no answer."
+            f"{recording.unowned} outside every test, {join.unanswered} with no answer.{notice}"
         )
 
 
@@ -720,39 +863,253 @@ class SelectCommand(CoverCommand):
         print((out / "report.md").read_text(encoding="utf-8"))
 
 
+class GapsCommand:
+    """Compare a whole suite with an API description."""
+
+    name = "gaps"
+    help = "show documented items the suite missed and calls outside the description"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, description and private output file."""
+        parser.add_argument("--recording", type=Path, required=True, help="a suite recording from join")
+        parser.add_argument("--openapi", required=True, help="OpenAPI 3 or Swagger 2 file or loopback URL")
+        parser.add_argument("--base-path", help="replace the server path in --openapi")
+        parser.add_argument("--out", type=Path, help="new JSON file, by default gaps.json beside the recording")
+        parser.add_argument("--show", action="store_true", help="print up to 40 missed items from the description")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Report gaps across all passing tests.
+
+        Raises:
+            ValueError: If the recording is malformed.
+        """
+        from lesstests.suite.gaps import GapReport
+        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.openapi import OpenApiRoutes
+
+        try:
+            recording = SuiteRecording.load(args.recording)
+        except (KeyError, TypeError) as error:
+            raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
+        path = OpenApiRoutes.source(args.openapi, args.recording)
+        if not path.exists():
+            raise ValueError(
+                f"No API description at {path}. Give --openapi an OpenAPI file from the project, "
+                "or http://127.0.0.1:PORT/openapi.json of the running API."
+            )
+        routes = OpenApiRoutes.load(path, recording.calls, args.base_path, with_sources=True)
+        GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
+
+
 class ReduceCommand:
     """Pick a smaller suite from a recording of any framework."""
 
     name = "reduce"
-    help = "pick the tests to keep from a suite recording of any framework, with no API description"
+    help = "pick the tests to keep from a suite recording of any framework"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the recording file, the output folder and the budgets."""
-        parser.add_argument("--recording", type=Path, required=True, help="a suite recording in the one file layout")
+        self.add_pick_options(parser)
+        parser.add_argument("--looks", type=Path, help="keep every check found in looks.json for this recording")
+        parser.add_argument("--solver-seconds", type=float, help="time limit per solver call, unlimited by default")
+        parser.add_argument("--recording", type=Path, action="append", required=True, help="repeat for suite parts")
+        parser.add_argument("--same-api", action="store_true", help="confirm that unnamed parts test one API")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the pick lists")
+        parser.add_argument("--keep", type=Path, help="test ids to include in every pick, one per line")
         parser.add_argument(
             "--budgets", nargs="+", type=SelectCommand.budget, help="cover (the default) or percentages to keep"
+        )
+
+    @staticmethod
+    def _keep(path: Path, out: Path) -> frozenset[str]:
+        """Read the list and guard it against being replaced by the reduction.
+
+        Returns:
+            The distinct ids.
+
+        Raises:
+            ValueError: If the list is empty or aliases an output file.
+        """
+        tests = frozenset(RepairCommand.ids(path))
+        if not tests:
+            raise ValueError(f"--keep file {path} has no test ids.")
+        if out.is_dir():
+            for file in out.iterdir():
+                output = file.name in {"reduction.json", "reduction.md", "report.md", "report.html", "limits.json"}
+                pick = re.fullmatch(r"(?:order|cover|[0-9]+(?:\.[0-9]+)?(?:e[+-][0-9]+)?)\.txt", file.name)
+                if (output or pick) and file.is_file() and file.samefile(path):
+                    raise ValueError(f"--keep file {path} is also a reduction output. Use another folder.")
+        return tests
+
+    @staticmethod
+    def add_pick_options(parser: argparse.ArgumentParser) -> None:
+        """Offer documented routes and a detailed report for the pick lists."""
+        parser.add_argument("--openapi", help="file or loopback URL")
+        parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
+        parser.add_argument(
+            "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
         )
 
     def run(self, args: argparse.Namespace) -> None:
         """Write one list of test ids per budget and print the summary.
 
         Raises:
-            SystemExit: If the input is missing fields from the joined recording.
+            SystemExit: For missing fields, an empty pool or a solver without a usable result.
+            ValueError: If a base path has no description or a budget cannot hold the required tests.
         """
+        from contextlib import ExitStack
+
         from lesstests.select.selection import CoverBudget
-        from lesstests.suite.layout import SuiteRecording
+        from lesstests.suite.layout import SuiteFile, SuiteParts, SuiteRecording, SuiteSource
+        from lesstests.suite.openapi import OpenApiRoutes
         from lesstests.suite.pick import ReductionReport, SuitePicker
 
+        required_tests = self._keep(args.keep, args.out) if args.keep else frozenset()
+        if args.base_path is not None and not args.openapi:
+            raise ValueError("--base-path needs --openapi")
+
+        paths = args.recording
+        args.recording = paths[0] if len(paths) == 1 else None
+        if args.recording is not None and args.same_api:
+            raise ValueError("--same-api needs multiple recordings")
+
+        def pick(recording: SuiteRecording, source: SuiteSource | None = None) -> SuitePicker:
+            calls = source if source is not None else recording.calls
+            checks = None
+            if args.looks:
+                from lesstests.suite.checks import CheckedAnswers
+
+                if isinstance(source, SuiteParts):
+                    raise ValueError("--looks needs one recording")
+                checks = CheckedAnswers.read(args.looks, args.recording, recording, source)
+            spec = OpenApiRoutes.source(args.openapi, paths[0]) if args.openapi is not None else None
+            routes = OpenApiRoutes.load(spec, calls, args.base_path) if spec else None
+            return SuitePicker(
+                recording,
+                source,
+                checks=checks,
+                openapi=routes,
+                required_tests=required_tests,
+                solver_seconds=args.solver_seconds,
+            )
+
         try:
-            recording = SuiteRecording.load(args.recording)
+            if args.recording is None:
+                if args.out.exists() and any(args.out.iterdir()):
+                    raise ValueError("Use an empty output folder for multiple recordings.")
+                with ExitStack() as stack:
+                    parts = [SuiteFile(stack.enter_context(path.open(encoding="utf-8"))) for path in paths]
+                    combined = SuiteParts(parts, args.same_api)
+                    picker = pick(combined.head, combined)
+            elif args.recording.is_file():
+                with args.recording.open(encoding="utf-8", newline="") as file:
+                    source = SuiteFile(file, remember=True)
+                    picker = pick(source.head, source)
+            else:
+                picker = pick(SuiteRecording.load(args.recording))
         except (KeyError, TypeError) as error:
             raise SystemExit("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
-        picker = SuitePicker(recording)
+        missing = (
+            picker.recording.unanswered - picker.traffic.unanswered - sum(picker.recording.incomplete_requests.values())
+        )
+        if missing > 0:
+            noun = "request belongs" if missing == 1 else "requests belong"
+            print(
+                f"{missing} unanswered {noun} to no passing test. "
+                "Join the run again if an older version wrote this recording.",
+                file=sys.stderr,
+            )
+        if picker.no_requests:
+            print(picker.no_request_examples, file=sys.stdout if picker.tests else sys.stderr)
         if not picker.tests:
             print("No passing test has a request. Check the proxy address and the test marks.", file=sys.stderr)
-        summary = picker.reduce(args.budgets or [CoverBudget()], args.out)
+            if args.out.is_dir():
+                from lesstests.previous import exclusive_output
+
+                with exclusive_output(args.out):
+                    picker.retire(args.out)
+            raise SystemExit(1)
+        try:
+            summary = picker.reduce(
+                args.budgets or [CoverBudget()], args.out, report=args.report, layout=args.recording
+            )
+        except RuntimeError as error:
+            raise SystemExit(f"reduce: {error}") from error
         print(ReductionReport(summary).markdown())
+        if args.report:
+            print("See report.html or report.md in the output folder. Run lesstests repair to check the pick.")
+        if missing := summary.get("missing_picks"):
+            raise ValueError(" ".join(missing.values()))
+
+
+class WhyCommand:
+    """Explain one test against the saved pick without running the solver."""
+
+    name = "why"
+    help = "show which kept tests cover the items of one recorded test"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the test, pick and recording options."""
+        parser.add_argument("test", help="test id or a unique part of it")
+        parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl used for reduce")
+        parser.add_argument("--pick", type=Path, required=True, help="pick folder or a list like pick/50.txt")
+        parser.add_argument("--looks", type=Path, help="same looks.json as for reduce")
+        parser.add_argument("--openapi", help="same description file or loopback URL as for reduce")
+        parser.add_argument("--base-path", help="same base path as for reduce")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Show the calls and item owners from this pick.
+
+        Raises:
+            ValueError: If the pick, recording or item options disagree.
+        """
+        from lesstests.suite.checks import CheckedAnswers
+        from lesstests.suite.layout import SuiteFile
+        from lesstests.suite.openapi import OpenApiRoutes
+        from lesstests.suite.pick import SuitePicker
+        from lesstests.suite.report import PickExplanation
+
+        path = args.pick / "cover.txt" if args.pick.is_dir() else args.pick
+        if args.pick.is_dir() and not path.is_file():
+            lists = list(args.pick.glob("[0-9]*.txt"))
+            if len(lists) == 1:
+                path = lists[0]
+        if not path.is_file():
+            raise ValueError("No pick list found. Give the path to a saved list, such as --pick pick/50.txt.")
+        kept = RepairCommand.ids(path)
+        summary = json.loads((path.parent / "reduction.json").read_text(encoding="utf-8"))
+        try:
+            label = "cover" if path.name == "cover.txt" else path.stem + "%"
+            saved = summary["picks"][label]
+            if ("observed_checks" in summary) != bool(args.looks):
+                raise ValueError("Use the same --looks option as for reduce.")
+            if ("routes" in summary) != bool(args.openapi) or (args.base_path is not None and not args.openapi):
+                raise ValueError("Use the same --openapi and --base-path options as for reduce.")
+            with args.recording.open(encoding="utf-8", newline="") as file:
+                source = SuiteFile(file, remember=True)
+                head = source.head
+                checks = CheckedAnswers.read(args.looks, args.recording, head, source) if args.looks else None
+                spec = OpenApiRoutes.source(args.openapi, args.recording) if args.openapi is not None else None
+                routes = OpenApiRoutes.load(spec, source, args.base_path) if spec else None
+                picker = SuitePicker(head, source, checks=checks, openapi=routes)
+                if "recording_sha256" not in summary:
+                    print("Warning: No hash in this pick. I could not check the exact recording.", file=sys.stderr)
+                elif summary["recording_sha256"] != head.source_sha256:
+                    raise ValueError("Use the exact recording that produced this pick. Check --recording.")
+                if (
+                    head.tests != RepairCommand.ids(path.parent / "order.txt")
+                    or len(kept) != len(set(kept))
+                    or not set(kept) <= picker.per_test.keys()
+                    or len(kept) != saved["tests"]
+                    or sum(picker.requests[t] for t in kept) != saved["requests"]
+                    or picker.families(kept) != saved["items"]
+                    or picker.families(picker.tests) != summary["items"]
+                    or (routes and routes.summary() != summary["routes"])
+                ):
+                    raise ValueError("The pick does not match the recording or options. Check the inputs to reduce.")
+                PickExplanation(picker, kept).show(args.test, source)
+        except (KeyError, TypeError) as error:
+            raise ValueError("Expected suite.jsonl and a pick from reduce.") from error
 
 
 class CodeCeilingCommand:
@@ -1272,6 +1629,55 @@ class AnswersCommand:
             raise SystemExit(3)
 
 
+class LooksCommand:
+    """Find changes to API responses that make a test fail."""
+
+    name = "looks"
+    help = "run each test against changed answers and report which changes make it fail"
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the recording, runner, service and limits."""
+        from lesstests.repair.runner import ID_STYLES
+
+        parser.add_argument("--recording", type=Path, required=True, help="suite.jsonl written by join")
+        parser.add_argument("--out", type=Path, required=True, help="new folder for results and runner logs")
+        parser.add_argument(
+            "--run", required=True, help="as in repair, run {tests} or {file} and write {report} or {reports}"
+        )
+        parser.add_argument("--cwd", type=Path, help="folder for the runner")
+        parser.add_argument("--ids", choices=sorted(ID_STYLES), default="pytest", help="how the report names a test")
+        parser.add_argument("--max-runs", type=BenchCommand.at_least_one, default=200, help="total run limit (200)")
+        parser.add_argument("--timeout", type=float, help="seconds allowed per command")
+        parser.add_argument("--upstream", type=WatchCommand.address, help="use a live test API instead of replay")
+        parser.add_argument("--before", help="reset command before each run")
+        target = parser.add_mutually_exclusive_group()
+        target.add_argument("--port-env", default="API_PORT", help="variable for the port (default API_PORT)")
+        target.add_argument("--url-env", help="variable for the HTTP base URL instead of a port")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the tests and report the changes that they notice.
+
+        Raises:
+            SystemExit: If a reset command failed or the recording is invalid.
+        """
+        from lesstests.repair.runner import ID_STYLES, CommandRunner
+        from lesstests.suite.looks import Looks
+        from lesstests.suite.replay import Replay
+
+        try:
+            runner = CommandRunner(
+                args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+            )
+            study = Looks(runner, Replay(args.upstream), args.url_env or args.port_env, args.url_env is not None)
+            warning = study.run(args.recording, args.out)
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from error
+        except (KeyError, TypeError) as error:
+            raise SystemExit("Expected suite.jsonl from lesstests join.") from error
+        if warning:
+            raise SystemExit(warning)
+
+
 class RepairCommand:
     """Run a picked list alone and add back the dropped tests it needs."""
 
@@ -1286,7 +1692,9 @@ class RepairCommand:
         parser.add_argument("--kept", type=Path, required=True, help="the picked test ids, one per line")
         parser.add_argument("--out", type=Path, required=True, help="the folder for the repaired list and the runs")
         parser.add_argument(
-            "--run", required=True, help="shell command that runs {tests} or the ids in {file} and writes {report}"
+            "--run",
+            required=True,
+            help="shell command that runs {tests} or the ids in {file} and writes {report} or {reports}",
         )
         parser.add_argument("--before", help="shell command that gives every run a fresh server")
         parser.add_argument("--cwd", type=Path, help="the folder both commands run in")
@@ -1301,9 +1709,9 @@ class RepairCommand:
         """Read a list file.
 
         Returns:
-            The ids, without empty lines.
+            The exact ids, without blank lines.
         """
-        return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
     def run(self, args: argparse.Namespace) -> None:
         """Write the repaired list and print what was added back.
@@ -1408,10 +1816,13 @@ COMMANDS: tuple[Command, ...] = (
     RerunCommand(),
     CompareCommand(),
     WatchCommand(),
+    HarCommand(),
     JoinCommand(),
     CoverageCommand(),
     SelectCommand(),
     ReduceCommand(),
+    GapsCommand(),
+    WhyCommand(),
     CodeCeilingCommand(),
     MergeCommand(),
     PlanCommand(),
@@ -1424,6 +1835,7 @@ COMMANDS: tuple[Command, ...] = (
     CasesCommand(),
     HooksCommand(),
     AnswersCommand(),
+    LooksCommand(),
     RepairCommand(),
 )
 
@@ -1463,7 +1875,17 @@ def _main(argv: list[str] | None) -> None:
             command.add_arguments(subparser)
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
-    if args.command not in {"watch", "join", "reduce", "repair", "boundary"}:
+    if args.command not in {
+        "watch",
+        "join",
+        "reduce",
+        "gaps",
+        "why",
+        "looks",
+        "repair",
+        "har",
+        "boundary",
+    }:
         command.run(args)
         return
     try:
