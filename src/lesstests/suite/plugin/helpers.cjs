@@ -52,7 +52,9 @@ const CONFIGS = /^(?:<rootDir>|\.)?\/?([^${}]*\*[^${}]*\/[^*/${}]+\.(?:[cm]?[jt]
 // The files behind these keys run with the tests. They are no settings, although some export an object.
 const HOOKS = new RegExp("\\b(?:globalSetup|globalTeardown|setupFiles\\w*|testEnvironment|environment|transform|moduleNameMapper|resolver|runner|testRunner|testSequencer|snapshot\\w+|reporters?|require|file|alias)[\"']?\\s*:\\s*(?:\\[[^\\]]*\\]|\\{[^{}]*\\}|[\\w$.]+" + CALL + "|[^,\\n]+)", "g");
 const EXPORTED = /\b(?:module\.exports\s*=|export\s+default)\s*(?:([{[]|(?:define|merge)\w+\s*\()|([\w$]+))/;
-const KEYS = /(?:^|[\s"'{,.])(?:setupFiles\w*|globalSetup|globalTeardown|presets?|extends|projects|require|spec)["']?\s*[:=]/m;
+
+// An answer in an API description can have a field named file, but no text or list behind it.
+const KEYS = /(?:^|[\s"'{,.])(?:setupFiles\w*|globalSetup|globalTeardown|presets?|extends|projects|require|spec|transform|moduleNameMapper)["']?\s*[:=]|(?:^|[\s"'{,.])(?:plugins|file|import|loader|node-option|testEnvironment|environment|reporters?|runner|testRunner)["']?\s*[:=]\s*["'[.-]/m;
 const exported = text => {
   if (/\bexports\.\w+\s*=/.test(text) && KEYS.test(text)) return true;
   const [, plain, name] = text.match(EXPORTED) || [];

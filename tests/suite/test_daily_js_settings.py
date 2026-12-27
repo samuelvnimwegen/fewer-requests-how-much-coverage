@@ -328,6 +328,57 @@ def test_the_recording_names_an_import_that_keeps_a_test_in(capfd: pytest.Captur
     assert "test/api.test.js, since lesstests cannot follow this in it: #fix/values" in capfd.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("runner", "file", "text", "base", "inside"),
+    [
+        (
+            "jest",
+            ".babelrc",
+            '{"extends": "./tools/base.json"}',
+            "tools/base.json",
+            '"plugins": ["../config/setup.js"]',
+        ),
+        (
+            "mocha",
+            ".mocharc.json",
+            '{"extends": "./tools/base.json"}',
+            "tools/base.json",
+            '"file": "./config/setup.js"',
+        ),
+        (
+            "mocha",
+            ".mocharc.json",
+            '{"extends": "./tools/base.json"}',
+            "tools/base.json",
+            '"node-option": ["import=./config/setup.js"]',
+        ),
+        (
+            "jest",
+            "package.json",
+            '{"jest": {"preset": "./tools"}}',
+            "tools/jest-preset.json",
+            '"testEnvironment": "<rootDir>/config/setup.js"',
+        ),
+        (
+            "jest",
+            "package.json",
+            '{"jest": {"preset": "./tools"}}',
+            "tools/jest-preset.json",
+            '"transform": {"x$": "<rootDir>/config/setup.js"}',
+        ),
+    ],
+)
+def test_a_base_in_json_with_a_single_setting_is_read(
+    runner: str, file: str, text: str, base: str, inside: str
+) -> None:
+    """Requirement: a JSON base counts as settings with any key that can name a file."""
+    project = Project(runner, {file: text, base: f"{{{inside}}}", "config/setup.js": "old"})
+    project.plan()
+    assert project.edited() == ""
+    project.write({"config/setup.js": "new"})
+    assert project.edited() == "config/setup.js"
+
+
 def test_a_mere_word_or_a_start_file_is_no_data() -> None:
     """Requirement: test data such as the word package.json does not tie the plan to the file with that name."""
     text = 'const app = "../bin/www";\nawait write(join(folder, "package.json"));\nread(x, "names.txt", "README.md");'
@@ -532,7 +583,9 @@ def test_only_a_javascript_plan_can_be_older(test: str) -> None:
 
 def test_settings_with_many_brackets_stay_fast() -> None:
     """Requirement: no text of 200 kB makes the search for paths slow."""
-    paths = {f"/pets/{number}/owner": {"get": {"summary": "../x"}} for number in range(8_000)}
+    paths = {
+        f"/pets/{number}/owner": {"get": {"summary": "../x", "file": {"type": "string"}}} for number in range(8_000)
+    }
     project = Project("jest", {JEST: "module.exports = { globals: { spec: './openapi.json' } };"})
     project.write({"openapi.json": json.dumps({"paths": paths})})
     started = time.perf_counter()
