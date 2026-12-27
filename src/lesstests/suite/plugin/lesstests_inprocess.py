@@ -20,8 +20,9 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import OpenedFiles, TestWindow, coding, private_file, sources, valid_id
+    from .lesstests_marks import OpenedFiles, PlainIds, TestWindow, coding, private_file, sources, valid_id
 else:
+    PlainIds = import_module("lesstests_marks").PlainIds
     valid_id = import_module("lesstests_marks").valid_id
     coding = import_module("lesstests_marks").coding
     sources = import_module("lesstests_marks").sources
@@ -83,7 +84,7 @@ class Request:
         self.complete = True
 
 
-class Recorder:
+class Recorder(PlainIds):
     """Track test boundaries on each worker and combine the workers on the controller."""
 
     def __init__(self, config: Any, path: Path) -> None:
@@ -125,6 +126,11 @@ class Recorder:
                 "litestar.testing.transport": self._litestar,
             },
         )
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtestloop(self, session: Any) -> None:
+        """Come before the loop of xdist, which registers later and so would run first."""
+        super().pytest_runtestloop(session)
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Hash the collected files before any test runs on this worker."""
@@ -231,9 +237,10 @@ class Recorder:
             return
         outcomes = {test: window.outcome for test, window in self.last.items() if window is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
-        # The xdist controller knows the collection size but has no local items.
-        missing = any(item.nodeid not in self.last for item in session.items)
-        if not session.items and len(self.last) < session.testscollected:
+        # The xdist controller knows the collection size but has no local items. Before pytest 8 it has no list at all.
+        items = getattr(session, "items", [])
+        missing = any(item.nodeid not in self.last for item in items)
+        if not items and len(self.last) < session.testscollected:
             missing = True
         if session.exitstatus not in (0, 1, 5) or self.running or missing:
             head["complete"] = False

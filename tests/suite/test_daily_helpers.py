@@ -1,4 +1,3 @@
-import hashlib
 import warnings
 from pathlib import Path
 
@@ -103,14 +102,16 @@ def test_a_shared_helper_is_read_once(tmp_path: Path, monkeypatch: pytest.Monkey
     _write(tmp_path, dict.fromkeys(names, "import test_common") | {"tests/test_common.py": "x = 1"})
     tests = {tmp_path / name for name in names}
     alone = [PytestSources(tmp_path, tests).digest(test) for test in sorted(tests)]
-    reads = []
-    real = hashlib.file_digest
-    monkeypatch.setattr(hashlib, "file_digest", lambda file, name: reads.append(file.name) or real(file, name))
+    opened, real = list[Path](), Path.open
+    monkeypatch.setattr(Path, "open", lambda path, *args, **kwargs: opened.append(path) or real(path, *args, **kwargs))
 
+    PytestSources(tmp_path, tests).digest(min(tests))
+    once = opened.count(tmp_path / "tests/test_common.py")
+    opened.clear()
     sources = PytestSources(tmp_path, tests)
 
     assert [sources.digest(test) for test in sorted(tests)] == alone
-    assert reads.count(str(tmp_path / "tests/test_common.py")) == 1
+    assert opened.count(tmp_path / "tests/test_common.py") == once > 0
 
 
 @pytest.mark.parametrize(
