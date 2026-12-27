@@ -587,6 +587,7 @@ class SuiteJoin:
         """
         found: Counter[str] = Counter()
         for mark in self.marks:
+            # Only pytest notes WebSockets and only JUnit notes rows. A mark with both would need a count per row.
             if mark.websockets and mark.outcome == "passed" and self._final(mark):
                 found[mark.test] += self._missed(mark.websockets, mark.start_ns)
         return dict(+found)

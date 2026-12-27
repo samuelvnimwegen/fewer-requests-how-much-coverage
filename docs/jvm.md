@@ -87,7 +87,9 @@ attempt of every row. Two cases do not tell which row sent a request:
 
 If such a test needed a retry, `join` names it and every pick keeps it.
 
-VERSIONS
+I checked this with JUnit 5.8, 5.14 and 6.1 and with Surefire 3.0 and 3.7. Surefire 3.0 can report the attempts in
+the wrong order, and then repair calls a retried test red. Surefire 2.22 does not run failed JUnit 5 tests again and
+cannot run JUnit 6. Gradle test-retry runs the whole method again.
 
 ### Java test server ports
 
