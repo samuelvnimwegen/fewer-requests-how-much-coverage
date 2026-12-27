@@ -266,6 +266,38 @@ def test_a_deep_module_with_its_own_debug_option_is_found(
     assert agent.add(["mvn"]) == ["mvn", f"-DargLine={option}"]
 
 
+ARGUMENTS = "<plugin><configuration><argLine>-Xmx300m</argLine></configuration></plugin>"
+
+
+@pytest.mark.parametrize(
+    ("files", "named"),
+    [
+        ({"debug/pom.xml": OWN, "own/pom.xml": ARGUMENTS}, "own/pom.xml"),
+        ({"pom.xml": ARGUMENTS, "debug/pom.xml": OWN + ARGUMENTS}, "debug/pom.xml, pom.xml"),
+        ({"debug/pom.xml": OWN, "own/pom.xml": "<properties><argLine>-Xmx300m</argLine></properties>"}, ""),
+        ({"debug/pom.xml": OWN, "own/pom.xml": ARGUMENTS.replace("-Xmx", "@{argLine} -Xmx")}, "own/pom.xml"),
+        ({"debug/pom.xml": OWN, "own/pom.xml": ARGUMENTS.replace("-Xmx", "${argLine} -Xmx")}, ""),
+        ({"own/pom.xml": ARGUMENTS}, ""),
+    ],
+    ids=["one-module", "parent-and-module", "property", "late", "early", "no-debug-option"],
+)
+def test_a_module_that_replaces_our_arg_line_is_named(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    named: str,
+) -> None:
+    """Requirement: A recording never misses the requests of a module without a word."""
+    agent, _ = _project(tmp_path, monkeypatch, files)
+    agent.add(["mvn", "test"])
+    warning = (
+        f"Warning: A plugin in {named} sets its own argLine, so the test agent may be missing there. "
+        "The recording then has no requests of those tests."
+    )
+    assert capsys.readouterr().err.splitlines() == ([warning] if named else [])
+
+
 @pytest.mark.parametrize("path", ["", "<relativePath>../base/pom.xml</relativePath>"])
 def test_a_module_inherits_the_debug_option_of_a_parent_outside_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
