@@ -33,6 +33,8 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 ```
 
 Run one test task at a time. The modules of one build can share the run folder. Keep tests, data rows and forks serial.
+If a test fails, the build may stop before later modules. To record them all, add
+`-Dmaven.test.failure.ignore=true` for Maven or `--continue` for Gradle.
 The Gradle script turns off failFast while recording so that a failure cannot hide later tests.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
 Each serial fork checks the earlier logs and reads them again at the end.

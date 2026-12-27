@@ -54,6 +54,28 @@ class JvmFiles:
         labels = {name.removeprefix(cls.PREFIX).partition("//")[0] for name in opened if name.startswith(cls.PREFIX)}
         return [cls(top, label) for label in sorted(labels)]
 
+    @classmethod
+    def stopped_early(cls, project: Path, code: int) -> str:
+        """Warn that a red build can leave out later modules. The marks cannot show what never ran.
+
+        Returns:
+            The warning, or an empty text for a project with one module.
+        """
+        found = {name: project / name for name in (*cls._builds, "build.sbt") if (project / name).is_file()}
+        text = "".join(
+            path.read_text("utf-8", errors="replace")
+            for name, path in found.items()
+            if name.startswith(("pom", "settings"))
+        )
+        text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+        if not code or (found and not re.search(r"<module>|^\s*include\b", text, re.MULTILINE)):
+            return ""
+        return (
+            f"Warning: The build exited with {code}. With several modules, later ones may not have run. "
+            "To run them all, record again with -Dmaven.test.failure.ignore=true (Maven) or --continue (Gradle), "
+            "unless this run had it."
+        )
+
     def find(self, name: str) -> Path | None:
         """Find a compiled test class or a resource.
 

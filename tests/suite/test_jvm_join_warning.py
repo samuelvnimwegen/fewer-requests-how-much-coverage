@@ -33,6 +33,41 @@ def test_join_warns_only_for_a_missing_jvm_build_result(
     assert ("between JVM test plans" in output.err) is (jvm and code is None)
 
 
+@pytest.mark.parametrize(
+    ("files", "code", "warns"),
+    [
+        ({"pom.xml": "<modules><module>base</module><module>api</module></modules>"}, "1", True),
+        ({"pom.xml": "<modules><module>base</module><module>api</module></modules>"}, "0", False),
+        ({"pom.xml": "<!-- <module>base</module> --><artifactId>api</artifactId>"}, "1", False),
+        ({"settings.gradle.kts": 'include(":base", ":api")', "build.gradle.kts": ""}, "1", True),
+        ({"settings.gradle": "rootProject.name = 'api'", "build.gradle": "test { include '**/Api*' }"}, "1", False),
+        ({"build.sbt": "lazy val api = project"}, "1", False),
+        ({}, "1", True),
+    ],
+)
+def test_join_says_that_a_red_build_can_leave_out_later_modules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    code: str,
+    warns: bool,
+) -> None:
+    """Requirement: Maven and Gradle stop at the first red module, and the marks cannot show what never ran."""
+    monkeypatch.chdir(tmp_path)
+    for name, text in files.items():
+        Path(name).write_text(text)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "lesstests.jar").touch()
+    (run / "build.status").write_text(code)
+    mark = {"test": "BaseTest#math", "start_ns": 10, "end_ns": 20, "outcome": "failed" if code == "1" else "passed"}
+    (run / "marks.jsonl").write_text(json.dumps(mark) + "\n")
+    (run / "exchanges.jsonl").touch()
+    cli.main(["join", "--run", "run"])
+    assert ("later ones may not have run" in capsys.readouterr().err) is warns
+
+
 @pytest.mark.parametrize("code", ["128", "137", "143", "not a code", ""])
 def test_join_refuses_a_stopped_build_before_writing_a_suite(tmp_path: Path, code: str) -> None:
     (tmp_path / "lesstests.jar").touch()

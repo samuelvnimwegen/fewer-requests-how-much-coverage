@@ -149,11 +149,17 @@ ended = time.time_ns()
         ("mocha", 2),
         ("playwright test", 0),
         ("mvn test", 0),
+        ("mvn test", 1),
         ("gradle test", 0),
     ],
 )
 def test_recorded_failures_survive_the_launcher_exit_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str, code: int, upstream: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    code: int,
+    upstream: str,
 ) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
@@ -184,6 +190,7 @@ sys.exit({code})
     assert stopped.value.code == 1
     assert Path("my run/pick/cover.txt").read_text() == "T#case0\n"
     assert Path("my run/pick/report.html").exists()
+    assert ("later ones may not have run" in capsys.readouterr().err) is (jvm and code == 1)
 
 
 @pytest.mark.parametrize(
