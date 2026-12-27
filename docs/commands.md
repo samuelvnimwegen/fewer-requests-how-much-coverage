@@ -893,8 +893,13 @@ If that run cannot be used either, it stops and prints the reason and the path o
 | A listed test failed, also in a hook that the runner counts for that test | Repair that test |
 
 If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
-the output file. It does not stop the run. A connection that stays open can keep a runner waiting forever, so set
-`--timeout` in CI.
+the output file. It does not stop the run. A connection, thread or process that stays open can keep a runner waiting
+forever, so set `--timeout` in CI. This happens when the pick leaves out the test or class whose last hook closes it:
+
+* pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
+* PHPUnit waits for a child process that `popen` started.
+* Go waits 60 seconds for a child process that writes to the test output, and then fails. Start and stop it in `TestMain`.
+
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
