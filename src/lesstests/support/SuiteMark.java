@@ -15,6 +15,7 @@ import java.nio.file.FileSystems;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardOpenOption;
@@ -291,6 +292,14 @@ final class SuiteFiles {
             + "|gradle/verification-metadata\\.xml|(buildSrc|build-logic|\\.mvn)/.*)");
     private static final Pattern SKIPPED = Pattern.compile("\\.(?!mvn$).*|node_modules");
     private static final Pattern OUTPUT = Pattern.compile("target|build|out");
+    private static final Pattern SCRIPT = Pattern.compile("pom\\.xml|.*\\.gradle(\\.kts)?");
+    private static final Pattern PLACE = Pattern.compile("\\$(rootDir|projectDir|\\{(rootDir|projectDir|(project\\.)?basedir"
+            + "|(rootProject|project)\\.(rootDir|projectDir)|maven\\.multiModuleProjectDirectory"
+            + "|session\\.executionRootDirectory)\\})/");
+    private static final Pattern NAMED = Pattern.compile("(?<=[>\"'])[^<>\"'$*?|:\\\\\\x00]{1,500}(?=[<\"'])");
+    private static final Pattern PACKAGES = Pattern.compile("node_modules|\\.m2|\\.gradle");
+    // A build or a compiler reads the sources. The rest comes from an editor or the system.
+    private static final Pattern NO_DATA = Pattern.compile(".*(\\.(java|kt|groovy)|~)|\\.DS_Store|Thumbs\\.db");
     private static final Map<Path, SuiteFiles> modules = new HashMap<>();
 
     private final List<Path> roots;
@@ -410,6 +419,8 @@ final class SuiteFiles {
 
     /** Every build file of the project counts, since a parent or another module can set a version or a property. */
     private void settings() throws IOException {
+        Set<Path> named = new TreeSet<>();
+        Path home = home();
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attributes) {
@@ -424,7 +435,21 @@ final class SuiteFiles {
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
                 String name = label(file);
                 if (SETTINGS.matcher(name).matches() && Files.isRegularFile(file)) {
-                    found.put("build file " + name, hash(Files.readAllBytes(file)));
+                    byte[] data = Files.readAllBytes(file);
+                    found.put("build file " + name, hash(data));
+                    if (SCRIPT.matcher(file.getFileName().toString()).matches()) {
+                        Matcher names = NAMED.matcher(PLACE.matcher(new String(data, StandardCharsets.UTF_8)).replaceAll(""));
+                        while (names.find()) {
+                            // A parent can name a file that each module has in its own folder.
+                            for (Path folder : List.of(file.getParent(), project, home)) {
+                                try {
+                                    named.add(folder.resolve(names.group().strip()).normalize());
+                                } catch (InvalidPathException error) {
+                                    // This text is no path.
+                                }
+                            }
+                        }
+                    }
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -435,6 +460,40 @@ final class SuiteFiles {
                 return FileVisitResult.CONTINUE;
             }
         });
+        for (Path file : named) if (counts(file)) found.put("build file " + label(file), hash(Files.readAllBytes(file)));
+    }
+
+    /** A file that a build file names counts, but not an output, a package or a file elsewhere. */
+    private boolean counts(Path file) {
+        if (!file.startsWith(project) || !Files.isRegularFile(file)) return false;
+        for (Path at = file.getParent(); !at.equals(project); at = at.getParent()) {
+            String part = at.getFileName().toString();
+            if (PACKAGES.matcher(part).matches() || OUTPUT.matcher(part).matches() && !builds(at)) return false;
+        }
+        return true;
+    }
+
+    /** Give the folder of the module. In Gradle it may have no build file. */
+    private Path home() {
+        for (Path at = roots.get(0); at != null && at.startsWith(project); at = at.getParent()) {
+            if (Files.isDirectory(at.resolve("src/test"))) return at;
+        }
+        return project;
+    }
+
+    /** A test can read a file next to its source by path. No build copies such a file to the resources. */
+    private void data() throws IOException {
+        Path home = home();
+        for (String language : List.of("java", "kotlin", "groovy")) {
+            Path folder = home.resolve("src/test").resolve(language);
+            if (!Files.isDirectory(folder)) continue;
+            try (var files = Files.walk(folder, FileVisitOption.FOLLOW_LINKS)) {
+                for (Path path : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
+                    if (NO_DATA.matcher(path.getFileName().toString()).matches()) continue;
+                    found.put(home.relativize(path).toString().replace('\\', '/'), hash(Files.readAllBytes(path)));
+                }
+            }
+        }
     }
 
     private void add(String prefix, Path folder) throws IOException {
@@ -470,6 +529,7 @@ final class SuiteFiles {
         resources.clear();
         for (Path folder : roots) add("", folder);
         settings();
+        data();
         for (var other : others().entrySet()) {
             Path path = other.getValue();
             if (Files.isDirectory(path)) {

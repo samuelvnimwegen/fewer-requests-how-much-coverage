@@ -28,6 +28,17 @@ class JvmFiles:
         r"|[^/]*(\.versions\.toml|\.lockfile)|gradle/verification-metadata\.xml|(buildSrc|build-logic|\.mvn)/.*)"
     )
     _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
+    _output = frozenset({"target", "build", "out"})
+    _packages = frozenset({"node_modules", ".m2", ".gradle"})
+    _script = re.compile(r"pom\.xml|.*\.gradle(\.kts)?")
+    _place = re.compile(
+        r"\$(rootDir|projectDir|\{(rootDir|projectDir|(project\.)?basedir|(rootProject|project)\.(rootDir|projectDir)"
+        r"|maven\.multiModuleProjectDirectory|session\.executionRootDirectory)\})/"
+    )
+    _named = re.compile(r"""(?<=[>"'])[^<>"'$*?|:\\\0]{1,500}(?=[<"'])""")
+
+    # A build or a compiler reads the sources. The rest comes from an editor or the system.
+    _no_data = re.compile(r".*(\.(java|kt|groovy)|~)|\.DS_Store|Thumbs\.db")
 
     def __init__(self, project: Path, label: str) -> None:
         """Start from the folder with the compiled test classes, named from the project folder."""
@@ -172,8 +183,9 @@ class JvmFiles:
             The hash of each file.
         """
         found = dict[str, str]()
+        named, home = set[str](), self._home()
         for place, folders, names in os.walk(self.project):
-            output = {"target", "build", "out"} if self._module(Path(place)) else set[str]()
+            output = self._output if self._module(Path(place)) else frozenset[str]()
             folders[:] = [
                 name
                 for name in folders
@@ -182,8 +194,62 @@ class JvmFiles:
             for path in (Path(place, name) for name in names):
                 name = path.relative_to(self.project).as_posix()
                 if self._settings.fullmatch(name) and path.is_file():
-                    found[f"build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    data = path.read_bytes()
+                    found[f"build file {name}"] = hashlib.sha256(data).hexdigest()
+                    if self._script.fullmatch(path.name):
+                        text = self._place.sub("", data.decode(errors="replace"))
+                        words = {match.strip() for match in self._named.findall(text)}
+
+                        # A parent can name a file that each module has in its own folder.
+                        named |= {
+                            os.path.normpath(folder / word)
+                            for folder in (path.parent, self.project, home)
+                            for word in words
+                        }
+        for path in map(Path, named):
+            if self._counts(path):
+                name = path.relative_to(self.project).as_posix()
+                found[f"build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
         return found
+
+    def _counts(self, path: Path) -> bool:
+        """Tell a file of the project from an output, a package or a file elsewhere.
+
+        Returns:
+            True if a build file that names this path makes it count.
+        """
+        # Path.is_file raises for a name that is too long.
+        if not path.is_relative_to(self.project) or not os.path.isfile(path):  # noqa: PTH113
+            return False
+        folders = [self.project / part for part in path.relative_to(self.project).parents if part.name]
+        return not any(
+            folder.name in self._packages or (folder.name in self._output and not self._module(folder))
+            for folder in folders
+        )
+
+    def _home(self) -> Path:
+        """Find the folder of the module. In Gradle it may have no build file.
+
+        Returns:
+            The nearest folder with test sources, or the project.
+        """
+        folders = (folder for folder in (self.root, *self.root.parents) if folder.is_relative_to(self.project))
+        return next((folder for folder in folders if (folder / "src/test").is_dir()), self.project)
+
+    def _data(self) -> dict[str, str]:
+        """Hash the files next to the test sources. No build copies them, but a test can read them by path.
+
+        Returns:
+            The hash of each file that is no source.
+        """
+        home = self._home()
+        return {
+            path.relative_to(home).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for language in ("java", "kotlin", "groovy")
+            for folder, _, names in os.walk(home / "src/test" / language, followlinks=True)
+            for path in map(Path(folder).joinpath, names)
+            if not self._no_data.fullmatch(path.name) and path.is_file()
+        }
 
     def opened(self, others: Iterable[str] = ()) -> dict[str, str]:
         """Hash all files but the test classes. A test class that another class names counts as well.
@@ -215,7 +281,7 @@ class JvmFiles:
                 # A testng.xml only lists its test classes.
                 if name not in texts and len(data) < 1 << 20 and b"<suite" not in data:
                     resources[name] = resources.get(name, b"") + data
-        found |= self.settings()
+        found |= self.settings() | self._data()
         tests = {self._family(name) for name, data in classes.items() if self._test.search(data)}
         names = {test.rpartition("//")[2].encode() for test in tests}
         used = set[bytes]()
