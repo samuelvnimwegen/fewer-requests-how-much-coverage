@@ -14,6 +14,7 @@ from lesstests.privacy import private_file
 from lesstests.record.proxy import ExchangeLog
 from lesstests.record.recorded_test import RecordedTest
 from lesstests.record.recording_storage import Recording
+from lesstests.repair.suite_repair import RepairReport
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.subject.java import JavaTest, Outcome
 from lesstests.suite.layout import Call, SuiteRecording
@@ -85,6 +86,22 @@ def test_proxy_and_cli_hide_labelled_values(tmp_path: Path, label: str, capsys: 
     arrival.close()
     for output in (capsys.readouterr().err, log.take()[1][0], (tmp_path / "exchanges.jsonl").read_text()):
         assert "madeup_value" not in output and "hidden" in output
+
+
+def test_repair_hides_names_in_prose_only() -> None:
+    repair = {
+        "test": "test[password=example1]",
+        "added": ["test[token=example2]"],
+        "candidates": [],
+        "runs": 1,
+        "finished": True,
+        "repaired": True,
+    }
+    report = RepairReport(
+        {"kept": 1, "red_alone": ["red"], "red_in_some_runs": [], "repairs": [repair], "green": True, "repaired": 2}
+    )
+    assert "example" not in report.markdown() and "hidden" in report.markdown()
+    assert "example1" in str(repair["test"])
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Unix permissions")

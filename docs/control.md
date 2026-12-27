@@ -79,7 +79,7 @@ API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/co
 
 The wrapper gets the quoted ids in order. Use `{file}` for a longer list.
 
-Run the finished list with this command, also in a CI job. The ids of this script hold no spaces.
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job. The ids of this script hold no spaces.
 
 ```sh
 API=http://127.0.0.1:7701 sh suite.sh report.xml $(cat checked/repaired.txt)

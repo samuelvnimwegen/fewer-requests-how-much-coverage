@@ -332,16 +332,19 @@ The rule works from the root down, so a variable found at one depth shapes the p
 lesstests reduce --recording run/suite.jsonl --openapi openapi.json --out pick
 ```
 
-`reduce` accepts `--openapi` and `--base-path`. With `--looks`,
+Both `auto` and `reduce` accept `--openapi` and `--base-path`. With `reduce --looks`,
 the recorded checks still use the operations that `looks` verified.
 Give `--openapi` a local OpenAPI 3 or Swagger 2 file in JSON or YAML.
-For `reduce`, `gaps` and `why` you can also give a loopback URL.
+For `auto`, `reduce`, `gaps` and `why` you can also give a loopback URL.
 
 ```bash
+lesstests auto --upstream 8000 --openapi /openapi.json --out run -- python -m pytest tests
 lesstests gaps --recording run/suite.jsonl --openapi http://127.0.0.1:8000/openapi.json
 ```
 
-It accepts HTTP or HTTPS on localhost, 127.x.x.x or
+With `auto --upstream`, an absolute path that does not exist on disk means a path
+on that server. Existing files take precedence. The tool fetches the description
+before the suite starts. It accepts HTTP or HTTPS on localhost, 127.x.x.x or
 `[::1]`, with no redirects, an 8 MiB limit and a ten second socket timeout.
 It prints the private snapshot path beside the recording (the first recording
 for a combined pick). Repeat the same URL with the same recording to reuse

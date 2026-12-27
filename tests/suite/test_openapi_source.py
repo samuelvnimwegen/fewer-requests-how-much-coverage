@@ -1,4 +1,6 @@
+import json
 import stat
+import sys
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -67,6 +69,69 @@ def test_fetch_once_for_reduce_gaps_and_why(local: tuple[str, list[str]], capsys
     assert Path("gaps.json").is_file()
     assert requests == ["/openapi.json"]
     assert str(snapshot) in capsys.readouterr().out
+
+
+def test_upstream_path_fetched_before_suite(local: tuple[str, list[str]]) -> None:
+    url, requests = local
+    Path("test_api.py").write_text("""
+import http.client
+import os
+from pathlib import Path
+def test_api():
+    assert list(Path("run").glob("*openapi*.json"))
+    c = http.client.HTTPConnection("127.0.0.1", int(os.environ["API_PORT"]))
+    c.request("GET", "/pets/alice")
+    assert c.getresponse().read()
+""")
+    cli.main(
+        [
+            "auto",
+            "--upstream",
+            url.split(":")[-1],
+            "--out",
+            "run",
+            "--openapi",
+            "/openapi.json",
+            "--",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-q",
+            "test_api.py",
+        ]
+    )
+    assert requests == ["/openapi.json", "/pets/alice"]
+    assert json.loads(Path("run/pick/reduction.json").read_text())["routes"]["openapi"] == 1
+
+
+@pytest.mark.parametrize("endpoint", ["/redirect", "/broken", "/large", "/partial", "/chunked"])
+def test_failed_fetch_stops_before_suite(
+    local: tuple[str, list[str]], endpoint: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from lesstests.suite import openapi
+
+    url, requests = local
+    if endpoint == "/large":
+        monkeypatch.setattr(openapi, "MAX_DESCRIPTION", len(DOC) - 1)
+    with pytest.raises(SystemExit) as error:
+        cli.main(
+            [
+                "auto",
+                "--upstream",
+                url.split(":")[-1],
+                "--out",
+                "run",
+                "--openapi",
+                url + endpoint,
+                "--",
+                sys.executable,
+                "-c",
+                "open('ran', 'w').close()",
+            ]
+        )
+    assert error.value.code == 2 and "--openapi" in capsys.readouterr().err
+    assert requests == [endpoint]
+    assert not Path("ran").exists() and not list(Path("run").glob("*openapi*"))
 
 
 @pytest.mark.parametrize(

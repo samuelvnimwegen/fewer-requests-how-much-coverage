@@ -30,15 +30,19 @@ class RepairLoop:
     order and gives back its red tests, or None for a run that gave no usable result.
     """
 
-    def __init__(self, plan: list[str], scope: Mapping[str, str], kept: Iterable[str], run: Run) -> None:
+    def __init__(
+        self, plan: list[str], scope: Mapping[str, str], kept: Iterable[str], run: Run, *, file_first: bool = False
+    ) -> None:
         """Keep the plan order, the scope of each test, the kept tests and the run function."""
         self.plan = plan
         self.scope = scope
         self.kept = set(kept)
         self.run = run
+        self.file_first = file_first
         self.repairs: list[Repair] = []
         self._position = {test: number for number, test in enumerate(plan)}
         self._grown: set[str] = set()
+        self._protected: set[str] = set()
 
     def candidates(self, red: str) -> list[str]:
         """List the dropped tests that run before the red test in its scope.
@@ -58,15 +62,25 @@ class RepairLoop:
         wanted = self.kept | set(added)
         return [test for test in self.plan if test in wanted and self.scope[test] == self.scope[red]]
 
-    def green(self, red: str, added: Iterable[str], repair: Repair) -> bool:
-        """Run the scope with some tests added. A run with no usable result counts as red.
+    def _trial(self, red: str, added: list[str], repair: Repair) -> set[str] | None:
+        """Run the scope and count only runs that started.
 
         Returns:
-            True when the red test passed.
+            Failures among the added and previously passing tests, or None if the target did not pass.
         """
-        repair.runs += 1
         result = self.run(self.scope_list(red, added))
-        return result is not None and red not in result
+        repair.runs += 1
+        if result is None or red in result:
+            return None
+        return result.intersection(self._protected.union(added))
+
+    def green(self, red: str, added: Iterable[str], repair: Repair) -> bool:
+        """Check the target and every test added to fix it.
+
+        Returns:
+            True if all of them passed. Other kept tests may still need their own repair.
+        """
+        return self._trial(red, list(added), repair) == set()
 
     @staticmethod
     def split(items: list[str], parts: int) -> list[list[str]]:
@@ -84,17 +98,21 @@ class RepairLoop:
         return [part for part in cut if part]
 
     def shrink(self, red: str, items: list[str], repair: Repair) -> list[str]:
-        """Shrink a set that works until no part of it and no rest of it still works (delta debugging).
+        """Try smaller sets after the target passes, keeping only sets that also preserve the other tests.
 
         Every smaller set that works is noted on the repair at once, so running out of runs loses nothing.
 
         Returns:
-            Added tests that keep the red test green.
+            The smallest working set found, or an empty list if no trial worked.
         """
-        seen: dict[frozenset[str], bool] = {}
+        original = frozenset(items)
+        seen: dict[tuple[bool, frozenset[str]], bool] = {}
 
         def works(subset: list[str]) -> bool:
-            key = frozenset(subset)
+            # For a trial leaving out just one test, remember that test instead of the whole remaining suite.
+            chosen = frozenset(subset)
+            omitted = len(chosen) > len(original) // 2
+            key = (omitted, original - chosen if omitted else chosen)
             if key not in seen:
                 seen[key] = self.green(red, subset, repair)
             return seen[key]
@@ -105,19 +123,57 @@ class RepairLoop:
             smaller = next((part for part in cut if works(part)), None)
             if smaller is not None:
                 items, parts = smaller, 2
-                repair.added = list(items)
+                repair.repaired, repair.added = True, list(items)
                 continue
             if parts > 2:
-                rests = ([test for test in items if test not in part] for part in cut)
+                rests = ([test for test in items if test not in part] for part in map(set, cut))
                 rest = next((rest for rest in rests if works(rest)), None)
                 if rest is not None:
                     items, parts = rest, max(parts - 1, 2)
-                    repair.added = list(items)
+                    repair.repaired, repair.added = True, list(items)
                     continue
             if parts >= len(items):
                 break
             parts = min(len(items), 2 * parts)
-        return items
+        return repair.added
+
+    @staticmethod
+    def _source(test: str) -> str:
+        """Identify a file or class without interpreting a parameter as part of its name.
+
+        Returns:
+            The shared part of a recognised id, or an empty string.
+        """
+        file, separator, _ = test.partition("::")
+        if separator and file.endswith(".py"):
+            return file
+        owner, _, name = test.partition("#")
+        if not name:
+            return ""
+        return owner
+
+    def _restore(self, red: str, repair: Repair) -> None:
+        """Try nearby candidates first and widen the search if they do not work."""
+        added = repair.candidates
+        if self.file_first and (source := self._source(red)):
+            local = [test for test in added if self._source(test) == source]
+            # Keep the entire pick in this trial so dependencies across files still matter.
+            if local and len(local) < len(added) and self.green(red, local, repair):
+                repair.repaired, repair.added = True, local
+                self.shrink(red, local, repair)
+                return
+        failed = self._trial(red, added, repair)
+        if failed is None:
+            return
+        if failed:
+            # Several failing candidates may lie in different halves. Try dropping them together first.
+            rest = [test for test in added if test not in failed]
+            if rest and rest != added and self.green(red, rest, repair):
+                added, failed = rest, set()
+        if not failed:
+            repair.repaired, repair.added = True, list(added)
+        # Even when the full set breaks another test, a smaller set can work.
+        self.shrink(red, added, repair)
 
     def repair(self, red: str) -> Repair:
         """Repair one red test and keep the tests it needed.
@@ -130,24 +186,43 @@ class RepairLoop:
             # An earlier repair in this scope may have fixed this test too, so look before adding more.
             if self.scope[red] in self._grown and self.green(red, [], repair):
                 repair.repaired = True
-            elif repair.candidates and self.green(red, repair.candidates, repair):
-                repair.repaired, repair.added = True, list(repair.candidates)
-                repair.added = self.shrink(red, list(repair.candidates), repair)
+            elif repair.candidates:
+                self._restore(red, repair)
         except OutOfRuns:
             repair.finished = False
+        if repair.repaired:
+            self._protected.update([red, *repair.added])
         if repair.added:
             self.kept.update(repair.added)
             self._grown.add(self.scope[red])
         self.repairs.append(repair)
         return repair
 
-    def repair_all(self, reds: Iterable[str]) -> list[Repair]:
-        """Repair every red test, in plan order.
+    def find_report(self) -> Repair:
+        """Add dropped tests back until the kept list gives a usable report, whichever test ended the run.
+
+        Returns:
+            The smallest set of dropped tests found. The kept tests themselves can still be red.
+        """
+        # The empty name stands for the whole list. It is never red and has every dropped test as a candidate.
+        repair = Repair("", [test for test in self.plan if test not in self.kept])
+        try:
+            if repair.candidates:
+                self._restore(repair.test, repair)
+        except OutOfRuns:
+            repair.finished = False
+        self.kept.update(repair.added)
+        return repair
+
+    def repair_all(self, reds: Iterable[str], *, flaky: Iterable[str] = ()) -> list[Repair]:
+        """Repair every red test in plan order without letting known intermittent failures veto a trial.
 
         Returns:
             One outcome per red test.
         """
-        return [self.repair(red) for red in sorted(reds, key=self._position.__getitem__)]
+        ordered = sorted(reds, key=self._position.__getitem__)
+        self._protected.update(self.kept.difference(ordered, flaky))
+        return [self.repair(red) for red in ordered]
 
     def repaired_list(self) -> list[str]:
         """List the kept tests with every added test.

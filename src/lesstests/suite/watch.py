@@ -337,6 +337,15 @@ class Watch:
         """
         return shlex.join(["-p", "lesstests_marks", *self._pytest_options])
 
+    @staticmethod
+    def plugin_arguments(folder: Path) -> str:
+        """Name the marks file for a standalone pytest plugin.
+
+        Returns:
+            The arguments for the given run folder.
+        """
+        return f"-p lesstests_marks --lesstests-marks {shlex.quote(str((folder / MARKS).resolve()))}"
+
     @property
     def installed_pytest(self) -> str:
         """Load the plugin from the installed package.
@@ -454,6 +463,19 @@ class SuiteJoin:
             )
         join = cls(marks)
         return join
+
+    @classmethod
+    def seconds(cls, path: Path) -> float | None:
+        """Add up how long each worker of the recording ran its tests.
+
+        Returns:
+            The seconds, or None without a complete marks file.
+        """
+        try:
+            windows = cls.read(path)._windows.values()
+        except (OSError, ValueError, KeyError):
+            return None
+        return sum(marks[-1].end_ns - marks[0].start_ns for marks in windows) / 1e9
 
     def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.

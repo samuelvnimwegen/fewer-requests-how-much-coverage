@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -524,6 +525,83 @@ class WatchCommand:
         watch.serve(ready)
 
 
+class AutoCommand:
+    """Record a suite, pick tests and optionally check the pick."""
+
+    name = "auto"
+    help = "record and reduce an API suite in one command, with optional repair"
+    # Options that only reduce has.
+    _later = ("--budgets", "--keep", "--looks")
+
+    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
+        """Declare the proxy, runner and reduction options."""
+        from lesstests.suite.runners import RUNNERS
+
+        parser.add_argument("--listen", type=WatchCommand.address, help="proxy address, default a free port")
+        parser.add_argument("--upstream", type=WatchCommand.address, required=True, help="API port or host:port")
+        parser.add_argument("--out", type=Path, required=True, help="a new run folder")
+        target = parser.add_mutually_exclusive_group()
+        target.add_argument("--port-env", help="variable for the port (default API_PORT)")
+        target.add_argument("--url-env", help="variable for the HTTP base URL instead of a port")
+        parser.add_argument(
+            "--budget", type=SelectCommand.budget, default="cover", help="cover or a percentage to keep"
+        )
+        parser.add_argument("--runner", choices=RUNNERS, help="override runner detection")
+        parser.add_argument("--repair", nargs="?", const="", help="check the pick with the runner or a repair command")
+        parser.add_argument("--scope", help="regular expression that names the server a test uses during repair")
+        parser.add_argument("--before", help="shell command to reset the API before each run")
+        ReduceCommand.add_pick_options(parser)
+        for option in self._later:
+            parser.add_argument(option, nargs="*", help=argparse.SUPPRESS)
+        parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
+
+    def run(self, args: argparse.Namespace) -> None:
+        """Run the suite once and check the pick on request.
+
+        Raises:
+            ValueError: If an option belongs to reduce.
+            SystemExit: On interruption, a failed command or an unusable recording.
+        """
+        for option in self._later:
+            if getattr(args, option[2:]) is not None:
+                recording = shlex.quote(str(args.out / "suite.jsonl"))
+                raise ValueError(
+                    f"{self.name} has no {option}. Use --budget for one pick, or run {self.name} without it and then "
+                    f"lesstests reduce --recording {recording} --out pick {option} ..."
+                )
+        from lesstests.repair.suite_repair import Scope
+        from lesstests.suite.auto import AutoRun
+        from lesstests.suite.runners import suite_for
+
+        if (args.suite and args.suite[0] != "--") or len(args.suite) < 2:
+            raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
+        try:
+            suite = suite_for(args.suite[1:], args.runner)
+            if args.scope is not None and args.repair is None:
+                raise ValueError("Use --scope with --repair.")
+            run = AutoRun(
+                args.listen or WatchCommand.address("0"),
+                args.upstream,
+                args.out,
+                args.url_env or (args.port_env if args.port_env is not None else "API_PORT"),
+                args.url_env is not None,
+                args.report,
+                args.openapi,
+                args.base_path,
+                Scope(re.compile(args.scope) if args.scope is not None else None),
+            )
+            code = run.run(suite, args.budget, args.repair, args.before)
+        except re.error as error:
+            raise SystemExit(f"Invalid --scope pattern: {error}") from error
+        except KeyboardInterrupt:
+            print("Interrupted. Run auto again with a fresh --out folder.", file=sys.stderr)
+            raise SystemExit(130) from None
+        except RuntimeError as error:
+            raise SystemExit(str(error)) from error
+        if code:
+            raise SystemExit(code)
+
+
 class HarCommand:
     """Import an HTTP archive that groups requests by API test."""
 
@@ -944,7 +1022,7 @@ class ReduceCommand:
     @staticmethod
     def add_pick_options(parser: argparse.ArgumentParser) -> None:
         """Offer documented routes and a detailed report for the pick lists."""
-        parser.add_argument("--openapi", help="file or loopback URL")
+        parser.add_argument("--openapi", help="file or loopback URL, also upstream path with auto")
         parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"
@@ -1713,30 +1791,96 @@ class RepairCommand:
         """
         return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
+    @staticmethod
+    def retried(order: Path) -> list[str]:
+        """Read which tests needed a retry in the full run.
+
+        Returns:
+            The list that `reduce` wrote next to the order, or an empty list without one.
+        """
+        summary = order.with_name("reduction.json")
+        return json.loads(summary.read_text(encoding="utf-8")).get("retried", []) if summary.is_file() else []
+
+    @staticmethod
+    def recorded(order: Path) -> float | None:
+        """Find how long the tests took in the recording of this pick, in the folder around it or in `run`.
+
+        Returns:
+            The seconds, or None without that recording.
+        """
+        from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin
+
+        summary = order.with_name("reduction.json")
+        if not summary.is_file():
+            return None
+        digest = json.loads(summary.read_text(encoding="utf-8")).get("recording_sha256")
+        for folder in (order.parent.parent, order.parent.parent / "run"):
+            layout = folder / LAYOUT
+            if layout.is_file() and hashlib.sha256(layout.read_bytes()).hexdigest() == digest:
+                return SuiteJoin.seconds(folder / MARKS)
+        return None
+
     def run(self, args: argparse.Namespace) -> None:
         """Write the repaired list and print what was added back.
 
         Raises:
-            SystemExit: If the scope is invalid, the pick is empty or the runner could not check it.
+            SystemExit: If an option is invalid, the pick is empty or the final checks did not all pass.
         """
         from lesstests.repair.runner import ID_STYLES, CommandRunner
         from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
 
+        if args.max_runs is not None and args.max_runs < args.repeats:
+            raise SystemExit(
+                f"--max-runs {args.max_runs} is too low for the first checks. Use at least {args.repeats}, "
+                "the number of --repeats."
+            )
         try:
-            scope = Scope(re.compile(args.scope) if args.scope else None)
+            scope = Scope(re.compile(args.scope) if args.scope is not None else None)
         except re.error as error:
             raise SystemExit(f"Invalid --scope pattern: {error}") from error
+        # A previous pick can still be present after an interrupted new recording.
+        layout = args.order.parent.parent / "suite.jsonl"
+        if args.order.parent.name == "pick" and args.order.name == "order.txt" and layout.is_file():
+            from lesstests.suite.layout import SuiteFile
+
+            with layout.open(encoding="utf-8") as file:
+                SuiteFile(file)
         order, kept = self.ids(args.order), self.ids(args.kept)
         if not kept:
             raise SystemExit(f"{args.kept} is empty. Check the output of `lesstests reduce`.")
         runner = CommandRunner(
-            args.run, args.out / "runs", ID_STYLES[args.ids], args.before, args.cwd, args.timeout, args.max_runs
+            args.run,
+            args.out / "runs",
+            ID_STYLES[args.ids],
+            args.before,
+            args.cwd,
+            args.timeout,
+            args.max_runs,
+            explain_missing=True,
+            order=order,
+            retried=self.retried(args.order),
+            recorded=self.recorded(args.order),
         )
-        study = AloneStudy(order, kept, scope, runner, args.repeats)
+        study = AloneStudy(order, kept, scope, runner.trial, args.repeats, not_counted=runner.not_counted)
         try:
-            print(RepairReport(study.repair(args.out)).markdown())
+            summary = study.repair(args.out)
+        except KeyboardInterrupt:
+            print("Interrupted. Run repair again before using the repaired list.", file=sys.stderr)
+            raise SystemExit(130) from None
         except RuntimeError as error:
             raise SystemExit(f"{error}. Check --run and the logs in {runner.folder}.") from error
+        print(RepairReport(summary).markdown())
+        trials = summary.get("report_runs", 0) + sum(repair["runs"] for repair in summary["repairs"])
+        count = summary["repaired"]
+        saving = ", no reduction after repair" if count == len(order) else ""
+        print(
+            f"{runner.runs} start{'s' if runner.runs != 1 else ''}, {trials} trial run{'s' if trials != 1 else ''}, "
+            f"{count} of {len(order)} tests kept{saving}."
+        )
+        if not args.before:
+            print(RepairReport.NO_RESET)
+        if not summary["green"]:
+            raise SystemExit(1)
 
 
 class BoundaryCommand(RecordingCommand):
@@ -1815,6 +1959,7 @@ COMMANDS: tuple[Command, ...] = (
     RecordCommand(),
     RerunCommand(),
     CompareCommand(),
+    AutoCommand(),
     WatchCommand(),
     HarCommand(),
     JoinCommand(),
@@ -1876,6 +2021,7 @@ def _main(argv: list[str] | None) -> None:
     args = parser.parse_args(arguments)
     command = next(command for command in COMMANDS if command.name == args.command)
     if args.command not in {
+        "auto",
         "watch",
         "join",
         "reduce",

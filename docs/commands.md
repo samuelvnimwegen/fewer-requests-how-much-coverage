@@ -157,6 +157,64 @@ A test differs when its outcome differs, when its list of method, path and statu
 
 A test whose only differences sit in the bodies of answers with a 5xx status, such as a stack trace, is listed apart under `Only the body of a server error differs:`. It counts under `error_bodies` and not under `differ` or `fields`. A test whose status differs is never in this group, since its calls differ. `compare` exits with 0 whatever differs, as it did before, so a run where only error bodies differ also exits with 0.
 
+## auto
+
+Run an API suite once, record the traffic and pick tests. Add `--repair` to
+run the pick and check it. See the [quick start](quick-start.md).
+Choose **one** example and use a fresh output folder.
+
+For pytest against a server, have the tests read the API address from `BASE_URL`.
+
+```bash
+lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -m pytest tests
+```
+
+| Option | What it does |
+|---|---|
+| `--upstream` | HTTP API port or host:port |
+| `--listen` | Proxy port or host:port, by default a free port on 127.0.0.1 |
+| `--port-env` | Variable the suite reads for the port, by default `API_PORT` |
+| `--url-env` | Instead set this variable to the base URL, such as `http://127.0.0.1:8001` |
+| `--out` | A new folder for the files of `watch` and `join`, with `pick/` for `reduce` and `checked/` for `repair` |
+| `--budget` | `cover` by default, or a percentage such as `50` |
+| `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
+| `--before` | Shell command to reset the API before the original suite and each repair run |
+| `--runner` | Override detection with `pytest` |
+| `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
+| `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
+
+Put the suite command after `--` and run tests in sequence from the project root.
+With a proxy, the original suite gets the proxy address. Repair and resets get the real API address.
+If the API keeps state, add `--before ./reset-api` to reset it before every run.
+
+| Suite | Example after `--` |
+|---|---|
+| pytest | `python -m pytest tests` |
+
+For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
+`PYTEST_ADDOPTS`. Default repair keeps the launcher and drops the original options
+and test paths. It keeps pytest-randomly from changing the order. For a custom launcher use `--runner pytest` and give the repair
+command, for example `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
+
+If the first default pytest check gives no usable report, look for a setup option
+the check lost. For example, move `-m http_api` from the pytest command to
+`PYTEST_ADDOPTS='-m http_api'` before `lesstests auto` if the project skips API tests by default.
+Keep plugins that are only for recording on the original command. Pytest code 4 means
+a usage error. Code 5 means no tests were collected or selected.
+
+When tests fail, the command still picks from passing tests with requests and
+runs any requested repair. It returns 1 even if the launcher hid the failure or
+the repaired list passes. A runner error without a recorded
+failure stops the run without a pick. No requests in passing tests or a final
+list that fails a check also gives 1.
+
+Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
+sending SIGTERM. After two more seconds it kills any remaining processes in
+the group. A second Ctrl+C skips the wait. The command exits with 130.
+SIGTERM, for example from `timeout` or a cancelled CI job, and a closed terminal
+do the same, but a second one does not skip the wait.
+Use a new folder to try again.
+
 ## watch and join
 
 When you run `watch` or `join` again, it moves the old `suite.jsonl` into a `previous-*` folder.
@@ -390,6 +448,7 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 ## why
 
 `lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
+After `auto` the folder is `--pick run/pick`.
 Give a full test id or a unique part.
 A folder uses `cover.txt` or the sole percentage list.
 Use `--pick pick/50.txt` to choose a percentage.
@@ -657,12 +716,16 @@ Keep reports and logs private, just like the recording.
 
 ## repair
 
-A pick is made from a recording, so nothing has run it yet. A kept test can need a dropped one: a test that reads what an earlier test wrote, or one that fails when an earlier cleanup is gone. `repair` runs the picked list alone with the suite's own runner and adds back the dropped tests it needs.
+When you repeat a repair in the same folder, the earlier result and numbered run folders move
+into a new `previous-*` folder. This keeps the old evidence separate even if the new runner fails.
+
+A [pick](any-suite.md#reduce) can leave out a test that sets up the next one. `repair` runs the pick with your runner and tries to [restore missing tests](quick-start.md#run-the-suite-and-check-the-pick).
 
 ```bash
 uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/reduced/cover.txt --out runs/vault/repair \
     --run 'pytest {tests} -p no:randomly --junitxml={report}' --cwd /path/to/suite \
-    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::'
+    --before 'docker compose down -v && docker compose up -d --wait' --scope '^(.*)::' &&
+    cat runs/vault/repair/repaired.txt
 ```
 
 | Option | What it does |
@@ -672,30 +735,79 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 | `--run` | A shell command that runs a list and leaves a JUnit XML report. `{tests}` becomes the quoted ids, `{file}` a file with one id per line, and `{report}` the path of the report. Use `{reports}` instead for a fresh folder of reports named `TEST-*.xml`. |
 | `--before` | A shell command that runs before every run, to give it a fresh server. Without it state can leak from one run into the next. |
 | `--cwd` | The folder both commands run in |
-| `--scope` | A regular expression that names the server a test uses. Tests with the same first group, or the same whole match, share a server. Without it the whole suite is one scope. |
+| `--scope` | The first group in the regular expression names the scope, or the whole match if there are no groups. Unmatched ids share a scope. By default all tests share one scope. |
 | `--ids` | How the report names a test: `pytest` (the default) for node ids, or `junit` for `Class#method` |
 | `--repeats` | How often each full list runs (default 2) |
-| `--max-runs` | Stops starting runs after this many |
+| `--max-runs` | Stops starting runs after this many. It needs at least the number of `--repeats`. |
 | `--timeout` | The seconds one run may take, and the reset command too. Past it the whole process group is killed. |
 
-What it does:
+### How repair works
 
-1. It runs the picked list alone, twice. A kept test that is red both times counts. A failure, an error and a skip are all red, since every picked test passed in the full suite. A test that is red once is reported and left alone.
-2. For each red test, in run order, it takes the dropped tests that ran before it in the same scope. It adds all of them back and runs that scope. If the test is green, it cuts the added set by halves to a smallest set that still works, and keeps that set.
-3. If an earlier repair already added a test to that scope, it first looks whether the red test is green by now, and then adds nothing.
-4. It runs the repaired list twice and says whether it is green.
+1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks. A test that passes only after a retry counts as red when the full run did not need that retry. If the full run needed one too, the test stays green with a warning. This works for pytest, Maven, Gradle and the helpers in these guides. With your own `--run` command the report has to show the earlier attempt.
+2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative. It repairs one red test at a time and only with tests that ran before it. If a fixed test makes a later test fail and only a dropped test in between would clean up, the list stays red and the exit code is 1. Add that test to the list by hand then.
+3. If an earlier repair added tests in this scope, it checks whether the red test now passes before adding more.
+4. If the list changed, it runs it `--repeats` times. Otherwise it reuses the first checks. Incomplete checks with no observed failure give an unverified verdict.
+
+Use `&&` as above to take the next step only if every final check passed.
+A red or unverified list gives exit code 1. You can still inspect the list and the summary.
+Without the recording, `repair` prints red test ids as they are. If an id holds a password or token, keep the output private.
+If no initial run gives a usable report, for example because a test ended the whole process,
+the tool adds all dropped tests back once. If that run has a report, it looks for the few
+dropped tests that the pick needs. If not, it stops and only the run logs are available.
+A test without a result in the report never counts as passed.
+
+Some runs cannot be used and say nothing about a missing test. Repair then runs the list once more.
+It prints the exit code, the reason and the output file, such as `Run 1 did not count, exit code 78.`
+The result names such a run of the final list too, for example `green in 2 of 3 runs, 1 run did not count`.
+The exit code is 0 if the list was green in all `--repeats` runs that count.
+If that run cannot be used either, it stops and prints the reason and the path of `output.txt`.
+
+| What the run shows | What `repair` and `auto` do |
+|---|---|
+| A wrapper refuses the run, for example because tests overlap (exit code 78) | Stop after one repeat. Once a list has given a result, a refused list is only a failed trial |
+| The command does not exist, or pytest exits with code 4 or 5 | The same |
+| All listed tests pass but the command fails, for example on a coverage limit | Stop after one repeat, also later in a search. More tests can lift the coverage, so a search would add tests that no test needs |
+| A listed test has no result, the report is missing or broken, or the time is up | Add dropped tests back. A test can end the process or wait forever because an earlier test is missing |
+| A listed test failed, also in a hook that the runner counts for that test | Repair that test |
+
+If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
+the output file. It does not stop the run. A connection, thread or process that stays open can keep a runner waiting
+forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job a time limit. This happens when the pick leaves out the test or class whose last hook closes it:
+
+* pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
+
+A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
+if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
 | File in `--out` | What it holds |
 |---|---|
 | `repaired.txt` | The picked list with every added test, in run order |
-| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. `final_runs_not_counted` has a line for each run of the final list that could not be used. After a search for a report, `no_report_without` names the tests it added. |
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
-* A loop run starts a server and runs every kept test of the scope. With one server for the whole suite that is the whole kept list each time.
-* The repaired list is checked in run order only. It can still fail in another order.
+* `repair` supplies ids in recorded order. If a single report shows another order, it prints one line. Check that your runner respects the order. A different order can break the pick.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
 * A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.
+* If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.
+* If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
+
+## Run the finished list
+
+`repaired.txt` holds one test id per line. After `auto` it is `run/checked/repaired.txt`. Your tests stay as they are,
+so you give the list to the runner each time.
+
+| Runner | Command |
+|---|---|
+| pytest 8.2 or newer | `python -m pytest @run/checked/repaired.txt` |
+| Other runners | The command stands below the check of the pick in [your guide](README.md) |
+
+**In a CI job.** Run the list on each push and the full suite at night and before a release.
+Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.
+Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
+lesstests for each command that starts with `python -m lesstests.suite`.
+
+A fixed list never runs a new test. Record again after you add, rename or move tests.
 
 ## boundary
 

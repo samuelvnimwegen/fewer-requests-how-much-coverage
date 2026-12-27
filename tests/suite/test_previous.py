@@ -1,7 +1,11 @@
+import json
+import shlex
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
 from lesstests.record.proxy import Address
@@ -32,6 +36,26 @@ def test_bad_marks_and_interrupted_join_leave_no_current_suite(tmp_path: Path) -
     assert len(suite.read_text().splitlines()) == 2
 
 
+def test_failed_repair_keeps_old_runs_out_of_current_results(tmp_path: Path) -> None:
+    script = tmp_path / "fake_runner.py"
+    script.write_text(FAKE_RUNNER)
+    order = tmp_path / "order.txt"
+    order.write_text("t.py::last\n")
+    out = tmp_path / "checked"
+    args = ["repair", "--order", str(order), "--kept", str(order), "--out", str(out), "--run"]
+    cli.main([*args, f"{shlex.join([sys.executable, str(script)])} {{file}} {{report}}"])
+    assert json.loads((out / "repair.json").read_text())["green"]
+    notes = out / "runs" / "notes.txt"
+    notes.write_text("manual")
+    with pytest.raises(SystemExit, match="usable report"):
+        cli.main([*args, "exit 1", "--repeats", "1"])
+    assert not (out / "repair.json").exists()
+    assert not (out / "repaired.txt").exists()
+    assert not (out / "runs/run-002").exists()
+    assert notes.read_text() == "manual"
+    assert len(list(out.glob("previous-*/runs/run-*/report.xml"))) == 2
+
+
 @pytest.mark.parametrize("filename", ["marks.jsonl", "exchanges.jsonl", "suite.jsonl", "empty"])
 def test_cut_recordings_say_how_to_retry(tmp_path: Path, filename: str, capsys: pytest.CaptureFixture[str]) -> None:
     marks = tmp_path / "marks.jsonl"
@@ -48,6 +72,30 @@ def test_cut_recordings_say_how_to_retry(tmp_path: Path, filename: str, capsys: 
         cli.main(command)
     assert stopped.value.code == 2
     assert "Record again in a fresh folder" in capsys.readouterr().err
+
+
+def test_repair_interrupt_gives_a_next_step(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    order = tmp_path / "order.txt"
+    order.write_text("test.py::test_a\n")
+    with (
+        patch("lesstests.repair.suite_repair.AloneStudy.repair", side_effect=KeyboardInterrupt),
+        pytest.raises(SystemExit) as stopped,
+    ):
+        cli.main(
+            [
+                "repair",
+                "--order",
+                str(order),
+                "--kept",
+                str(order),
+                "--out",
+                str(tmp_path / "checked"),
+                "--run",
+                "pytest {tests} --junitxml {report}",
+            ]
+        )
+    assert stopped.value.code == 130
+    assert "Run repair again" in capsys.readouterr().err
 
 
 def test_a_new_watch_moves_the_joined_file_of_the_last_run_aside(tmp_path: Path) -> None:

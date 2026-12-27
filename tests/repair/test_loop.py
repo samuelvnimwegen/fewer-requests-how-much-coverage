@@ -166,3 +166,153 @@ def test_out_of_runs_right_after_the_first_green_run_keeps_every_candidate() -> 
 def test_split_gives_near_equal_parts_and_no_empty_one(parts: int, expected: list[list[str]]) -> None:
     """Requirement: The longer parts come first, and asking for more parts than items gives one item each."""
     assert RepairLoop.split(["a", "b", "c", "d", "e"], parts) == expected
+
+
+def test_an_attempt_that_cannot_start_does_not_count_as_a_run() -> None:
+    def unavailable(tests: list[str]) -> set[str]:
+        raise OutOfRuns
+
+    repair = RepairLoop(PLAN, SCOPE, ["a5"], unavailable).repair("a5")
+    assert not repair.finished
+    assert repair.runs == 0
+
+
+def test_repair_keeps_the_setup_needed_for_an_added_test() -> None:
+    plan = ["setup", "write", "read"]
+
+    def run(tests: list[str]) -> set[str]:
+        failed: set[str] = set()
+        if "setup" not in tests and "write" in tests:
+            failed.add("write")
+        if "write" not in tests:
+            failed.add("read")
+        return failed
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, ""), ["read"], run)
+    repair = loop.repair("read")
+    assert repair.added == ["setup", "write"]
+    assert run(loop.repaired_list()) == set()
+
+
+def test_a_failed_candidate_can_be_omitted_if_the_rest_still_work() -> None:
+    plan = ["broken", "setup", "read"]
+
+    def run(tests: list[str]) -> set[str]:
+        failed = {"broken"} if "broken" in tests else set()
+        if "setup" not in tests:
+            failed.add("read")
+        return failed
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, ""), ["read"], run)
+    repair = loop.repair("read")
+    assert repair.repaired
+    assert repair.added == ["setup"]
+
+
+def test_a_failing_writer_cannot_be_a_repair_on_its_own() -> None:
+    plan = ["write", "read"]
+    loop = RepairLoop(
+        plan, dict.fromkeys(plan, ""), ["read"], lambda tests: {"write"} if "write" in tests else {"read"}
+    )
+    repair = loop.repair("read")
+    assert not repair.repaired
+    assert repair.added == []
+
+
+def test_a_repair_keeps_the_cleanup_a_passing_test_now_needs() -> None:
+    plan = ["write", "reset", "clean", "read"]
+
+    def run(tests: list[str]) -> set[str]:
+        if "write" not in tests:
+            return {"read"}
+        return set() if "reset" in tests else {"clean"}
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, ""), ["clean", "read"], run)
+    repair = loop.repair_all(["read"])[0]
+    assert repair.added == ["write", "reset"]
+    assert run(loop.repaired_list()) == set()
+
+
+def test_a_candidate_that_breaks_a_kept_test_can_still_be_dropped() -> None:
+    plan = ["write", "noise", "read", "clean"]
+
+    def run(tests: list[str]) -> set[str]:
+        if "write" not in tests:
+            return {"read"}
+        return {"clean"} if "noise" in tests else set()
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, ""), ["clean", "read"], run)
+    repair = loop.repair_all(["read"])[0]
+    assert repair.added == ["write"]
+    assert run(loop.repaired_list()) == set()
+
+
+def test_several_failing_candidates_can_be_left_out_together() -> None:
+    plan = ["x", "y", "write", "setup", "z", "read"]
+
+    def run(tests: list[str]) -> set[str]:
+        failed = {"x", "z"}.intersection(tests)
+        if not {"write", "setup"}.issubset(tests):
+            failed.add("read")
+        return failed
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, ""), ["read"], run)
+    repair = loop.repair_all(["read"])[0]
+    assert repair.added == ["write", "setup"]
+    assert run(loop.repaired_list()) == set()
+
+
+def test_trying_every_complement_does_not_scan_each_part_for_each_id() -> None:
+    comparisons = 0
+
+    class TestId(str):
+        __hash__ = str.__hash__
+
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return super().__eq__(other)
+
+    plan: list[str] = [TestId(str(i)) for i in range(129)]
+    attempts: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        attempts.append(tests)
+        return set() if len(tests) == len(plan) else {plan[-1]}
+
+    repair = RepairLoop(plan, dict.fromkeys(plan, ""), plan[-1:], run).repair(plan[-1])
+    assert repair.added == plan[:-1]
+    assert attempts[-1] == plan[:-2] + plan[-1:]
+    assert len({tuple(attempt) for attempt in attempts}) == len(attempts)
+    assert comparisons < 10 * len(plan)
+
+
+def test_a_second_repair_cannot_break_the_first_one() -> None:
+    plan = ["setup", "first", "change", "second"]
+
+    def run(tests: list[str]) -> set[str]:
+        if "change" in tests:
+            return {"first"}
+        return {"second"} if "setup" in tests else {"first", "second"}
+
+    loop = RepairLoop(plan, dict.fromkeys(plan, "api"), ["first", "second"], run)
+    first, second = loop.repair_all(["first", "second"])
+    assert first.repaired and not second.repaired
+    assert loop.repaired_list() == ["setup", "first", "second"]
+
+
+def test_shrink_finds_three_required_tests_within_the_run_budget() -> None:
+    plan = ["a", "b", "c", "d", "e", "f", "red"]
+    attempts = 0
+
+    def run(tests: list[str]) -> set[str]:
+        nonlocal attempts
+
+        # The search finds this set in run 19. Needing one more run means that it got slower.
+        if attempts == 19:
+            raise OutOfRuns
+        attempts += 1
+        return set() if {"a", "c", "d"}.issubset(tests) else {"red"}
+
+    repair = RepairLoop(plan, dict.fromkeys(plan, "api"), ["red"], run).repair("red")
+    assert repair.repaired and repair.added == ["a", "c", "d"]
