@@ -7,8 +7,10 @@ import java.math.BigInteger;
 import java.net.URI;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.FileLockInterruptionException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
@@ -123,9 +125,19 @@ final class SuiteMark {
 
     static void finish() {
         if (broken) return;
-        if (afterTest != null) afterTest.run();
+        flush();
         update(true);
         active = false;
+    }
+
+    private static void flush() {
+        if (afterTest == null) return;
+        try {
+            // A recorder can wait for the rest of a body here.
+            uninterrupted(afterTest::run);
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
     }
 
     private static void update(boolean finished) {
@@ -166,10 +178,31 @@ final class SuiteMark {
     }
 
     private static void writeStatus(Path status, String text) throws IOException {
-        try (FileChannel file = open(status)) {
-            file.truncate(0);
-            ByteBuffer bytes = StandardCharsets.UTF_8.encode(text);
-            while (bytes.hasRemaining()) file.write(bytes);
+        uninterrupted(() -> {
+            try (FileChannel file = open(status)) {
+                file.truncate(0);
+                ByteBuffer bytes = StandardCharsets.UTF_8.encode(text);
+                while (bytes.hasRemaining()) file.write(bytes);
+            }
+        });
+    }
+
+    interface Work {
+        void run() throws IOException;
+    }
+
+    /** A test can leave its thread interrupted. Java then closes a log instead of writing it. The test keeps its flag. */
+    static void uninterrupted(Work work) throws IOException {
+        boolean interrupted = Thread.interrupted();
+        try {
+            work.run();
+        } catch (ClosedByInterruptException | FileLockInterruptionException late) {
+            // A timeout can come in the middle, so try once more.
+            interrupted = true;
+            Thread.interrupted();
+            work.run();
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
         }
     }
 
@@ -247,7 +280,7 @@ final class SuiteMark {
         String line = "{\"test\":" + text(test) + ",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);
-        if (afterTest != null) afterTest.run();
+        flush();
     }
 
     private static FileChannel open(Path path) throws IOException {
@@ -268,11 +301,14 @@ final class SuiteMark {
 
     static synchronized void append(Path path, String line) {
         ByteBuffer bytes = StandardCharsets.UTF_8.encode(line);
-        try (FileChannel file = open(path);
-             FileLock lock = file.lock()) {
-            while (bytes.hasRemaining()) {
-                file.write(bytes);
-            }
+        try {
+            uninterrupted(() -> {
+                try (FileChannel file = open(path);
+                     FileLock lock = file.lock()) {
+                    // A second try goes on after the bytes of the first one.
+                    while (bytes.hasRemaining()) file.write(bytes);
+                }
+            });
         } catch (IOException error) {
             broken = true;
             throw new UncheckedIOException("Cannot append to " + path, error);
