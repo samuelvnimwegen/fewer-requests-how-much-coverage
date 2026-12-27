@@ -947,6 +947,15 @@ def test_node_part_lets_late_work_finish(node: str, tmp_path: Path) -> None:
     )
 
 
+def test_node_part_waits_when_node_cannot_list_the_connections(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    work = "process._getActiveHandles = undefined; setTimeout(() => open.close(), 2500);"
+    (tmp_path / "api.cjs").write_text(LATE_WORK % work)
+    (tmp_path / "pick").write_text("node#api.cjs/part@1")
+    done = subprocess.run([*command, "--file", "pick", "--", "api.cjs"], cwd=tmp_path, timeout=20, capture_output=True)
+    assert done.returncode == 0, done.stderr
+
+
 @pytest.mark.parametrize(
     "work",
     [

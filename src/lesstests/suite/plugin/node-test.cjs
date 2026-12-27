@@ -112,7 +112,9 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
   const release = () => later(() => {
     const idle = !requests.size && (invalid || stack.length === 1 && !root.children.length);
     // A child process also has sockets, but without an address. Their last output must still arrive.
-    const open = !idle ? [] : process._getActiveHandles().filter(item => item instanceof net.Server || item.remoteAddress);
+    // Node may drop this private function one day. Then an open connection makes the run wait.
+    const handles = idle && process._getActiveHandles?.() || [];
+    const open = handles.filter(item => item instanceof net.Server || item.remoteAddress);
     for (const item of open) item.unref();
     // Node itself lets go of an idle HTTP connection. Any other client, such as a database, can still get an answer.
     const client = open.some(item => !(item instanceof net.Server || item.server));
