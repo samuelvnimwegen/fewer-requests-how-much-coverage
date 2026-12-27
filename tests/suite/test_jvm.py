@@ -20,8 +20,9 @@ def test_listener_uses_the_cache_and_packages_just_its_own_classes(
 ) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "gradle"))
-    with pytest.raises(ValueError, match="--classpath"):
+    with pytest.raises(ValueError, match="--classpath") as missing:
         Listener(framework).classpath()
+    assert ("junit-vintage-engine" in str(missing.value)) == (framework == "junit")
     if framework == "junit":
         jar = tmp_path / ".m2/repository/org/junit/platform/junit-platform-launcher/1.10/launcher.jar"
         service, name = "org.junit.platform.launcher.TestExecutionListener", "JUnitMarks"

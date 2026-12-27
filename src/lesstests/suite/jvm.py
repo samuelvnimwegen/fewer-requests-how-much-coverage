@@ -61,7 +61,11 @@ class Listener:
         if self.name == "TestNGMarks":
             jars = [jar for jar in jars if not jar.name.startswith("testng-6.")]
         if not jars:
-            raise ValueError(f"No {group} jars found. Run your suite first or give --classpath.")
+            hint = f"No {group} jars found. Run your suite first or give --classpath."
+            if self.name == "JUnitMarks":
+                hint += " A JUnit 4 suite needs junit-vintage-engine, and useJUnitPlatform() in Gradle."
+                hint += " See docs/jvm.md#use-a-proxy."
+            raise ValueError(hint)
         if self.name == "JUnitMarks":
             jars.extend(maven.glob("org/apiguardian/apiguardian-api/*/*.jar"))
             jars.extend(gradle.glob("org.apiguardian/apiguardian-api/*/*/*.jar"))

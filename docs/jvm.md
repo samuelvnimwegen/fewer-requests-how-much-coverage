@@ -15,6 +15,8 @@ set `LESSTESTS_SOURCES=1` on the printed Maven or Gradle recording command.
 Use a JDK from 11 onwards and a fresh run folder.
 Point the suite at the proxy port and start `watch`,
 with `testng` for TestNG 7 or `junit` for JUnit 5 and JUnit 4 through Vintage.
+For JUnit 4 add `org.junit.vintage:junit-vintage-engine` to the test classpath. In Gradle also add
+`org.junit.platform:junit-platform-launcher` and `useJUnitPlatform()`, then run the suite once.
 
 ```bash
 lesstests watch --runner junit --listen 7700 --upstream 7701 --out run
