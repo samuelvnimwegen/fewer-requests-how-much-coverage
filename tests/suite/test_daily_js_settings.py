@@ -38,11 +38,17 @@ class Project:
         code = f"const {{ Helpers, edited }} = require({json.dumps(HELPERS)});" + script
         return subprocess.check_output(["node", "-e", code], text=True, timeout=60).strip()
 
-    def plan(self, *args: str) -> dict[str, str]:
+    def plan(self, *args: str, during: str = "") -> dict[str, str]:
+        """Record the files. The script stands for the time in which the suite runs.
+
+        Returns:
+            The names in the plan with their hashes.
+        """
         kept, copy = (f"{self.runner}#{quote(self.test, safe='')}/{name}@1" for name in ("kept", "copy"))
         digest = OpenedFiles.digest(".", "unused")
         Path("marks.jsonl").write_text("".join(json.dumps({"test": t, "source": digest}) + "\n" for t in (kept, copy)))
-        row = self.node(f"console.log(new Helpers('{self.runner}', {json.dumps(args)}).add('marks.jsonl'))")
+        start = f"const helpers = new Helpers('{self.runner}', {json.dumps(args)});{during};"
+        row = self.node(f"{start}console.log(helpers.add('marks.jsonl'))")
         self.opened = json.loads(row.splitlines()[0])["opened"]
         plan = {"version": 1, "recorded": int(time.time()), "sources": {kept: digest, copy: digest}}
         Path("daily.json").write_text(DailyPlan.encode({**plan, "dropped": {copy: [kept]}, "opened": self.opened}))
@@ -494,9 +500,7 @@ def test_a_new_file_that_replaces_a_folder_counts() -> None:
         ("package.json", '{"jest": {"setupFiles": ["<rootDir>/../../jest.preset.js"]}}'),
     ],
 )
-def test_settings_that_name_a_file_outside_the_project_bring_back_every_test(
-    tmp_path: Path, name: str, text: str
-) -> None:
+def test_a_file_outside_the_project_that_the_settings_name_counts(tmp_path: Path, name: str, text: str) -> None:
     """Requirement: a plan of one package of a repository does not miss the settings that it shares."""
     inside = tmp_path / "packages/api"
     shared = {"jest.preset.js": "", "packages/config/package.json": "{}", "packages/config/jest-preset.js": ""}
@@ -511,7 +515,9 @@ def test_settings_that_name_a_file_outside_the_project_bring_back_every_test(
         assert project.edited() == ""
         project.write({name: text})
         project.plan()
-        assert project.edited().startswith(name) and project.edited().endswith(("jest.preset.js", "@shop/config"))
+        assert project.edited() == ""
+        project.write({file: "// changed" for file in ("../../jest.preset.js", "../config/jest-preset.js")})
+        assert project.edited() == ("../config/jest-preset.js" if "@shop" in text else "../../jest.preset.js")
 
 
 @pytest.mark.parametrize("text", ['require("@shop/config")', '{ preset: "@shop/config" }'])

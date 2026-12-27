@@ -631,7 +631,7 @@ class OpenedFiles:
     """Note the project's Python files that the suite reads as data and the test folders it lists."""
 
     # The name in helpers.cjs that tells a new JavaScript plan from an old one.
-    rule = "lesstests rule 2"
+    rule = "lesstests rule 3"
     _events = frozenset({"open", "os.listdir", "os.scandir"})
     _skipped = re.compile(r"\..*|node_modules|dist|build|coverage")
     _library = Path(os.__file__).parent.as_posix()
@@ -669,14 +669,14 @@ class OpenedFiles:
         """Hash a file, or the names of the Python files in a folder.
 
         Returns:
-            The hash. A missing or outside path has one of its own.
+            The hash. A missing path and a link out of the project have one of their own.
         """
         path = os.path.realpath(os.path.join(root, name))
         data = b"missing"
         if name.endswith("/**"):
             return hashlib.sha256("\0".join(sorted(cls._data(Path(root), Path(root, name[:-3])))).encode()).hexdigest()
         with contextlib.suppress(OSError, ValueError):
-            if not path.startswith(os.path.join(os.path.realpath(root), "")):
+            if not name.startswith("../") and not path.startswith(os.path.join(os.path.realpath(root), "")):
                 pass
             elif name.endswith("/"):
                 data = "\0".join(sorted(n for n in os.listdir(path) if n.endswith(".py"))).encode()

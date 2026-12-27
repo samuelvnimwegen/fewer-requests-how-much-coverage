@@ -91,7 +91,7 @@ function digest(root, name) {
     const names = [...walk(target, true)].map(file => path.relative(root, file).split(path.sep).join("/"));
     return hash(names.filter(file => DATA.test(file) || file.includes("__mocks__/")).sort().join("\0"));
   }
-  if (isFile(target) && fs.realpathSync(target).startsWith(fs.realpathSync(root) + path.sep)) {
+  if (isFile(target) && (name.startsWith("../") || fs.realpathSync(target).startsWith(fs.realpathSync(root) + path.sep))) {
     try { return hash(Buffer.concat([Buffer.from("file\0"), fs.readFileSync(target)])); } catch { return hash("missing"); }
   }
   const value = name.includes("package.json#") && part(target);
@@ -99,13 +99,14 @@ function digest(root, name) {
 }
 
 // Each plan names this, although no such file exists. A plan without it comes from a lesstests that missed files.
-const RULE = "lesstests rule 2";
+const RULE = "lesstests rule 3";
 const edited = (root, opened) => RULE in opened ? Object.keys(opened).find(name => digest(root, name) !== opened[name]) : RULE;
 
 // Finds what the tests of a recording use besides their own file and the application.
 class Helpers {
   constructor(runner, args, root = process.cwd()) {
-    Object.assign(this, { runner, args, root, opened: {}, codes: new Map(), found: new Map(), packages: new Map(), bases: new Map(), mapped: [], declared: new Set(), loaded: new Set() });
+    Object.assign(this, { runner, args, root, opened: {}, codes: new Map(), found: new Map(), packages: new Map(), links: new Map(), bases: new Map(), mapped: [], declared: new Set(), loaded: new Set() });
+    this.began = Date.now();
     this.files = [...walk(root)];
     this.all = new Set(this.files);
     const paths = ["tsconfig.json", "jsconfig.json"].map(name => read(path.join(root, name))).join("\n");
@@ -119,10 +120,20 @@ class Helpers {
 
   name(file) { return path.relative(this.root, file).split(path.sep).join("/"); }
 
-  // A link in a test folder can also lead out of the project.
+  // A link in a test folder can lead out of the project. We do not read what it leads to.
   outside(file) {
-    return this.name(file).startsWith("..") || isFile(file) && !fs.realpathSync(file).startsWith(fs.realpathSync(this.root) + path.sep);
+    return !this.far(file) && isFile(file) && !fs.realpathSync(file).startsWith(fs.realpathSync(this.root) + path.sep);
   }
+
+  // Such as ../../jest.preset.js in a package of a larger repository.
+  far(file) { return this.name(file).startsWith("../"); }
+
+  // We read a file outside the project after the run. An edit during the run must not look like the recorded file.
+  // A copy can keep the old mtime, but its ctime is new.
+  late(file) { try { return fs.statSync(file).ctimeMs >= this.began; } catch { return false; } }
+
+  // Outside the project a name can also stand for a report that a run writes.
+  report(file) { return this.far(file) && !SCRIPT.test(file) && !path.basename(file).startsWith(".env") && REPORT.test(this.name(file).replace(/^(\.\.\/)+/, "")); }
 
   folder(file) {
     const parts = path.relative(this.root, file).split(path.sep);
@@ -140,6 +151,7 @@ class Helpers {
       const main = path.join(target, part(path.join(target, "package.json#main")) || "index");
       if (main !== target) file = this.find(main);
     }
+    if (file && this.far(file) && !this.report(file) && !file.includes(path.sep + "node_modules" + path.sep)) this.all.add(file);
     this.found.set(target, file);
     return file;
   }
@@ -166,6 +178,34 @@ class Helpers {
     return this.packages.get(key);
   }
 
+  // The folder of a package of the same repository, which is a link in node_modules.
+  linked(from, spec) {
+    if (!/^@?\w/.test(spec)) return;
+    const name = spec.split("/").slice(0, spec.startsWith("@") ? 2 : 1).join("/"), key = path.dirname(from) + "\0" + name;
+    if (!this.links.has(key)) {
+      const link = createRequire(from).resolve.paths(spec)?.map(place => path.join(place, name)).find(place => fs.existsSync(place));
+      const real = link && fs.realpathSync(link);
+      this.links.set(key, real?.includes(path.sep + "node_modules" + path.sep) ? undefined : real);
+    }
+    return this.links.get(key);
+  }
+
+  // The files of the linked packages that only the tests use. A package with a server or a start command is an application.
+  shared(users, application) {
+    const files = folder => [...walk(folder)].filter(file => (SCRIPT.test(file) || SETTING.test(file) || DATA.test(file)) && !TEST.test(file));
+    const links = seeds => [...seeds].flatMap(file => this.code(file).links).filter(folder => !(this.root + path.sep).startsWith(folder + path.sep));
+    const further = folder => links(files(folder));
+    const found = this.reach(links(users), further);
+    if (!found.size) return found;
+
+    // A package for tests can hold a mock server. We know it by a word such as test in the name of its folder.
+    const started = folder => !SIDE.test(path.basename(folder)) && (Object.keys(part(path.join(folder, "package.json#scripts")) || {}).some(name => /^(start|serve)(:|$)/.test(name)) || files(folder).some(file => /^(src[\\/])?(app|main|server)\.[cm]?[jt]sx?$/.test(path.relative(folder, file)) || /\.listen\s*\((?!\s*(?:\)|0\s*[,)]|\{\s*onUnhandledRequest))/.test(this.code(file).text)));
+    const used = this.reach(links(application), further), left = [...found].filter(folder => !used.has(folder) && started(folder));
+    if (left.length) console.error(`The daily plan does not see changes of these linked packages, since they look like applications: ${left.map(folder => this.name(folder)).sort().join(", ")}`);
+    const own = this.reach([...used, ...left], further);
+    return this.reach([...found].filter(folder => !own.has(folder)).flatMap(files), file => this.code(file).files.filter(target => this.far(target)), target => !application.has(target));
+  }
+
   // Gives the text of a script, the files it imports and the imports that nobody can follow without running it.
   code(file) {
     if (!this.codes.has(file)) {
@@ -173,10 +213,11 @@ class Helpers {
       for (const [, name] of text.matchAll(LOADER)) {
         if (name !== "require") text = text.replaceAll(new RegExp(`(?<![.\\w$])${name.replaceAll("$", "\\$")}\\s*\\(`, "g"), "require(");
       }
-      const found = { text, files: [], lost: COMPUTED.test(text) ? ["a computed import"] : [] };
+      const found = { text, files: [], links: [], lost: COMPUTED.test(text) ? ["a computed import"] : [] };
       for (const match of text.matchAll(IMPORT)) {
         const spec = match[1] ?? match[3], target = this.resolve(file, spec);
         if (target) found.files.push(target);
+        else if (this.linked(file, spec)) found.links.push(this.linked(file, spec));
         else if (/^[\w@.~#/][^\s()$]*$/.test(spec) && (spec.startsWith(".") || !this.installed(file, spec))) found.lost.push(spec);
       }
       for (const match of text.matchAll(MOCK)) found.files.push(...[this.resolve(file, match[2])].filter(Boolean));
@@ -185,12 +226,12 @@ class Helpers {
     return this.codes.get(file);
   }
 
-  // Gives the files of the project among these. The plan can hold no hash of a file outside it, so that is lost.
+  // Gives the files among these. A folder outside the project can be a project with settings of its own, so that is lost.
   inside(targets, lost, word) {
-    const files = targets.map(target => this.find(target) || target), found = files.filter(target => this.all.has(target));
-    const outside = target => this.name(target).startsWith("../") && !REPORT.test(this.name(target).replace(/^(\.\.\/)+/, "")) &&
-      !this.root.startsWith(target + path.sep) && fs.existsSync(target);
-    if (!found.length && lost && files.some(outside) && !lost.includes(word)) lost.push(word);
+    const near = targets.filter(target => !this.report(target));
+    const folder = target => this.far(target) && fs.existsSync(target) && !isFile(target);
+    const found = near.filter(target => !folder(target)).map(target => this.find(target)).filter(target => this.all.has(target));
+    if (!found.length && lost && near.some(target => folder(target) && !this.root.startsWith(target + path.sep)) && !lost.includes(word)) lost.push(word);
     return found;
   }
 
@@ -206,9 +247,8 @@ class Helpers {
 
     // A package of the same project is a link in node_modules.
     if (/^@?\w/.test(plain)) {
-      const load = createRequire(file), own = plain.split("/").slice(0, plain.startsWith("@") ? 2 : 1).join("/");
-      const link = load.resolve.paths(plain)?.map(place => path.join(place, own)).find(place => fs.existsSync(place));
-      if (!link || fs.realpathSync(link).includes(path.sep + "node_modules" + path.sep)) return [];
+      const load = createRequire(file);
+      if (!this.linked(file, plain)) return [];
       const real = names.flatMap(name => { try { return [fs.realpathSync(load.resolve(name))]; } catch { return []; } });
       const targets = this.inside(real, lost, word);
       for (const target of targets) this.loaded.add(target);
@@ -302,6 +342,8 @@ class Helpers {
     const script = SCRIPT.test(file) && this.code(file), { lost } = this.code(file);
     const words = script ? [...script.text.replace(setting ? OUTPUT : "", "").matchAll(NAME)].map(match => match[2]) : text.split(/[\s"',[\]{}]+/);
     const found = script ? this.joined(file, setting) : [];
+    for (const target of found) if (this.far(target)) this.find(target);
+    const beyond = new Set(found.filter(target => this.far(target) && this.all.has(target)).map(target => path.basename(target)));
     for (const word of new Set(words)) {
       if (setting && word.length < 300 && !/\s|:\/\//.test(word)) {
         const plain = word.replace(/\$\{\s*(__dirname|import\.meta\.dirname|process\.cwd\(\))\s*\}/g, ""), config = plain.match(CONFIGS)?.[1];
@@ -314,6 +356,7 @@ class Helpers {
       // The text after __dirname + starts with a slash.
       const places = [this.root, path.dirname(file)].flatMap(base => [word, word.replace(/^\/+/, "")].map(name => path.resolve(base, name)));
       const near = /^[.<]/.test(word) ? this.resolve(file, word) : undefined;
+      if (this.far(file) || /(^|\/)\.\.\//.test(word)) for (const place of places) this.find(place);
       found.push(...[near, ...places].filter(target => this.side.has(target)));
       if (near) found.push(path.join(path.dirname(near), "__mocks__", path.basename(near)));
       if (SCRIPT.test(word)) continue;
@@ -323,6 +366,8 @@ class Helpers {
       const same = this.bases.get(name) || [], other = same.filter(target => !this.side.has(target));
       found.push(...same.filter(target => this.side.has(target)));
       if (exact.length || WORDS.test(name)) found.push(...exact);
+      else if (beyond.has(name)) continue;
+      else if (this.far(file) && !setting && /\.(?!db|sqlite|log)\w*[a-z]\w*$/.test(name) && !lost.includes(name)) lost.push(name);
       else if (other.length <= 5) found.push(...other);
       else if (!lost.includes(name)) lost.push(name);
     }
@@ -416,6 +461,10 @@ class Helpers {
     const helper = target => this.side.has(target) || !application.has(target);
     const uses = target => [...this.code(target).files, ...this.names(target)];
     const used = this.reach([...seeds, ...[...tests].flatMap(uses).filter(helper)], uses, helper);
+    for (const target of this.shared([...tests, ...used], application)) {
+      this.opened[this.name(target)] ??= digest(this.root, this.name(target));
+      if (this.late(target)) this.opened[this.name(target) + ": changed during the recording"] = hash("unknown");
+    }
     for (const target of used) {
       const name = this.name(target);
       if (target.endsWith(".snap") && !isFile(target)) continue;
@@ -428,7 +477,7 @@ class Helpers {
       this.opened[name] = !target.endsWith(".snap") && this.before.get(target) || digest(this.root, name);
 
       // No file has such a name, so the plan never sees it as unchanged.
-      for (const spec of this.outside(target) ? ["outside"] : this.code(target).lost) this.opened[name + ": " + spec] = hash("unknown");
+      for (const spec of this.outside(target) ? ["outside"] : [...this.code(target).lost, ...this.far(target) && this.late(target) ? ["changed during the recording"] : []]) this.opened[name + ": " + spec] = hash("unknown");
     }
     for (const row of rows) if (this.code(file(row)).lost.length) row.source = null;
     const lost = [...tests].filter(test => this.code(test).lost.length);
