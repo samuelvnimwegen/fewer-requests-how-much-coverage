@@ -77,7 +77,9 @@ function discard(reason) {
   process.exitCode ||= 1;
   const marks = process.env.LESSTESTS_MARKS;
   const rows = fs.readFileSync(marks, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
-  if (rows.some(row => row.outcome === "failed")) return;
+
+  // The first attempt of a retried test also failed. Only its last one tells that the test is red.
+  if ([...new Map(rows.map(row => [row.test, row.outcome])).values()].includes("failed")) return;
 
   // Without results repair looks for the dropped test that stops the work. A daily run has to fail.
   fs.writeFileSync(marks, process.env.LESSTESTS_DAILY ? JSON.stringify({ error: reason }) + "\n" : "");

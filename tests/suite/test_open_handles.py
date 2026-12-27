@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -24,7 +25,8 @@ new (require(process.argv[process.argv.indexOf("--reporter") + 1]))(runner);
   runner.emit("start");
   runner.emit("suite", suite);
   for (const test of suite.tests) {
-    runner.emit("test", test);
+    // Mocha starts a retried test again, without a word about the attempt that failed.
+    for (let left = work.attempts ?? 1; left; left--) runner.emit("test", test);
     await work[test.fullTitle()]?.();
     runner.emit("pass", test);
   }
@@ -56,6 +58,11 @@ root.children = ["part", "closer"].map(name => ({ type: "test", name, parent: ro
       send("test_skip", { test });
       continue;
     }
+    for (let left = work.attempts ?? 1; left > 1; left--) {
+      send("test_start", { test });
+      send("test_done", { test: Object.assign(test, { errors: ["first"] }) });
+    }
+    test.errors = [];
     send("test_start", { test });
     await work[test.name]?.();
     send("test_done", { test });
@@ -229,11 +236,17 @@ def test_work_without_an_end_does_not_count_as_green(
 
 
 @both
-@pytest.mark.parametrize("work", [LATE["timer"], CLIENT], ids=["timer", "client"])
+@pytest.mark.parametrize(
+    "work",
+    [LATE["timer"], CLIENT, LATE["timer"] + "exports.attempts = 2;"],
+    ids=["timer", "client", "timer after a retry"],
+)
 def test_repair_brings_back_the_test_that_stops_the_work(tmp_path: Path, runner: str, work: str) -> None:
     project = PartRun(tmp_path, runner, work)
     (tmp_path / "order").write_text(f"{project.part}\n{project.closer}\n")
     (tmp_path / "kept").write_text(f"{project.part}\n")
+    # Otherwise a retry is red by itself.
+    (tmp_path / "reduction.json").write_text(json.dumps({"retried": [project.part, project.closer]}))
     run = " ".join(project.command("--file", "{file}", "--report", "{report}"))
     paths = [f"--{name}={tmp_path / name}" for name in ("order", "kept", "out")]
     main(["repair", *paths, f"--cwd={tmp_path}", f"--run={run}", "--ids=junit", "--repeats=1"])
