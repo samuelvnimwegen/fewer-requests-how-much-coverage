@@ -267,9 +267,9 @@ final class SuiteFiles {
     private static final Pattern NAME = Pattern.compile("[\\w/.$\\x80-\\xff]+");
     private static final List<String> BUILDS = List.of(
             "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts");
-    private static final Pattern SETTINGS = Pattern.compile(
-            "pom\\.xml|(?!lesstests).*\\.gradle(\\.kts)?|gradle\\.properties|.*\\.versions\\.toml");
-    private static final Pattern SKIPPED = Pattern.compile("\\..*|node_modules");
+    private static final Pattern SETTINGS = Pattern.compile("(.*/)?(pom\\.xml|(?!lesstests)[^/]*\\.gradle(\\.kts)?"
+            + "|gradle(-wrapper)?\\.properties|[^/]*\\.versions\\.toml|(buildSrc|build-logic|\\.mvn)/.*)");
+    private static final Pattern SKIPPED = Pattern.compile("\\.(?!mvn$).*|node_modules");
     private static final Pattern OUTPUT = Pattern.compile("target|build|out");
     private static final Map<Path, SuiteFiles> modules = new HashMap<>();
 
@@ -307,7 +307,7 @@ final class SuiteFiles {
     }
 
     private static boolean builds(Path folder) {
-        return BUILDS.stream().anyMatch(name -> Files.isRegularFile(folder.resolve(name)));
+        return folder != null && BUILDS.stream().anyMatch(name -> Files.isRegularFile(folder.resolve(name)));
     }
 
     /** Give the outermost folder with a build file, but stay inside the repository. */
@@ -392,16 +392,25 @@ final class SuiteFiles {
         Files.walkFileTree(project, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path folder, BasicFileAttributes attributes) {
-                String name = String.valueOf(folder.getFileName());
-                boolean skipped = SKIPPED.matcher(name).matches() || OUTPUT.matcher(name).matches() && !builds(folder);
-                return skipped && !folder.equals(project) ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                if (folder.equals(project)) return FileVisitResult.CONTINUE;
+                String name = folder.getFileName().toString();
+                boolean output = OUTPUT.matcher(name).matches() && builds(folder.getParent()) && !builds(folder);
+                boolean skipped = output || SKIPPED.matcher(name).matches();
+                return skipped ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
-                if (SETTINGS.matcher(file.getFileName().toString()).matches()) {
-                    found.put("build file " + label(file), hash(Files.readAllBytes(file)));
+                String name = label(file);
+                if (SETTINGS.matcher(name).matches() && Files.isRegularFile(file)) {
+                    found.put("build file " + name, hash(Files.readAllBytes(file)));
                 }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException error) {
+                // A service in the project can keep data that only it may read.
                 return FileVisitResult.CONTINUE;
             }
         });

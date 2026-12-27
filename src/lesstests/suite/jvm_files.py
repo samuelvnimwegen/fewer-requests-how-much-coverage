@@ -23,8 +23,11 @@ class JvmFiles:
     _dated = re.compile(r"META-INF/(MANIFEST\.MF|maven/.*)")
     _builds = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
 
-    _settings = re.compile(r"pom\.xml|(?!lesstests).*\.gradle(\.kts)?|gradle\.properties|.*\.versions\.toml")
-    _skipped = re.compile(r"\..*|node_modules")
+    _settings = re.compile(
+        r"(.*/)?(pom\.xml|(?!lesstests)[^/]*\.gradle(\.kts)?|gradle(-wrapper)?\.properties|[^/]*\.versions\.toml"
+        r"|(buildSrc|build-logic|\.mvn)/.*)"
+    )
+    _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
 
     def __init__(self, project: Path, label: str) -> None:
         """Start from the folder with the compiled test classes, named from the project folder."""
@@ -141,6 +144,26 @@ class JvmFiles:
         before = {n: d for n, d in before.items() if n.removeprefix(self.prefix).rpartition("//")[0] not in outside}
         return {name for name, _ in before.items() ^ self.opened(sorted(parts - outside)).items()}
 
+    def settings(self) -> dict[str, str]:
+        """Hash every build file of the project. A parent or another module can set a version or a property.
+
+        Returns:
+            The hash of each file.
+        """
+        found = dict[str, str]()
+        for place, folders, names in os.walk(self.project):
+            output = {"target", "build", "out"} if self._module(Path(place)) else set[str]()
+            folders[:] = [
+                name
+                for name in folders
+                if not self._skipped.fullmatch(name) and (name not in output or self._module(Path(place, name)))
+            ]
+            for path in (Path(place, name) for name in names):
+                name = path.relative_to(self.project).as_posix()
+                if self._settings.fullmatch(name) and path.is_file():
+                    found[f"build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return found
+
     def opened(self, others: Iterable[str] = ()) -> dict[str, str]:
         """Hash all files but the test classes. A test class that another class names counts as well.
 
@@ -166,17 +189,7 @@ class JvmFiles:
                 found[name] = hashlib.sha256((found[name] + digest).encode()).hexdigest() if name in found else digest
             for name, data in texts.items():
                 classes[name] = classes.get(name, b"") + data
-        # A parent or another module can set a version or a property.
-        for folder, folders, names in os.walk(self.project):
-            folders[:] = [
-                name
-                for name in folders
-                if not self._skipped.fullmatch(name)
-                and (name not in {"target", "build", "out"} or self._module(Path(folder, name)))
-            ]
-            for path in (Path(folder, name) for name in names if self._settings.fullmatch(name)):
-                name = f"build file {path.relative_to(self.project).as_posix()}"
-                found[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        found |= self.settings()
         tests = {self._family(name) for name, data in classes.items() if self._test.search(data)}
         names = {test.rpartition("//")[2].encode() for test in tests}
         used = set[bytes]()

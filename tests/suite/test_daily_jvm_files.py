@@ -192,6 +192,43 @@ def test_a_changed_file_brings_back_the_tests(
         assert change in output
 
 
+def test_every_build_file_of_the_project_counts(
+    project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a property or version in the build can change a test, but outputs and packages change nothing."""
+    settings = {
+        "pom.xml",
+        "parent/pom.xml",
+        "build/pom.xml",
+        "build.gradle",
+        "settings.gradle.kts",
+        "gradle.properties",
+        "gradle/libs.versions.toml",
+        "gradle/init.gradle",
+        "buildSrc/src/main/java/build/Rules.java",
+        ".mvn/maven.config",
+        ".mvn/jvm.config",
+    }
+    others = {"target/x/pom.xml", ".m2/x/pom.xml", "node_modules/x/build.gradle", "run/lesstests.gradle", "App.java"}
+    for name in settings | others:
+        (project.folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (project.folder / name).write_text("1")
+    for path in project.folder.glob("recorded.jsonl*"):
+        path.unlink()
+    project.record()
+    opened = DailyPlan(project.folder / "daily.json").opened
+    assert {name for name in opened if "build file" in name} == {
+        f"jvm/{project.label}//build file {name}" for name in settings
+    }
+    for name in others:
+        (project.folder / name).write_text("2")
+    assert project.daily(monkeypatch, capsys)[0]
+    (project.folder / "parent/pom.xml").write_text("2")
+    left_out, output = project.daily(monkeypatch, capsys)
+    assert not left_out
+    assert "run, since build file parent/pom.xml changed." in output
+
+
 def test_a_resource_that_the_build_writes_gets_advice(
     project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
