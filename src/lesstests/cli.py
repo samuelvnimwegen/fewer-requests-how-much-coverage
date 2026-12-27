@@ -745,19 +745,27 @@ class JoinCommand:
         parser.add_argument("--run", type=Path, required=True, help="a run folder written by `watch` and the suite")
 
     @staticmethod
-    def _advice(jar: Path) -> str:
+    def _listener_files(jar: Path) -> list[str]:
+        """Name the classes in the listener jar of a run.
+
+        Returns:
+            The file names, or nothing for a jar that cannot be read.
+        """
+        from zipfile import ZipFile, is_zipfile
+
+        if not is_zipfile(jar):
+            return []
+        with ZipFile(jar) as archive:
+            return archive.namelist()
+
+    @classmethod
+    def _advice(cls, jar: Path) -> str:
         """Say why a JVM recording can hold tests without any request.
 
         Returns:
             The advice for the runner of this listener.
         """
-        from zipfile import ZipFile, is_zipfile
-
-        files: list[str] = []
-        if is_zipfile(jar):
-            with ZipFile(jar) as archive:
-                files = archive.namelist()
-        if "lesstests/ScalaCalls.class" not in files:
+        if "lesstests/ScalaCalls.class" not in cls._listener_files(jar):
             return (
                 "With a proxy, point the test client at --listen and set --upstream to the server port. "
                 "See docs/jvm.md#java-test-server-ports."
@@ -777,6 +785,7 @@ class JoinCommand:
             ValueError: If the marks or exchanges contain invalid JSON.
         """
         from lesstests.previous import PreviousResults
+        from lesstests.suite.jvm import Listener
         from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
         if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
@@ -786,10 +795,17 @@ class JoinCommand:
         if not (args.run / MARKS).exists():
             if jvm and status.is_file():
                 code = status.read_bytes().strip()
-                if code.isdigit() and len(code) <= 3 and int(code):
-                    raise SystemExit(
-                        f"No marks. The build exited with {int(code)}. Check the build log and record again."
+                if code.isdigit() and len(code) <= 3:
+                    if int(code):
+                        raise SystemExit(
+                            f"No marks. The build exited with {int(code)}. Check the build log and record again."
+                        )
+                    message = (
+                        "No marks. The build passed, but the listener saw no test. Check that the command ran tests."
                     )
+                    if "lesstests/JUnitMarks.class" in self._listener_files(args.run / "lesstests.jar"):
+                        message += f" {Listener.VINTAGE}"
+                    raise SystemExit(message)
             raise SystemExit(f"{args.run / MARKS} is missing. Run the suite with the marks plugin, see `watch`.")
         if jvm:
             if not status.exists():
