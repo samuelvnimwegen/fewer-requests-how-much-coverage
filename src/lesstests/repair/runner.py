@@ -229,9 +229,13 @@ class CommandRunner:
     retried: list[str] = field(default_factory=list, kw_only=True)
     _told: set[str] = field(default_factory=set, init=False)
     prefix: str = field(default="", kw_only=True)
+    recorded: float | None = field(default=None, kw_only=True)
 
     # Linux refuses one argument of 128 KiB or more, and `sh -c` gets the whole command as one.
     ARGUMENT_LIMIT: ClassVar[int] = 128 * 1024
+
+    # Starting the runner is not in the recorded time, so a short recording gets at least this many seconds.
+    PATIENCE: ClassVar[float] = 60
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -287,7 +291,14 @@ class CommandRunner:
                     raise RuntimeError(f"The reset command failed, see {run}")
 
             # A nonzero exit can still leave a usable report for failed tests.
-            code = self._shell(command, log)
+            late = threading.Timer(max(self.recorded or 0, self.PATIENCE), self._late, [run / "output.txt"])
+            late.daemon = True
+            if self.recorded is not None:
+                late.start()
+            try:
+                code = self._shell(command, log)
+            finally:
+                late.cancel()
             if code is None:
                 self._timeout(log, "runner")
                 return None
@@ -297,6 +308,15 @@ class CommandRunner:
         if red is None and self.runs == 1 and self.first_missing:
             self.first_missing(code)
         return red
+
+    def _late(self, output: Path) -> None:
+        """Say that a run may hang. A list holds no more tests than the recording did."""
+        print(
+            f"This run already takes longer than the recording ({self.recorded:.0f} s). A connection that stays open "
+            f"can cause this. Output: {output}. Stop it with Ctrl+C.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     def _timeout(self, log: IO[str], name: str) -> None:
         unit = "second" if self.timeout == 1 else "seconds"

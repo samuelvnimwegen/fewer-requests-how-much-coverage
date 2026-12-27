@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from lesstests import cli
+from lesstests.repair.runner import CommandRunner
 from lesstests.suite.layout import SuiteRecording
 
 PYTEST = ["--", sys.executable, "-m", "pytest", "-q"]
@@ -48,6 +49,25 @@ def test_auto_checks_a_real_pick_and_keeps_the_first_run(project: list[str], mon
         cli.main(args)
     assert stopped.value.code == 2
     assert (run / "exchanges.jsonl").read_bytes() == exchanges
+
+
+def test_auto_tells_when_a_repair_run_outlasts_the_recording(
+    project: list[str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: A repair run that may hang names its output, once per run."""
+    monkeypatch.setattr(CommandRunner, "PATIENCE", 0)
+    cli.main(
+        [
+            *project,
+            "--repair",
+            f"sleep 1; {shlex.quote(sys.executable)} -m pytest {{tests}} --junitxml={{report}}",
+            *PYTEST,
+            "test counter.py::test_reset",
+        ]
+    )
+    errors = capfd.readouterr().err
+    assert errors.count("takes longer than the recording") == 2
+    assert "my run/checked/runs/run-002/output.txt. Stop it with Ctrl+C." in errors
 
 
 def test_auto_can_set_a_base_url_and_pick_at_a_budget(project: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
