@@ -1,4 +1,5 @@
 const Marks = require("./marks.cjs");
+const connections = require("./connections.cjs");
 
 // Mocha loads test modules before it constructs the reporter.
 let preloaded = process.env.LESSTESTS_EXCHANGES ? new Marks() : null;
@@ -7,6 +8,7 @@ module.exports = class {
   constructor(runner) {
     const marks = preloaded || new Marks();
     preloaded = null;
+    connections.guard();
     const failed = new Set();
     // A done() inside a request handler starts the next hook or test in that handler's async context.
     function clear(runnable) {
@@ -84,6 +86,7 @@ module.exports = class {
       if (error) {
         require("node:fs").appendFileSync(process.env.LESSTESTS_MARKS, JSON.stringify({ error }) + "\n");
       } else marks.write();
+      connections.release();
     });
   }
 };
