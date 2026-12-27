@@ -94,7 +94,7 @@ bypass a listener are invisible, even when other calls use it. Check the
 counts against the servers. For `repair` use the real API addresses again.
 The proxies are only needed while recording.
 
-Use `--service` without `--workers`. One API description
+Use `--service` without `--workers` or `--in-process`. One API description
 cannot assign paths to these labels. Omit `--openapi` for named services.
 The `looks` replay accepts one API only.
 
@@ -163,42 +163,8 @@ Record tests about these cases without the proxy, or keep them with `--keep`.
 
 ## Recording a pytest suite
 
-Three steps make the layout from a real run. For IPv6 use brackets, for example `--listen [::1]:7700 --upstream [::1]:7701`. The proxy and the tests must run on one machine, since both write times of the same clock.
-
-```bash
-# 1. A proxy on the port the tests call. It forwards to the API and writes runs/meili/exchanges.jsonl.
-lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
-
-# 2. The whole suite, once, with the marks plugin. `watch` prints this line with the right paths.
-python -m pytest -p lesstests.suite.plugin --lesstests-marks runs/meili/marks.jsonl
-
-# 3. Stop the proxy with Ctrl-C, then give every request its test.
-lesstests join --run runs/meili
-```
-
-| File in the run folder | Written by | What it holds |
-|---|---|---|
-| `exchanges.jsonl` | `watch` | The request time `sent_ns` and the answer or error time `ns`, in nanoseconds. No headers. |
-| `marks.jsonl` | the plugin | One line per test with its id, its start and end time and its outcome. |
-| `*.jsonl.status` | `watch` and pytest | A start line and, after a clean stop, the line count and checksum of the log |
-| `suite.jsonl` | `join` | [Recording layout](#the-layout) |
-
-* The HTTP/1.1 proxy forwards response streams as they arrive. It keeps the body in memory until the answer ends. When a client leaves or stops sending before or during a plain HTTP answer, the API hears it at once, as without a proxy. If the API goes on, the proxy waits up to about one second for the rest. After that or when you stop the proxy, it saves the bytes received so far. Chunk boundaries can change and chunk extensions are dropped. Response trailers reach the client but stay out of the recording.
-* The proxy forwards request trailers named in the `Trailer` header. Undeclared trailers are dropped. A WebSocket to a plain HTTP API passes through as raw bytes and leaves one row with status 101. With an HTTPS API, a TLS client or a fault it gets a 501. An unexpected 101 from the service gives a 502. The error names the request.
-* The proxy dates each request after reading its headers and before reading its body, even on a reused connection. A large upload, a stream or a slow answer stays with the test running at that time. A client timeout can end the test before the answer arrives. For older files without `sent_ns`, `join` uses `ns`. Record again to correct late answers.
-* A test runs from before its first fixture to after its last cleanup. A request just before or after that window belongs to another test if one is running. Otherwise it is unowned. The clock cannot distinguish a background poll from the current test's own request. Stop other callers or keep them off the proxy.
-* A request with no answer from the API counts once as unanswered. An owned request keeps its method, target and sent body when available. If the API answered but the proxy could not deliver the answer, the exchange still counts. Its extra error line has `"answered": true` and adds no request.
-* If the suite has its own environment without `lesstests`, use the second command printed by `watch`. It points `PYTHONPATH` at the installed plugin folder and loads `-p lesstests_marks`. The file needs only pytest and the standard library. The same command works with `PYTHONPATH=/path/to/lesstests/src/lesstests/suite/plugin` in a checkout.
-* Both forms load the plugin explicitly, even with `PYTEST_DISABLE_PLUGIN_AUTOLOAD` set.
-* With one port, run the tests one after another. Use `-n 0` to disable pytest-xdist or [give each worker a port](#parallel-recording). The join rejects overlapping tests on one port and tests that end before they start.
-* A test's outcome is the worst of its setup, call and teardown.
-* Rows of `parametrize` with the same id are told apart by their number, so record again after adding or moving one.
-* Keep each log with its `.status` file. Copying only the log skips the completion check, as with older recordings.
-* If a log is incomplete or a different recorder left a status file, record again in a fresh folder.
-* For another runner, [send test ids to the local control port](control.md) or write `marks.jsonl` yourself. Each line is `{"test": ..., "start_ns": ..., "end_ns": ..., "outcome": "passed"}` with times from `time.time_ns()` or the same clock in another language.
-
-After joining, [reduce the recording](#reduce) and
-[check the pick](commands.md#repair). Run the checks directly against the API.
+See [pytest with a local server or an in-process client](pytest.md).
+For other runners, [choose a guide](README.md).
 
 ## Parallel recording
 
@@ -382,7 +348,8 @@ links to other path definitions. The other items still come from the recording.
 lesstests gaps --recording run/suite.jsonl --openapi api.yaml
 ```
 
-`api.yaml` stands for the OpenAPI file of the project. Without one, use the URL of the running API.
+`api.yaml` stands for the OpenAPI file of the project. Without one, use the URL of the running API or
+record a pytest suite [with `--openapi app`](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
 
 Check what the whole suite missed before choosing a smaller suite. The table
 counts documented items once per operation. The command creates a private

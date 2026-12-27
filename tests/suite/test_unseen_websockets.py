@@ -1,6 +1,9 @@
 """A WebSocket that goes around the proxy must still keep its test."""
 
 import json
+import os
+import subprocess
+import sys
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -12,6 +15,8 @@ from lesstests.api_traffic.request_response import Body, Exchange, Headers, Http
 from lesstests.record.proxy import Address, RecordingProxy
 from lesstests.suite.layout import Call, SuiteRecording
 from lesstests.suite.watch import Watch
+
+PLUGIN = Path(cli.__file__).parent / "suite/plugin"
 
 
 def _mark(test: str, start: int, outcome: str = "passed", **more: Any) -> dict[str, Any]:
@@ -106,3 +111,86 @@ def test_watch_tells_a_refused_websocket_from_a_normal_request(tmp_path: Path) -
     assert isinstance(watch._proxy, RecordingProxy)
     rows = [json.loads(line) for line in (tmp_path / "run/exchanges.jsonl").read_text().splitlines()]
     assert [row.get("websocket") for row in rows] == [True, None]
+
+
+CLIENTS = {
+    "tornado/websocket.py": """
+class WebSocketClientConnection:
+    def __init__(self, request): pass
+
+def websocket_connect(url):
+    from types import SimpleNamespace
+    return WebSocketClientConnection(SimpleNamespace(url=url))
+""",
+    "aiohttp/client.py": """
+class Url(str):
+    def extend_query(self, params): return Url(f"{self}?{params}")
+
+class ClientSession:
+    def _build_url(self, url): return Url("http://127.0.0.1:1" + url)
+    def ws_connect(self, url, **options): return self._ws_connect(url, **options)
+    async def _ws_connect(self, url, *, params=None): raise OSError("refused")
+""",
+    "websockets/client.py": """
+class ClientProtocol:
+    def __init__(self, uri): pass
+""",
+    "websockets/legacy/client.py": """
+class WebSocketClientProtocol:
+    async def handshake(self, wsuri): pass
+""",
+}
+
+
+def test_the_marks_plugin_notes_each_client_in_the_test_that_opens_it(tmp_path: Path) -> None:
+    for name, text in CLIENTS.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        for folder in list(path.relative_to(tmp_path).parents)[:-1]:
+            (tmp_path / folder / "__init__.py").touch()
+    (tmp_path / "conftest.py").write_text("""
+import pytest
+from tornado.websocket import websocket_connect
+websocket_connect("ws://127.0.0.1:1/never-noted-before-the-plugin-starts")
+
+def pytest_collection_modifyitems(): websocket_connect("ws://127.0.0.1:1/setup")
+
+@pytest.fixture
+def chat(): return websocket_connect("ws://127.0.0.1:1")
+""")
+    (tmp_path / "test_app.py").write_text("""
+import asyncio
+from types import SimpleNamespace
+import pytest
+
+def test_rest(): pass
+
+def test_tornado(chat): pass
+
+def test_aiohttp():
+    from aiohttp.client import ClientSession
+    with pytest.raises(OSError):
+        asyncio.run(ClientSession().ws_connect("/chat", params="a=1"))
+
+def test_websockets():
+    from websockets.client import ClientProtocol
+    from websockets.legacy.client import WebSocketClientProtocol
+    ClientProtocol(SimpleNamespace(resource_name="/new"))
+    asyncio.run(WebSocketClientProtocol().handshake(SimpleNamespace(resource_name="/old")))
+    ClientProtocol(None)
+""")
+    environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(PLUGIN), str(tmp_path)])}
+    command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "lesstests_marks"]
+    result = subprocess.run(
+        [*command, "--lesstests-marks", "marks.jsonl"], cwd=tmp_path, env=environment, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [row.get("websockets") for row in rows] == [
+        None,
+        [_hash("/")],
+        [_hash("/chat?a=1")],
+        [_hash("/new"), _hash("/old"), _hash("")],
+    ]
+    assert [row.get("websockets_before") for row in rows] == [[_hash("/setup")], None, None, None]

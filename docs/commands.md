@@ -169,6 +169,15 @@ For pytest against a server, have the tests read the API address from `BASE_URL`
 lesstests auto --upstream 8000 --url-env BASE_URL --out run --repair -- python -m pytest tests
 ```
 
+For a pytest client that calls the app directly, use the same test command without a proxy.
+
+```bash
+lesstests auto --in-process --out run --repair -- python -m pytest tests
+```
+
+Use `--in-process` instead of proxy options for [pytest clients](any-suite.md).
+Only the original run records HTTP calls.
+
 | Option | What it does |
 |---|---|
 | `--upstream` | HTTP API port or host:port |
@@ -228,7 +237,7 @@ uv run lesstests watch --listen 7700 --upstream 127.0.0.1:7701 --out runs/meili
 ```
 
 Leave `watch` running. In another terminal, point the tests at port 7700 and
-run the [suite with marks](any-suite.md#recording-a-pytest-suite). After the suite finishes,
+run the [suite with marks](pytest.md#when-the-client-uses-a-network-port). After the suite finishes,
 stop `watch` with Ctrl+C in the first terminal. Then join the logs.
 
 ```bash
@@ -440,6 +449,9 @@ proxy cannot read. `join` then counts it for the passing test that sent it, in `
 of `suite.jsonl`. Every pick keeps these tests, also when they have no other request. `looks` skips them.
 Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
 Older versions refuse a recording with this field and ask for an update.
+
+A passing test in pytest can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
+`unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
 
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced

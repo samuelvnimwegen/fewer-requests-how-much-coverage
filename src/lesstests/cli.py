@@ -538,7 +538,9 @@ class AutoCommand:
         from lesstests.suite.runners import RUNNERS
 
         parser.add_argument("--listen", type=WatchCommand.address, help="proxy address, default a free port")
-        parser.add_argument("--upstream", type=WatchCommand.address, required=True, help="API port or host:port")
+        source = parser.add_mutually_exclusive_group()
+        source.add_argument("--upstream", type=WatchCommand.address, help="API port or host:port")
+        source.add_argument("--in-process", action="store_true", help="record calls within the suite without a proxy")
         parser.add_argument("--out", type=Path, required=True, help="a new run folder")
         target = parser.add_mutually_exclusive_group()
         target.add_argument("--port-env", help="variable for the port (default API_PORT)")
@@ -559,7 +561,7 @@ class AutoCommand:
         """Run the suite once and check the pick on request.
 
         Raises:
-            ValueError: If an option belongs to reduce.
+            ValueError: If in process recording is combined with proxy options or an option belongs to reduce.
             SystemExit: On interruption, a failed command or an unusable recording.
         """
         for option in self._later:
@@ -576,6 +578,10 @@ class AutoCommand:
         if (args.suite and args.suite[0] != "--") or len(args.suite) < 2:
             raise SystemExit("Give the suite command after --, for example -- python -m pytest tests")
         try:
+            if not args.in_process and not args.upstream:
+                raise ValueError("Choose --in-process or --upstream.")
+            if not args.upstream and any(x is not None for x in (args.listen, args.url_env, args.port_env)):
+                raise ValueError("Use --in-process without --listen, --port-env or --url-env.")
             suite = suite_for(args.suite[1:], args.runner)
             if args.scope is not None and args.repair is None:
                 raise ValueError("Use --scope with --repair.")
@@ -1022,7 +1028,7 @@ class ReduceCommand:
     @staticmethod
     def add_pick_options(parser: argparse.ArgumentParser) -> None:
         """Offer documented routes and a detailed report for the pick lists."""
-        parser.add_argument("--openapi", help="file or loopback URL, also upstream path with auto")
+        parser.add_argument("--openapi", help="file or loopback URL, also upstream path or app with auto")
         parser.add_argument("--base-path", help="replace the server path in --openapi, such as /api/v2")
         parser.add_argument(
             "--report", action="store_true", help="explain picks and budget losses in Markdown and HTML"

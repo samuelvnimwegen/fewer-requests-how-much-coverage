@@ -11,7 +11,7 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import PYTEST_CODES, CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.watch import Watch
+from lesstests.suite.watch import LAYOUT, Watch
 
 
 def _literal(arguments: list[str]) -> str:
@@ -38,7 +38,7 @@ class Suite(ABC):
     hint = "Check that the runner uses the marks helper and runs the tests."
 
     @abstractmethod
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Prepare the command and its private environment for recording.
 
         Returns:
@@ -89,7 +89,7 @@ class PytestSuite(Suite):
     ids = PytestIds()
     hint = "Check that the command runs pytest and inherits PYTHONPATH and PYTEST_ADDOPTS."
 
-    def recording(self, folder: Path, environment: dict[str, str]) -> list[str]:
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
         """Load the plugin through pytest options.
 
         Returns:
@@ -98,7 +98,12 @@ class PytestSuite(Suite):
         path = environment.get("PYTHONPATH")
         plugin = str(Watch.plugin_folder().resolve())
         environment["PYTHONPATH"] = plugin + os.pathsep + path if path else plugin
-        environment["PYTEST_ADDOPTS"] = f"{Watch.plugin_arguments(folder)} {environment.get('PYTEST_ADDOPTS', '')}"
+        options = (
+            shlex.join(["-p", "lesstests_marks", f"--lesstests-in-process={folder / LAYOUT}"])
+            if in_process
+            else Watch.plugin_arguments(folder)
+        )
+        environment["PYTEST_ADDOPTS"] = f"{options} {environment.get('PYTEST_ADDOPTS', '')}"
         environment["LESSTESTS_PYTEST_ROOT"] = str(folder / self.ROOT)
         return self.command
 

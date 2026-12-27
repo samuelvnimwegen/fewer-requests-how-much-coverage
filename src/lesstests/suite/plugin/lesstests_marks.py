@@ -1,7 +1,8 @@
 """A pytest plugin that writes when every test started and ended, and how it ended.
 
 Use `-p lesstests.suite.plugin` after installing the wheel. Without lesstests, add this folder to
-`PYTHONPATH` and use `-p lesstests_marks`. Both take `--lesstests-marks marks.jsonl`.
+`PYTHONPATH` and use `-p lesstests_marks`. Use `--lesstests-marks marks.jsonl` for the proxy
+or `--lesstests-in-process suite.jsonl` for calls that stay in Python.
 """
 
 import contextlib
@@ -12,10 +13,13 @@ import stat
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from importlib import import_module
 from pathlib import Path
 from typing import Any, TextIO
 
 OPTION = "--lesstests-marks"
+DIRECT = "--lesstests-in-process"
+CLIENTS = ".lesstests_inprocess" if __package__ else "lesstests_inprocess"
 
 
 def valid_id(test: object) -> bool:
@@ -94,6 +98,7 @@ class TestWindow:
     test: str
     start_ns: int = field(default_factory=time.time_ns)
     outcome: "str | None" = None
+    websockets: list[str] = field(default_factory=list)
 
     def report(self, report: Any) -> None:
         """Only a successful call can establish a pass. Worse outcomes take precedence."""
@@ -218,10 +223,16 @@ class MarkWriter:
         self._file = private_file(Path(path), append=bool(worker))
         self._running: dict[str, TestWindow] = {}
         self._remaining: set[str] = set()
+        self._before: list[str] = []
         self._ids = PlainIds()
 
         # Pytest-rerunfailures starts and ends every attempt, and only the last one gets a row.
         self._retried: set[str] = set()
+
+    def websocket(self, target: str) -> None:
+        """Note a WebSocket that the suite opens. A hash keeps secrets in the address out of the marks."""
+        noted = next((mark.websockets for mark in self._running.values()), self._before)
+        noted.append(hashlib.sha256(target.encode()).hexdigest())
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Note the ids before the first test runs."""
@@ -255,6 +266,10 @@ class MarkWriter:
             }
             if test in self._retried:
                 row["retried"] = True
+            if mark.websockets:
+                row["websockets"] = mark.websockets
+            if self._before:
+                row["websockets_before"], self._before = self._before, []
             if self._status:
                 self._file.write(self._status.record(json.dumps(row) + "\n"))
                 return
@@ -280,18 +295,22 @@ class MarkWriter:
 
 def pytest_addoption(parser: Any) -> None:
     """Declare the recording options."""
+    parser.addoption("--lesstests-openapi", action="store_true", help="save the observed app description")
+    parser.addoption(DIRECT, help="record direct HTTP test client calls in this suite file")
     parser.addoption(OPTION, help="write the start, end and outcome of every test to this file")
     parser.addoption("--lesstests-urls", help="proxy URLs for the controller and each local xdist worker")
     parser.addoption("--lesstests-url-env", default="API_URL", help="variable the suite reads for its API URL")
 
 
 def pytest_load_initial_conftests(early_config: Any) -> None:
-    """Set the API URL before pytest imports the first conftest.
+    """Attach clients and set the API URL before pytest imports the first conftest.
 
     Raises:
         UsageError: If the worker has no dedicated proxy.
     """
     options = early_config.known_args_namespace
+    if direct := options.lesstests_in_process:
+        import_module(CLIENTS, __package__).observe(early_config, Path(direct))
     if not options.lesstests_marks or not options.lesstests_urls:
         return
     from pytest import UsageError
@@ -311,11 +330,12 @@ def pytest_configure(config: Any) -> None:
         UsageError: For incompatible options, distributed workers or an inaccessible file.
     """
     path = config.getoption(OPTION)
+    direct = config.getoption(DIRECT)
     from pytest import UsageError
 
     urls = config.getoption("--lesstests-urls")
     worker = getattr(config, "workerinput", {}).get("workerid")
-    if (root := os.environ.get("LESSTESTS_PYTEST_ROOT")) and path and not worker:
+    if (root := os.environ.get("LESSTESTS_PYTEST_ROOT")) and (path or direct) and not worker:
         # A test can start pytest itself. Only the first start is the suite.
         with contextlib.suppress(OSError), open(root, "x", encoding="utf-8") as file:
             file.write(str(config.rootpath))
@@ -328,6 +348,10 @@ def pytest_configure(config: Any) -> None:
             raise UsageError("Disable xdist --dist=each. It repeats every test on every worker.")
         if urls and not worker and (not count or count != urls.count(",") or os.getenv("PYTEST_XDIST_WORKER")):
             raise UsageError("Use the xdist worker count and URLs printed by watch --workers.")
+        if direct and Path(direct).resolve() == LogStatus(Path(path)).path.resolve():
+            raise UsageError(f"Choose different files for the {OPTION} status and {DIRECT}.")
+    if direct:
+        import_module(CLIENTS, __package__).install(config, direct)
     if path:
         try:
             Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -339,3 +363,4 @@ def pytest_configure(config: Any) -> None:
         except OSError as error:
             raise UsageError(f"Cannot write {OPTION} file: {error}") from error
         config.pluginmanager.register(writer, "lesstests-mark-writer")
+        import_module(CLIENTS, __package__).WebSocketOpens(config, writer.websocket)

@@ -60,6 +60,8 @@ Run `uv pip install ./lesstests-*.whl` and check for `auto` in
 
 ## Use your own API
 
+Do your tests call the app object directly, such as `TestClient(app)`? Then
+[record them without a proxy](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
 If your API runs on port 8000 and your tests read its address from `BASE_URL`, run this.
 
 ```bash
@@ -83,6 +85,8 @@ Check how the tests reach the API. FastAPI or Starlette `TestClient(app)`,
 HTTPX with `ASGITransport(app=app)`, and the Flask and Django test clients
 can call the app in process. Even a full URL can go straight to the app.
 Setting `BASE_URL` alone cannot send these calls through the proxy.
+[Record these clients in pytest](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server)
+to keep the fixtures and skip the proxy.
 
 To use the proxy, start a test server with the same data and settings.
 Give its port to `--upstream` and use `--url-env BASE_URL`. In a suite that

@@ -96,3 +96,23 @@ def test_observed_checks_that_do_not_fit(tmp_path: Path, capsys: pytest.CaptureF
     summary = picker.reduce([Budget(0.5), CoverBudget()], tmp_path)
     assert summary["picks"].keys() == {"cover"} and "required items" in summary["missing_picks"]["50%"]
     assert not (tmp_path / "50.txt").exists()
+
+
+def test_auto_reports_a_small_budget_without_a_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], source: Path
+) -> None:
+    from lesstests.suite.auto import AutoRun
+
+    def record(run: AutoRun, suite: object, before: str | None) -> int:
+        (run.out / "suite.jsonl").write_bytes(source.read_bytes())
+        return 0
+
+    monkeypatch.setattr(AutoRun, "_record", record)
+    out = tmp_path / "run"
+    with pytest.raises(SystemExit) as stop:
+        cli.main(
+            ["auto", "--in-process", "--out", str(out), "--budget", "20", "--repair", "--", "python", "-m", "pytest"]
+        )
+    shown = capsys.readouterr()
+    assert stop.value.code == 2 and "20% cannot fit 2 tests" in shown.err and "suite.jsonl" in shown.err
+    assert "Pick saved" not in shown.out and not (out / "checked").exists()

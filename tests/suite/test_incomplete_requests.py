@@ -112,3 +112,19 @@ def test_bad_incomplete_counts_are_refused(tmp_path: Path, bad: object) -> None:
     path.write_text(json.dumps(dict(head, incomplete_requests=bad)) + "\n")
     with pytest.raises(ValueError, match="incomplete_requests"):
         SuiteRecording.load(path)
+
+
+def test_auto_keeps_a_passing_test_with_only_an_unreadable_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from lesstests.suite.auto import AutoRun
+
+    def record(run: AutoRun, suite: object, before: str | None) -> int:
+        recording = SuiteRecording(["case"], {"case": "passed"}, [], unanswered=1, incomplete_requests={"case": 1})
+        recording.save(run.out / "suite.jsonl")
+        return 0
+
+    monkeypatch.setattr(AutoRun, "_record", record)
+    out = tmp_path / "run"
+    cli.main(["auto", "--in-process", "--out", str(out), "--", "python", "-m", "pytest"])
+    assert (out / "pick/cover.txt").read_text().splitlines() == ["case"]

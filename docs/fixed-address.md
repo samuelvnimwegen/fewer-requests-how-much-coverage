@@ -22,11 +22,12 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | Requests, HTTPX, urllib and curl | Use the variables above. curl needs lowercase `http_proxy`. |
 | aiohttp | The same variables work only if the session trusts the environment with `trust_env=True`. |
 | WebSocket in Python | `websockets` 17.4 and `websocket-client` 1.9.2 use the variables above. aiohttp 3.14.5 needs `trust_env=True` and also `ws_proxy=http://127.0.0.1:7700`. |
-| Tornado 6.6.2 | Its HTTP client and its `websocket_connect` ignore the variables. Change the address in the tests. |
+| Tornado 6.6.2 | Its HTTP client and its `websocket_connect` ignore the variables. For a server in the test process use [`--in-process`](pytest.md). Otherwise change the address in the tests. |
 
 A suite can use one client for REST calls and another for WebSockets. If only the first
 one follows the settings, the proxy sees the REST calls of a test and not its WebSocket.
-Check that `reduce` reports your
+The pytest plugin notices this for Tornado, aiohttp and `websockets`. `join` names such a test and every pick keeps
+it. With another client or runner, check that `reduce` reports your
 WebSocket calls.
 
 A request that a test writes by hand on a plain socket also goes around the proxy,
