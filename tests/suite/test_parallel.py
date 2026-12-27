@@ -16,7 +16,8 @@ import pytest
 from lesstests import cli
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import MarkWriter, WorkerLog
+from lesstests.suite.plugin.lesstests_inprocess import Recorder
+from lesstests.suite.plugin.lesstests_marks import MarkWriter, PlainIds, WorkerLog
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 
@@ -369,3 +370,69 @@ def test_worker_and_controller_ignore_the_attempt_pytest_retries(
     recorded = SuiteJoin.read(marks).marks
     assert [(mark.test, mark.outcome) for mark in recorded] == [(name, "passed")]
     assert recorded[0].source is None
+
+
+class _Item:
+    """A test as pytest before 9.2 keeps it, with the id in `_nodeid`."""
+
+    def __init__(self, name: str, path: Path, group: str, *, grouped: bool = True) -> None:
+        options = SimpleNamespace(loadgroup=grouped)
+        self.config = SimpleNamespace(
+            rootpath=path.parent, pluginmanager=None, getoption=lambda key, default: getattr(options, key, default)
+        )
+        self.name, self.path, self.parent = name, path, SimpleNamespace(nodeid="a@b/test_api.py")
+        self._nodeid = f"{self.parent.nodeid}::{name}{group}"
+
+    @property
+    def nodeid(self) -> str:
+        return self._nodeid
+
+
+def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before 3.9 xdist adds the group to the id on the worker, and pytest cannot select that id."""
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    path = tmp_path / "test_api.py"
+    path.write_text("def test_one(): pass")
+    items = [
+        _Item("test_one", path, "@shop"),
+        _Item("test_mail[a@b]", path, "@shop"),
+        _Item("test_free[a@b]", path, ""),
+    ]
+    session = SimpleNamespace(items=items)
+    writer = MarkWriter(str(tmp_path / "marks.jsonl"), "gw0")
+    writer.pytest_collection_finish(session)
+    # The worker has sent the ids with their groups by now, so the tests are shared out as asked.
+    writer.pytest_runtestloop(session)
+    for item in items:
+        writer.pytest_runtest_logstart(item.nodeid)
+        for when in ("setup", "call", "teardown"):
+            report = SimpleNamespace(
+                nodeid=item.nodeid, outcome="passed", when=when, failed=False, skipped=False, passed=True
+            )
+            writer.pytest_runtest_logreport(report)
+        writer.pytest_runtest_logfinish(item.nodeid)
+    rows = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
+    assert [row["test"] for row in rows] == [f"a@b/test_api.py::test_{x}" for x in ("one", "mail[a@b]", "free[a@b]")]
+    assert all(row["source"] for row in rows)
+
+
+def test_the_direct_recorder_renames_before_the_loop_of_xdist(tmp_path: Path) -> None:
+    """The recorder registers before the worker loop of xdist, and pytest calls the last one first."""
+
+    class Loop:
+        def pytest_runtestloop(self, session: SimpleNamespace) -> list[str]:
+            return [item.nodeid for item in session.items]
+
+    recorder = Recorder.__new__(Recorder)
+    # Pluggy looks at every attribute, and the fields of a real recorder play no part here.
+    manager = pytest.PytestPluginManager()
+    manager.register(recorder)
+    manager.register(Loop())
+    session = SimpleNamespace(items=[_Item("test_one", tmp_path / "test_api.py", "@shop")])
+    assert manager.hook.pytest_runtestloop(session=session) == ["a@b/test_api.py::test_one"]
+
+
+def test_an_id_that_ends_like_a_group_stays_without_loadgroup(tmp_path: Path) -> None:
+    item = _Item("get user", tmp_path / "api.yaml", "@shop", grouped=False)
+    PlainIds().pytest_runtestloop(SimpleNamespace(items=[item]))
+    assert item.nodeid == "a@b/test_api.py::get user@shop"

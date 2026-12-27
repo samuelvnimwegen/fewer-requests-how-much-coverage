@@ -2,7 +2,7 @@
 
 import hashlib
 import os
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 
 
 class Rotation:
@@ -17,7 +17,7 @@ class Rotation:
             ValueError: If the day set by hand is no date.
         """
         self.workdays = workdays
-        self.day = os.environ.get(self.VARIABLE) or datetime.now(UTC).date().isoformat()
+        self.day = os.environ.get(self.VARIABLE) or datetime.now(timezone.utc).date().isoformat()
         try:
             day = date.fromisoformat(self.day)
         except ValueError:

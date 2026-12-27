@@ -15,7 +15,6 @@ import re
 import stat
 import sys
 import time
-import tomllib
 import warnings
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -303,6 +302,9 @@ class PytestSources:
                 continue
             try:
                 if name.endswith(".toml"):
+                    # Python 3.10 has no tomllib, and pytest answers for itself where this file runs as its plugin.
+                    import tomllib
+
                     table = tomllib.loads(path.read_text(encoding="utf-8"))
                     if name == "pyproject.toml":
                         table = table["tool"]
@@ -431,9 +433,11 @@ class PytestSources:
         if path not in self.hashes:
             if not path.resolve().is_relative_to(self.root) or not path.is_file():
                 raise ValueError("Expected a file inside the project.")
+            digest = hashlib.sha256()
             with path.open("rb") as file:
-                name = path.relative_to(self.root).as_posix().encode()
-                self.hashes[path] = name + b"\0" + hashlib.file_digest(file, "sha256").digest()
+                while part := file.read(1 << 20):
+                    digest.update(part)
+            self.hashes[path] = path.relative_to(self.root).as_posix().encode() + b"\0" + digest.digest()
         return self.hashes[path]
 
     def digest(self, path: Path) -> str | None:
@@ -457,7 +461,8 @@ class PytestSources:
                     inputs.add(conf)
             needed = common | self._dependencies(inputs, candidates)
             # Parsing repeats the warnings of the project's own code, which pytest can turn into errors.
-            with warnings.catch_warnings(action="ignore"):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
                 self.helpers = self.helpers or HelperImports(self.root, self.tests, self.patterns)
                 if suite is None:
                     needed |= self.helpers.of(inputs)
@@ -470,6 +475,28 @@ class PytestSources:
             return digest.hexdigest()
         except (OSError, RuntimeError, ValueError):
             return None
+
+
+class PlainIds:
+    """Keeps the group that xdist before 3.9 adds to an id on its worker out of the recording."""
+
+    @staticmethod
+    def of(item: Any) -> str:
+        """Leave out the group, since pytest cannot select an id with it.
+
+        Returns:
+            The id of the test in a run without workers.
+        """
+        if "@" not in item.nodeid or not item.config.getoption("loadgroup", False):
+            return item.nodeid
+        plain = f"{item.parent.nodeid}::{item.name}"
+        return plain if item.nodeid.startswith(f"{plain}@") else item.nodeid
+
+    def pytest_runtestloop(self, session: Any) -> None:
+        """Rename the tests after xdist has shared out the groups and before the first test."""
+        for item in getattr(session, "items", []):
+            if (plain := self.of(item)) != item.nodeid:
+                item._nodeid = plain
 
 
 def sources(items: list[Any]) -> dict[str, str | None]:
@@ -487,7 +514,8 @@ def sources(items: list[Any]) -> dict[str, str | None]:
     for item in items:
         if item.path not in files:
             files[item.path] = inputs.digest(item.path)
-        found[item.nodeid] = files[item.path] if item.nodeid not in found else None
+        name = PlainIds.of(item)
+        found[name] = files[item.path] if name not in found else None
     return found
 
 
@@ -734,7 +762,7 @@ class WorkerLog:
             self.status.finish()
 
 
-class MarkWriter:
+class MarkWriter(PlainIds):
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
     def __init__(self, path: str, worker: str | None = None, opened: dict[str, str] | None = None) -> None:
@@ -761,7 +789,7 @@ class MarkWriter:
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
-        self._remaining = {item.nodeid for item in session.items}
+        self._remaining = {self.of(item) for item in session.items}
         self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
