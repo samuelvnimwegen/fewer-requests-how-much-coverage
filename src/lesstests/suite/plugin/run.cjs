@@ -144,7 +144,7 @@ async function run(runner, args, workers) {
     }
     case "mocha":
       // Mocha up to 9 has bin/mocha and later versions have bin/mocha.js. Node finds both this way.
-      return launch("mocha/bin/mocha", ["--no-parallel", "--reporter", require.resolve("./mocha.cjs"), ...quit("--exit")],
+      return launch("mocha/bin/mocha", [...quit("--exit"), "--no-parallel", "--reporter", require.resolve("./mocha.cjs")],
         process.env.LESSTESTS_EXCHANGES ? ["--require", require.resolve("./mocha.cjs")] : []);
     case "playwright": {
       const flags = ["--workers=1", "--reporter=line," + require.resolve("./playwright.cjs")];
