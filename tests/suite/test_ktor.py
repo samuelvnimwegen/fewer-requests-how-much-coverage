@@ -105,7 +105,10 @@ public class Engine {
         mark.test = "Api#" + name;
         body.run();
         mark.end = SuiteMark.now();
+        // The timeout of a client can leave the thread like this.
+        Thread.currentThread().interrupt();
         mark.write();
+        if (!Thread.interrupted()) throw new AssertionError();
     }
 
     public static void main(String[] args) {

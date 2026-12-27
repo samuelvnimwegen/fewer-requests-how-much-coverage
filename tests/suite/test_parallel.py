@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -17,7 +18,7 @@ from lesstests import cli
 from lesstests.record.proxy import Address
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.plugin.lesstests_inprocess import Recorder
-from lesstests.suite.plugin.lesstests_marks import MarkWriter, PlainIds, WorkerLog
+from lesstests.suite.plugin.lesstests_marks import MarkWriter, WorkerLog
 from lesstests.suite.watch import Mark, SuiteJoin, Watch
 
 
@@ -387,6 +388,9 @@ class _Item:
     def nodeid(self) -> str:
         return self._nodeid
 
+    def __hash__(self) -> int:
+        return hash(self._nodeid)
+
 
 def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before 3.9 xdist adds the group to the id on the worker, and pytest cannot select that id."""
@@ -401,8 +405,6 @@ def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path, monkeypatch: 
     session = SimpleNamespace(items=items)
     writer = MarkWriter(str(tmp_path / "marks.jsonl"), "gw0")
     writer.pytest_collection_finish(session)
-    # The worker has sent the ids with their groups by now, so the tests are shared out as asked.
-    writer.pytest_runtestloop(session)
     for item in items:
         writer.pytest_runtest_logstart(item.nodeid)
         for when in ("setup", "call", "teardown"):
@@ -416,23 +418,97 @@ def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path, monkeypatch: 
     assert all(row["source"] for row in rows)
 
 
-def test_the_direct_recorder_renames_before_the_loop_of_xdist(tmp_path: Path) -> None:
-    """The recorder registers before the worker loop of xdist, and pytest calls the last one first."""
+def _worker(kind: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SimpleNamespace]:
+    config = SimpleNamespace(workerinput={}, workeroutput={})
+    if kind == "marks":
+        return MarkWriter(str(path), "gw0"), config
+    # A simulated worker shares the interpreter and must not install global import hooks.
+    monkeypatch.setattr("lesstests.suite.plugin.lesstests_inprocess.ClientImport", lambda config, clients: None)
+    return Recorder(config, path), config
+
+
+@pytest.mark.parametrize("kind", ["marks", "direct"])
+def test_a_project_still_finds_what_it_noted_per_item(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Pytest hashes an item by its id, so a changed id hides the item in a dict of the project."""
+    recorder, _ = _worker(kind, tmp_path / "out.jsonl", monkeypatch)
+    items = [_Item("test_one", tmp_path / "test_api.py", "@shop")]
+    noted = {item: "audit" for item in items}
 
     class Loop:
-        def pytest_runtestloop(self, session: SimpleNamespace) -> list[str]:
-            return [item.nodeid for item in session.items]
+        def pytest_runtestloop(self, session: SimpleNamespace) -> list[str | None]:
+            return [noted.get(item) for item in session.items]
 
-    recorder = Recorder.__new__(Recorder)
-    # Pluggy looks at every attribute, and the fields of a real recorder play no part here.
     manager = pytest.PytestPluginManager()
-    manager.register(recorder)
-    manager.register(Loop())
-    session = SimpleNamespace(items=[_Item("test_one", tmp_path / "test_api.py", "@shop")])
-    assert manager.hook.pytest_runtestloop(session=session) == ["a@b/test_api.py::test_one"]
+    # The loop of xdist runs before one recorder and after the other, so ask it on both sides.
+    for plugin in (Loop(), recorder, Loop()):
+        manager.register(plugin)
+    session = SimpleNamespace(items=items)
+    manager.hook.pytest_collection_finish(session=session)
+    assert manager.hook.pytest_runtestloop(session=session) == ["audit"]
+    assert noted[items[0]] == "audit"
+
+
+def test_the_direct_recording_of_workers_has_no_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The controller sees only the ids with a group, so each worker tells it the plain ones."""
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
+    (tmp_path / "test_api.py").write_text("def test_one(): pass")
+    output = tmp_path / "suite.jsonl"
+    controller, config = _worker("direct", output, monkeypatch)
+    del config.workerinput, config.workeroutput
+    config.getoption = lambda name, default: "loadgroup"
+    tests = {"test_one": "@shop", "test_mail[a@b]": "@a@b", "test_free[a@b]": ""}
+    items = [_Item(name, tmp_path / "test_api.py", group) for name, group in tests.items()]
+    finished = []
+    for index, item in enumerate(items):
+        worker, config = _worker("direct", output, monkeypatch)
+        worker.pytest_collection_finish(SimpleNamespace(items=items))
+        name = item.nodeid
+        for outcome in ("rerun", "passed") if index == 0 else ("passed",):
+            for side in (controller, worker):
+                side.pytest_runtest_logstart(name)
+            if finished:
+                # A worker can end while a test still runs on another one.
+                controller.pytest_testnodedown(finished.pop())
+            for side in (controller, worker):
+                for when in ("setup", "call", "teardown"):
+                    side.pytest_runtest_logreport(
+                        SimpleNamespace(
+                            nodeid=name,
+                            outcome=outcome,
+                            when=when,
+                            failed=False,
+                            skipped=False,
+                            passed=True,
+                        )
+                    )
+            call = worker.start("GET", f"/{index}/{outcome}")
+            call.status, call.complete = 200, True
+            for side in (controller, worker):
+                side.pytest_runtest_logfinish(name)
+        worker.pytest_sessionfinish(SimpleNamespace(exitstatus=0))
+        finished.append(SimpleNamespace(gateway=SimpleNamespace(id=str(index)), workeroutput=config.workeroutput))
+    controller.pytest_testnodedown(finished.pop())
+    controller.pytest_sessionfinish(SimpleNamespace(exitstatus=0, testscollected=3))
+    head, *rows = map(json.loads, output.read_text().splitlines())
+    plain = [f"a@b/test_api.py::{name}" for name in tests]
+    assert (head["tests"], list(head["outcomes"]), list(head["sources"])) == (plain, plain, plain)
+    assert head["retried"] == plain[:1]
+    assert "complete" not in head
+    assert [(row["test"], row["target"]) for row in rows] == [
+        (name, f"/{index}/passed") for index, name in enumerate(plain)
+    ]
 
 
 def test_an_id_that_ends_like_a_group_stays_without_loadgroup(tmp_path: Path) -> None:
-    item = _Item("get user", tmp_path / "api.yaml", "@shop", grouped=False)
-    PlainIds().pytest_runtestloop(SimpleNamespace(items=[item]))
-    assert item.nodeid == "a@b/test_api.py::get user@shop"
+    path = tmp_path / "api.yaml"
+    item = _Item("get user", path, "@shop", grouped=False)
+    writer = MarkWriter(str(tmp_path / "marks.jsonl"), "gw0")
+    writer.pytest_collection_finish(SimpleNamespace(items=[item]))
+    writer.pytest_runtest_logstart(item.nodeid)
+    writer.pytest_runtest_logreport(
+        SimpleNamespace(nodeid=item.nodeid, outcome="passed", when="call", failed=False, skipped=False, passed=True)
+    )
+    writer.pytest_runtest_logfinish(item.nodeid)
+    assert json.loads((tmp_path / "marks.jsonl").read_text())["test"] == "a@b/test_api.py::get user@shop"

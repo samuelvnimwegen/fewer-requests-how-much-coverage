@@ -3,8 +3,10 @@
 import hashlib
 import json
 import re
+import shlex
 import time
 from collections import Counter
+from collections.abc import Iterable, Set
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -95,6 +97,41 @@ class DailyPlan:
             return sorted(set[str]().union(*(module.edited(self.opened) for module in modules)))
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
 
+    def misplaced(self, tests: list[str], root: Path) -> str:
+        """Say why a pytest run shares no test with the plan. Its ids start at the root folder that pytest chose.
+
+        Returns:
+            One line, or an empty text if they share a test.
+        """
+        if not self.sources.keys().isdisjoint(tests):
+            return ""
+        count = len(self.sources)
+        line = f"None of the {count} tests in the plan is in this run. Pytest uses {root} as its root folder"
+        above, below = self._prefix(self.sources, set(tests)), self._prefix(tests, self.sources.keys())
+        if below:
+            root = root / below
+        elif above and root.as_posix().endswith(f"/{above}"):
+            root = root.parents[above.count("/")]
+        else:
+            return f"{line}."
+        return f"{line}, but the plan fits {root}. Add {shlex.quote(f'--rootdir={root}')} to the command."
+
+    @staticmethod
+    def _prefix(tests: Iterable[str], others: Set[str]) -> str:
+        """Find the folder that has to go from the front of the ids to turn them into the other ids.
+
+        Returns:
+            The folder that fits most ids, or an empty text.
+        """
+        found = Counter[str]()
+        for test in tests:
+            file, _, name = test.partition("::")
+            parts = file.split("/")
+            found.update(
+                "/".join(parts[:i]) for i in range(1, len(parts)) if f"{'/'.join(parts[i:])}::{name}" in others
+            )
+        return found.most_common(1)[0][0] if found else ""
+
     @staticmethod
     def _file(test: str) -> Path:
         if "::" in test:
@@ -121,6 +158,41 @@ class DailyPlan:
         return (
             f"{files.total()} of {len(sources)} tests run every time, since their file cannot be checked for "
             f"changes: {names}{more}. Look there for a computed or missing import, or a repeated test id."
+        )
+
+    @staticmethod
+    def brought_back(edited: list[str], tests: int, verb: str) -> str:
+        """Say which opened Python file or folder costs a pytest plan its savings.
+
+        Returns:
+            What changed, who opened it and what to do.
+        """
+        first = f"The names of the Python files in {edited[0]}" if edited[0].endswith("/") else edited[0]
+        others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""
+        return (
+            f"{first}{others} changed. A test, a helper or the application opened {'them' if others else 'it'} while "
+            f"the suite was recorded, so all {tests} tests {verb}. Record again after this change."
+        )
+
+    @staticmethod
+    def often(opened: dict[str, str], root: Path) -> str:
+        """Name the opened test files and application code, since their next edit brings back every test.
+
+        Returns:
+            One sentence, or an empty text if the suite only opened other files.
+        """
+        files = []
+        for name in sorted(opened):
+            path = Path(name)
+            code = {"test", "tests"}.isdisjoint(path.parts) and (root / path.parent / "__init__.py").is_file()
+            if path.match("test_*.py") or path.match("*_test.py") or (path.suffix == ".py" and code):
+                files.append(name)
+        if not files:
+            return ""
+        more = f" or {len(files) - 3} more file{'s' * (len(files) > 4)}" if len(files) > 3 else ""
+        return (
+            f"An edit of {', '.join(files[:3])}{more} brings back all tests, since the recorded suite opened "
+            f"{'them' if len(files) > 1 else 'it'} as data. See docs/daily.md#limits."
         )
 
     @staticmethod
@@ -190,6 +262,8 @@ class DailyPlan:
         if modules:
             for line in JvmFiles.reasons(edited, "would run"):
                 print(line)
+        elif edited and all(name.endswith((".py", "/")) for name in edited):
+            print(self.brought_back(edited, len(self.sources), "would run"))
         elif edited:
             others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""
             print(f"All tests would run, since {edited[0]}{others} changed or cannot be followed.")

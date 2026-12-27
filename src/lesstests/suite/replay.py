@@ -42,10 +42,22 @@ class LooksFaults(ResponseFaults):
 
 @dataclass(frozen=True)
 class Probe:
-    """One or more changes to one answer, with the answer index starting at zero."""
+    """One or more changes to one answer, with the answer index starting at zero.
+
+    Attributes:
+        index: The place of the answer in the test.
+        changes: The changes made in the same run.
+        stopped: Whether a larger group with these changes ended in an error or skip.
+    """
 
     index: int
     changes: tuple[FaultFamily, ...]
+    stopped: bool = False
+
+    @property
+    def turn(self) -> int:
+        """The order between groups. A part of a group that ended in an error or skip comes after the others."""
+        return 2 if self.late else int(self.stopped)
 
     @property
     def late(self) -> bool:

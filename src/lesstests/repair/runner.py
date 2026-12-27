@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
 from types import FrameType
-from typing import IO, ClassVar, NoReturn, Protocol
+from typing import IO, Any, ClassVar, NoReturn, Protocol
 
 from lesstests.privacy import message, private_file, write_private
 from lesstests.repair.loop import OutOfRuns
@@ -123,15 +123,22 @@ class JUnitReport:
             return False
 
     @staticmethod
-    def _method(name: str) -> str:
-        """Drop the row from a name.
+    def _method(class_name: str, name: str, known: Collection[tuple[str, str]]) -> tuple[str, str]:
+        """Drop the row from a name that is no test itself.
 
         Surefire writes factory()[1], many(int)[2] and before 3.0 many{int}[2]. TestNG writes many[1](value).
+        Kotlin, Groovy and Spock names can hold brackets of their own, so the end goes first, one part at a time.
 
         Returns:
-            The name of the method.
+            The class name and the name of the method.
         """
-        return re.split(r"[(\[{]", name, maxsplit=1)[0]
+        row = re.sub(r"\[\d+\]$", "", name)
+        types = re.sub(r"(\([^()]*\)|\{[^{}]*\})$", "", row)
+        first = name.partition("(")[0].partition("[")[0]
+        # Surefire 2 has no round brackets and writes factory{TestInfo}[1][2] for a test inside a container.
+        brace = [first.partition("{")[0]] if "(" not in name else []
+        cases = [(class_name, plain) for plain in (row, types, first, *brace)]
+        return next((case for case in cases if case in known), (class_name, name))
 
     def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
         """List the outcomes per test and per name in the report, in the order of the report.
@@ -144,7 +151,7 @@ class JUnitReport:
         for class_name, name, outcome, flaky in self._cases():
             test = wanted.get((class_name, name))
             if test is None and isinstance(ids, JUnitIds):
-                test = wanted.get((class_name, self._method(name)))
+                test = wanted.get(self._method(class_name, name, wanted))
             if test is not None:
                 found.setdefault(test, {}).setdefault(name, []).extend(["failure", outcome] if flaky else [outcome])
         return found
@@ -175,12 +182,13 @@ class JUnitReport:
         """
         listed = {ids.case(test) for test in tests}
         dropped = {case: test for test in order if (case := ids.case(test)) not in listed}
+        known = listed | dropped.keys()
         ran = set[tuple[str, str]]()
         try:
             for class_name, name, outcome, _ in self._cases():
                 key = class_name, name
-                if isinstance(ids, JUnitIds) and key not in listed and key not in dropped:
-                    key = class_name, self._method(name)
+                if isinstance(ids, JUnitIds) and key not in known:
+                    key = self._method(class_name, name, known)
                 if outcome != "skipped":
                     ran.add(key)
         except (OSError, ET.ParseError):
@@ -206,7 +214,7 @@ class JUnitReport:
                 red = bool(outcome)
                 key = class_name, name
                 if isinstance(ids, JUnitIds) and key not in failed:
-                    key = class_name, self._method(name)
+                    key = self._method(class_name, name, failed)
                 if key in failed:
                     failed[key] = failed[key] or red
                 elif strict or (red and isinstance(ids, JUnitIds) and self.path.is_dir()):
@@ -245,6 +253,8 @@ class CommandRunner:
     strict: bool = False
     stopped: bool = field(default=False, init=False)
     refused: str = field(default="", init=False)
+    not_counted: list[str] = field(default_factory=list, init=False)
+    _code: int = field(default=0, init=False)
     _usable: bool = field(default=False, init=False)
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
@@ -274,7 +284,7 @@ class CommandRunner:
         """
         red = self(tests)
         if self.refused and not self._usable:
-            red = self(tests)
+            red = self._start(tests)
             if self.refused:
                 reason = f"{self.refused.rstrip('.')}. See {self._log()}"
                 raise RuntimeError(f"The run cannot be used and says nothing about a missing test. {reason}")
@@ -282,17 +292,31 @@ class CommandRunner:
         return red
 
     def __call__(self, tests: list[str]) -> set[str] | None:
-        """Run the tests in the given order, after the reset command when there is one.
+        """Run the tests in the given order, after the reset command when there is one. Name a run that does not count.
 
         Returns:
             The red tests, or None when the run gave no usable report or ran out of time. An empty list has
             no red test and starts nothing, since a runner with no test id would run the whole suite.
+        """
+        red = self._start(tests)
+        if self.refused:
+            line = f"Run {self.runs} did not count, exit code {self._code}. {self.refused.rstrip('.')}."
+            self.not_counted.append(f"{line} See {self._log()}.")
+            print(self.not_counted[-1], file=sys.stderr)
+        return red
+
+    def _start(self, tests: list[str]) -> set[str] | None:
+        """Run the tests without a line about a run that does not count.
+
+        Returns:
+            The red tests or None.
 
         Raises:
             ValueError: If different test ids have the same name in the report.
             OutOfRuns: If the run limit is reached.
             RuntimeError: If the reset command fails, since no later run could be trusted.
         """
+        self.refused = ""
         if not tests:
             return set()
         if self.max_runs is not None and self.runs >= self.max_runs:
@@ -304,7 +328,6 @@ class CommandRunner:
                 raise ValueError(f"The JUnit report cannot distinguish {other!r} from {test!r}. Use unique names.")
         self.runs += 1
         self.stopped = False
-        self.refused = ""
         run = self._log().parent
         run.mkdir(mode=0o700, parents=True, exist_ok=True)
         listed, report = run / "tests.txt", run / "report.xml"
@@ -347,15 +370,17 @@ class CommandRunner:
             if code is None:
                 self._timeout(log, "runner")
                 return None
-            written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
-            if self.explain_missing and not written:
-                self._explain(log, NO_REPORT)
+            self._code = code
         red = self.result(report, tests, code)
         if red is None and code in (126, 127, REFUSED) and not report.is_file():
-            lines = self._log().read_text("utf-8", "replace").removesuffix(f"\n{NO_REPORT}\n").split("\n")
+            lines = self._log().read_text("utf-8", "replace").split("\n")
             self.refused = message(next((line for line in reversed(lines) if line.strip()), f"Exit code {code}"))
         elif red is None and isinstance(self.ids, PytestIds) and code in PYTEST_CODES:
             self.refused = f"Pytest exited with code {code} ({PYTEST_CODES[code]})"
+        written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
+        if self.explain_missing and not written and not self.refused:
+            with self._log().open("a", encoding="utf-8") as log:
+                self._explain(log, NO_REPORT)
         if red is None and self.runs == 1 and self.first_missing:
             self.first_missing(code)
         return red
@@ -404,15 +429,13 @@ class CommandRunner:
                 self._once("The runner used another order than the list, which holds the tests in recorded order.")
         self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
-            self.refused = f"The command ended with code {code} although all requested tests passed"
+            self.refused = (
+                f"The command ended with code {code} although all requested tests passed. "
+                "If a coverage limit caused this, turn it off for this command"
+            )
 
             # More tests can lift a coverage limit, so a search would bring back tests that no test needs.
             self._usable = False
-            print(
-                f"{self.refused}. See {report.parent / 'output.txt'}. "
-                "If a coverage limit caused this, turn it off for this command.",
-                file=sys.stderr,
-            )
             return None
         return red
 
@@ -452,59 +475,98 @@ class CommandRunner:
             The exit code, or None when it ran out of time. Then the whole group is killed, so no test
             process lives on into the next run.
         """
-        process = subprocess.Popen(
-            command,
-            shell=True,
-            cwd=self.cwd,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            env=self.environment,
-        )
-        return self.wait(process, self.timeout)
+        try:
+            return self.run(command, self.timeout, cwd=self.cwd, env=self.environment, log=log)
+        except subprocess.TimeoutExpired:
+            return None
 
     @staticmethod
-    def wait(process: subprocess.Popen[bytes], timeout: float | None = None) -> int | None:
-        """Wait for a command in its own session and stop the group on interruption.
+    def run(
+        command: str | list[str],
+        timeout: float | None = None,
+        *,
+        cwd: Path | None = None,
+        env: dict[str, str] | None = None,
+        log: IO[str] | None = None,
+    ) -> int:
+        """Run a command in its own session and stop the group on interruption or timeout.
+
+        A text goes to the shell and a list does not.
 
         Returns:
-            The exit code or None on timeout.
+            The exit code.
 
         Raises:
             KeyboardInterrupt: After stopping the group on Ctrl+C, SIGTERM or a closed terminal.
+            TimeoutExpired: After stopping the group.
         """
-        with CommandRunner._ended_like_ctrl_c():
+        with CommandRunner._ended_like_ctrl_c() as started:
+            process = subprocess.Popen(
+                command,
+                shell=isinstance(command, str),
+                cwd=cwd,
+                env=env,
+                stdout=log,
+                stderr=log and subprocess.STDOUT,
+                start_new_session=True,
+            )
             try:
+                started()
                 return process.wait(timeout)
             except subprocess.TimeoutExpired:
                 CommandRunner._stop(process)
-                return None
+                raise
             except KeyboardInterrupt:
                 CommandRunner._interrupt(process)
                 raise
 
     @staticmethod
     @contextlib.contextmanager
-    def _ended_like_ctrl_c() -> Generator[None, None, None]:
-        """Raise KeyboardInterrupt for the signals that would end only this process and not the command's session."""
-        changed = list[signal.Signals]()
+    def _ended_like_ctrl_c() -> Generator[Callable[[], None], None, None]:
+        """Raise KeyboardInterrupt for the signals that would end only this process and not the command's session.
+
+        Yields:
+            A function to call when the command can be stopped. Until then a signal waits.
+
+        Raises:
+            KeyboardInterrupt: For a signal that came while the command could not start.
+        """
+        changed = dict[signal.Signals, Any]()
+        waiting: list[int] | None = []
         if threading.current_thread() is threading.main_thread():
             # Under nohup SIGHUP is ignored on purpose and stays so.
-            changed = [s for s in (signal.SIGTERM, signal.SIGHUP) if signal.getsignal(s) is signal.SIG_DFL]
+            wanted = {
+                signal.SIGINT: signal.default_int_handler,
+                signal.SIGTERM: signal.SIG_DFL,
+                signal.SIGHUP: signal.SIG_DFL,
+            }
+            changed = {number: old for number, old in wanted.items() if signal.getsignal(number) is old}
 
-        def end(_number: int, _frame: FrameType | None) -> None:
-            # Shell and kernel can both report one closed terminal. The second must not cut the cleanup short.
-            for number in changed:
-                signal.signal(number, signal.SIG_IGN)
+        def end(number: int, _frame: FrameType | None) -> None:
+            if waiting is not None:
+                waiting.append(number)
+                return
+            if number != signal.SIGINT:
+                # Shell and kernel can both report one closed terminal. The second must not cut the cleanup short.
+                for other in changed.keys() - {signal.SIGINT}:
+                    signal.signal(other, signal.SIG_IGN)
             raise KeyboardInterrupt
+
+        def started() -> None:
+            nonlocal waiting
+            early, waiting = waiting, None
+            if early:
+                end(early[0], None)
 
         for number in changed:
             signal.signal(number, end)
         try:
-            yield
+            yield started
         finally:
-            for number in changed:
-                signal.signal(number, signal.SIG_DFL)
+            for number, old in changed.items():
+                signal.signal(number, old)
+            if waiting:
+                raise KeyboardInterrupt
 
     @staticmethod
     def _interrupt(process: subprocess.Popen[bytes]) -> None:

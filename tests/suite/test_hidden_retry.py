@@ -100,10 +100,9 @@ def pytest_sessionfinish(session):
     if session.config.option.xmlpath:
         session.exitstatus = 1
 """)
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit, match=r"all requested tests passed.* See run/checked/runs/run-002/output\.txt"):
         cli.main([*auto, "test_counter.py", "-k", "not second"])
-    error = capsys.readouterr().err
-    assert "all requested tests passed. See run/checked/runs/run-002/output.txt" in error
+    assert "all requested tests passed" in capsys.readouterr().err
     assert len(list(Path("run/checked/runs").iterdir())) == 2
     assert not Path("run/checked/repaired.txt").exists()
 

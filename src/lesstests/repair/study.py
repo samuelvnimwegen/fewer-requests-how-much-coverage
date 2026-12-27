@@ -40,8 +40,19 @@ class AloneStudy:
     some runs only is reported and left alone.
     """
 
-    def __init__(self, order: list[str], kept: list[str], scope: Scope, run: Run, repeats: int = 2) -> None:
+    def __init__(
+        self,
+        order: list[str],
+        kept: list[str],
+        scope: Scope,
+        run: Run,
+        repeats: int = 2,
+        *,
+        not_counted: list[str] | None = None,
+    ) -> None:
         """Keep the plan order, the picked list, the scope rule and the run function.
+
+        The run function adds a line to `not_counted` for each run that it had to repeat.
 
         Raises:
             ValueError: If a kept test is not in the order.
@@ -55,6 +66,8 @@ class AloneStudy:
         self.scope = scope
         self.run = run
         self.repeats = repeats
+        self.not_counted = [] if not_counted is None else not_counted
+        self._skipped: list[str] = []
 
     def _alone(self, tests: list[str]) -> list[set[str] | None]:
         """Run a list the set number of times.
@@ -63,11 +76,13 @@ class AloneStudy:
             The red tests of each run. A run that could not start is left out.
         """
         results: list[set[str] | None] = []
+        before = len(self.not_counted)
         try:
             for _ in range(self.repeats):
                 results.append(self.run(tests))
         except OutOfRuns:
             pass
+        self._skipped = self.not_counted[before:]
         return results
 
     def repair(self, out: Path) -> dict[str, Any]:
@@ -128,6 +143,7 @@ class AloneStudy:
             "repairs": [asdict(repair) for repair in repairs],
             "repaired": len(repaired),
             "final_runs": [None if result is None else sorted(result) for result in final],
+            "final_runs_not_counted": self._skipped,
             "green": len(final) == self.repeats and all(result == set() for result in final),
         }
         if search:
@@ -197,5 +213,9 @@ class RepairReport:
             verdict = "NOT green in every run"
         else:
             verdict = "unverified because the final checks were incomplete"
+        if skipped := len(summary.get("final_runs_not_counted", ())):
+            if summary["green"]:
+                verdict = f"green in {len(summary['final_runs'])} of {len(summary['final_runs']) + skipped} runs"
+            verdict += f", {skipped} run{'s' * (skipped > 1)} did not count"
         lines += ["", f"The repaired list has {summary['repaired']} tests and is {verdict}."]
         return "\n".join(lines) + "\n"

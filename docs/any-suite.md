@@ -106,7 +106,7 @@ such as `Location: http://localhost:7701/pets/1`, a test that follows it skips t
 That call is missing from the recording. `watch` warns once about such links in
 headers and in plain, gzip or deflate bodies. Let the API build its links from the
 Host header, set its public address to the proxy, or use the
-[proxy settings](fixed-address.md). With those settings every call goes through the proxy.
+[proxy settings](fixed-address.md). A client that follows those settings sends every call through the proxy.
 
 ## Recording an HTTPS API
 

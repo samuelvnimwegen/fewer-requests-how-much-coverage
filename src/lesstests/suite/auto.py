@@ -3,7 +3,6 @@
 import os
 import re
 import socket
-import subprocess
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
@@ -14,10 +13,11 @@ from lesstests.repair.runner import CommandRunner
 from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.display import Display
+from lesstests.suite.jvm_files import JvmFiles
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import NodeSuite, PytestSuite, Suite, WrapperSuite
+from lesstests.suite.runners import JvmSuite, NodeSuite, PytestSuite, Suite, WrapperSuite
 from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin, Watch
 
 
@@ -121,6 +121,8 @@ class AutoRun:
         if failed:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
+            if isinstance(suite, JvmSuite) and (warning := JvmFiles.stopped_early(Path.cwd(), code)):
+                print(warning, file=sys.stderr)
             code = 1
         if not (
             recording.calls or recording.incomplete_requests or recording.unseen_websockets or recording.mixed_rows
@@ -152,7 +154,8 @@ class AutoRun:
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
             runner.prefix = suite.prefix(recording.tests, root)
-        study = AloneStudy(recording.tests, kept.read_text("utf-8").splitlines(), self.scope, runner.trial)
+        picked = kept.read_text("utf-8").splitlines()
+        study = AloneStudy(recording.tests, picked, self.scope, runner.trial, not_counted=runner.not_counted)
         try:
             result = study.repair(checked)
         except RuntimeError as error:
@@ -192,10 +195,7 @@ class AutoRun:
             ):
                 raise ValueError("Use different addresses for the proxy (--listen) and the API (--upstream).")
             if before:
-                reset = subprocess.Popen(
-                    before, shell=True, env=self._environment(self.upstream), start_new_session=True
-                )
-                if CommandRunner.wait(reset):
+                if CommandRunner.run(before, env=self._environment(self.upstream)):
                     raise RuntimeError("The --before command failed. The suite did not run.")
                 self._check_description()
             environment = self._environment(proxy)
@@ -212,8 +212,7 @@ class AutoRun:
             command = suite.recording(target, environment, in_process=proxy is None)
             if self.openapi == "app":
                 environment["PYTEST_ADDOPTS"] = "--lesstests-openapi " + environment["PYTEST_ADDOPTS"]
-            process = subprocess.Popen(command, env=environment, start_new_session=True)
-            CommandRunner.wait(process)
+            status = CommandRunner.run(command, env=environment)
             if stage and target.is_dir():
                 for name in (LAYOUT, MARKS, EXCHANGES, f"{MARKS}.status", f"{EXCHANGES}.status"):
                     if (target / name).is_file():
@@ -222,7 +221,7 @@ class AutoRun:
                     target.rmdir()
                 except OSError:
                     print(f"Kept the wrapper folder at {target}.", file=sys.stderr)
-            code = process.returncode if process.returncode >= 0 else 128 - process.returncode
+            code = status if status >= 0 else 128 - status
             return code
         finally:
             try:

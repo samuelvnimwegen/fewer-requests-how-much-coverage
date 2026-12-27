@@ -33,6 +33,8 @@ LESSTESTS_MARKS="$PWD/run/marks.jsonl" ./gradlew -I run/lesstests.gradle test --
 ```
 
 Run one test task at a time. The modules of one build can share the run folder. Keep tests, data rows and forks serial.
+If a test fails, the build may stop before later modules. To record them all, add
+`-Dmaven.test.failure.ignore=true` for Maven or `--continue` for Gradle.
 The Gradle script turns off failFast while recording so that a failure cannot hide later tests.
 Keep the `.status` files with the logs so join can spot an interrupted test plan or a changed log.
 Each serial fork checks the earlier logs and reads them again at the end.
@@ -97,6 +99,8 @@ I checked this with JUnit 5.8, 5.14 and 6.1 and with Surefire 3.0 and 3.7. Suref
 the wrong order, and then repair calls a retried test red. Surefire 2.22 does not run failed JUnit 5 tests again and
 cannot run JUnit 6. Gradle test-retry runs the whole method again.
 
+Surefire 3.6 also runs a failed TestNG method again, with all its data rows. Only the last attempt owns requests there.
+
 ### Java test server ports
 
 A test can pass while calling its own server directly. If `join` shows zero requests
@@ -160,8 +164,14 @@ This command exits after building a test agent and the listener in one jar.
 The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
 as well as the runner jars. Keep Surefire's default system class loader. The agent goes in through
 `maven.surefire.debug` and `maven.failsafe.debug`, so the JVM options in your pom stay as they are, also with `@{argLine}`.
-Forks and time limits stay the same. Leave these two options out of your own command. If your pom sets
-`debugForkedProcess`, the agent goes in through `-DargLine`, and you then add it to an `argLine` in the pom yourself.
+Forks and time limits stay the same. Leave these two options out of your own command, `MAVEN_OPTS`, `MAVEN_ARGS` and
+the `.mvn` folder. JVM options that your pom gives in one of these two properties stay in front of the agent. A value
+in a profile, in a module or with a `${...}` does not reach the test JVM during the recording, and a warning says so.
+
+This works differently when a pom of the project sets `debugForkedProcess`. Maven then ignores the two options, so the
+agent goes in through `-DargLine` for every module. A module whose plugin has its own `argLine` loses the agent and all its
+requests, also with `@{argLine}`. A warning names its pom. Write `${argLine}` in that `argLine` to keep the agent.
+
 The Gradle init script adds the agent to each test worker when the listener jar
 contains it. No project edit is needed with the default setup.
 

@@ -132,8 +132,12 @@ public final class KtorCalls {
         }
 
         // The other side can finish just before the copy does. An unread large body never ends.
-        boolean whole() throws InterruptedException {
-            join(1000);
+        boolean whole() {
+            try {
+                join(1000);
+            } catch (InterruptedException late) {
+                Thread.currentThread().interrupt();
+            }
             return ended;
         }
     }

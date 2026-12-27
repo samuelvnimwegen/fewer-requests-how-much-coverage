@@ -30,6 +30,7 @@ package lesstests;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import scala.Tuple2;
 
 public class Engine {
@@ -39,7 +40,7 @@ public class Engine {
         Body(String text) { this.text = text; }
         public CompletionStage<Body> toStrict(long millis, Kit kit) {
             return text == null ? CompletableFuture.failedFuture(new IllegalStateException("consumed"))
-                    : CompletableFuture.completedFuture(this);
+                    : CompletableFuture.supplyAsync(() -> this, CompletableFuture.delayedExecutor(9, MILLISECONDS));
         }
         public Body getData() { return this; }
         public java.nio.ByteBuffer asByteBuffer() { return java.nio.ByteBuffer.wrap(text.getBytes()); }
@@ -90,7 +91,9 @@ public class Engine {
             call("/used", null, 200, "");
             call("/cut", "", 200, null);
             call("/rejected", "sent", 0, "");
+            Thread.currentThread().interrupt();
             ScalaCalls.report(suite, "adds", "reportTestSucceeded");
+            if (!Thread.interrupted()) throw new AssertionError();
         }
         if (second) {
             ScalaCalls.report(suite, "reads a \\"b\\"", "reportTestStarting");
@@ -141,6 +144,8 @@ def test_scalatest_windows_hold_the_fixture_and_the_calls_of_one_test(tmp_path: 
 def test_scalatest_command_attaches_an_agent_with_the_asm_of_the_scala_compiler(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    if len(str(tmp_path).split()) > 1:
+        pytest.skip("sbt cannot load an agent from a temporary folder with a space")
     monkeypatch.setenv("COURSIER_CACHE", str(tmp_path / "v1"))
     folder = tmp_path / "run"
     command = ["watch", "--runner", "scalatest", "--in-process", "--out", str(folder)]

@@ -86,11 +86,24 @@ class HelperImports:
 
     _makers = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
     _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+    _frameworks = frozenset({"flask", "apiflask", "fastapi", "starlette", "litestar", "sanic", "quart", "bottle"})
+    _frameworks |= {"aiohttp", "falcon"}
     # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
     _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
     # Python 3.10 has no tomllib, and all versions have to give the same hash.
     _scripts = re.compile(r"^\[(?:project|tool\.poetry)\.scripts\][^\n]*((?:\n(?!\s*\[)[^\n]*)*)", re.MULTILINE)
     _start = re.compile(r"([A-Za-z_][\w./]*?)(?:\.py\b|:[A-Za-z_])")
+    # Only what follows these words starts. An image, a volume or a copied file is no application.
+    _commands = {
+        "Procfile": re.compile(r"^[\w-]+:([^\n]*)", re.MULTILINE),
+        "Dockerfile*": re.compile(r"^[ \t]*(?:CMD|ENTRYPOINT)\b([^\n]*)", re.MULTILINE | re.IGNORECASE),
+        "*compose*.y*ml": re.compile(
+            r"^([ \t]*)(?:command|entrypoint)[ \t]*:([^\n]*(?:\n\1(?:[ \t]+\S|-[ \t])[^\n]*|\n[ \t]*(?=\n))*)",
+            re.MULTILINE,
+        ),
+    }
+    # Other programs also take words such as seed:data.
+    _python = re.compile(r"\b(?:python[\d.]*|uvicorn|gunicorn|hypercorn|daphne|granian|waitress|flask|fastapi|uwsgi)\b")
 
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
         """Index the Python files and tell helpers from application code."""
@@ -136,21 +149,70 @@ class HelperImports:
         beside, started = {p.parent for p in self.tests} - {self.root}, self._started()
         own = {p for p in helpers if beside.isdisjoint(p.parents)}
         own -= {p for p in own if self._stand_in.search(p.relative_to(self.root).as_posix().lower())}
-        return {p for p in own if p in started or self._makes(p.read_bytes())}
+        return {p for p in own if p in started or self._makes(p)}
 
-    def _makes(self, source: bytes) -> bool:
-        if any(name.encode() in source for name in self._makers):
-            with contextlib.suppress(SyntaxError, ValueError, RecursionError):
-                calls = [node.func for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
-                return any(ast.unparse(call).endswith(self._makers) for call in calls)
+    def _makes(self, path: Path) -> bool:
+        source = path.read_bytes()
+        if not any(name.encode() in source for name in self._makers):
+            return False
+        with contextlib.suppress(SyntaxError, ValueError, RecursionError):
+            nodes = list(ast.walk(ast.parse(source)))
+            origins = self._origins(path, nodes)
+            for node in nodes:
+                if isinstance(node, ast.ClassDef):
+                    built = any(self._is_maker(base, origins) for base in node.bases)
+                    own = node.name in origins or node.name in self._makers
+                    origins[node.name] = "flask" if built and not own else ""
+            return any(isinstance(node, ast.Call) and self._is_maker(node.func, origins) for node in nodes)
         return False
 
+    def _origins(self, path: Path, nodes: list[ast.AST]) -> dict[str, str]:
+        """Read which package each name in a file comes from.
+
+        Returns:
+            The package per name. It is empty for a name from this project and for one that the file binds itself.
+        """
+        origins = dict[str, str]()
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                found = [(alias.asname or alias.name.partition(".")[0], alias.name) for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                found = [(alias.asname or alias.name, "." * node.level + (node.module or "")) for alias in node.names]
+            else:
+                continue
+            for name, module in found:
+                package = module.partition(".")[0]
+                if self._find(path, (module, package), 0, code=False):
+                    package = ""
+                origins[name] = package if origins.get(name, package) == package else ""
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                origins[node.name] = ""
+            elif isinstance(node, ast.arg):
+                origins[node.arg] = ""
+            elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                origins[node.id] = ""
+        return origins
+
+    def _is_maker(self, called: ast.expr, origins: dict[str, str]) -> bool:
+        # A class with another name, such as Payments(Flask), can stand in for a service, so it counts as a helper.
+        name = ast.unparse(called)
+        return name.endswith(self._makers) and origins.get(name.partition(".")[0]) in self._frameworks
+
     def _started(self) -> set[Path]:
-        files = [p for n in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(n) if p.is_file()]
-        texts = [p.read_text("utf-8", "replace") for p in files if not self._stand_in.search(p.name.lower())]
+        starts = list[str]()
+        for pattern, command in self._commands.items():
+            for path in self.root.glob(pattern):
+                if path.is_file() and not self._stand_in.search(path.name.lower()):
+                    text = re.sub(r"(?m)^[ \t]*#[^\n]*\n?|[ \t]#[^\n]*", "", path.read_text("utf-8", "replace"))
+                    text = re.sub(r"\\[ \t]*\n", " ", text)
+                    found = [match[match.lastindex or 0] for match in command.finditer(text)]
+                    # A Dockerfile can name the program in ENTRYPOINT and the file in CMD.
+                    found = [" ".join(found)] if pattern == "Dockerfile*" else found
+                    starts += [start for start in found if self._python.search(start)]
         if (config := self.root / "pyproject.toml").is_file():
-            texts += self._scripts.findall(config.read_text("utf-8", "replace"))
-        names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
+            starts += self._scripts.findall(config.read_text("utf-8", "replace"))
+        names = {name.replace("/", ".") for start in starts for name in self._start.findall(start)}
         return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
 
     def of(self, inputs: set[Path]) -> set[Path]:
@@ -516,6 +578,10 @@ class PytestSources:
 class PlainIds:
     """Keeps the group that xdist before 3.9 adds to an id on its worker out of the recording."""
 
+    def __init__(self) -> None:
+        """Start without groups."""
+        self.found: dict[str, str] = {}
+
     @staticmethod
     def of(item: Any) -> str:
         """Leave out the group, since pytest cannot select an id with it.
@@ -528,11 +594,17 @@ class PlainIds:
         plain = f"{item.parent.nodeid}::{item.name}"
         return plain if item.nodeid.startswith(f"{plain}@") else item.nodeid
 
-    def pytest_runtestloop(self, session: Any) -> None:
-        """Rename the tests after xdist has shared out the groups and before the first test."""
-        for item in getattr(session, "items", []):
-            if (plain := self.of(item)) != item.nodeid:
-                item._nodeid = plain
+    def learn(self, items: list[Any]) -> None:
+        """Note the ids with a group. An item hashes by its id, so a project loses an item that is renamed."""
+        self.found = {item.nodeid: plain for item in items if (plain := self.of(item)) != item.nodeid}
+
+    def name(self, nodeid: str) -> str:
+        """Look up an id that pytest reports.
+
+        Returns:
+            The id without the group.
+        """
+        return self.found.get(nodeid, nodeid)
 
 
 def sources(items: list[Any]) -> dict[str, str | None]:
@@ -798,7 +870,7 @@ class WorkerLog:
             self.status.finish()
 
 
-class MarkWriter(PlainIds):
+class MarkWriter:
     """Writes one line per test: its id, its start and end on this machine's clock and its outcome."""
 
     def __init__(self, path: str, worker: str | None = None, opened: dict[str, str] | None = None) -> None:
@@ -814,6 +886,7 @@ class MarkWriter(PlainIds):
         self._running: dict[str, TestWindow] = {}
         self._remaining: set[str] = set()
         self._before: list[str] = []
+        self._ids = PlainIds()
 
         # Pytest-rerunfailures starts and ends every attempt, and only the last one gets a row.
         self._retried: set[str] = set()
@@ -825,36 +898,40 @@ class MarkWriter(PlainIds):
 
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
-        self._remaining = {self.of(item) for item in session.items}
+        self._ids.learn(session.items)
+        self._remaining = {self._ids.name(item.nodeid) for item in session.items}
         self._sources = sources(session.items) if os.getenv("LESSTESTS_SOURCES") == "1" else {}
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Note the start, before the first fixture of the test is set up."""
-        self._running[nodeid] = TestWindow(nodeid)
+        test = self._ids.name(nodeid)
+        self._running[test] = TestWindow(test)
 
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome of setup, call and teardown."""
-        if mark := self._running.get(report.nodeid):
+        test = self._ids.name(report.nodeid)
+        if mark := self._running.get(test):
             mark.report(report)
             if report.outcome == "rerun":
-                self._sources.pop(report.nodeid, None)
-                self._retried.add(report.nodeid)
+                self._sources.pop(test, None)
+                self._retried.add(test)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
-        self._remaining.discard(nodeid)
-        mark = self._running.pop(nodeid, None)
+        test = self._ids.name(nodeid)
+        self._remaining.discard(test)
+        mark = self._running.pop(test, None)
         if mark is not None and mark.outcome is not None:
             row: dict[str, Any] = {
-                "test": nodeid,
+                "test": test,
                 "start_ns": mark.start_ns,
                 "outcome": mark.outcome,
                 "end_ns": time.time_ns(),
             }
-            if nodeid in self._retried:
+            if test in self._retried:
                 row["retried"] = True
-            if nodeid in self._sources:
-                row["source"] = self._sources[nodeid]
+            if test in self._sources:
+                row["source"] = self._sources[test]
             if fresh := list(self._opened.items())[self._written :]:
                 row["opened"] = dict(fresh)
                 self._written += len(fresh)

@@ -3,12 +3,14 @@ import base64
 import http.client
 import json
 import os
+import shlex
 import ssl
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -145,7 +147,8 @@ def test_an_exchange_that_comes_back_after_the_stop_is_dropped_quietly(api: Addr
 def test_a_watch_names_the_plugin_and_the_marks_file(api: Address, tmp_path: Path) -> None:
     """Requirement: The printed pytest arguments point into the run folder, and the plugin folder holds the plugin."""
     watch = Watch(Address("127.0.0.1", 0), api, tmp_path)
-    assert watch.pytest_arguments == f"-p lesstests_marks --lesstests-marks {tmp_path / 'marks.jsonl'}"
+    marks = shlex.quote(str(tmp_path / "marks.jsonl"))
+    assert watch.pytest_arguments == f"-p lesstests_marks --lesstests-marks {marks}"
     assert (Watch.plugin_folder() / "lesstests_marks.py").is_file()
 
 
@@ -248,6 +251,17 @@ def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
     """Requirement: A run folder the suite never wrote into gives a message, not a trace."""
     with pytest.raises(SystemExit, match="marks plugin"):
         cli.main(["join", "--run", str(tmp_path)])
+
+
+@pytest.mark.parametrize("listener", ["JUnitMarks", "TestNGMarks"])
+def test_join_says_when_a_green_build_never_reached_the_listener(tmp_path: Path, listener: str) -> None:
+    """Requirement: A JUnit 4 build passes without the JUnit Platform, so exit code 0 alone is no recording."""
+    (tmp_path / "build.status").write_text("0\n")
+    with zipfile.ZipFile(tmp_path / "lesstests.jar", "w") as jar:
+        jar.writestr(f"lesstests/{listener}.class", b"")
+    with pytest.raises(SystemExit, match="The build passed, but the listener saw no test") as stop:
+        cli.main(["join", "--run", str(tmp_path)])
+    assert ("junit-vintage-engine" in str(stop.value)) == (listener == "JUnitMarks")
 
 
 def test_watch_parses_bracketed_ipv6() -> None:

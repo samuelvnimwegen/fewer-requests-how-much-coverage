@@ -44,12 +44,16 @@ class Evidence:
         return self.remaining if self.reason == f"unchanged replay: {MISSING}" else self.counts[MISSING]
 
     def record(self, probe: Probe, outcome: str, run: int) -> None:
-        """Split failed groups and keep only failures of single edits."""
+        """Split groups that did not pass and keep only failures of single edits."""
         size = len(probe.changes)
-        if size > 1 and outcome in {"failed", "replay diverged"}:
+        if size > 1 and outcome in {"failed", "replay diverged", STOPPED}:
             middle = size // 2
-            for half in (probe.changes[middle:], probe.changes[:middle]):
-                self.groups.appendleft(Probe(probe.index, half))
+            halves = [
+                Probe(probe.index, half, stopped=outcome == STOPPED)
+                for half in (probe.changes[:middle], probe.changes[middle:])
+            ]
+            groups = [*self.groups, *halves] if outcome == STOPPED else [*halves, *self.groups]
+            self.groups = deque(sorted(groups, key=lambda group: group.turn))
         elif outcome == "failed":
             self.checks.append({"answer": probe.index + 1, "run": run, **probe.changes[0].to_dict()})
         elif outcome == "passed" and size > 1:
@@ -150,7 +154,7 @@ class Looks:
                     continue
                 for index, call in enumerate(calls):
                     row.groups.extend(Probe.groups(index, shapes.operation(call), call))
-                row.groups = deque(sorted(row.groups, key=lambda group: group.late))
+                row.groups = deque(sorted(row.groups, key=lambda group: group.turn))
                 tried += 1
                 for _ in range(2):
                     outcome = self._run(row.test)
@@ -160,13 +164,13 @@ class Looks:
                         break
                 else:
                     ready.append(row)
-            late: deque[Evidence] = deque()
-            while (ready or late) and (limit is None or self.runner.runs < limit):
-                row = (ready or late).popleft()
+            turns: list[deque[Evidence]] = [ready, deque(), deque()]
+            while any(turns) and (limit is None or self.runner.runs < limit):
+                row = next(turn for turn in turns if turn).popleft()
                 probe = row.groups.popleft()
                 row.record(probe, self._run(row.test, probe), self.runner.runs)
                 if row.groups:
-                    (late if row.groups[0].late else ready).append(row)
+                    turns[row.groups[0].turn].append(row)
 
         return self._write(out, digest, rows, time.monotonic() - start)
 
@@ -234,8 +238,20 @@ class Looks:
                 f"See the logs in {self.runner.folder}."
             )
             doc.text(warning)
-        if not astray and (excluded["run limit"] or any(row.remaining and not row.reason for row in rows)):
-            doc.text("Raise --max-runs and use a new output folder to try more changes.")
+        limited = [row for row in rows if row.reason in {"", "run limit"}]
+        if not astray and any(row.reason or row.remaining for row in limited):
+            left = sum(row.remaining for row in limited)
+            line = (
+                f"The limit of {self.runner.max_runs} runs was reached before {self._changes(left)} "
+                f"{'was' if left == 1 else 'were'} tried alone."
+            )
+            if hidden := sum(len(group.changes) for row in limited for group in row.groups if group.stopped):
+                line += (
+                    f" {hidden} of them {'was' if hidden == 1 else 'were'} in a group that ended in an error or skip."
+                )
+            line += " Raise --max-runs and use a new output folder to try more changes."
+            print(line)
+            doc.text(line)
         if any(row.checks for row in rows):
             doc.text("Use reduce with --looks pointing to this looks.json to keep the observed checks.")
         doc.text("Setup or parsing can also fail. Passing groups may hide checks. An untried change tells us nothing.")

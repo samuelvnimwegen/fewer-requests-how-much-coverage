@@ -33,6 +33,41 @@ def test_join_warns_only_for_a_missing_jvm_build_result(
     assert ("between JVM test plans" in output.err) is (jvm and code is None)
 
 
+@pytest.mark.parametrize(
+    ("files", "code", "warns"),
+    [
+        ({"pom.xml": "<modules><module>base</module><module>api</module></modules>"}, "1", True),
+        ({"pom.xml": "<modules><module>base</module><module>api</module></modules>"}, "0", False),
+        ({"pom.xml": "<!-- <module>base</module> --><artifactId>api</artifactId>"}, "1", False),
+        ({"settings.gradle.kts": 'include(":base", ":api")', "build.gradle.kts": ""}, "1", True),
+        ({"settings.gradle": "rootProject.name = 'api'", "build.gradle": "test { include '**/Api*' }"}, "1", False),
+        ({"build.sbt": "lazy val api = project"}, "1", False),
+        ({}, "1", True),
+    ],
+)
+def test_join_says_that_a_red_build_can_leave_out_later_modules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    code: str,
+    warns: bool,
+) -> None:
+    """Requirement: Maven and Gradle stop at the first red module, and the marks cannot show what never ran."""
+    monkeypatch.chdir(tmp_path)
+    for name, text in files.items():
+        Path(name).write_text(text)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "lesstests.jar").touch()
+    (run / "build.status").write_text(code)
+    mark = {"test": "BaseTest#math", "start_ns": 10, "end_ns": 20, "outcome": "failed" if code == "1" else "passed"}
+    (run / "marks.jsonl").write_text(json.dumps(mark) + "\n")
+    (run / "exchanges.jsonl").touch()
+    cli.main(["join", "--run", "run"])
+    assert ("later ones may not have run" in capsys.readouterr().err) is warns
+
+
 @pytest.mark.parametrize("code", ["128", "137", "143", "not a code", ""])
 def test_join_refuses_a_stopped_build_before_writing_a_suite(tmp_path: Path, code: str) -> None:
     (tmp_path / "lesstests.jar").touch()
@@ -103,6 +138,50 @@ def test_join_distinguishes_retries_from_other_rows_of_the_same_method(
     head, *calls_saved = [json.loads(line) for line in (tmp_path / "suite.jsonl").read_text().splitlines()]
     assert [call["target"] for call in calls_saved] == ["/1", "/2", "/4", "/5"]
     assert head["unowned"] == 2
+
+
+def test_a_pick_does_not_trust_a_request_of_a_failed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: only the failed attempt of the first test reached /orders, so the pick needs the second test."""
+    monkeypatch.chdir(tmp_path)
+    rows = [("T#flaky", "failed", 0), ("T#stable", "passed", 0), ("T#flaky", "passed", 1), ("T#flaky", "passed", 1)]
+    # Another fork can run the same test once more and starts its count again.
+    rows.append(("T#flaky", "passed", 0))
+    with Path("marks.jsonl").open("w") as marks, Path("exchanges.jsonl").open("w") as calls:
+        for i, (name, outcome, attempt) in enumerate(rows):
+            mark = {"test": name, "row": "data", "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark | ({"attempt": attempt} if attempt else {})), file=marks)
+            for j, target in enumerate(["/orders"] * (i < 2) + ["/pets"] * (name == "T#flaky")):
+                call = {"ns": i * 10 + 1 + j, "method": "GET", "target": target, "status": 200, "answer_body": ""}
+                print(json.dumps(call), file=calls)
+    cli.main(["join", "--run", "."])
+    cli.main(["reduce", "--recording", "suite.jsonl", "--out", "pick"])
+    assert Path("pick/cover.txt").read_text().split() == ["T#flaky", "T#stable"]
+    assert "3 from earlier attempts" in capsys.readouterr().out
+    assert SuiteJoin.read(Path("marks.jsonl")).again == ["T#flaky"]
+
+
+@pytest.mark.parametrize("clean_first", [False, True])
+def test_an_attempt_in_one_jvm_does_not_replace_the_test_in_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], clean_first: bool
+) -> None:
+    """Requirement: a class that runs in two builds keeps the requests of both, also if one of them runs it again."""
+    monkeypatch.chdir(tmp_path)
+    flaky = [("T#pets", "failed", 0, "a", ["/v1", "/pets"]), ("T#pets", "passed", 1, "a", ["/v1", "/pets"])]
+    clean = [("T#pets", "passed", 0, "b", ["/v2", "/pets"])]
+    rows = [*(clean + flaky if clean_first else flaky + clean), ("U#all", "passed", 0, "a", ["/v1", "/pets", "/u"])]
+    with Path("marks.jsonl").open("w") as marks, Path("exchanges.jsonl").open("w") as calls:
+        for i, (name, outcome, attempt, jvm, targets) in enumerate(rows):
+            mark = {"test": name, "row": "data", "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark | {"jvm": jvm} | ({"attempt": attempt} if attempt else {})), file=marks)
+            for j, target in enumerate(targets):
+                call = {"ns": i * 10 + 1 + j, "method": "GET", "target": target, "status": 200, "answer_body": ""}
+                print(json.dumps(call), file=calls)
+    cli.main(["join", "--run", "."])
+    cli.main(["reduce", "--recording", "suite.jsonl", "--out", "pick"])
+    assert Path("pick/cover.txt").read_text().split() == ["T#pets", "U#all"]
+    assert "2 from earlier attempts" in capsys.readouterr().out
 
 
 def test_old_jvm_marks_warn_once_and_keep_all_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

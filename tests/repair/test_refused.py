@@ -1,6 +1,8 @@
 """A run that cannot be used says nothing about a missing test, so repair must not search after it."""
 
 import argparse
+import json
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,6 +14,7 @@ from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
 from lesstests.repair.runner import REFUSED, CommandRunner, JUnitIds, PytestIds, RunStoppedError, refuse
+from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.suite.elixir import PhoenixTests
 from lesstests.suite.go import GoTests
 from lesstests.suite.php import PhpTests
@@ -21,7 +24,6 @@ from lesstests.suite.rust import RustTests
 from lesstests.suite.watch import MARKS, Watch
 
 ORDER = [f"t.py::a{number}" for number in range(6)] + ["t.py::setup", "t.py::kept"]
-RUN = f"{sys.executable} {{script}} {{{{file}}}} {{{{report}}}}"
 # A short list fails as with a coverage limit. The whole list passes, so a search would find a way out.
 LIMIT = "\nif len(tests) < 5: print('Coverage is 41%'); sys.exit(1)\n"
 
@@ -37,7 +39,7 @@ def _script(folder: Path, before: str = "", after: str = "") -> str:
     head = "import os, sys\nfrom pathlib import Path\ntests = Path(sys.argv[1]).read_text().split()\n"
     tail = FAKE_RUNNER.replace('sys.exit(1 if "<failure/>" in "".join(cases) else 0)', "")
     (folder / "run.py").write_text(head + before + tail + after)
-    return RUN.format(script=folder / "run.py")
+    return f"{shlex.join([sys.executable, str(folder / 'run.py')])} {{file}} {{report}}"
 
 
 @pytest.mark.parametrize(
@@ -66,11 +68,75 @@ def test_a_command_that_does_not_exist_stops_repair(tmp_path: Path) -> None:
     assert len(list((tmp_path / "out/runs").iterdir())) == 2
 
 
-def test_one_refused_run_can_be_bad_luck(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    once = f"flag = Path({str(tmp_path / 'flag')!r})\nif not flag.exists(): flag.touch(); sys.exit({REFUSED})\n"
-    _repair(tmp_path, _script(tmp_path, once))
-    assert "green in every run" in capsys.readouterr().out
+@pytest.mark.parametrize(
+    ("before", "after", "code", "reason"),
+    [
+        (f"print('x.py: error: Tests overlap.'); sys.exit({REFUSED})", "", REFUSED, "x.py: error: Tests overlap."),
+        ("sys.exit(4)", "", 4, "Pytest exited with code 4 (command line usage error)."),
+        (
+            "",
+            "sys.exit(3)",
+            3,
+            "The command ended with code 3 although all requested tests passed. "
+            "If a coverage limit caused this, turn it off for this command.",
+        ),
+    ],
+)
+def test_one_refused_run_can_be_bad_luck(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], before: str, after: str, code: int, reason: str
+) -> None:
+    """Requirement: The list can be fine, but nobody may think that every run was green."""
+    flag = f"\nflag = Path({str(tmp_path / 'flag')!r})\n"
+    first = f"{flag}if not flag.exists(): flag.touch(); "
+    _repair(tmp_path, _script(tmp_path, before and f"{first}{before}\n", after and f"{first}{after}\n"))
+    output, errors = capsys.readouterr()
+    line = f"Run 1 did not count, exit code {code}. {reason} See {tmp_path / 'out/runs/run-001/output.txt'}."
+    assert errors.splitlines() == [line]
+    assert "The repaired list has 1 tests and is green in 2 of 3 runs, 1 run did not count." in output
+    summary = json.loads((tmp_path / "out/repair.json").read_text())
+    assert (summary["green"], summary["final_runs"], summary["final_runs_not_counted"]) == (True, [[], []], [line])
     assert (tmp_path / "out/repaired.txt").read_text() == "t.py::kept\n"
+
+
+def test_a_refused_run_of_an_earlier_list_does_not_count_for_the_final_one(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: The verdict is about the runs of the repaired list only."""
+    once = f"flag = Path({str(tmp_path / 'flag')!r})\nif not flag.exists(): flag.touch(); sys.exit({REFUSED})\n"
+    _repair(tmp_path, _script(tmp_path, once + "if 't.py::setup' not in tests: os._exit(1)\n"))
+    output, errors = capsys.readouterr()
+    assert errors.count("Run 1 did not count") == 1
+    assert "The repaired list has 2 tests and is green in every run." in output
+    assert json.loads((tmp_path / "out/repair.json").read_text())["final_runs_not_counted"] == []
+
+
+def test_a_second_refused_run_is_only_in_the_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit, match="Tests overlap"):
+        _repair(tmp_path, _script(tmp_path, f"print('Tests overlap.'); sys.exit({REFUSED})\n"))
+    assert capsys.readouterr().err.count("did not count") == 1
+
+
+@pytest.mark.parametrize(
+    ("first", "reason"),
+    [
+        ("exit 1", "The build ended before any test ran."),
+        ("{write}; exit 1", "The build failed outside the tests or ran tests that are not in the list."),
+    ],
+)
+def test_a_jvm_build_that_fails_once_shows_in_the_result(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], first: str, reason: str
+) -> None:
+    """Requirement: A build that sometimes fails after its tests never stays hidden."""
+    row = json.dumps({"test": "A#a", "outcome": "passed", "start_ns": 1, "end_ns": 2})
+    write = f"echo '{row}' > {{reports}}/{MARKS}"
+    flag = shlex.quote(str(tmp_path / "flag"))
+    command = f"[ -e {flag} ] || {{{{ touch {flag}; {first.format(write=write)}; }}}}; {write}"
+    runner = MarkedRunner(command.replace("{{", "{").replace("}}", "}"), tmp_path / "runs", JUnitIds())
+    study = AloneStudy(["A#a"], ["A#a"], Scope(), runner.trial, not_counted=runner.not_counted)
+    verdict = RepairReport(study.repair(tmp_path / "out")).markdown()
+    assert "green in 2 of 3 runs, 1 run did not count." in verdict
+    line = f"Run 1 did not count, exit code 1. {reason} See {tmp_path / 'runs/run-001/output.txt'}."
+    assert capsys.readouterr().err.splitlines() == [line]
 
 
 def test_the_run_limit_also_counts_the_repeat(tmp_path: Path) -> None:

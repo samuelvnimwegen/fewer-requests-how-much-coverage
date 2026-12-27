@@ -295,6 +295,9 @@ for (const test of tests.slice(0, 2)) {
     }
   }
 }
+if (process.argv.includes("cleanup")) {
+  env.handleTestEvent({ name: "hook_failure", hook: { type: "afterAll", parent: rootDescribeBlock } }, {});
+}
 emit("run_describe_finish");
 emit("run_finish");
 """)
@@ -308,6 +311,10 @@ emit("run_finish");
     runner.retried = [test]
     assert runner([test]) == set()
     assert "needed a retry, as in the full run" in capsys.readouterr().err
+
+    # A cleanup that fails belongs to the last test that ran.
+    runner.command += " cleanup"
+    assert runner([test]) == {test}
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 
@@ -883,13 +890,25 @@ def test_node_part_keeps_all_output_when_it_leaves_an_open_connection(node: str,
     assert output.count(b"x") >= 3_000_000 and b"END" in output and output.count(b"y") >= 3_000_000
 
 
-def test_node_part_of_a_broken_file_ends_with_an_open_connection(node: str, tmp_path: Path) -> None:
-    command = _node_test(node)
-    (tmp_path / "api.cjs").write_text(OPEN_CONNECTION % ("", "") + 'throw Error("broken file");')
+@pytest.mark.parametrize(
+    "mode",
+    ["--file pick", "--file pick --report report.xml", "--marks marks", "--in-process run"],
+    ids=["part", "report", "marks", "in process"],
+)
+def test_node_ends_a_file_that_breaks_while_it_loads(node: str, tmp_path: Path, mode: str) -> None:
+    """Requirement: Node does not wait for a server or a timer here, and the whole error arrives."""
+    broken = 'setInterval(() => {}, 1000); throw Error("broken file ".repeat(30000) + "END");'
+    (tmp_path / "api.cjs").write_text(OPEN_CONNECTION % ("", "") + broken)
     (tmp_path / "pick").write_text("node#api.cjs/open@1")
-    run = [*command, "--file", "pick", "--report", "report.xml", "--", "api.cjs"]
-    assert subprocess.run(run, cwd=tmp_path, timeout=20).returncode == 1
+    run = f"{shlex.join(_node_test(node))} {mode} -- api.cjs"
+
+    # The reader is late, so the pipe is full when Node wants to leave.
+    subprocess.run(f"({run}; echo $? > code) 2>&1 | (sleep 1; cat) > output", shell=True, cwd=tmp_path, timeout=20)
+    assert (tmp_path / "code").read_text() == "1\n"
+    output = (tmp_path / "output").read_text()
+    assert "broken file END" in output and "Node test worker failed" in output
     assert not (tmp_path / "report.xml").exists()
+    assert {path.read_text() for path in tmp_path.rglob("*.status")} <= {"started\n"}
 
 
 LATE_WORK = """

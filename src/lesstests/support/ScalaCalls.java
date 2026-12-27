@@ -100,11 +100,16 @@ public final class ScalaCalls {
             }
             method.setAccessible(true);
             CompletionStage<?> strict = (CompletionStage<?>) method.invoke(entity, 1000L, materializer);
-            Object data = SpringCalls.get(strict.toCompletableFuture().get(2, TimeUnit.SECONDS), "getData");
-            ByteBuffer buffer = (ByteBuffer) SpringCalls.get(data, "asByteBuffer");
-            byte[] bytes = new byte[buffer.remaining()];
-            buffer.get(bytes);
-            return SpringCalls.body(bytes);
+            try {
+                Object data = SpringCalls.get(strict.toCompletableFuture().get(2, TimeUnit.SECONDS), "getData");
+                ByteBuffer buffer = (ByteBuffer) SpringCalls.get(data, "asByteBuffer");
+                byte[] bytes = new byte[buffer.remaining()];
+                buffer.get(bytes);
+                return SpringCalls.body(bytes);
+            } catch (InterruptedException late) {
+                Thread.currentThread().interrupt();
+                throw new TimeoutException();
+            }
         }
         throw new NoSuchMethodException("toStrict");
     }

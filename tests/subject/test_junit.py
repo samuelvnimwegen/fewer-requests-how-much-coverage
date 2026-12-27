@@ -69,14 +69,14 @@ def test_a_gradle_copy_leaves_build_output_out_and_reads_what_the_init_script_wr
 
 
 def test_helpers_get_compiled_with_the_toolchains_javac_and_go_first_on_the_classpath(tmp_path: Path) -> None:
-    javac = '#!/bin/sh\necho "$@" > "$(dirname "$0")/javac-args.txt"\n'
+    javac = '#!/bin/sh\nprintf "%s\\n" "$@" > "$(dirname "$0")/javac-args.txt"\n'
     source = _gradle_source(tmp_path, javac)
     helper = tmp_path / "LesstestsJUnit.java"
     helper.write_text("class LesstestsJUnit {}")
     project = GradleProject(source, tmp_path / "copy", ":integration-tests", helpers=(helper,))
     project.prepare()
 
-    arguments = (tmp_path / "jdk" / "bin" / "javac-args.txt").read_text().split()
+    arguments = (tmp_path / "jdk" / "bin" / "javac-args.txt").read_text().splitlines()
     assert arguments == ["-d", str(project.workdir / "lesstests-classes"), "-cp", "a.jar:b.jar", str(helper)]
     assert project.classpath == f"{project.workdir / 'lesstests-classes'}{os.pathsep}a.jar:b.jar"
 

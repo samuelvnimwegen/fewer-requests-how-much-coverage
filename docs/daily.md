@@ -258,7 +258,7 @@ jobs:
           PY
           if lesstests daily --check "$plan"
           then
-            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily "$plan"
+            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily="$plan"
           else
             code=$?
             if [ "$code" -ne 1 ]
@@ -269,6 +269,9 @@ jobs:
             python -m pytest tests
           fi
 ```
+
+The plan is outside the project here, so keep the `=` before its path. With a space, pytest can take another
+folder as the root of the project, and then every test runs.
 
 Wait for the first successful night before requiring the small job. A missing
 or expired artifact stops the job. The 48 hour limit is an example policy
@@ -346,7 +349,8 @@ listener using the local jars or `--classpath`. It filters exact `Class#method`
 ids at discovery. New and renamed methods run. The build must report a passing
 result for each covering method or the command fails. Use serial tests and
 disable retries. JUnit containers such as test factories stay in the run. Use
-Surefire 3 for JUnit. Surefire 2.22.2 ignores the plan, runs every test and reports 0 left out.
+Surefire 3 for JUnit. Surefire 2.22.2 follows the plan only if `junit-platform-launcher` for your JUnit version is a
+test dependency. Without it every test runs and the output says 0 left out.
 
 The listener hashes the compiled test class. This works for
 Java and Kotlin without guessing the source path. A change to that class, or to a class nested in it,
@@ -381,20 +385,33 @@ helpers import, in any folder of the project, and that no application file impor
 In a test folder an import that depends on running the code adds nothing to this list.
 
 **A file that makes the application** is no helper, also when only tests import it. The same holds for all that it
-imports. Such a file calls `Flask(...)`, `FastAPI(...)` or the like, or a `Procfile`, `Dockerfile`, compose file or
-`[project.scripts]` names it. It still counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper`
-in its path. **Give a helper outside the test folders such a name if it builds a small application for the tests, or
-its changes go unseen.**
+imports. In doubt the file counts as a helper. These files make the application:
+
+* A file that imports `Flask`, `FastAPI` or the like from the framework and calls it.
+* A file that a Python command starts in a `Procfile`, in `CMD` or `ENTRYPOINT` of a `Dockerfile`, or in `command` or
+  `entrypoint` of a compose file.
+* A file that `[project.scripts]` names.
+
+Such a file still counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper` in its path. It also
+counts if it calls the class by another name, such as `Payments(...)` for a class built on `Flask`.
+**Give a helper outside the test folders such a name if it builds a small application for the tests, or its changes go
+unseen. Keep test data out of a file that starts the application, because a change of it goes unseen too.**
 
 **Python files read as data.** If the recorded suite read a Python file of the project this way, or listed a folder below
 `test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. Reads by
 other programs go unseen.
+
+This also happens if the application or a helper does the reading, for example when a test serves the whole `tests`
+folder as static files. An edit of a test file that was served then brings back all tests. Let such a test serve a small
+folder of its own.
 
 ### Limits
 
 Only passing tests with requests and with every recorded item covered can
 be left out, even with a percentage budget. Skipping an earlier test can leave the client or server in a
 different state during the daily run even if every remaining test passes.
+
+A Python file that the suite read as data can bring back every test. See [pytest](#pytest).
 
 Other files, indirect loading and the API can change unseen, and `daily --check` can miss command line settings.
 Run the full suite after such changes. Record again then and periodically, review the new plan and

@@ -534,3 +534,47 @@ def test_a_shared_input_in_a_singular_test_folder_changes_the_digest(tmp_path: P
     (suite / "helper.py").write_text("value = 1")
     after = PytestSources(tmp_path, {case}).digest(case)
     assert before and after and before != after
+
+
+def test_a_plan_of_another_root_folder_names_both_folders_and_a_way_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "shop"
+    (project / "tests").mkdir(parents=True)
+    (project / "tests/test_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    monkeypatch.chdir(project)
+
+    # Pytest takes the folder around both paths as its root, since the project has no settings file.
+    plan = _plan(project).rename(tmp_path / "daily.json")
+    lost = _pytest(project, "tests", "--lesstests-daily", str(plan)).stdout
+    assert (
+        f"None of the 2 tests in the plan is in this run. Pytest uses {tmp_path} as its root folder, "
+        f"but the plan fits {project}. Add --rootdir={project} to the command.\n"
+    ) in lost
+    assert "Record again" not in lost and "2 ran, 0 left out" in lost
+    found = _pytest(project, "tests", "--lesstests-daily", str(plan), f"--rootdir={project}").stdout
+    assert "1 ran, 1 left out, 0 new or changed" in found and "None of the" not in found
+
+
+def test_a_plan_of_the_folder_above_fits_that_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    project = tmp_path / "shop"
+    (project / "tests").mkdir(parents=True)
+    (project / "tests/test_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    monkeypatch.chdir(tmp_path)
+    plan = _plan(tmp_path)
+    (project / "pytest.ini").write_text("[pytest]\n")
+    lost = _pytest(project, "tests", f"--lesstests-daily={plan}").stdout
+    assert f"Pytest uses {project} as its root folder, but the plan fits {tmp_path}. " in lost
+    assert "1 left out" in _pytest(project, "tests", f"--lesstests-daily={plan}", f"--rootdir={tmp_path}").stdout
+
+
+def test_a_run_of_new_tests_only_does_not_blame_a_helper_or_guess_a_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "test_api.py").write_text("def test_owner(): pass\ndef test_copy(): pass\n")
+    plan = _plan(tmp_path)
+    (tmp_path / "test_new.py").write_text("def test_new(): pass\n")
+    output = _pytest(tmp_path, "test_new.py", f"--lesstests-daily={plan}").stdout
+    assert f"None of the 2 tests in the plan is in this run. Pytest uses {tmp_path} as its root folder.\n" in output
+    assert "helper" not in output and "Record again" not in output

@@ -255,7 +255,8 @@ runs any requested repair. It returns 1 even if the launcher hid the failure or
 the repaired list passes. Mocha can return a count of failures. The tool treats
 that as 1 when the recording shows failures. A runner error without a recorded
 failure stops the run without a pick. No requests in passing tests or a final
-list that fails a check also gives 1.
+list that fails a check also gives 1. The [suite wrappers](#suite-wrappers) below
+stop without a pick when a test fails or the runner reports an error.
 
 Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in
@@ -293,7 +294,7 @@ lesstests auto --runner robot --upstream 7701 --url-env API_URL --out run --repa
 lesstests auto --runner behave --upstream 7701 --url-env API_URL --out run --repair -- features
 ```
 
-These wrappers stop on a nonzero recording exit code and return it without a pick.
+All eight wrappers stop on a nonzero recording exit code and return it without a pick.
 On success, `auto` joins the files when needed, writes the pick under `run/pick`
 and uses the same wrapper for each requested check under `run/checked`.
 
@@ -806,10 +807,12 @@ the server. The address given to the tests leads through the proxy.
 3. Each run changes one answer. It tries a status, wrong values, missing fields, empty lists
    and an empty body for nonempty bodies the JSON editor cannot read. A path through an array
    changes all matching elements together. The tool tries groups of fields at one depth and splits
-   failing or diverging groups in half. Only a failure on a single change counts.
+   groups that fail, diverge or end in an XML error or skip in half. Only a failure on a single change counts.
 4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
    order while it can reserve a first change for each. It takes turns among those tests until the
-   budget runs out. Passing groups may hide checks when changes cancel each other out.
+   budget runs out. The parts of a group that ended in an error or skip wait for the other groups. If the
+   budget runs out, the output says how many changes were never tried alone.
+   Passing groups may hide checks when changes cancel each other out.
 5. After all other changes, each `null` gets the text `changed` in its place. This finds a check like
    `body.get("error") is None`. A client that reads a number or a date there can fail for that reason alone.
    The report calls this change `wrong value.null`.
@@ -817,7 +820,7 @@ the server. The address given to the tests leads through the proxy.
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-A change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+A single change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
 The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
 one that does not fit the requested test or the exit code, the command still writes both files. It then
 ends with exit code 1 and says how many changes had no usable report.
@@ -889,6 +892,9 @@ dropped tests that the pick needs. If not, it stops and only the run logs are av
 A test without a result in the report never counts as passed.
 
 Some runs cannot be used and say nothing about a missing test. Repair then runs the list once more.
+It prints the exit code, the reason and the output file, such as `Run 1 did not count, exit code 78.`
+The result names such a run of the final list too, for example `green in 2 of 3 runs, 1 run did not count`.
+The exit code is 0 if the list was green in all `--repeats` runs that count.
 If that run cannot be used either, it stops and prints the reason and the path of `output.txt`.
 
 | What the run shows | What `repair` and `auto` do |
@@ -902,7 +908,7 @@ If that run cannot be used either, it stops and prints the reason and the path o
 
 If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
 the output file. It does not stop the run. A connection, thread or process that stays open can keep a runner waiting
-forever, so set `--timeout` in CI. This happens when the pick leaves out the test or class whose last hook closes it:
+forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job a time limit. This happens when the pick leaves out the test or class whose last hook closes it:
 
 * pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
 * PHPUnit waits for a child process that `popen` started.
@@ -917,13 +923,13 @@ if the suite needs longer. A missing report without a timeout means you should c
 | File in `--out` | What it holds |
 |---|---|
 | `repaired.txt` | The picked list with every added test, in run order |
-| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. After a search for a report, `no_report_without` names the tests it added. |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. `final_runs_not_counted` has a line for each run of the final list that could not be used. After a search for a report, `no_report_without` names the tests it added. |
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
 * `repair` supplies ids in recorded order. If a single report shows another order, it prints one line. Check that your runner respects the order. A different order can break the pick.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
-* A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
+* A test of the list that is missing from the report makes the run count as no result. In the loop that counts as red.
 * If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.
 * If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
 

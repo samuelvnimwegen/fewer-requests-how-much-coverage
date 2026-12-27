@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from lesstests.suite.jvm import SUPPORT
+from lesstests.suite.watch import SuiteJoin
 
 pytestmark = pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
 
@@ -98,6 +99,40 @@ STUBS = {
                 marks.onFinish(null);
             }
         }""",
+    # Surefire 3.6 lists the methods in a dry run and runs a failed one again in a new TestNG run.
+    "lesstests.Again": """
+        import org.testng.*;
+        class Again {
+            static void run(boolean dry, String... tests) {
+                if (dry) System.setProperty("testng.mode.dryrun", "true");
+                else System.clearProperty("testng.mode.dryrun");
+                var marks = new TestNGMarks();
+                marks.onStart(null);
+                for (String test : tests) {
+                    boolean success = dry || !test.startsWith("!");
+                    var method = new ITestNGMethod(test.replaceAll("\\\\W", ""), "test");
+                    var result = new ITestResult(method, success, test.endsWith("?"));
+                    marks.onTestStart(result);
+                    if (success) marks.onTestSuccess(result);
+                    else if (result.wasRetried()) marks.onTestSkipped(result);
+                    else marks.onTestFailure(result);
+                    var hook = new ITestNGMethod("hook", "after");
+                    var cleaned = new ITestResult(hook, !test.endsWith("~"), false);
+                    if (!dry) marks.afterInvocation(new IInvokedMethod(hook), cleaned);
+                }
+                marks.onFinish(null);
+            }
+            static void both(String... tests) {
+                run(true, tests);
+                run(false, tests);
+            }
+            public static void main(String[] args) {
+                both("!rows", "rows", "steady", "!twice", "!hard?", "!hard", "cleanup~");
+                both("cleanup", "rows", "rows", "!twice", "!hard?", "hard");
+                both("twice");
+                run(false, "steady", "rows");
+            }
+        }""",
 }
 
 
@@ -135,6 +170,41 @@ def test_testng_windows_hold_their_hooks_and_a_retry_replaces_its_first_attempt(
     times = [int(line.split()[1]) for line in hooks]
     for row, before, after in ((rows[1], *times[:2]), (rows[2], *times[2:])):
         assert row["start_ns"] <= before < after <= row["end_ns"]
+
+
+def test_testng_numbers_the_attempts_of_a_test_that_surefire_runs_again(classes: Path, tmp_path: Path) -> None:
+    """Requirement: a dry run and an attempt that failed own no requests, and a second pass keeps its own."""
+    path = tmp_path / "marks.jsonl"
+    subprocess.run(
+        ["java", "-cp", classes, "lesstests.Again"], env=dict(os.environ, LESSTESTS_MARKS=str(path)), check=True
+    )
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(row["test"].split("#")[1], row["row"], row["outcome"], row.get("attempt", 0)) for row in rows] == [
+        ("rows", "data", "failed", 0),
+        ("rows", "data", "failed", 0),
+        ("steady", "data", "passed", 0),
+        ("twice", "data", "failed", 0),
+        ("hard", "retry", "skipped", 0),
+        ("hard", "data", "failed", 0),
+        ("cleanup", "data", "failed", 0),
+        ("cleanup", "data", "passed", 1),
+        ("rows", "data", "passed", 1),
+        ("rows", "data", "passed", 1),
+        ("twice", "data", "failed", 1),
+        ("hard", "retry", "skipped", 1),
+        ("hard", "data", "passed", 1),
+        ("twice", "data", "passed", 2),
+        ("steady", "data", "passed", 0),
+        ("rows", "data", "passed", 1),
+    ]
+    assert len({row["jvm"] for row in rows}) == 1
+    subprocess.run(
+        ["java", "-cp", classes, "lesstests.Again"], env=dict(os.environ, LESSTESTS_MARKS=str(path)), check=True
+    )
+    assert len({json.loads(line)["jvm"] for line in path.read_text().splitlines()}) == 2
+    join = SuiteJoin.read(path)
+    names = [test.split("#")[1] for test in join.again]
+    assert names == ["rows", "twice", "hard", "cleanup"]
 
 
 def test_restassured_uses_the_proxy_and_its_certificate_only_when_asked(classes: Path) -> None:

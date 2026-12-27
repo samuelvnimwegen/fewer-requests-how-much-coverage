@@ -1,12 +1,12 @@
 # JavaScript and TypeScript API suites
 
-Use Node 22 and [install lesstests](quick-start.md#install-in-your-project). Install the runner locally.
+Use Node 22.12 or newer and [install lesstests](quick-start.md#install-in-your-project). Install the runner locally.
 For a single pick, follow the recording steps below. For [every push](daily.md#other-runners-and-limits),
 set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
 
 ## Jest and Supertest in one process
 
-Use this block with Jest 29 or 30, the default runner and a fresh app for every run.
+Use this block with Jest 27 to 30, the default runner and a fresh app for every run.
 Change the test path once. Run from the project root with the Python environment active.
 For a persistent database, add [a reset command](commands.md#repair) and reset before daily too.
 
@@ -27,6 +27,8 @@ node "$JS" "$RUNNER" --daily daily.json -- "$API_TEST"
 A failed test stops the chain at the Node command, even when the runner hides its
 exit code. If all tests finished and only tests failed, continue at `lesstests join`.
 The pick uses passing tests with requests. Discard an interrupted run.
+
+For many test files, read how to [keep repair short](#check-the-pick).
 
 Use a new run folder and plan each time. On later pushes, set the three variables and run
 only the last line. To run just the finished list, replace `--daily daily.json` there with `--file checked/repaired.txt`.
@@ -107,8 +109,7 @@ is active only during recording.
 If an upload is locked, used or cut short, the recorder marks it as incomplete.
 This can also happen when the server rejects an upload early. The request still
 counts, but its partial body adds no fields. Every pick keeps the passing test.
-Use a larger budget or `cover` if those tests do not fit. Record again with
-complete bodies before using `looks`.
+Use a larger budget or `cover` if those tests do not fit.
 
 ### Bun test
 
@@ -147,7 +148,7 @@ then calls `context.skip()` before setup for each unwanted test. A pick ending i
 lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
 ```
 
-Use Jest 30 with its default test runner. The helper supplies a Node environment,
+Use Jest 27 to 30 with the default test runner. The helper supplies a Node environment,
 runs in one process by default and limits concurrent tests to one per worker. Leave out custom test
 environments, including per file overrides. Leave out `--outputFile`. The helper uses
 the Jest JSON report to check that each test file produced marks.
@@ -180,7 +181,7 @@ For a separate server, start the proxy instead.
 lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
 ```
 
-Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
+Use Vitest 1 to 5 with the Node environment. The helper supplies a test runner inside
 each worker, disables parallel files by default and limits concurrency to one per worker.
 Select only Node projects. Browser and typecheck projects are unsupported. Named Vitest
 projects add the project name to each id. Record them again before using old picks.
@@ -298,7 +299,9 @@ node "$JS" "$RUNNER" --file checked/repaired.txt
 The last line [runs the finished list](commands.md#run-the-finished-list), also in a CI job.
 
 * To pass runner arguments, append them after `--` to all three Node commands, including the one in `--run`. For example, use `-- tests/api`. Keep the same projects and order for every run. Avoid shuffle, watch mode and options that override the helper.
-* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests are still collected and run in the runner's order.
+* With Jest and Vitest, `--file` loads only the test files that the list names. If a test needs something that another file does while it loads, it turns red and repair brings back a test of that file. Every file loads if a named file is gone, if your Jest config or command has its own `filter`, or if you filter Vitest by line. A daily run also loads every file.
+* If repair takes long in a suite with many files, add `--scope '#([^/]+)/'` to `lesstests repair` with Jest, Vitest, Mocha, `node:test` or Bun. Each trial then runs only the picked tests of one file. The first and last checks still run the whole list. A test that needs a test of another file stays red. Then run repair again without `--scope`.
+* The id holds the runner, file, nested titles and occurrence number or Playwright id. The helper escapes special characters and matches the list exactly. Leave the ids as written. Tests run in the runner's order.
 * Marks include hooks around each test. Shared setup goes to the first test that runs and cleanup to the last. For a retried test, only the last attempt owns requests and sets the outcome. Repair counts it as [red](commands.md#how-repair-works) if the full run did not need the retry. Record again if an older Vitest log combined all attempts in one window. Skipped and pending tests stay out of the pool.
 * Tests with the same title are told apart by their number, so record again after adding or moving one.
 * Wait for all requests in the test or hook that sent them. `join` refuses overlapping test windows on one worker. A request outside all tests, such as a call during collection, stays unowned.
