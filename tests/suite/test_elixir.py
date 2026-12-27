@@ -87,7 +87,7 @@ def fake_mix(monkeypatch: pytest.MonkeyPatch, *, wrong: bool = False) -> list[st
         assert command[:6] == ["elixir", "-r", str(HOOK), "-S", "mix", "test"]
         assert HOOK.is_file() and env["MIX_ENV"] == "test"
         assert command[command.index("--max-cases") + 1] == "1"
-        assert "LessTests.Formatter" in command
+        assert command[command.index("LessTests.Formatter") - 1] == "--formatter"
         assert not check
         ran.append(command[-1])
         selected = Path(env["LESSTESTS_EXPECT"]).read_text("utf-8") if "LESSTESTS_EXPECT" in env else ""
@@ -203,23 +203,29 @@ end
 defmodule Phoenix.ConnTest do
   def original_dispatch(conn, endpoint, _, _, _), do: endpoint.call(conn, endpoint.init([]))
 end
+defmodule Unfetched do
+  defstruct []
+end
 defmodule Endpoint do
   def init(opts), do: opts
   def call(%{request_path: "/raise"}, _), do: raise(ArgumentError, "bug")
   def call(%{request_path: "/throw"}, _), do: throw(:bug)
   def call(%{request_path: "/exit"}, _), do: exit(:refused)
-  def call(_, _), do: %{status: 200, resp_body: "{}"}
+  def call(_, []), do: %{status: 200, resp_body: "{}"}
 end
-send = fn path ->
-  conn = %{adapter: {nil, %{req_body: "{}"}}, body_params: %{}, request_path: path, query_string: "", method: "POST"}
+send = fn path, params, raw, query ->
+  conn = %{
+    adapter: {nil, %{req_body: raw}}, body_params: params, request_path: path, query_string: query, method: "POST"
+  }
   LessTests.dispatch(conn, Endpoint, :post, path, nil)
 end
 tags = %{file: Path.expand("pets_test.exs"), line: 8, module: PetsTest, test: "test fails"}
 LessTests.owner(tags)
-ArgumentError = try do send.("/raise") rescue error -> error.__struct__ end
-:bug = try do send.("/throw") catch :throw, value -> value end
-:refused = try do send.("/exit") catch :exit, value -> value end
-send.("/good")
+ArgumentError = try do send.("/raise", %{}, "", "") rescue error -> error.__struct__ end
+:bug = try do send.("/throw", %{}, "", "") catch :throw, value -> value end
+:refused = try do send.("/exit", %{}, "", "") catch :exit, value -> value end
+send.("/fields", %{name: "Bo"}, "", "page=2&size=1")
+send.("/raw", struct(Unfetched), "name=Bo", "")
 LessTests.write(["passed", LessTests.id(tags)])
 LessTests.write("done")
 """
@@ -236,9 +242,10 @@ def test_an_exception_the_test_catches_is_an_unanswered_request(tmp_path: Path) 
         ("/raise", None),
         ("/throw", None),
         ("/exit", None),
-        ("/good", 200),
+        ("/fields?page=2&size=1", 200),
+        ("/raw", 200),
     ]
-    assert {call.request_body for call in suite.calls} == {b"{}"}
+    assert [call.request_body for call in suite.calls] == [b"{}"] * 3 + [b'{"name":"Bo"}', b"name=Bo"]
 
 
 # Stand ins for Phoenix, compiled to files as a dependency is.
