@@ -61,7 +61,7 @@ def test_too_few_runs_for_the_first_checks_is_refused_at_once(tmp_path: Path) ->
 @pytest.mark.parametrize(
     ("command", "reason"),
     [
-        ("echo started && sleep 10", "timed out after 0.25 seconds"),
+        ("echo started && sleep 10", "timed out after 3 seconds"),
         ("echo started", "no report"),
         ("echo started # {reports}", "no report"),
         ("echo started && touch {reports}/build.log", "no report"),
@@ -71,7 +71,7 @@ def test_stopped_and_missing_reports_explain_the_difference(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], command: str, reason: str
 ) -> None:
     with pytest.raises(SystemExit, match="usable report"):
-        _repair(tmp_path, ["t.py::needs_setup"], command, "--timeout", "0.25", "--repeats", "1")
+        _repair(tmp_path, ["t.py::needs_setup"], command, "--timeout", "3", "--repeats", "1")
     log = (tmp_path / "runs/run-001/output.txt").read_text()
     assert log.startswith("started\n")
     for message in (capsys.readouterr().err, log):
