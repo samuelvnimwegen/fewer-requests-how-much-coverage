@@ -18,7 +18,9 @@ const SETTINGS = {
 
 // Before "from" stands a brace, a star, a comment or a name after import, export or as. Other text is no import.
 const IMPORT = /(?:(?:[}*/]|\b(?:import|export)(?:\s+\w+)?\s+[^\s"'`;(){},]+|\bas\s+[^\s"'`;(){},]+)\s*\bfrom|\bimport)\s*["']([^"'\n]+)["']|\b(?:require|import)\s*\(\s*(["'`])([^"'`\n$]+)\2\s*[,)]/g;
-const COMPUTED = /(?<![.\w$])(?:require|import)\s*\(\s*(?!(["'`])[^"'`\n$]*\1\s*[,)])[^)\s]|\bimport\.meta\.glob|\brequire\.context/;
+
+// The guide asks for a require of LESSTESTS_FETCH in a test helper. That names our own recorder, which no project edits.
+const COMPUTED = /(?<![.\w$])(?:require|import)\s*\(\s*(?!process\.env\.LESSTESTS_FETCH!?\s*\))(?!(["'`])[^"'`\n$]*\1\s*[,)])[^)\s]|\bimport\.meta\.glob|\brequire\.context/;
 const NAME = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 
 const hash = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
