@@ -1,12 +1,12 @@
 # JavaScript and TypeScript API suites
 
-Use Node 22 and [install lesstests](quick-start.md#install-in-your-project). Install the runner locally.
+Use Node 22.12 or newer and [install lesstests](quick-start.md#install-in-your-project). Install the runner locally.
 For a single pick, follow the recording steps below. For [every push](daily.md#other-runners-and-limits),
 set `LESSTESTS_SOURCES=1` on the Node recording command before the first run.
 
 ## Jest and Supertest in one process
 
-Use this block with Jest 29 or 30, the default runner and a fresh app for every run.
+Use this block with Jest 27 to 30, the default runner and a fresh app for every run.
 Change the test path once. Run from the project root with the Python environment active.
 For a persistent database, add [a reset command](commands.md#repair) and reset before daily too.
 
@@ -109,8 +109,7 @@ is active only during recording.
 If an upload is locked, used or cut short, the recorder marks it as incomplete.
 This can also happen when the server rejects an upload early. The request still
 counts, but its partial body adds no fields. Every pick keeps the passing test.
-Use a larger budget or `cover` if those tests do not fit. Record again with
-complete bodies before using `looks`.
+Use a larger budget or `cover` if those tests do not fit.
 
 ### Bun test
 
@@ -149,7 +148,7 @@ then calls `context.skip()` before setup for each unwanted test. A pick ending i
 lesstests watch --listen 7700 --upstream 7701 --out run --runner jest
 ```
 
-Use Jest 30 with its default test runner. The helper supplies a Node environment,
+Use Jest 27 to 30 with the default test runner. The helper supplies a Node environment,
 runs in one process by default and limits concurrent tests to one per worker. Leave out custom test
 environments, including per file overrides. Leave out `--outputFile`. The helper uses
 the Jest JSON report to check that each test file produced marks.
@@ -182,7 +181,7 @@ For a separate server, start the proxy instead.
 lesstests watch --listen 7700 --upstream 7701 --out run --runner vitest
 ```
 
-Use Vitest 4.1 with the Node environment. The helper supplies a test runner inside
+Use Vitest 1 to 5 with the Node environment. The helper supplies a test runner inside
 each worker, disables parallel files by default and limits concurrency to one per worker.
 Select only Node projects. Browser and typecheck projects are unsupported. Named Vitest
 projects add the project name to each id. Record them again before using old picks.

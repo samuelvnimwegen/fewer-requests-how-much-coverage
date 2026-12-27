@@ -255,7 +255,7 @@ jobs:
           PY
           if lesstests daily --check "$plan"
           then
-            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily "$plan"
+            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily="$plan"
           else
             code=$?
             if [ "$code" -ne 1 ]
@@ -266,6 +266,9 @@ jobs:
             python -m pytest tests
           fi
 ```
+
+The plan is outside the project here, so keep the `=` before its path. With a space, pytest can take another
+folder as the root of the project, and then every test runs.
 
 Wait for the first successful night before requiring the small job. A missing
 or expired artifact stops the job. The 48 hour limit is an example policy

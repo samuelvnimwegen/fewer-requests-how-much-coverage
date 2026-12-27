@@ -96,7 +96,7 @@ has its own [quick start](https://github.com/samuelvnimwegen/fewer-requests-how-
 ## What the tool does not see
 
 A pick can miss faults that the full suite finds, including faults in response
-headers. On one project in our tests, random lists of the same size found more
+headers. On some projects in our tests, random lists of the same size found more
 planted faults on average than the pick. Run the full suite now and then,
 for example every night or before a release.
 

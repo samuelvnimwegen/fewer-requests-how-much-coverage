@@ -38,7 +38,7 @@ flowchart LR
 
 ## What to install
 
-* Python 3.12 with [uv](https://docs.astral.sh/uv/)
+* Python 3.12 or newer with [uv](https://docs.astral.sh/uv/)
 * Java 21 and Maven
 * Docker
 * Java 25, only for Fineract
