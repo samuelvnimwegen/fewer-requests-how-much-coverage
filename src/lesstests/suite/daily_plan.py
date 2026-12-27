@@ -150,4 +150,10 @@ class DailyPlan:
             f"({len(lost) / max(total, 1):.0%}) planned omissions lost, "
             f"{restored} ({restored / max(total, 1):.0%}) affected by edits. {verdict}"
         )
+        if modules:
+            for line in JvmFiles.reasons(edited, "would run"):
+                print(line)
+        elif edited:
+            others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""
+            print(f"All tests would run, since {edited[0]}{others} changed or cannot be followed.")
         return stale
