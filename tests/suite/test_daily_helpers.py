@@ -196,3 +196,38 @@ def test_the_scan_and_the_parser_agree(tmp_path: Path, source: str) -> None:
 def test_the_parser_decides_unclear_files(source: str) -> None:
     """Requirement: Python 2, templates, loaders and other letters go to the parser."""
     assert HelperImports.statements(source.encode()) is None
+
+
+def _linked(root: Path, links: dict[str, str]) -> None:
+    for name, target in links.items():
+        (root / name).unlink(missing_ok=True)
+        (root / name).symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("changed", ["shared/calls.py", "shared/more/pets.json"])
+def test_a_linked_folder_inside_a_test_folder_counts(tmp_path: Path, changed: str) -> None:
+    """Requirement: A helper or data file below a linked folder brings the tests of the test folder back."""
+    test = "from kit.calls import get\nopen('tests/kit/more/pets.json')"
+    _write(tmp_path, {"tests/test_api.py": test, "shared/calls.py": "get = 1", "shared/more/pets.json": "[]"})
+    _linked(tmp_path, {"tests/kit": "../shared"})
+    before = _hash(tmp_path, "tests/test_api.py")
+    assert before is not None
+    _write(tmp_path, {changed: "[1]"})
+    assert _hash(tmp_path, "tests/test_api.py") != before
+
+
+def test_a_link_to_another_known_folder_counts(tmp_path: Path) -> None:
+    """Requirement: A link that moves to a folder that already counts brings the tests back."""
+    _write(tmp_path, {"tests/test_api.py": "", "v1/pets.json": "[1]", "v2/pets.json": "[2]"})
+    _linked(tmp_path, {"tests/a": "../v1", "tests/b": "../v2", "tests/data": "../v1"})
+    before = _hash(tmp_path, "tests/test_api.py")
+    _linked(tmp_path, {"tests/data": "../v2"})
+    assert before is not None and _hash(tmp_path, "tests/test_api.py") != before
+
+
+@pytest.mark.parametrize(("target", "known"), [(".", True), ("deep", True), ("..", False)])
+def test_a_link_around_the_test_folder_ends(tmp_path: Path, target: str, known: bool) -> None:
+    """Requirement: A link in a circle ends. A link to a folder around the tests makes them always run."""
+    _write(tmp_path, {"tests/test_api.py": "", "tests/deep/pets.json": "[]"})
+    _linked(tmp_path, {"tests/again": target})
+    assert (_hash(tmp_path, "tests/test_api.py") is not None) == known

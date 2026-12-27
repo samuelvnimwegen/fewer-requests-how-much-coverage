@@ -380,6 +380,32 @@ class PytestSources:
             found.update(new)
         return found
 
+    @staticmethod
+    def _below(folder: Path, digest: Any) -> Iterator[Path]:
+        """List a test folder with the folders that it links to, and add the links to the digest.
+
+        Yields:
+            The files, each target of a link once.
+
+        Raises:
+            ValueError: If a link leads to a folder around the test folder.
+        """
+        seen = set[Path]()
+        for place, folders, files in os.walk(folder, followlinks=True):
+            yield from (Path(place, name) for name in files)
+            folders.sort()
+            for link in [Path(place, name) for name in folders if Path(place, name).is_symlink()]:
+                target = link.resolve()
+                if folder != target and folder.is_relative_to(target):
+                    raise ValueError("Expected a link that does not hold the test folder.")
+                # A link inside installed packages leads to other packages.
+                packages = "node_modules" in link.parts
+                if not packages:
+                    digest.update(f"{link.relative_to(folder)}\0{os.path.relpath(target, folder)}\0".encode())
+                if packages or target in seen or target.is_relative_to(folder):
+                    folders.remove(link.name)
+                seen.add(target)
+
     def _shared(self, folder: Path | None) -> tuple[Any, set[Path], set[Path]]:
         if folder not in self.shared:
             digest = hashlib.sha256(b"lesstests pytest v3\0")
@@ -387,7 +413,7 @@ class PytestSources:
             if folder:
                 if folder.resolve() != folder:
                     raise ValueError("Expected a test folder inside the project.")
-                files = folder.glob("*.py") if folder == self.root else folder.rglob("*")
+                files = folder.glob("*.py") if folder == self.root else self._below(folder, digest)
                 suffixes = {".py", ".json", ".yaml", ".yml", ".csv"}
                 for path in sorted(p for p in files if p.suffix.lower() in suffixes):
                     if path.name != "conftest.py" and not path.is_dir():

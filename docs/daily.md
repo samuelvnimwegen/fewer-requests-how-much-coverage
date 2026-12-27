@@ -336,7 +336,7 @@ different state during the daily run even if every remaining test passes.
 Older pytest plans count all tests as changed. Record again. Each test includes
 the `conftest.py` files pytest loaded from its root down to the test folder.
 In the outermost `test/` or `tests/` folder on that path, helpers and JSON, YAML
-and CSV files count for the whole folder. Files matching pytest's `python_files`
+and CSV files count for the whole folder, also below a linked folder there. Files matching pytest's `python_files`
 count when the test, a fixture or a helper imports them. Star imports and dynamic
 imports can bring back extra tests. Root tests also check Python files at the root.
 If the recorded suite read a project's Python file as data, or listed a folder below `test/` or `tests/`, a change of that
