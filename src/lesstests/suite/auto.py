@@ -14,10 +14,11 @@ from lesstests.repair.runner import CommandRunner
 from lesstests.repair.study import AloneStudy, RepairReport, Scope
 from lesstests.select.selection import Budget, CoverBudget
 from lesstests.suite.display import Display
+from lesstests.suite.jvm_files import JvmFiles
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import NodeSuite, PytestSuite, Suite, WrapperSuite
+from lesstests.suite.runners import JvmSuite, NodeSuite, PytestSuite, Suite, WrapperSuite
 from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin, Watch
 
 
@@ -121,6 +122,8 @@ class AutoRun:
         if failed:
             noun = "test" if failed == 1 else "tests"
             print(f"Suite exited with code {code}. {failed} failed {noun} excluded from the pick.", file=sys.stderr)
+            if isinstance(suite, JvmSuite) and (warning := JvmFiles.stopped_early(Path.cwd(), code)):
+                print(warning, file=sys.stderr)
             code = 1
         if not (
             recording.calls or recording.incomplete_requests or recording.unseen_websockets or recording.mixed_rows

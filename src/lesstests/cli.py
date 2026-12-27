@@ -777,6 +777,7 @@ class JoinCommand:
             ValueError: If the marks or exchanges contain invalid JSON.
         """
         from lesstests.previous import PreviousResults
+        from lesstests.suite.jvm_files import JvmFiles
         from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin
 
         if (args.run / MARKS).exists() or (args.run / EXCHANGES).exists():
@@ -800,6 +801,8 @@ class JoinCommand:
                 )
             elif status.read_bytes().strip() not in (b"0", b"1"):
                 raise SystemExit("The build stopped or build.status is invalid. Record the full suite again.")
+            elif warning := JvmFiles.stopped_early(Path.cwd(), int(status.read_bytes())):
+                print(warning, file=sys.stderr)
         try:
             join = SuiteJoin.read(args.run / MARKS)
             recording, owned = join.write(args.run)
