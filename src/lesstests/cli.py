@@ -2169,7 +2169,7 @@ class RepairCommand:
             retried=self.retried(args.order),
             recorded=self.recorded(args.order),
         )
-        study = AloneStudy(order, kept, scope, runner.trial, args.repeats)
+        study = AloneStudy(order, kept, scope, runner.trial, args.repeats, not_counted=runner.not_counted)
         try:
             summary = study.repair(args.out)
         except KeyboardInterrupt:

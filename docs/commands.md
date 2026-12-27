@@ -889,6 +889,9 @@ dropped tests that the pick needs. If not, it stops and only the run logs are av
 A test without a result in the report never counts as passed.
 
 Some runs cannot be used and say nothing about a missing test. Repair then runs the list once more.
+It prints the exit code, the reason and the output file, such as `Run 1 did not count, exit code 78.`
+The result names such a run of the final list too, for example `green in 2 of 3 runs, 1 run did not count`.
+The exit code is 0 if the list was green in all `--repeats` runs that count.
 If that run cannot be used either, it stops and prints the reason and the path of `output.txt`.
 
 | What the run shows | What `repair` and `auto` do |
@@ -914,7 +917,7 @@ if the suite needs longer. A missing report without a timeout means you should c
 | File in `--out` | What it holds |
 |---|---|
 | `repaired.txt` | The picked list with every added test, in run order |
-| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. After a search for a report, `no_report_without` names the tests it added. |
+| `repair.json` | The red tests, and per red test the candidates, the added tests and the runs it took, plus the red tests of the final runs. `final_runs_not_counted` has a line for each run of the final list that could not be used. After a search for a report, `no_report_without` names the tests it added. |
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.

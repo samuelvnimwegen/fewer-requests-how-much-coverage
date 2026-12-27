@@ -51,6 +51,21 @@ def test_auto_checks_a_real_pick_and_keeps_the_first_run(project: list[str], mon
     assert (run / "exchanges.jsonl").read_bytes() == exchanges
 
 
+def test_auto_does_not_hide_a_refused_run(project: list[str], capfd: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A list that was green only in some of its runs says so."""
+    Path("conftest.py").write_text(
+        "import pathlib, pytest\n"
+        "def pytest_sessionstart():\n"
+        "    with open('starts', 'a') as file: file.write('x')\n"
+        "    if pathlib.Path('starts').read_text() == 'xx': pytest.exit('No server', returncode=4)\n"
+    )
+    cli.main([*project, "--repair", *PYTEST, "test counter.py::test_reset"])
+    output, errors = capfd.readouterr()
+    assert errors.count("did not count") == 1
+    assert "Run 1 did not count, exit code 4. Pytest exited with code 4 (command line usage error). See " in errors
+    assert "green in 2 of 3 runs, 1 run did not count." in output
+
+
 def test_auto_tells_when_a_repair_run_outlasts_the_recording(
     project: list[str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
 ) -> None:

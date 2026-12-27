@@ -245,6 +245,8 @@ class CommandRunner:
     strict: bool = False
     stopped: bool = field(default=False, init=False)
     refused: str = field(default="", init=False)
+    not_counted: list[str] = field(default_factory=list, init=False)
+    _code: int = field(default=0, init=False)
     _usable: bool = field(default=False, init=False)
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
@@ -274,7 +276,7 @@ class CommandRunner:
         """
         red = self(tests)
         if self.refused and not self._usable:
-            red = self(tests)
+            red = self._start(tests)
             if self.refused:
                 reason = f"{self.refused.rstrip('.')}. See {self._log()}"
                 raise RuntimeError(f"The run cannot be used and says nothing about a missing test. {reason}")
@@ -282,17 +284,31 @@ class CommandRunner:
         return red
 
     def __call__(self, tests: list[str]) -> set[str] | None:
-        """Run the tests in the given order, after the reset command when there is one.
+        """Run the tests in the given order, after the reset command when there is one. Name a run that does not count.
 
         Returns:
             The red tests, or None when the run gave no usable report or ran out of time. An empty list has
             no red test and starts nothing, since a runner with no test id would run the whole suite.
+        """
+        red = self._start(tests)
+        if self.refused:
+            line = f"Run {self.runs} did not count, exit code {self._code}. {self.refused.rstrip('.')}."
+            self.not_counted.append(f"{line} See {self._log()}.")
+            print(self.not_counted[-1], file=sys.stderr)
+        return red
+
+    def _start(self, tests: list[str]) -> set[str] | None:
+        """Run the tests without a line about a run that does not count.
+
+        Returns:
+            The red tests or None.
 
         Raises:
             ValueError: If different test ids have the same name in the report.
             OutOfRuns: If the run limit is reached.
             RuntimeError: If the reset command fails, since no later run could be trusted.
         """
+        self.refused = ""
         if not tests:
             return set()
         if self.max_runs is not None and self.runs >= self.max_runs:
@@ -304,7 +320,6 @@ class CommandRunner:
                 raise ValueError(f"The JUnit report cannot distinguish {other!r} from {test!r}. Use unique names.")
         self.runs += 1
         self.stopped = False
-        self.refused = ""
         run = self._log().parent
         run.mkdir(mode=0o700, parents=True, exist_ok=True)
         listed, report = run / "tests.txt", run / "report.xml"
@@ -347,15 +362,17 @@ class CommandRunner:
             if code is None:
                 self._timeout(log, "runner")
                 return None
-            written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
-            if self.explain_missing and not written:
-                self._explain(log, NO_REPORT)
+            self._code = code
         red = self.result(report, tests, code)
         if red is None and code in (126, 127, REFUSED) and not report.is_file():
-            lines = self._log().read_text("utf-8", "replace").removesuffix(f"\n{NO_REPORT}\n").split("\n")
+            lines = self._log().read_text("utf-8", "replace").split("\n")
             self.refused = message(next((line for line in reversed(lines) if line.strip()), f"Exit code {code}"))
         elif red is None and isinstance(self.ids, PytestIds) and code in PYTEST_CODES:
             self.refused = f"Pytest exited with code {code} ({PYTEST_CODES[code]})"
+        written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
+        if self.explain_missing and not written and not self.refused:
+            with self._log().open("a", encoding="utf-8") as log:
+                self._explain(log, NO_REPORT)
         if red is None and self.runs == 1 and self.first_missing:
             self.first_missing(code)
         return red
@@ -404,15 +421,13 @@ class CommandRunner:
                 self._once("The runner used another order than the list, which holds the tests in recorded order.")
         self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
-            self.refused = f"The command ended with code {code} although all requested tests passed"
+            self.refused = (
+                f"The command ended with code {code} although all requested tests passed. "
+                "If a coverage limit caused this, turn it off for this command"
+            )
 
             # More tests can lift a coverage limit, so a search would bring back tests that no test needs.
             self._usable = False
-            print(
-                f"{self.refused}. See {report.parent / 'output.txt'}. "
-                "If a coverage limit caused this, turn it off for this command.",
-                file=sys.stderr,
-            )
             return None
         return red
 
