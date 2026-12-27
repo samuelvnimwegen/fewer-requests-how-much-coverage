@@ -355,6 +355,35 @@ def test_a_name_that_many_files_share_keeps_the_test_in() -> None:
     assert project.edited() == "test/load.js: pets.json"
 
 
+@pytest.mark.parametrize(
+    ("settings", "text"),
+    [
+        (
+            'globalSetup: "./jest/start.js"',
+            "module.exports = async () => { await fetch(`${process.env.URL}/health`); };",
+        ),
+        (
+            "globalSetup: './jest/start.js'",
+            "const path = require('path');\nexport default () => path.join(process.env.TMP);",
+        ),
+        ('testEnvironment: "./jest/start.js"', "class Env { url = `${process.env.HOST}/api`; }\nmodule.exports = Env;"),
+        ('setupFiles: ["./jest/start.js"]', "const server = setup(`${process.env.API}/pets`);\nexport default server;"),
+        ('transform: { "x$": "./jest/start.js" }', "module.exports = { process: x => './data/' + x };"),
+        ('transform: { ts: ["ts-jest", { tsconfig: "<rootDir>/tsconfig.spec.json" }] }', ""),
+    ],
+)
+def test_a_setup_file_is_no_settings_file(tmp_path: Path, settings: str, text: str) -> None:
+    """Requirement: an address that a setup file puts together does not make every run a full run."""
+    (tmp_path / "shop").mkdir()
+    (tmp_path / "tsconfig.base.json").write_text("{}")
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(tmp_path / "shop")
+        files = {"jest/start.js": text, "tsconfig.spec.json": '{"extends": "../tsconfig.base.json"}'}
+        project = Project("jest", {JEST: f"module.exports = {{ {settings} }};", **files})
+        project.plan()
+        assert project.edited() == ""
+
+
 def test_a_new_file_that_replaces_a_folder_counts() -> None:
     """Requirement: Node takes lib.js before lib/index.js, so a new lib.js brings every test back."""
     project = Project("jest", {"test/api.test.js": 'require("./lib");', "test/lib/index.js": "old"})

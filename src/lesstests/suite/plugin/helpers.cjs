@@ -49,7 +49,13 @@ const PLACE = /new\s+URL\s*\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url\s*\)/
 const OUTPUT = new RegExp("\\b(?:cacheDirectory|cacheDir|coverageDirectory|reportsDirectory|outputFile)[\"']?\\s*:\\s*(?:[\\w$.]+" + CALL + "|`[^`]*`|\"[^\"\\n]*\"|'[^'\\n]*')", "g");
 const WORDS = /^(?:package|npm-shrinkwrap|[\w-]+[-.]lock|(?:ts|js)config[\w.-]*|README|CHANGELOG)\.\w+$/i;
 const CONFIGS = /^(?:<rootDir>|\.)?\/?([^${}]*\*[^${}]*\/[^*/${}]+\.(?:[cm]?[jt]s|json))$/;
-const EXPORTED = /\b(?:module\.exports\s*=|export\s+default)\s*(?:\{|\(|(?!function\b|class\b)[\w$]+)/;
+// The files behind these keys run with the tests. They are no settings, although some export an object.
+const HOOKS = new RegExp("\\b(?:globalSetup|globalTeardown|setupFiles\\w*|testEnvironment|environment|transform|moduleNameMapper|resolver|runner|testRunner|testSequencer|snapshot\\w+|reporters?|require|file|alias)[\"']?\\s*:\\s*(?:\\[[^\\]]*\\]|\\{[^{}]*\\}|[\\w$.]+" + CALL + "|[^,\\n]+)", "g");
+const EXPORTED = /\b(?:module\.exports\s*=|export\s+default)\s*(?:([{[]|(?:define|merge)\w+\s*\()|([\w$]+))/;
+const exported = text => {
+  const [, plain, name] = text.match(EXPORTED) || [];
+  return !!plain || !!name && new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}\\s*(?::[^=\\n]+)?=\\s*(?:[{[]|(?:define|merge)\\w+\\s*\\()`).test(text);
+};
 const ADDED = /["'`](?:\.{1,2}\/|<rootDir>)[^"'`\n]*["'`]\s*\+/;
 const REPORT = /(^|\/)(\.[\w-]+|node_modules|dist|build|coverage)(\/|$)|\.(xml|html?|txt|log|css|svg|map)$/;
 const NAME = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
@@ -279,7 +285,9 @@ class Helpers {
 
       // What the settings import is no application. They can also name a setup file, which exports no settings and can import the application.
       if (this.loaded.has(file)) for (const target of imported) this.loaded.add(target);
-      const further = target => this.loaded.has(target) || !this.entry(target) && (SETTING.test(target) || EXPORTED.test(this.code(target).text));
+      const rest = text.replace(HOOKS, "");
+      const further = target => this.loaded.has(target) || !this.entry(target) && !/^[tj]sconfig/.test(path.basename(target)) &&
+        rest.includes(path.basename(target).split(".")[0]) && (SETTING.test(target) || /config|preset|workspace/i.test(path.basename(target)) || exported(this.code(target).text));
       for (const target of [...imported, ...named]) {
         if (this.all.has(target) && !tests.has(target) && !target.endsWith("package.json") && further(target)) this.settings.add(target);
       }
