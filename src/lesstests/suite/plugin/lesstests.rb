@@ -44,9 +44,9 @@ module LessTests
     @start = now
   end
 
-  def self.finish(id, outcome)
+  def self.finish(id, outcome, **more)
     check(@current == id)
-    write("marks", test: id, start_ns: @start, end_ns: now, outcome: outcome)
+    write("marks", test: id, start_ns: @start, end_ns: now, outcome: outcome, **more)
     @current = nil
   end
 
@@ -167,7 +167,10 @@ module LessTests
 
     def self.example_finished(event)
       outcome = event.example.execution_result.status
-      LessTests.finish(@id, outcome == :pending ? "skipped" : outcome.to_s)
+
+      # The rspec-retry gem runs all attempts within one example and keeps the earlier errors here.
+      again = event.example.metadata[:retry_exceptions].to_a.any? ? {retried: true} : {}
+      LessTests.finish(@id, outcome == :pending ? "skipped" : outcome.to_s, **again)
     end
   end
 end

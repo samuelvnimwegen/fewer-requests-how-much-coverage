@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Generator, Iterable, Iterator
+from collections.abc import Callable, Collection, Generator, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
@@ -67,8 +67,8 @@ class JUnitReport:
 
     path: Path
 
-    def write(self, results: Iterable[tuple[str, str]]) -> None:
-        """Write verified JUnit ids and outcomes in the order the runner supplied."""
+    def write(self, results: Iterable[tuple[str, str]], retried: Collection[str] = ()) -> None:
+        """Write verified JUnit ids and outcomes in the order the runner supplied, and which passed on a retry."""
         suite = ET.Element("testsuite")
         ids = JUnitIds()
         for test, outcome in results:
@@ -76,6 +76,8 @@ class JUnitReport:
             case = ET.SubElement(suite, "testcase", classname=owner, name=name)
             if outcome != "passed":
                 ET.SubElement(case, "skipped" if outcome == "skipped" else "failure")
+            elif test in retried:
+                ET.SubElement(case, "flakyFailure")
         with private_file(self.path) as file:
             ET.ElementTree(suite).write(file, encoding="unicode")
 

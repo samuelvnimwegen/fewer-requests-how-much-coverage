@@ -5,6 +5,7 @@ from xml.etree import ElementTree
 
 import pytest
 
+from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite import behave
 from lesstests.suite.behave import BehaveCases
 
@@ -58,13 +59,17 @@ def test_rows_built_during_feature_setup_are_selected_and_runner_is_restored(
     assert row.attrib == {"classname": "behave/features/test.feature", "name": "12"}
 
 
-def test_final_attempt_and_duplicate_locations() -> None:
+def test_final_attempt_and_duplicate_locations(tmp_path: Path) -> None:
     cases = BehaveCases(None, None)
     case = Scenario(13)
     runner = SimpleNamespace(config=None)
     assert cases.attempt(case, runner, lambda *_: True)
     assert not cases.attempt(case, runner, Scenario.run)
-    assert cases.results == {"behave/features/test.feature#13": "passed"}
+    test = "behave/features/test.feature#13"
+    assert cases.results == {test: "passed"}
+    report = JUnitReport(tmp_path / "report.xml")
+    cases.finish(0, report.path)
+    assert report.retried([test], JUnitIds()) == [test]
     with pytest.raises(ValueError, match="Duplicate"):
         cases.attempt(Scenario(13), runner, Scenario.run)
 

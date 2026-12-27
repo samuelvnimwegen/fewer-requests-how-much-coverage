@@ -25,12 +25,15 @@ class SerialCases(ABC):
         if selected is not None and (not selected or len(self.wanted) != len(selected)):
             raise ValueError("Use a nonempty list of unique test ids.")
         self.results: dict[str, str] = {}
+        self.retried: set[str] = set()
         self.error = ""
 
     def mark(self, test: str, event: str) -> None:
         """Remember callback errors even when the runner catches listener exceptions."""
         if event == "start" and test in self.results:
             event = "retry"
+            if self.results[test] == "failed":
+                self.retried.add(test)
         if event in ("passed", "failed", "skipped"):
             self.results[test] = event
         if self.port and not self.error:
@@ -63,7 +66,7 @@ class SerialCases(ABC):
         if bool(code) != ("failed" in self.results.values()):
             raise ValueError("The runner status disagrees with the test outcomes. Check suite hooks and runner errors.")
         if report:
-            JUnitReport(report).write(self.results.items())
+            JUnitReport(report).write(self.results.items(), self.retried)
 
     @classmethod
     def main(cls) -> None:
