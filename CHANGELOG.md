@@ -50,7 +50,7 @@ A new recording can also differ from an old one.
 * `repair` prints a line when a run takes longer than the tests of the recording did, and at least a minute. A connection that stays open can keep a runner waiting forever. With Jest, Mocha and `node:test`, an open server no longer does. For an open client connection, `repair` looks for the test that closes it.
 * `repair` can find a dropped test whose absence makes the whole test process crash. It first tries tests from the same file or class.
 * `repair` prints a line when the runner uses another order than the list and when no `--before` command resets the API.
-* When a time limit, a cancelled CI job or a closed terminal ends `repair`, the test command ends too.
+* When a time limit, a cancelled CI job or a closed terminal ends `repair`, the test command ends too, also right after its start.
 * The table of `repair` stays readable when a test id holds a `|` or a backtick.
 * A `reduce` that stops halfway no longer leaves a short list that `repair` accepts.
 * Logs, recordings, lists and reports are readable only by you.
