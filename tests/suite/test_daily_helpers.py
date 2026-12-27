@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import HelperImports, PytestSources
 
 SHOP = {
     "shop/settings.py": "ROOT_URLCONF = 'shop.urls'",
@@ -143,3 +143,31 @@ def test_a_test_folder_without_such_a_helper_keeps_its_plan(tmp_path: Path) -> N
     assert before == "85ce71b59bf81b7022c67f8506f7dc5c44456bbd75c62b2a00a844a5053e9b24"
     _write(tmp_path, {name: text + "\nchanged = True" for name, text in (*SHOP.items(), ("support/client.py", ""))})
     assert _hash(tmp_path, "tests/test_api.py") == before
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("import a.b as c, d", [(["a.b"], 0), (["d"], 0)]),
+        ("if x: import a; from b import c", [(["a"], 0), (["b", "b.c"], 0)]),
+        ("from . import (  # Why\n    a,\n    b as c,\n)", [(["", ".a", ".b"], 1)]),
+        ("from .. x import y, \\\n    z", [(["x", "x.y", "x.z"], 2)]),
+        ("from a import *", [(["a", "a.*"], 0)]),
+        ("'''\nimport a\n'''\nx = \"import b\"  # import c\nimport d", [(["d"], 0)]),
+        ("x = f\"{y['import a']}\"\nx = r'\\''\nimport b", [(["b"], 0)]),
+        ("def f():\n    yield from a\n    raise A from b\n    import c", [(["c"], 0)]),
+        ("important = importlib = 1", []),
+    ],
+)
+def test_the_scan_reads_what_the_parser_reads(source: str, expected: list[tuple[list[str], int]]) -> None:
+    """Requirement: reading imports without the parser gives the same names."""
+    assert HelperImports.statements(source.encode()) == (expected, False)
+
+
+@pytest.mark.parametrize(
+    "source",
+    ["import_module(name)", "exec(code)", "print 1\nimport a", "import {{ name }}", "import é", "import a\rimport b"],
+)
+def test_the_parser_decides_unclear_files(source: str) -> None:
+    """Requirement: Python 2, templates, loaders and other letters go to the parser."""
+    assert HelperImports.statements(source.encode()) is None
