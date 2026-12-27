@@ -908,6 +908,9 @@ forever, so set `--timeout` in CI. This happens when the pick leaves out the tes
 * PHPUnit waits for a child process that `popen` started.
 * Go waits 60 seconds for a child process that writes to the test output, and then fails. Start and stop it in `TestMain`.
 
+The helpers for Jest, Mocha and `node:test` do not wait for an open server. If the pick leaves a client connection
+open, such as one to a database, the run does not count. Repair then looks for the dropped test that closes it.
+
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 

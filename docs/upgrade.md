@@ -13,6 +13,8 @@ uv pip install --reinstall-package lesstests ./dist/lesstests-*.whl
 lesstests --help
 ```
 
+The tool itself still needs Python 3.12 or newer. If you use its plugin folder in the environment of your suite, Python 3.10 is enough there.
+
 ## 2. Compare the picks
 
 Old logs cannot prove the run finished. Record again and go to step 4 if one of these is true.
@@ -64,7 +66,7 @@ Three counter tests run and one stays out. Run the full suite regularly. A pick 
 | `repair` gives exit code 0 for a red list | Exit code 1 | Use `&&` and read the list only on success |
 | The `--run` command may fail while all tests pass | `repair` runs the list once more and then stops | Turn off coverage limits and similar checks for this command |
 | The `--run` command may also run tests outside the list | `repair` stops and names one | Remove a path or filter that adds tests, such as a path in `addopts` |
-| A pytest or JVM test that passes only on a retry is green in `repair` | It is red, unless the recording shows a retry too | Record again if the test is flaky by itself |
+| A test that passes only on a retry is green in `repair` | It is red with every runner, unless the recording shows a retry too | Record again if the test is flaky by itself |
 | `repair --max-runs` lower than `--repeats` runs once and then stops | It stops before the first run | Use at least the number of `--repeats` |
 | `reduce` gives exit code 0 when no passing test has a request | Exit code 1 | Check the proxy address and the test marks |
 | `--budgets 50 50` or `cover cover` works | Exit code 2 | Name each budget once |
@@ -85,4 +87,8 @@ New recordings of Behave, Karate and RSpec put the title of a test in its id, su
 
 * A `--keep` file with the old ids is refused as `unknown test` after a new recording. Copy the new ids from `order.txt`.
 * A title can hold a `#`. If you use `--scope '^(.*)#'`, change it to `--scope '^([^#]*)#'`.
+* Make each [daily plan](daily.md) again. An older plan misses files that count now, and it can bring back every test.
+* A list for Jest, Mocha or `node:test` that leaves a client connection open, such as one to a database, no longer counts as green. Run `repair` again. It looks for the test that closes the connection, so the list can grow.
+* An old recording with retried JUnit tests can give a larger pick, since it does not say which data row sent a request. Record again, with the rows of a test one after another.
+* With `watch --in-process` and Maven, copy the printed command again. It now keeps the JVM options of your pom.
 * Remove the old `LessTests.cs` and [install it again](dotnet.md) to record .NET clients that a helper builds with its own handlers.
