@@ -554,3 +554,132 @@ def test_an_unknown_class_path_leaves_out_nothing(build: Build, monkeypatch: pyt
     subprocess.run(["java", "-cp", jar, "lesstests.Program", COPY.replace("pets", "shop")], env=env, check=True)
     row = json.loads((build.folder / "marks").read_text())
     assert row["opened"] == {f"jvm/two/{build.two.label}// unreadable": "0" * 64}
+
+
+POM = "<project><build><plugin>{}</plugin></build></project>"
+
+
+def _name(project: Project, name: str, text: str) -> None:
+    """Let the build file name a file and record again."""
+    script = POM.format(f"<file>\n  {name}\n</file>") if not project.gradle else f"test {{ jvmArgs file('{name}') }}"
+    (project.folder / ("build.gradle" if project.gradle else "pom.xml")).write_text(script)
+    path = project.folder / text
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("1")
+    for log in project.folder.glob("recorded.jsonl*"):
+        log.unlink()
+    project.record()
+
+
+@pytest.mark.parametrize(
+    ("name", "file"),
+    [
+        ("config/test.properties", "config/test.properties"),
+        ("testng.xml", "testng.xml"),
+        ("./config/some file", "config/some file"),
+        ("${project.basedir}/fixtures/pets.json", "fixtures/pets.json"),
+        ("$rootDir/.config/pets.json", ".config/pets.json"),
+        ("${projectDir}/fixtures/pets.json", "fixtures/pets.json"),
+        ("src/test/resources/pets.json", "src/test/resources/pets.json"),
+    ],
+)
+def test_a_file_that_the_build_names_counts(
+    project: Project, name: str, file: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: the build can hand a file to the tests, and a plan holds its content."""
+    _name(project, name, file)
+    assert project.daily(monkeypatch, capsys)[0]
+    (project.folder / file).write_text("2")
+    left_out, output = project.daily(monkeypatch, capsys)
+    assert not left_out
+    assert f"run, since build file {file} changed." in output
+    (project.folder / file).unlink()
+    assert not project.daily(monkeypatch, capsys)[0]
+
+
+@pytest.mark.parametrize(
+    ("name", "file"),
+    [
+        ("config", "config/pets.json"),
+        ("${folder}/pets.json", "config/pets.json"),
+        ("config/*.json", "config/pets.json"),
+        ("target/pets.json", "target/pets.json"),
+        ("build/tmp/pets.json", "build/tmp/pets.json"),
+        ("config/gone.json", "config/pets.json"),
+        ("../outside.json", "../outside.json"),
+        ("bad\0name", "config/pets.json"),
+        ("x" * 400, "config/pets.json"),
+    ],
+)
+def test_other_names_in_the_build_add_nothing(
+    project: Project, name: str, file: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a folder, an unknown placeholder, an output and a file outside the project change nothing."""
+    _name(project, name, file)
+    script = "build.gradle" if project.gradle else "pom.xml"
+    opened = DailyPlan(project.folder / "daily.json").opened
+    assert [item for item in opened if "build file" in item] == [f"jvm/{project.label}//build file {script}"]
+    (project.folder / file).write_text("2")
+    assert project.daily(monkeypatch, capsys)[0]
+
+
+def test_an_older_plan_without_the_named_files_leaves_out_nothing(
+    project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a plan from before this rule still loads, but it cannot keep a test out."""
+    _name(project, "config/test.properties", "config/test.properties")
+    path = project.folder / "daily.json"
+    plan = json.loads(path.read_text())
+    plan["opened"] = {name: digest for name, digest in plan["opened"].items() if "test.properties" not in name}
+    path.write_text(DailyPlan.encode(plan))
+    left_out, output = project.daily(monkeypatch, capsys)
+    assert not left_out
+    assert "build file config/test.properties" in output
+
+
+def test_a_name_in_a_parent_counts_for_the_folder_of_each_module(build: Build, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement: Maven and Gradle can look for a name of the parent in the folder of the module."""
+    parent = build.folder / ("settings.gradle" if build.one.gradle else "pom.xml")
+    parent.write_text("subprojects { test { x file('config/a.txt') } }" if build.one.gradle else "<x>config/a.txt</x>")
+    # A Gradle module needs no build file of its own.
+    if build.two.gradle:
+        (build.two.folder / "build.gradle").unlink()
+    (build.two.folder / "src/test/java").mkdir(parents=True)
+    path = build.two.folder / "config/a.txt"
+    path.parent.mkdir()
+    path.write_text("1")
+    build.record()
+    assert not build.back(monkeypatch)
+    path.write_text("2")
+    assert build.back(monkeypatch) == {"shop"}
+
+
+@pytest.mark.parametrize("language", ["java", "kotlin", "groovy"])
+def test_a_data_file_next_to_the_test_sources_counts(
+    build: Build, language: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: no build copies such a file, but a test can read it by its path."""
+    folder = build.one.folder / "src/test" / language / "data"
+    folder.mkdir(parents=True)
+    for name in ("pets.json", "A.java", "A.kt", "A.groovy", ".DS_Store", "pets.json~"):
+        (folder / name).write_text("1")
+    (folder / "gone.json").symlink_to("nowhere.json")
+    (build.folder / "far").mkdir()
+    (build.folder / "far/linked.json").write_text("1")
+    (folder / "far").symlink_to(build.folder / "far")
+    build.record()
+    opened = DailyPlan(build.folder / "daily.json").opened
+    place = f"jvm/one/{build.one.label}//src/test/{language}/data"
+    assert {name for name in opened if "src/test" in name} == {f"{place}/pets.json", f"{place}/far/linked.json"}
+    for name in ("A.java", "A.kt", "A.groovy", ".DS_Store", "pets.json~"):
+        (folder / name).write_text("2")
+    assert not build.back(monkeypatch)
+    for path in (folder / "pets.json", build.folder / "far/linked.json"):
+        path.write_text("2")
+        capsys.readouterr()
+        assert build.back(monkeypatch) == {"pets"}
+        name = "pets.json" if path.parent == folder else "far/linked.json"
+        assert f"src/test/{language}/data/{name} changed" in capsys.readouterr().out
+        path.write_text("1")
+    (folder / "new.csv").write_text("1")
+    assert build.back(monkeypatch) == {"pets"}
