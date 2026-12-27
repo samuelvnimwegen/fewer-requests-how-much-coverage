@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,58 @@ pytestmark = pytest.mark.skipif(not shutil.which("javac") or not shutil.which("j
 ANNOTATION = """package org.junit.{};
 import java.lang.annotation.*;
 @Retention(RetentionPolicy.RUNTIME) public @interface {} {{ {} }}
+"""
+HOST = """
+import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
+import java.util.*;
+import javax.tools.ToolProvider;
+
+class Host {
+    @SuppressWarnings("unchecked")
+    private static Map<String, String> environment() throws Exception {
+        Field view = Class.forName("java.lang.ProcessEnvironment").getDeclaredField("theUnmodifiableEnvironment");
+        view.setAccessible(true);
+        Field map = view.get(null).getClass().getDeclaredField("m");
+        map.setAccessible(true);
+        return (Map<String, String>) map.get(view.get(null));
+    }
+
+    private static void run(String paths, String[] ids) throws Exception {
+        List<URL> urls = new ArrayList<>();
+        for (String path : paths.split(File.pathSeparator)) urls.add(new File(path).toURI().toURL());
+        System.setProperty("java.class.path", paths);
+        // A new loader gives the listener new static fields, as a new process does.
+        try (var loader = new URLClassLoader(urls.toArray(URL[]::new), ClassLoader.getPlatformClassLoader())) {
+            Thread.currentThread().setContextClassLoader(loader);
+            Method main = loader.loadClass("lesstests.Program").getDeclaredMethod("main", String[].class);
+            main.setAccessible(true);
+            main.invoke(null, (Object) ids);
+        }
+    }
+
+    public static void main(String[] none) throws Exception {
+        var lines = new BufferedReader(new InputStreamReader(System.in));
+        for (String line; (line = lines.readLine()) != null;) {
+            String[] job = line.split("\\t", -1);
+            String[] rest = Arrays.copyOfRange(job, 4, job.length);
+            boolean good = true;
+            try {
+                environment().put("LESSTESTS_MARKS", job[1]);
+                environment().put("LESSTESTS_OMIT", job[2]);
+                environment().put("LESSTESTS_SOURCES", "1");
+                if (job[2].isEmpty()) environment().remove("LESSTESTS_OMIT");
+                if (job[0].equals("java")) run(job[3], rest);
+                else good = ToolProvider.getSystemJavaCompiler().run(null, null, null, rest) == 0;
+            } catch (Throwable error) {
+                error.printStackTrace();
+                good = false;
+            }
+            System.out.println(good ? "good" : "bad");
+        }
+    }
+}
 """
 KEPT, COPY, INNER = "pets.ApiTest#kept", "pets.ApiTest#copy", "pets.ApiTest$Inner#copy"
 PROGRAM = """
@@ -56,10 +109,40 @@ SOURCES = {
 }
 
 
+class Jvm:
+    """One Java process that compiles and runs for all tests, since each start takes a second or more."""
+
+    def __init__(self, folder: Path) -> None:
+        (folder / "Host.java").write_text(HOST)
+        opens = [f"--add-opens=java.base/java.{package}=ALL-UNNAMED" for package in ("lang", "util")]
+        self.process = subprocess.Popen(
+            ["java", *opens, folder / "Host.java"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+        )
+
+    def _do(self, *fields: object) -> None:
+        assert self.process.stdin
+        assert self.process.stdout
+        print(*fields, sep="\t", file=self.process.stdin, flush=True)
+        assert self.process.stdout.readline() == "good\n"
+
+    def compile(self, *args: object) -> None:
+        """Run javac."""
+        self._do("javac", "", "", "", *args)
+
+    def run(self, marks: Path, rules: object, paths: list[Path], ids: list[str]) -> None:
+        """Run the listener with its own environment, class path and static fields."""
+        self._do("java", marks, rules, os.pathsep.join(map(str, paths)), *ids)
+
+    def close(self) -> None:
+        """Stop the process."""
+        self.process.communicate()
+
+
 class Project:
     """Compiled test classes in the folders of Maven or Gradle."""
 
-    def __init__(self, folder: Path, gradle: bool, package: str = "pets") -> None:
+    def __init__(self, jvm: Jvm, folder: Path, gradle: bool, package: str = "pets") -> None:
+        self.jvm = jvm
         self.folder, self.gradle, self.package = folder, gradle, package
         self.label = "build/classes/java/test" if gradle else "target/test-classes"
         self.paths = list[Path]()
@@ -79,7 +162,7 @@ class Project:
         for name, body in stubs.items():
             package, _, kind = name.partition("/")
             (folder / f"{kind}.java").write_text(ANNOTATION.format(package, kind, body))
-        subprocess.run(["javac", "-d", self.stubs, folder / "Test.java", folder / "Suite.java"], check=True)
+        self.jvm.compile("-d", self.stubs, folder / "Test.java", folder / "Suite.java")
         (self.resources / "db").mkdir()
         (self.resources / "db/rows.sql").write_text("select 1")
         (self.resources / "application-test.yml").write_text("a: 1")
@@ -93,14 +176,12 @@ class Project:
             text = f"package {self.package};\n" + text.replace("pets.", f"{self.package}.")
             (source / f"{name}.java").write_text(text)
         paths = os.pathsep.join(map(str, [self.stubs, *self.paths]))
-        subprocess.run(["javac", "-cp", paths, "-d", self.classes, *source.glob("*.java")], check=True)
+        self.jvm.compile("-cp", paths, "-d", self.classes, *source.glob("*.java"))
 
-    def run(self, marks: Path, **env: str) -> list[dict]:
+    def run(self, marks: Path, rules: object = "") -> list[dict]:
         """Run three tests in the listener and return its rows."""
-        paths = os.pathsep.join(map(str, [self.tools, self.stubs, self.classes, self.resources, *self.paths]))
-        env = {**os.environ, "LESSTESTS_MARKS": str(marks), "LESSTESTS_SOURCES": "1", **env}
         ids = [test.replace("pets", self.package) for test in (KEPT, COPY, INNER)]
-        subprocess.run(["java", "-cp", paths, "lesstests.Program", *ids], env=env, check=True)
+        self.jvm.run(marks, rules, [self.tools, self.stubs, self.classes, self.resources, *self.paths], ids)
         return [json.loads(line) for line in marks.read_text().splitlines()]
 
     def record(self) -> None:
@@ -124,7 +205,7 @@ class Project:
         (self.folder / "rules").write_text("\n".join(rules) + "\n")
         (self.folder / "daily.jsonl").unlink(missing_ok=True)
         (self.folder / "daily.jsonl.status").unlink(missing_ok=True)
-        rows = self.run(self.folder / "daily.jsonl", LESSTESTS_OMIT=str(self.folder / "rules"))
+        rows = self.run(self.folder / "daily.jsonl", self.folder / "rules")
         left_out = sum(row.get("outcome") == "omitted" for row in rows)
         assert left_out in (0, 2)
         monkeypatch.chdir(self.folder)
@@ -135,12 +216,19 @@ class Project:
         return bool(left_out), output
 
 
+@pytest.fixture(scope="module")
+def jvm(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Jvm]:
+    jvm = Jvm(tmp_path_factory.mktemp("host"))
+    yield jvm
+    jvm.close()
+
+
 @pytest.fixture(scope="module", params=[False, True], ids=["maven", "gradle"])
 def recorded(
-    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, java_harness: JavaHarness
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory, java_harness: JavaHarness, jvm: Jvm
 ) -> Project:
-    """Compile and record once, since every start of a JVM takes a second."""
-    project = Project(tmp_path_factory.mktemp("jvm"), request.param)
+    """Compile and record once."""
+    project = Project(jvm, tmp_path_factory.mktemp("jvm"), request.param)
     project.build(java_harness)
     project.record()
     return project
@@ -149,7 +237,7 @@ def recorded(
 @pytest.fixture
 def project(recorded: Project, tmp_path: Path) -> Project:
     shutil.copytree(recorded.folder, tmp_path, dirs_exist_ok=True)
-    return Project(tmp_path, recorded.gradle)
+    return Project(recorded.jvm, tmp_path, recorded.gradle)
 
 
 def test_the_plan_holds_every_file_that_is_no_other_test(
@@ -229,6 +317,19 @@ def test_every_build_file_of_the_project_counts(
     assert "run, since build file parent/pom.xml changed." in output
 
 
+def test_a_process_of_its_own_gives_the_same_rows(project: Project) -> None:
+    """Requirement: the shared process of these tests stands for the one that Maven or Gradle starts."""
+    marks = project.folder / "own.jsonl"
+    paths = os.pathsep.join(map(str, [project.tools, project.stubs, project.classes, project.resources]))
+    env = {**os.environ, "LESSTESTS_MARKS": str(marks), "LESSTESTS_SOURCES": "1"}
+    subprocess.run(["java", "-cp", paths, "lesstests.Program", KEPT, COPY, INNER], env=env, check=True)
+    shared, own = (
+        [{**json.loads(line), "start_ns": 0, "end_ns": 0} for line in path.read_text().splitlines()]
+        for path in (project.folder / "recorded.jsonl", marks)
+    )
+    assert shared == own
+
+
 def test_a_resource_that_the_build_writes_gets_advice(
     project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -249,7 +350,7 @@ def test_a_change_brings_back_the_tests_of_every_process(
     """Requirement: a build with more modules or forks runs every test and does not stop at the second process."""
     project.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
     assert not project.daily(monkeypatch, capsys)[0]
-    rows = project.run(project.folder / "daily.jsonl", LESSTESTS_OMIT=str(project.folder / "rules"))
+    rows = project.run(project.folder / "daily.jsonl", project.folder / "rules")
     assert [row.get("outcome", "changed") for row in rows] == ["changed", *["passed"] * 3] * 2
 
 
@@ -258,20 +359,21 @@ class Build:
 
     def __init__(self, folder: Path, recorded: Project) -> None:
         self.folder, gradle = folder, recorded.gradle
-        self.one, self.two = Project(folder / "one", gradle), Project(folder / "two", gradle, "shop")
+        self.one = Project(recorded.jvm, folder / "one", gradle)
+        self.two = Project(recorded.jvm, folder / "two", gradle, "shop")
         for module in (self.one, self.two):
             shutil.copytree(recorded.folder, module.folder)
         shutil.rmtree(self.two.classes / "pets")
         self.two.compile({})
         (folder / ("settings.gradle" if gradle else "pom.xml")).write_text("")
 
-    def run(self, name: str, **env: str) -> list[dict]:
+    def run(self, name: str, rules: object = "") -> list[dict]:
         """Run the modules after each other, as Maven and Gradle do."""
         marks = self.folder / name
         for path in (marks, marks.with_name(f"{name}.status")):
             path.unlink(missing_ok=True)
-        self.one.run(marks, **env)
-        return self.two.run(marks, **env)
+        self.one.run(marks, rules)
+        return self.two.run(marks, rules)
 
     def record(self, owner: str = KEPT.replace("pets", "shop")) -> None:
         """Save one plan for both modules. The owner covers the tests that the second one leaves out."""
@@ -292,7 +394,7 @@ class Build:
         rules = ["\t".join(["", *(part for item in plan.opened.items() for part in item)])]
         rules += ["\t".join(f"{t}\t{plan.sources[t]}" for t in [test, *kept]) for test, kept in plan.dropped.items()]
         (self.folder / "rules").write_text("\n".join(rules) + "\n")
-        rows = self.run("daily.jsonl", LESSTESTS_OMIT=str(self.folder / "rules"))
+        rows = self.run("daily.jsonl", self.folder / "rules")
         assert daily._check(self.folder / "daily.jsonl") == 0
         out = {row["test"].partition(".")[0] for row in rows if row.get("outcome") == "omitted"}
         monkeypatch.chdir(self.folder)
@@ -342,7 +444,7 @@ def test_a_covering_test_in_another_module_must_have_passed(build: Build, monkey
     assert not build.back(monkeypatch)
     build.one.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
     assert build.back(monkeypatch) == {"pets", "shop"}
-    build.one.run = lambda marks, **env: []
+    build.one.run = lambda marks, rules="": []
     assert build.back(monkeypatch) == {"pets", "shop"}
 
 
@@ -388,7 +490,7 @@ def test_a_module_with_helpers_as_normal_classes(
         name = "org.junit.jupiter.api.Test" if library == "Test" else library
         source.write_text(f"public class Client {{ @{name} void a() {{}} int size() {{ return {size}; }} }}")
         (main / "users.json").write_text(f"[{size}]")
-        subprocess.run(["javac", "-cp", build.two.stubs, "-d", main, source], check=True)
+        build.two.jvm.compile("-cp", build.two.stubs, "-d", main, source)
 
     compile(1)
     build.two.paths = [main]
