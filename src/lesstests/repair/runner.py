@@ -123,15 +123,19 @@ class JUnitReport:
             return False
 
     @staticmethod
-    def _method(name: str) -> str:
-        """Drop the row from a name.
+    def _method(class_name: str, name: str, known: Collection[tuple[str, str]]) -> tuple[str, str]:
+        """Drop the row from a name that is no test itself.
 
         Surefire writes factory()[1], many(int)[2] and before 3.0 many{int}[2]. TestNG writes many[1](value).
+        Kotlin, Groovy and Spock names can hold braces of their own, so only types at the end are cut there.
 
         Returns:
-            The name of the method.
+            The class name and the name of the method.
         """
-        return re.split(r"[(\[{]", name, maxsplit=1)[0]
+        plain = name.partition("(")[0].partition("[")[0]
+        if (class_name, plain) not in known:
+            plain = re.sub(r"\{[^{}]*\}(\[\d+\])?$", "", name)
+        return class_name, plain
 
     def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
         """List the outcomes per test and per name in the report, in the order of the report.
@@ -144,7 +148,7 @@ class JUnitReport:
         for class_name, name, outcome, flaky in self._cases():
             test = wanted.get((class_name, name))
             if test is None and isinstance(ids, JUnitIds):
-                test = wanted.get((class_name, self._method(name)))
+                test = wanted.get(self._method(class_name, name, wanted))
             if test is not None:
                 found.setdefault(test, {}).setdefault(name, []).extend(["failure", outcome] if flaky else [outcome])
         return found
@@ -175,12 +179,13 @@ class JUnitReport:
         """
         listed = {ids.case(test) for test in tests}
         dropped = {case: test for test in order if (case := ids.case(test)) not in listed}
+        known = listed | dropped.keys()
         ran = set[tuple[str, str]]()
         try:
             for class_name, name, outcome, _ in self._cases():
                 key = class_name, name
-                if isinstance(ids, JUnitIds) and key not in listed and key not in dropped:
-                    key = class_name, self._method(name)
+                if isinstance(ids, JUnitIds) and key not in known:
+                    key = self._method(class_name, name, known)
                 if outcome != "skipped":
                     ran.add(key)
         except (OSError, ET.ParseError):
@@ -206,7 +211,7 @@ class JUnitReport:
                 red = bool(outcome)
                 key = class_name, name
                 if isinstance(ids, JUnitIds) and key not in failed:
-                    key = class_name, self._method(name)
+                    key = self._method(class_name, name, failed)
                 if key in failed:
                     failed[key] = failed[key] or red
                 elif strict or (red and isinstance(ids, JUnitIds) and self.path.is_dir()):
