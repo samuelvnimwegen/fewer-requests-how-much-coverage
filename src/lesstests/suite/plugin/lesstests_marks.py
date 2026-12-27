@@ -209,6 +209,17 @@ class HelperImports:
         found = set[Path]().union(*(self._find(path, tuple(names), level, code=code) for names, level in wanted))
         return self.known.setdefault((path, code), (found, unsure))
 
+    @staticmethod
+    def _blank(text: re.Match[bytes]) -> bytes:
+        """Drop a string or a comment.
+
+        Returns:
+            An empty string, or a sign that no Python 3 code holds if a quote inside an f string ends it too early.
+        """
+        source, start = text.string, text.start()
+        formatted = source[start - 1 : start] in b"fFtT" or source[start - 2 : start].lower() in {b"fr", b"tr"}
+        return b"`" if formatted and text[0].count(b"{") != text[0].count(b"}") else b'""'
+
     @classmethod
     def statements(cls, source: bytes) -> tuple[list[tuple[list[str], int]], bool] | None:
         """Read the import statements without the parser, which takes over ten times as long.
@@ -221,7 +232,9 @@ class HelperImports:
         if any(pattern.search(source) for pattern in cls._unusual):
             return None
         wanted = []
-        code = cls._text.sub(b'""', source).replace(b"\r\n", b"\n").replace(b"\\\n", b" ")
+        code = cls._text.sub(cls._blank, source).replace(b"\r\n", b"\n").replace(b"\\\n", b" ")
+        if re.search(rb"[`']", code) or b'"' in code.replace(b'""', b""):
+            return None
         for module, names in cls._statement.findall(code):
             items = [item.strip() for item in names.strip(b"() \t").replace(b'""', b"").split(b",")]
             aliases = [cls._alias.fullmatch(item) for item in items if item]

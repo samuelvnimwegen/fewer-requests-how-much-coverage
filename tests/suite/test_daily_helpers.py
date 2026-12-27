@@ -166,6 +166,31 @@ def test_the_scan_reads_what_the_parser_reads(source: str, expected: list[tuple[
 
 @pytest.mark.parametrize(
     "source",
+    [
+        'x = f"{y["a"]}"\nimport b',
+        """x = f"{y["'''"]}"\nimport a\nz = f"{y["'''"]}"\nimport b""",
+        """x = "f" + f"{y[{}["'''"]]}"\nimport a\nz = "'''"\nimport b""",
+        "x = f'{y['import a']}'\nimport b",
+        'x = f"{\ny["import a"]}"\nimport b',
+        'x = rf"""{y["""\nimport a\n"""]}"""\nimport b',
+        "x = f'{y:{z}}' + f\"{y['a']}\"\nimport b",
+        'def f():\n    """Use it.\n\n    import a\n    """\n    import b',
+        "'''It's \"\"\" here.\nimport a'''\nimport b",
+        "import a, \\\n    b\nimport \\\n    c\nfrom d \\\n    import e\nfrom \\\r\n    f import g\r\n",
+        "# A path ends with \\\nimport b\nx = 'a \\\nimport c'",
+        "if TYPE_CHECKING:\n    from a import (\n        b,\n    )\n    import c\nelse: b = None",
+        "if TYPE_CHECKING: from a import b\nif typing.TYPE_CHECKING: import c; import d",
+    ],
+)
+def test_the_scan_and_the_parser_agree(tmp_path: Path, source: str) -> None:
+    """Requirement: a wrong scan would leave out a test in silence, so an unclear text goes to the parser."""
+    scan = HelperImports.statements(source.encode())
+    wanted, unsure = HelperImports(tmp_path, set(), [])._parsed(source.encode())
+    assert scan is None or (sorted(scan[0]), scan[1]) == (sorted(wanted), unsure)
+
+
+@pytest.mark.parametrize(
+    "source",
     ["import_module(name)", "exec(code)", "print 1\nimport a", "import {{ name }}", "import é", "import a\rimport b"],
 )
 def test_the_parser_decides_unclear_files(source: str) -> None:
