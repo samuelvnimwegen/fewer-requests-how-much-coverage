@@ -446,3 +446,30 @@ pathlib.Path(sys.argv[2]).write_text(f'<testcase classname="T" name="{test}">{ta
         pick = ["--looks", str(out / "looks.json"), "--out", str(tmp_path / "pick")]
         main(["reduce", "--recording", str(path), *pick])
         assert (tmp_path / "pick/cover.txt").read_text().split() == ["T#a", "T#b"]
+
+
+def test_a_request_without_an_answer_only_leaves_out_its_own_test(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: one lost answer does not stop the check of all other tests."""
+    (tmp_path / "test_api.py").write_text("""
+import json, os, urllib.request
+
+def test_one():
+    with urllib.request.urlopen(os.environ['BASE'] + '/x') as response:
+        assert json.load(response)['b'] == 2
+
+def test_lost():
+    pass
+""")
+    tests = ["test_api.py::test_one", "test_api.py::test_lost"]
+    calls = [Call(tests[0], "GET", "/x", 200, answer_body=b'{"b":2}'), Call(tests[1], "GET", "/slow", None)]
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording(tests, dict.fromkeys(tests, "passed"), calls, unanswered=1).save(path)
+    command = shlex.quote(sys.executable) + " -m pytest -q {tests} --junitxml={report}"
+    options = ["--cwd", str(tmp_path), "--out", str(tmp_path / "out"), "--url-env", "BASE"]
+    main(["looks", "--run", command, "--recording", str(path), *options])
+    rows = json.loads((tmp_path / "out" / "looks.json").read_text())["tests"]
+    assert rows[tests[0]]["checks"]
+    assert rows[tests[1]]["reason"] == "request without an answer"
+    assert "Excluded 1 (request without an answer)." in capsys.readouterr().out

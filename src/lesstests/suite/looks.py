@@ -101,7 +101,8 @@ class Looks:
             raise ValueError("looks cannot replay an incomplete upload.")
         if any(call.status == 101 for call in self.recording.calls):
             raise ValueError("looks cannot replay a WebSocket.")
-        if any(call.status is None for call in self.recording.calls):
+        unanswered = {call.test for call in self.recording.calls if call.status is None}
+        if unanswered and unanswered.issuperset(call.test for call in self.recording.calls):
             raise ValueError("looks cannot replay a request without an answer.")
         if any(call.service for call in self.recording.calls):
             raise ValueError("The looks replay accepts only a single API without named services.")
@@ -121,6 +122,9 @@ class Looks:
             for row in rows:
                 if row.test in self.recording.incomplete_requests:
                     row.reason = "incomplete request"
+                    continue
+                if row.test in unanswered:
+                    row.reason = "request without an answer"
                     continue
                 calls = self.recording.by_test[row.test]
                 if not self.recording.passed(row.test) or not calls:

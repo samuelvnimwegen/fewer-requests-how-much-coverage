@@ -219,7 +219,7 @@ A 502 from the API is an answer. A 502 that the proxy sends because it could
 not reach the API is not. A file made by an older version can hold only a count
 of these calls. Record again to give them items.
 `gaps` gives no credit for a response, even a default one.
-`looks` cannot replay a recording with a request that has no answer.
+`looks` leaves out every test with a request that has no answer and names them in `looks.md`.
 If a test gives up on a call that the API still answers, the row can hold that answer as if the test had read it.
 
 The first four stand in for what RESTCov reads from an API description.
