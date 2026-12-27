@@ -60,6 +60,8 @@ def test_too_few_runs_for_the_first_checks_is_refused_at_once(tmp_path: Path) ->
     [
         ("echo started && sleep 10", "timed out after 0.25 seconds"),
         ("echo started", "no report"),
+        ("echo started # {reports}", "no report"),
+        ("echo started && touch {reports}/build.log", "no report"),
     ],
 )
 def test_stopped_and_missing_reports_explain_the_difference(
@@ -72,6 +74,13 @@ def test_stopped_and_missing_reports_explain_the_difference(
     for message in (capsys.readouterr().err, log):
         assert reason in message
         assert ("--timeout" in message) == ("sleep" in command)
+
+
+def test_a_report_folder_with_a_report_is_not_called_empty(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A broken report is another problem than a runner that wrote none."""
+    with pytest.raises(SystemExit, match="usable report"):
+        _repair(tmp_path, ["t.py::needs_setup"], "echo '<testsuite>' > {reports}/TEST-a.xml", "--repeats", "1")
+    assert "no report" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("mark", ["", "# {file}"])

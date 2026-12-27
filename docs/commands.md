@@ -887,7 +887,7 @@ If that run cannot be used either, it stops and prints the reason and the path o
 |---|---|
 | A wrapper refuses the run, for example because tests overlap (exit code 78) | Stop after one repeat. Once a list has given a result, a refused list is only a failed trial |
 | The command does not exist, or pytest exits with code 4 or 5 | The same |
-| A Maven or Gradle build fails before any test ran | The same |
+| In `auto`, a Maven or Gradle build fails before any test ran. `repair` with your own command cannot see this and treats it as a missing report | The same |
 | All listed tests pass but the command fails, for example on a coverage limit | Stop after one repeat, also later in a search. More tests can lift the coverage, so a search would add tests that no test needs |
 | A listed test has no result, the report is missing or broken, or the time is up | Add dropped tests back. A test can end the process or wait forever because an earlier test is missing |
 | A listed test failed, also in a hook that the runner counts for that test | Repair that test |

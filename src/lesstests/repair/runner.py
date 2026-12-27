@@ -332,7 +332,8 @@ class CommandRunner:
             if code is None:
                 self._timeout(log, "runner")
                 return None
-            if self.explain_missing and not report.exists():
+            written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
+            if self.explain_missing and not written:
                 self._explain(log, NO_REPORT)
         red = self.result(report, tests, code)
         if red is None and code in (126, 127, REFUSED) and not report.is_file():
