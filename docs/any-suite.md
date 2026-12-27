@@ -422,7 +422,7 @@ Skip the runner for an empty list. Rerun the others to check that no setup was l
 For unnamed calls, use `--same-api` only if all parts test one API. The files usually omit the host.
 For different APIs, record every call with a service name and use the same name for the same API in every part.
 Outside and unanswered counts add up. Older files omit unanswered counts and contribute zero.
-Observed checks (`--looks`) need a single recording.
+Observed checks (`--looks`) and daily plans need a single recording.
 
 If a percentage is too small for the tests or checks that must stay, `reduce` writes the other picks and
 exits with code 2. It names the budget and the reason, also in the reports and as `missing_picks`

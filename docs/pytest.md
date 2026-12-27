@@ -21,9 +21,14 @@ Then [run the finished list](commands.md#run-the-finished-list) with pytest 8.2 
 python -m pytest @run/checked/repaired.txt
 ```
 
+**Every push**. Instead start with [the daily recipe](daily.md#make-the-plan-locally).
+It sets `LESSTESTS_SOURCES=1` before recording. For a manual proxy, set that variable
+on pytest and pass the folder from `reduce` to `daily --pick`.
+
 ## When the client calls the app directly or uses an aiohttp test server
 
-Check the pick from your project root with a fresh app each time.
+For **every push**, start with [the direct daily recipe](daily.md#direct-pytest-clients).
+For **one run**, check the pick from your project root with a fresh app each time.
 Use `lesstests auto --in-process --out run --repair -- python -m pytest tests`.
 
 Ask the recorder to save the routes of the apps that handled requests during tests.
@@ -96,6 +101,9 @@ If a test starts another pytest process, record that child suite separately with
   These rows are for diagnosis only. Record the full suite again. A finished suite can have failing tests.
   With a proxy, an interrupted pytest run leaves an incomplete marks log that blocks the join.
 * With pytest-xdist, each worker records its own calls and sends them to the controller when it finishes.
+  With `LESSTESTS_SOURCES=1`, workers also send test file hashes for a [daily plan](daily.md).
+  A retry or a disagreement between workers leaves that test without a hash.
+  Add `-n 0` to the pytest command that uses `--lesstests-daily` to run the plan in one process.
   Leave out `--dist=each` because it runs each test on every worker under the same name.
   If a worker crashes before sending its recording, the controller names it and leaves the file empty.
   The test list follows the starts seen by the controller. Calls stay in order within a worker.

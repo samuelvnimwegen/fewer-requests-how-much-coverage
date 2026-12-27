@@ -20,12 +20,14 @@ from weakref import WeakSet
 import pytest
 
 if TYPE_CHECKING or __package__:
-    from .lesstests_marks import PlainIds, TestWindow, coding, private_file, valid_id
+    from .lesstests_marks import OpenedFiles, PlainIds, TestWindow, coding, private_file, sources, valid_id
 else:
     PlainIds = import_module("lesstests_marks").PlainIds
     valid_id = import_module("lesstests_marks").valid_id
     coding = import_module("lesstests_marks").coding
+    sources = import_module("lesstests_marks").sources
     TestWindow = import_module("lesstests_marks").TestWindow
+    OpenedFiles = import_module("lesstests_marks").OpenedFiles
     private_file = import_module("lesstests_marks").private_file
 
 
@@ -91,6 +93,10 @@ class Recorder:
         self.capture = False
         self.apps: dict[int, Any] = {}
         self.path = path
+        self.sources: dict[str, str | None] = {}
+        self.opened: dict[str, str] = {}
+        self._received_sources = False
+        self.recorded = 0
         self.problem = ""
         self.current: TestWindow | None = None
         self.running: dict[str, TestWindow] = {}
@@ -126,8 +132,12 @@ class Recorder:
         )
 
     def pytest_collection_finish(self, session: Any) -> None:
-        """Note the ids before any test runs on this worker."""
+        """Hash the collected files before any test runs on this worker."""
         self.ids.learn(getattr(session, "items", []))
+        if os.getenv("LESSTESTS_SOURCES") == "1" and (
+            hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no"
+        ):
+            self.sources = sources(session.items)
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
@@ -135,6 +145,10 @@ class Recorder:
         if nodeid in self.running:
             self.conflict = nodeid
         self.running[nodeid] = TestWindow(nodeid)
+        if not self.last:
+            self.recorded = self.running[nodeid].start_ns // 10**9
+        elif nodeid in self.last:
+            self.sources.pop(nodeid, None)
         self.last.setdefault(nodeid, None)
         # A controller also receives every worker's start and finish events.
         if hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no":
@@ -149,6 +163,7 @@ class Recorder:
         if window := self.running.get(test):
             window.report(report)
             if report.outcome == "rerun":
+                self.sources.pop(test, None)
                 self.retried.add(test)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
@@ -174,6 +189,16 @@ class Recorder:
             self.unanswered += data["unanswered"]
             self.incomplete += data["incomplete"]
             self.worker_ids.found.update(data["groups"])
+            # Every worker collects the whole suite. Keep only hashes all workers agree on.
+            hashes = data.get("sources", {})
+            OpenedFiles.merge(self.opened, data.get("opened", {}))
+            if not self._received_sources:
+                self.sources = hashes.copy()
+                self._received_sources = True
+            else:
+                for test, digest in self.sources.items():
+                    if hashes.get(test) != digest:
+                        self.sources[test] = None
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session: Any) -> None:
@@ -207,6 +232,8 @@ class Recorder:
         if hasattr(self.config, "workeroutput"):
             self.config.workeroutput["lesstests"] = {
                 "rows": self.rows,
+                "sources": self.sources,
+                "opened": self.opened,
                 "unowned": self.unowned,
                 "unanswered": self.unanswered,
                 "incomplete": self.incomplete,
@@ -223,6 +250,11 @@ class Recorder:
             missing = True
         if session.exitstatus not in (0, 1, 5) or self.running or missing:
             head["complete"] = False
+        elif self.sources and session.exitstatus in (0, 1):
+            head["sources"] = {test: self.sources.get(test) for test in outcomes}
+            head["recorded"] = self.recorded
+            if self.opened:
+                head["opened"] = self.opened
         if self.unanswered:
             head["unanswered"] = self.unanswered
         if retried := [plain(test) for test, window in self.last.items() if window and test in self.retried]:
@@ -995,4 +1027,5 @@ def install(config: Any, output: str) -> None:
 def observe(config: Any, path: Path) -> None:
     """Attach the client hooks without opening the shared output file."""
     recorder = Recorder(config, path)
+    recorder.opened = OpenedFiles.of(config)
     config.pluginmanager.register(recorder, "lesstests-in-process")

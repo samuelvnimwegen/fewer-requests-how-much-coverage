@@ -226,6 +226,25 @@ def test_streamed_reports_hide_credentials_repeated_in_later_calls(tmp_path: Pat
         assert "example_repeat" not in text and "(hidden)" in text
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Unix permissions")
+def test_daily_plan_is_private_and_exclusive(tmp_path: Path) -> None:
+    from lesstests.suite.daily import DailyPick
+
+    (tmp_path / "marks.jsonl").write_text(
+        json.dumps({"test": "a", "outcome": "passed", "source": "a" * 64, "start_ns": 10, "end_ns": 20})
+    )
+    (tmp_path / "exchanges.jsonl").write_text(json.dumps({"ns": 11, **Call("a", "GET", "/", 200).to_dict()}))
+    main(["join", "--run", str(tmp_path)])
+    main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(tmp_path / "pick")])
+    daily = DailyPick(tmp_path, ["a"])
+    for name, save in (("daily.json", daily.save),):
+        target = tmp_path / name
+        save(target)
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+        with pytest.raises(FileExistsError):
+            save(target)
+
+
 def test_display_skips_decoding_an_unrelated_upload_but_reads_later_credentials(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

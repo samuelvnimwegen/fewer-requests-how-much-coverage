@@ -51,9 +51,9 @@ def test_join_keeps_only_final_passing_owners_and_counts_other_errors(
     assert "could not be recorded in full" in capsys.readouterr().out
 
 
-def test_unreadable_only_works_with_looks_and_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_unreadable_only_works_with_looks_daily_and_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     path, out, looks = tmp_path / "suite.jsonl", tmp_path / "pick", tmp_path / "looks"
-    mark = {"test": "case", "start_ns": 1, "end_ns": 9, "outcome": "passed"}
+    mark = {"test": "case", "start_ns": 1, "end_ns": 9, "source": "a" * 64, "outcome": "passed"}
     (tmp_path / "marks.jsonl").write_text(json.dumps(mark) + "\n")
     (tmp_path / "exchanges.jsonl").write_text('{"ns":2,"error":"closed"}\n')
     cli.main(["join", "--run", str(tmp_path)])
@@ -66,6 +66,9 @@ def test_unreadable_only_works_with_looks_and_report(tmp_path: Path, capsys: pyt
     assert (out / "cover.txt").read_text().splitlines() == ["case"]
     assert (out / "100.txt").read_text().splitlines() == ["case"]
     assert "always kept" in (out / "report.html").read_text()
+    plan = tmp_path / "day.json"
+    cli.main(["daily", "--run", str(tmp_path), "--kept", str(out / "cover.txt"), "--out", str(plan)])
+    assert json.loads(plan.read_text())["dropped"] == {}
 
 
 def test_combined_recording_unifies_uploads_and_unreadable_requests(

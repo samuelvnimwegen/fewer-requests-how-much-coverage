@@ -14,6 +14,8 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from dataclasses import dataclass
+from itertools import zip_longest
+from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Self, TextIO
@@ -26,8 +28,8 @@ from lesstests.record.proxy import Address, ExchangeLog, LoopbackProxy, Proxy, R
 from lesstests.record.upstream import HttpsUpstream
 from lesstests.suite import plugin
 from lesstests.suite.control import Control
-from lesstests.suite.layout import SERVICE, Call, SuiteRecording
-from lesstests.suite.plugin.lesstests_marks import LogStatus, coding, valid_id
+from lesstests.suite.layout import SERVICE, Call, SuiteFile, SuiteRecording
+from lesstests.suite.plugin.lesstests_marks import LogStatus, OpenedFiles, coding, valid_id
 
 EXCHANGES = "exchanges.jsonl"
 MARKS = "marks.jsonl"
@@ -388,6 +390,7 @@ class Mark:
     end_ns: int
     outcome: str
     worker: str | None = None
+    source: str | None = None
     row: str | None = None
     websockets: tuple[str, ...] = ()
     websockets_before: tuple[str, ...] = ()
@@ -408,6 +411,7 @@ class SuiteJoin:
             ValueError: If ids or times are invalid, tests overlap on a worker or one id occurs on different workers.
         """
         self.marks = sorted(marks, key=lambda mark: mark.start_ns)
+        self.opened: dict[str, str] = {}
         self._windows: dict[str | None, list[Mark]] = {}
         workers: dict[str, str | None] = {}
         for mark in self.marks:
@@ -443,11 +447,13 @@ class SuiteJoin:
             ValueError: If the control run is incomplete or invalid.
         """
         marks = []
+        opened = {}
         for row in LogStatus.rows(path):
             if "error" in row:
                 raise ValueError(row["error"])
             if "control_error" in row:
                 raise ValueError(row["control_error"])
+            OpenedFiles.merge(opened, row.get("opened", {}))
             marks.append(
                 Mark(
                     row["test"],
@@ -455,6 +461,7 @@ class SuiteJoin:
                     int(row["end_ns"]),
                     row["outcome"],
                     row.get("worker"),
+                    row.get("source"),
                     row.get("row"),
                     tuple(row.get("websockets", ())),
                     tuple(row.get("websockets_before", ())),
@@ -462,6 +469,7 @@ class SuiteJoin:
                 )
             )
         join = cls(marks)
+        join.opened = opened
         return join
 
     @classmethod
@@ -591,6 +599,25 @@ class SuiteJoin:
                 self.incomplete += row.get("incomplete") is True
                 row["test"] = mark.test
                 yield Call.from_dict(row)
+
+    def made(self, folder: Path) -> bool:
+        """Compare `suite.jsonl` with the marks and exchanges next to it, without keeping bodies in memory.
+
+        Unanswered requests do not count, since older versions left them out.
+
+        Returns:
+            Whether both hold the same tests, outcomes and answered requests.
+        """
+        fields = attrgetter("test", "service", "method", "target", "status", "request_body", "answer_body")
+        with (folder / LAYOUT).open(encoding="utf-8") as file:
+            suite = SuiteFile(file)
+            outcomes = {mark.test: mark.outcome for mark in self.marks}
+            if (suite.head.tests, suite.head.outcomes) != (list(outcomes), outcomes):
+                return False
+            both = (suite, self._calls(folder / EXCHANGES))
+            old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
+            same = all(before == after for before, after in zip_longest(old, new))
+            return same and suite.head.unseen_websockets == self._unseen()
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.

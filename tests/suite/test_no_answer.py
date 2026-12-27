@@ -97,6 +97,26 @@ def test_har_keeps_sent_fields_but_does_not_make_an_unanswered_page_pass(tmp_pat
     assert suite.unanswered == 1
 
 
+def test_daily_only_uses_a_matching_status_as_a_witness(tmp_path: Path) -> None:
+    tests = ["lost", "duplicate", "real"]
+    marks = [
+        {"test": test, "start_ns": i * 5 + 1, "end_ns": i * 5 + 3, "outcome": "passed", "source": "a" * 64}
+        for i, test in enumerate(tests)
+    ]
+    rows = [
+        {"ns": mark["start_ns"], "method": "POST", "target": "/pets", **outcome}
+        for mark, outcome in zip(marks, [{"error": "closed"}, {"error": "late"}, {"status": 502}], strict=True)
+    ]
+    for name, records in [("marks", marks), ("exchanges", rows)]:
+        (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in records))
+    pick = tmp_path / "pick"
+    main(["join", "--run", str(tmp_path)])
+    main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(pick)])
+    plan = tmp_path / "daily.json"
+    main(["daily", "--run", str(tmp_path), "--kept", str(pick / "cover.txt"), "--out", str(plan)])
+    assert json.loads(plan.read_text())["dropped"] in ({"lost": ["duplicate"]}, {"duplicate": ["lost"]})
+
+
 def test_unanswered_cannot_claim_answer_fields_and_old_codes_stay_distinct() -> None:
     with pytest.raises(ValueError, match="answer body"):
         Call("a", "GET", "/x", None, answer_body=b'{"price": 7}')

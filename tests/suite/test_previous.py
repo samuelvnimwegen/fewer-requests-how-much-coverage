@@ -104,3 +104,48 @@ def test_a_new_watch_moves_the_joined_file_of_the_last_run_aside(tmp_path: Path)
     with Watch(address, address, tmp_path):
         assert not (tmp_path / "suite.jsonl").exists()
     assert [path.read_text() for path in tmp_path.glob("previous-*/suite.jsonl")] == ["old run"]
+
+
+@pytest.mark.parametrize("changed", ["target", "answer_body", "missing", "outcome"])
+def test_daily_refuses_a_joined_file_of_another_run(
+    tmp_path: Path, changed: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    marks = [
+        {
+            "test": f"test_a.py::test_{n}",
+            "start_ns": n * 10,
+            "end_ns": n * 10 + 5,
+            "outcome": "passed",
+            "source": "a" * 64,
+        }
+        for n in (1, 2)
+    ]
+    calls = [
+        {"ns": n * 10 + 1, "method": "GET", "target": "/pets", "status": 200, "answer_body": "e30="} for n in (1, 2)
+    ]
+
+    def record() -> None:
+        for name, rows in (("marks", marks), ("exchanges", calls)):
+            (tmp_path / f"{name}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def daily(name: str) -> None:
+        pick = tmp_path / name
+        cli.main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(pick)])
+        files = ["--kept", str(pick / "cover.txt"), "--out", str(tmp_path / f"{name}.json")]
+        cli.main(["daily", "--run", str(tmp_path), "--pick", str(pick), *files])
+
+    record()
+    cli.main(["join", "--run", str(tmp_path)])
+    daily("first")
+    assert (tmp_path / "first.json").exists()
+    if changed == "missing":
+        calls.pop()
+    elif changed == "outcome":
+        marks[1]["outcome"] = "failed"
+    else:
+        calls[1][changed] = {"target": "/pets?new=1", "answer_body": "eyJhIjoxfQ=="}[changed]
+    record()
+    with pytest.raises(SystemExit):
+        daily("second")
+    assert "Run join and reduce again" in capsys.readouterr().err
+    assert not (tmp_path / "second.json").exists()

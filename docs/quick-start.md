@@ -18,9 +18,12 @@ uv pip install ./lesstests-*.whl pytest
 lesstests --help
 ```
 
-Look for `auto` in the help. If it is missing, you have the old release. Both can print version 1.0.0.
+Look for `auto` and `daily` in the help. If they are missing, you have the old release. Both can print version 1.0.0.
 
 ## Run the suite and check the pick
+
+The block below makes one list. To make a plan for **every push**, put `LESSTESTS_SOURCES=1` before `lesstests auto`
+and follow [the daily steps](daily.md) after repair.
 
 The example starts a fresh counter API for each pytest run, so you start no server.
 The first line finds a free port for it. The proxy picks its own port and gives it to the tests in `API_PORT`.
@@ -55,7 +58,7 @@ can return success for a red list.
 Run `uv build --wheel` in this checkout and copy the new wheel from `dist/` to
 your project root. Open a terminal there. Activate your Python test environment.
 The wheel needs Python 3.12 or newer.
-Run `uv pip install ./lesstests-*.whl` and check for `auto` in
+Run `uv pip install ./lesstests-*.whl` and check for `auto` and `daily` in
 `lesstests --help`. Continue with [your runner](../README.md).
 
 ## Use your own API

@@ -20,7 +20,7 @@ PLUGIN = Path(cli.__file__).parent / "suite/plugin"
 
 
 def _mark(test: str, start: int, outcome: str = "passed", **more: Any) -> dict[str, Any]:
-    return {"test": test, "start_ns": start, "end_ns": start + 8, "outcome": outcome, **more}
+    return {"test": test, "start_ns": start, "end_ns": start + 8, "outcome": outcome, "source": "a" * 64, **more}
 
 
 def _hash(target: str) -> str:
@@ -77,6 +77,21 @@ def test_every_pick_keeps_a_test_whose_websocket_the_proxy_did_not_see(
         assert {"both", "only", "asked", "seen"} <= set((out / f"{budget}.txt").read_text().splitlines())
     cli.main(["why", "both", "--recording", layout, "--pick", str(out)])
     assert "because it opened a WebSocket that went around the proxy" in capsys.readouterr().out
+
+    plan = tmp_path / "day.json"
+    cli.main(["daily", "--run", str(tmp_path), "--kept", str(out / "cover.txt"), "--out", str(plan)])
+    assert json.loads(plan.read_text())["dropped"].keys() <= {"rest", "refused", "again", "last"}
+
+
+def test_daily_refuses_a_kept_list_without_the_test(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _write(tmp_path, [_mark("rest", 10), _mark("both", 20, websockets=[_hash("/chat")])], [_get(11), _get(21)])
+    cli.main(["join", "--run", str(tmp_path)])
+    cli.main(["reduce", "--recording", str(tmp_path / "suite.jsonl"), "--out", str(tmp_path / "pick")])
+    kept = tmp_path / "pick/mine.txt"
+    kept.write_text("rest\n")
+    with pytest.raises(SystemExit):
+        cli.main(["daily", "--run", str(tmp_path), "--kept", str(kept), "--out", str(tmp_path / "day.json")])
+    assert "Give --kept a full pick" in capsys.readouterr().err
 
 
 def test_old_files_read_as_before_and_older_versions_stop(tmp_path: Path) -> None:

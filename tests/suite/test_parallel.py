@@ -270,11 +270,14 @@ def test_xdist_distinguishes_a_lost_worker_from_a_failing_test(tmp_path: Path) -
 
 
 @pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
-def test_worker_and_controller_ignore_the_attempt_pytest_retries(tmp_path: Path, phase: str) -> None:
+def test_worker_and_controller_ignore_the_attempt_pytest_retries(
+    tmp_path: Path, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     marks = tmp_path / "marks.jsonl"
     controller = WorkerLog(marks)
     worker = MarkWriter(str(marks), "gw0")
     name = "test_one"
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
     path = tmp_path / "test_api.py"
     path.write_text("def test_one(): pass")
     config = SimpleNamespace(rootpath=tmp_path, pluginmanager=None)
@@ -297,6 +300,7 @@ def test_worker_and_controller_ignore_the_attempt_pytest_retries(tmp_path: Path,
     controller.pytest_sessionfinish(0, SimpleNamespace(testscollected=1))
     recorded = SuiteJoin.read(marks).marks
     assert [(mark.test, mark.outcome) for mark in recorded] == [(name, "passed")]
+    assert recorded[0].source is None
 
 
 class _Item:
@@ -318,8 +322,9 @@ class _Item:
         return hash(self._nodeid)
 
 
-def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path) -> None:
+def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Before 3.9 xdist adds the group to the id on the worker, and pytest cannot select that id."""
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
     path = tmp_path / "test_api.py"
     path.write_text("def test_one(): pass")
     items = [
@@ -340,6 +345,7 @@ def test_groups_of_older_xdist_stay_out_of_the_ids(tmp_path: Path) -> None:
         writer.pytest_runtest_logfinish(item.nodeid)
     rows = [json.loads(line) for line in (tmp_path / "marks.jsonl").read_text().splitlines()]
     assert [row["test"] for row in rows] == [f"a@b/test_api.py::test_{x}" for x in ("one", "mail[a@b]", "free[a@b]")]
+    assert all(row["source"] for row in rows)
 
 
 def _worker(kind: str, path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, SimpleNamespace]:
@@ -376,6 +382,7 @@ def test_a_project_still_finds_what_it_noted_per_item(
 
 def test_the_direct_recording_of_workers_has_no_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The controller sees only the ids with a group, so each worker tells it the plain ones."""
+    monkeypatch.setenv("LESSTESTS_SOURCES", "1")
     (tmp_path / "test_api.py").write_text("def test_one(): pass")
     output = tmp_path / "suite.jsonl"
     controller, config = _worker("direct", output, monkeypatch)
@@ -416,7 +423,7 @@ def test_the_direct_recording_of_workers_has_no_groups(tmp_path: Path, monkeypat
     controller.pytest_sessionfinish(SimpleNamespace(exitstatus=0, testscollected=3))
     head, *rows = map(json.loads, output.read_text().splitlines())
     plain = [f"a@b/test_api.py::{name}" for name in tests]
-    assert (head["tests"], list(head["outcomes"])) == (plain, plain)
+    assert (head["tests"], list(head["outcomes"]), list(head["sources"])) == (plain, plain, plain)
     assert head["retried"] == plain[:1]
     assert "complete" not in head
     assert [(row["test"], row["target"]) for row in rows] == [

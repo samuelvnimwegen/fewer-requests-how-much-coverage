@@ -469,6 +469,15 @@ Keep the original recording. For a single recording, `why` compares its SHA256 h
 Repeat any `--looks`, `--openapi` and `--base-path` options from `reduce`. Only here means unique in this pick.
 Matching items do not guarantee that the tests check the same things.
 
+## daily
+
+[Save covered tests to leave out on each push](daily.md) with
+`lesstests daily --run run --kept run/checked/repaired.txt --out daily.json`.
+Record with `LESSTESTS_SOURCES=1` first.
+Use [`lesstests daily --check daily.json`](daily.md#check-whether-to-record-again)
+to check a saved plan offline. Add [`--rotate 7`](daily.md#run-left-out-tests-in-turns) to run
+each left out test on one of every 7 workdays.
+
 ## known-bugs
 
 `known-bugs` counts how many hand labelled faults each saved version of a `select` run keeps. It reads the recording, the saved `selection/selection.json` and a labels file. It runs no test, makes no new pick and needs no RESTCov.
@@ -819,7 +828,8 @@ Copy the list out of the private run folder, for example to `kept-tests.txt`. Re
 Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
 lesstests for each command that starts with `python -m lesstests.suite`.
 
-A fixed list never runs a new test. Record again after you add, rename or move tests.
+A fixed list never runs a new test. For pytest use a
+[daily plan](daily.md), which does. With another runner, record again after you add, rename or move tests.
 
 ## boundary
 

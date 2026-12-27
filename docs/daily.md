@@ -1,0 +1,342 @@
+# A small REST suite on push and a full run at night
+
+A fixed list of kept tests misses tomorrow's tests. Let the runner discover
+the suite on every push. Leave out a test only when its id and test file
+still match and the same is true of every kept test that covers it.
+
+**A daily run can miss a bug that only a left out test finds.** This also holds for a bug
+that you fixed before. Tests that look alike in their traffic can still check different
+things, such as the limit of a value or one field of the answer. Keep the full run at night
+and before a release.
+
+## Is it worth it for your suite?
+
+Time a full run and a daily run before you set this up. Starting the runner and loading the
+application takes the same time in both, and a daily run also compares files.
+
+| Your suite | What to do |
+|---|---|
+| Runs in seconds | Run everything on each push. A daily run can take just as long |
+| Most commits change shared test helpers | Run everything. The plan is out of use after a few commits |
+| Every bug must show on the push itself | Run everything |
+| Takes minutes, and most commits leave the test files alone | Use a daily run on a push and a full run at night |
+| The same, but with no full run at night | Add [`--rotate`](#run-left-out-tests-in-turns), and run everything before a release |
+
+A recording with repair runs the suite several times, so it has to serve many pushes to earn that
+back. Run [`daily --check`](#check-whether-to-record-again) on each push and record again when it asks,
+outside the push job so that nobody waits for it. A recording every night is simpler, but costs more computer time.
+On a busy day the plan of last night can be out of use after the first commits.
+
+## Make the plan locally
+
+For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
+
+For a separate HTTP server, [install the wheel](quick-start.md#install-in-your-project) in the pytest
+environment. Run from the project root. Start a clean API on port 8000.
+Tests must read the client port from `API_PORT`. During recording the tool
+sets it to the proxy port. Keep the server on its own port.
+For a persistent API, [reset it before each run](commands.md#auto).
+
+```bash
+export API_PORT=8000
+LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out run --repair -- python -m pytest tests &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json
+```
+
+Use a new folder and output file each time. For a separate [recording](any-suite.md),
+set `LESSTESTS_SOURCES=1` on the test process, then join and reduce as usual.
+Without repair, use the pick file such as `run/pick/cover.txt` as `--kept`.
+Check that the smaller suite works on its own.
+
+Keep `reduction.json` with the pick. For a recording made with `LESSTESTS_SOURCES=1` it saves item numbers per test, including the
+routes and observed checks used by that reduction. For a separate repair, pass
+the folder from `reduce`, for example `lesstests daily --run run --pick pick --kept checked/repaired.txt --out daily.json`.
+The list must include a complete pick. Repair can add tests. If an older reduction
+lacks the items, run `reduce` again with the same options on the original joined recording.
+
+### Direct pytest clients
+
+[Install the wheel](quick-start.md#install-in-your-project). Start in the project root.
+Use a fresh app for each run. If pytest starts workers from `pytest.ini`, run
+`export PYTEST_ADDOPTS="-n 0"` in this shell first. Keep any other options you need.
+This keeps recording, repair and daily serial. A session login then runs once per
+pytest process. With several workers it can run once on each worker.
+
+```bash
+LESSTESTS_SOURCES=1 lesstests auto --in-process --out run --repair -- python -m pytest tests &&
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
+python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
+```
+
+To see why a test can stay out, run `lesstests why test_name --recording run/suite.jsonl --pick run/pick`.
+On later pushes run only the last line with the same settings. See the
+[GitHub Actions example](#github-actions) for a nightly recording and a daily run.
+For a manual recording, set `LESSTESTS_SOURCES=1` on pytest, keep `run/suite.jsonl` separate
+from proxy logs and skip `join`.
+
+You can also [record with several workers](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
+Only the daily run itself has to be serial then, so add `-n 0` there.
+
+Review `daily.json` before committing it. A checksum catches accidental edits.
+If a merge changes the file or an earlier plan has no checksum, make a new plan
+with `lesstests daily` as shown above. Use plans only from a trusted source.
+It holds the recording time, test ids,
+SHA256 hashes of test files, a list of covering ids for each dropped test and the
+relative paths of Python files that the suite read as data.
+Even an id can expose a secret in a parameter. Never commit or upload the run
+folder, logs, reports or credentials. Ignore them in Git.
+
+## Plain shell
+
+Run the first command on a push and the second at night and before release.
+Use a clean API each time and the same test configuration as the recording.
+
+```bash
+python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
+python -m pytest tests
+```
+
+A small run prints a line like `3 ran, 1 left out, 1 new or changed, recording 2d 4h old`.
+A new id, including a new parameter row, runs. Changing a test file brings back
+all its tests. A missing or changed covering test also brings back its copies.
+If a required covering test skips, the small run fails.
+
+## Check whether to record again
+
+From the same project root as the recording, run the following command.
+It reads local files without importing tests, calling the API or starting a runner.
+
+```bash
+lesstests daily --check daily.json
+```
+
+The line shows the age and the number of planned omissions lost, including
+those affected by edits to a covering file. Both percentages use the original
+number of planned omissions. Missing files include unreadable files and paths
+outside the current folder. A test in an edited file is **changed or possibly
+removed**. If a shared file brings back every test, a second line names it. For pytest that line
+only covers Python files that the suite read as data.
+For exact counts of gone ids, add `--current ids.txt` with a complete
+current list, one runner id per line. Without discovery the check cannot see
+new tests or tell which methods remain in an edited file.
+
+Exit 1 means at least half the planned omissions are lost or there were none.
+If the plan never saved any tests, run the full suite until it changes. Otherwise record again. Exit 0 means keep the plan. A missing or broken plan gives exit 2.
+Age alone does not trigger a new recording.
+
+## Run left out tests in turns
+
+A bug can break only a left out test whose requests look like those of a kept test. With `--rotate 7` each left out test
+still runs on one of every 7 workdays. This finds such a bug some workdays later, not on the push itself.
+It needs a daily run on each workday. A turn on a day without a run is lost until the next turn.
+
+```bash
+lesstests daily --run run --kept run/checked/repaired.txt --out daily.json --rotate 7
+```
+
+The turn follows from the test id and the date in UTC, so every machine chooses the same tests. Saturday and Sunday
+repeat the turns of Friday. Rows of a pytest function and of `test.each` take turns apart.
+The run ends with `3 of these ran because it was their turn. Repeat this choice with LESSTESTS_DAY=2026-12-28.`
+Set that variable to repeat a red run on another day. An older lesstests refuses a plan with `--rotate`.
+
+## GitHub Actions
+
+Save this as `.github/workflows/api.yml` on the default branch. The nightly job runs
+the full suite, repairs the pick and uploads only `daily.json`. A pull request reads
+the latest successful scheduled run of this workflow on the default branch.
+It cannot supply its own plan through a pull request artifact.
+
+Use this only when every test id is safe to share with anyone who can read the
+repository, including parameter values. Use dummy data. Keep credentials, raw
+recordings and runner logs out of artifacts. Use `pull_request` with read access
+and no secrets for the tests. Do not use `pull_request_target` to run a contributor's code.
+
+Here `requirements-ci.txt` installs pytest, your dependencies and a pinned build
+of lesstests with `daily --check`. The [counter example](../examples/test_counter.py)
+works as `tests/test_counter.py`. Its fixture starts a clean API on `COUNTER_PORT`
+for each run. Tests connect to `API_PORT`, which the recorder changes to the proxy
+port. Replace the server setup for your API. Keep the two jobs in the same project root.
+
+For a direct client, remove the two port variables and replace `--upstream "$API_PORT"`
+with `--in-process`. If pytest starts workers by default, put `PYTEST_ADDOPTS: "-n 0"`
+under the workflow's `env` so both jobs use the same serial setup. Otherwise remove
+the empty `env` block.
+
+```yaml
+name: REST tests
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  COUNTER_PORT: "8000"
+  API_PORT: "8000"
+
+jobs:
+  full:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-ci.txt
+      - name: Record, repair and export
+        run: |
+          run="$RUNNER_TEMP/recording"
+          LESSTESTS_SOURCES=1 lesstests auto --upstream "$API_PORT" --out "$run" \
+            --repair -- python -m pytest tests
+          lesstests daily --run "$run" --kept "$run/checked/repaired.txt" \
+            --out "$RUNNER_TEMP/daily.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: daily-plan
+          path: ${{ runner.temp }}/daily.json
+          if-no-files-found: error
+          retention-days: 7
+
+  small:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Find a successful nightly run
+        id: nightly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          id=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/api.yml/runs" \
+            -f event=schedule -f branch="$BRANCH" -f status=success -F per_page=1 \
+            --jq '.workflow_runs[0].id // empty')
+          if [ -z "$id" ]
+          then
+            echo "::error::No successful nightly run. Check the full job."
+            exit 1
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v8
+        with:
+          name: daily-plan
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.nightly.outputs.id }}
+          path: ${{ runner.temp }}/plan
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: python -m pip install -r requirements-ci.txt
+      - name: Check the plan and run the tests
+        run: |
+          plan="$RUNNER_TEMP/plan/daily.json"
+          python - "$plan" <<'PY'
+          import json
+          import sys
+          import time
+          from pathlib import Path
+          recorded = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["recorded"]
+          if not 0 <= time.time() - recorded < 48 * 3600:
+              sys.exit("Plan is at least 48 hours old or dated in the future. Check the nightly job.")
+          PY
+          if lesstests daily --check "$plan"
+          then
+            python -m pytest tests -p lesstests.suite.plugin --lesstests-daily="$plan"
+          else
+            code=$?
+            if [ "$code" -ne 1 ]
+            then
+              exit "$code"
+            fi
+            echo "Too many planned omissions lost. Running the full suite."
+            python -m pytest tests
+          fi
+```
+
+The plan is outside the project here, so keep the `=` before its path. With a space, pytest can take another
+folder as the root of the project, and then every test runs.
+
+Wait for the first successful night before requiring the small job. A missing
+or expired artifact stops the job. The 48 hour limit is an example policy
+based on the recording time, independent of artifact retention. If a valid
+plan has lost at least half its omissions, or has none, this example runs
+everything so edits on a pull request can still pass. Other check errors stop
+the job. Rerun a failed night after fixing the cause, then rerun the pull request job.
+
+Keep the filename in the [workflow lookup](https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow)
+in sync with the workflow. The [artifact download](https://github.com/actions/download-artifact#download-artifacts-from-other-workflow-runs-or-repositories)
+uses the selected run id and read access to Actions.
+
+## Other runners and limits
+
+### What counts as a change
+
+Application code does not count, because the tests are there to check it. With pytest
+a file that only tests import counts as a helper though, so each change of it brings its tests back.
+With pytest, a file that makes the application, such as an `app.py` with `Flask(...)`, is application code even then.
+The part on [pytest](#pytest) has the exact rule.
+
+Record again and make a new plan after an update of lesstests. A plan from an older recording
+can hold fewer files, and a new plan from that recording does not help.
+
+| Runner | Brings tests back | Goes unseen |
+| --- | --- | --- |
+| pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See [pytest](#pytest). | Other data files, packages and settings outside the test folder. |
+
+### pytest
+
+A test counts the `conftest.py` files that pytest loaded for it, from its root down to the test folder.
+
+**In a `test/` or `tests/` folder.** The outermost one on the path counts. All helpers and all JSON, YAML and CSV files in
+it count, also below a linked folder. Files matching pytest's `python_files` count when the test, a fixture or
+a helper imports them. Star imports and dynamic imports can bring back extra tests.
+
+**Outside such a folder,** for example in `e2e/` or a Django app. The test file counts, and tests at the root also check
+the Python files there. If an import depends on running the code, such as `import_module(name)`, the test always runs.
+Data files next to these tests go unseen.
+
+**Helpers in other folders** count for both. A helper is a Python file that a test, its `conftest.py` files or their
+helpers import, in any folder of the project, and that no application file imports or names in text such as `"shop.urls"`.
+In a test folder an import that depends on running the code adds nothing to this list.
+
+**A file that makes the application** is no helper, also when only tests import it. The same holds for all that it
+imports. In doubt the file counts as a helper. These files make the application:
+
+* A file that imports `Flask`, `FastAPI` or the like from the framework and calls it.
+* A file that a Python command starts in a `Procfile`, in `CMD` or `ENTRYPOINT` of a `Dockerfile`, or in `command` or
+  `entrypoint` of a compose file.
+* A file that `[project.scripts]` names.
+
+Such a file still counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper` in its path. It also
+counts if it calls the class by another name, such as `Payments(...)` for a class built on `Flask`.
+**Give a helper outside the test folders such a name if it builds a small application for the tests, or its changes go
+unseen. Keep test data out of a file that starts the application, because a change of it goes unseen too.**
+
+**Python files read as data.** If the recorded suite read a Python file of the project this way, or listed a folder below
+`test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. The same happens if
+the application or a helper does the reading, for example when a test serves the whole `tests` folder as static files. An
+edit of a test file that was served then brings back all tests. Let such a test serve a small folder of its own. Reads by
+other programs go unseen.
+
+### Limits
+
+Only passing tests with requests and with every recorded item covered can
+be left out, even with a percentage budget. Matching traffic does not prove
+matching assertions. Skipping an earlier test can leave the client or server in a
+different state during the daily run even if every remaining test passes.
+
+A Python file that the suite read as data can bring back every test. See [pytest](#pytest).
+
+Other files, indirect loading and the API can change unseen, and `daily --check` can miss command line settings.
+Run the full suite after such changes. Record again then and periodically, review the new plan and
+replace the old one only after both runs pass.

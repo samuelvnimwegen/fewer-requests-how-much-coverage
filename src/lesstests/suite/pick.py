@@ -18,6 +18,7 @@ from lesstests.previous import exclusive_output
 from lesstests.privacy import write_private
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget, SmallestCover
 from lesstests.select.solver_results import BudgetTooSmallError, CoverSolution
+from lesstests.suite.daily import DailyItems
 from lesstests.suite.display import Display
 from lesstests.suite.items import ItemSet, TrafficItems
 from lesstests.suite.layout import SuiteParts, SuiteRecording, SuiteSource
@@ -399,6 +400,8 @@ class SuitePicker:
             summary["websockets"] = self.traffic.websockets.total()
         if self.recording.unseen_websockets:
             summary["unseen_websockets"] = len(self.recording.unseen_websockets)
+        if layout is not None and layout.is_file() and DailyItems.available(layout):
+            summary["daily"] = DailyItems.evidence(layout, self, picks)
         self._replace_lists(out, picks, json.dumps(summary, indent=1))
         if any(pick.warning for pick in picks):
             text = "# REST API cover status\n\n" + ReductionReport(summary).markdown()
