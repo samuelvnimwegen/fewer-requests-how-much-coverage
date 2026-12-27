@@ -46,13 +46,15 @@ const FILLED = /^(?:\.{1,2}\/|<rootDir>|\$\{[^}]*\}\/[\w.-])(?!.*\.(?:xml|html?|
 const ALIAS = /(?:find\s*:\s*["']([^"'\n]+)["']\s*,\s*replacement|["']([^"'\n]+)["']|([\w$]+))\s*:\s*(?:(?:[\w$]+\.)?fileURLToPath\s*\(\s*)?$/;
 const PLACE = /new\s+URL\s*\(\s*["']([^"'\n]+)["']\s*,\s*import\.meta\.url\s*\)/g;
 // These settings only say where output goes.
-const OUTPUT = new RegExp("\\b(?:cacheDirectory|cacheDir|coverageDirectory|reportsDirectory|outputFile)[\"']?\\s*:\\s*(?:[\\w$.]+" + CALL + "|`[^`]*`|\"[^\"\\n]*\"|'[^'\\n]*')", "g");
+const OUTPUT = new RegExp("\\b(?:cacheDirectory|cacheDir|coverageDirectory|reportsDirectory|output\\w+)[\"']?\\s*:\\s*(?:[\\w$.]+" + CALL + "|`[^`]*`|\"[^\"\\n]*\"|'[^'\\n]*')", "g");
 const WORDS = /^(?:package|npm-shrinkwrap|[\w-]+[-.]lock|(?:ts|js)config[\w.-]*|README|CHANGELOG)\.\w+$/i;
 const CONFIGS = /^(?:<rootDir>|\.)?\/?([^${}]*\*[^${}]*\/[^*/${}]+\.(?:[cm]?[jt]s|json))$/;
 // The files behind these keys run with the tests. They are no settings, although some export an object.
 const HOOKS = new RegExp("\\b(?:globalSetup|globalTeardown|setupFiles\\w*|testEnvironment|environment|transform|moduleNameMapper|resolver|runner|testRunner|testSequencer|snapshot\\w+|reporters?|require|file|alias)[\"']?\\s*:\\s*(?:\\[[^\\]]*\\]|\\{[^{}]*\\}|[\\w$.]+" + CALL + "|[^,\\n]+)", "g");
 const EXPORTED = /\b(?:module\.exports\s*=|export\s+default)\s*(?:([{[]|(?:define|merge)\w+\s*\()|([\w$]+))/;
+const KEYS = /(?:^|[\s"'{,.])(?:setupFiles\w*|globalSetup|globalTeardown|presets?|extends|projects|require|spec)["']?\s*[:=]/m;
 const exported = text => {
+  if (/\bexports\.\w+\s*=/.test(text) && KEYS.test(text)) return true;
   const [, plain, name] = text.match(EXPORTED) || [];
   return !!plain || !!name && new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}\\s*(?::[^=\\n]+)?=\\s*(?:[{[]|(?:define|merge)\\w+\\s*\\()`).test(text);
 };
@@ -205,14 +207,11 @@ class Helpers {
       const load = createRequire(file), own = plain.split("/").slice(0, plain.startsWith("@") ? 2 : 1).join("/");
       const link = load.resolve.paths(plain)?.map(place => path.join(place, own)).find(place => fs.existsSync(place));
       if (!link || fs.realpathSync(link).includes(path.sep + "node_modules" + path.sep)) return [];
-      for (const name of names) {
-        try {
-          const targets = this.inside([fs.realpathSync(load.resolve(name))], lost, word);
-          for (const target of targets) this.loaded.add(target);
-          return targets;
-        } catch { /* No such file. */ }
-      }
-      lost?.push(word);
+      const real = names.flatMap(name => { try { return [fs.realpathSync(load.resolve(name))]; } catch { return []; } });
+      const targets = this.inside(real, lost, word);
+      for (const target of targets) this.loaded.add(target);
+      if (!real.length) lost?.push(word);
+      return targets;
     }
     return [];
   }
@@ -287,7 +286,7 @@ class Helpers {
       if (this.loaded.has(file)) for (const target of imported) this.loaded.add(target);
       const rest = text.replace(HOOKS, "");
       const further = target => this.loaded.has(target) || !this.entry(target) && !/^[tj]sconfig/.test(path.basename(target)) &&
-        (rest.includes(path.basename(target).split(".")[0]) || path.basename(target).startsWith("jest-preset")) && (SETTING.test(target) || /config|preset|workspace/i.test(path.basename(target)) || exported(this.code(target).text));
+        (rest.includes(path.basename(target).split(".")[0]) || path.basename(target).startsWith("jest-preset")) && (SETTING.test(target) ? KEYS.test(read(target)) : /config|preset|workspace/i.test(path.basename(target)) || exported(this.code(target).text));
       for (const target of [...imported, ...named]) {
         if (this.all.has(target) && !tests.has(target) && !target.endsWith("package.json") && further(target)) this.settings.add(target);
       }

@@ -435,13 +435,15 @@ def test_settings_that_name_a_file_outside_the_project_bring_back_every_test(
 def test_a_shared_config_package_is_no_application(text: str) -> None:
     """Requirement: an index.js that only the settings load counts, with the files that it names."""
     folder = "packages/config/"
-    files = {f"{folder}package.json": "{}", f"{folder}setup.js": "old"}
+    files = {f"{folder}package.json": "{}", f"{folder}setup.js": "old", f"{folder}jest-preset.js": "old"}
     files[f"{folder}index.js"] = 'module.exports = { setupFiles: [require.resolve("./setup.js")] };'
     project = Project("jest", {JEST: f"module.exports = {text};", **files})
     Path("node_modules/@shop").mkdir(parents=True)
     Path("node_modules/@shop/config").symlink_to("../../packages/config")
     assert {f"{folder}index.js", f"{folder}setup.js"} <= project.plan().keys()
     assert project.edited() == ""
+    project.write({f"{folder}jest-preset.js": "new"})
+    assert project.edited() == f"{folder}jest-preset.js"
 
 
 @pytest.mark.parametrize("place", ["support", "../outside"])
@@ -530,6 +532,12 @@ def test_only_a_javascript_plan_can_be_older(test: str) -> None:
 
 def test_settings_with_many_brackets_stay_fast() -> None:
     """Requirement: no text of 200 kB makes the search for paths slow."""
+    paths = {f"/pets/{number}/owner": {"get": {"summary": "../x"}} for number in range(8_000)}
+    project = Project("jest", {JEST: "module.exports = { globals: { spec: './openapi.json' } };"})
+    project.write({"openapi.json": json.dumps({"paths": paths})})
+    started = time.perf_counter()
+    assert "openapi.json" in project.plan()
+    assert time.perf_counter() - started < 3
     head = "const path = require('path');\n"
     for text in (
         "path.join(" * 20_000,
