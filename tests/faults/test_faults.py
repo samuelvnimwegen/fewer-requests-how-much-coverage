@@ -124,14 +124,18 @@ def test_forwarded_bytes_and_headers() -> None:
     handler._request.return_value = exchange.request
     handler._read_body.return_value = b""
     handler._send_upstream.return_value = exchange.response
+    handler._finish_headers.return_value = b""
+    handler._wired.return_value = None
     server = Mock(spec=_LoggingServer)
     server.log = proxy.log
+    server.wire = None
     with patch.object(proxy, "_make_server", return_value=server), patch("lesstests.record.proxy.threading.Thread"):
         proxy.start()
         proxy.stop()
     handler._proxy = server
     server.response.side_effect = lambda exchange: _LoggingServer.response(server, exchange)
     handler._keep.side_effect = lambda pair: _ForwardingHandler._keep(handler, pair)
+    handler._deliver.side_effect = lambda log, pair, **how: _ForwardingHandler._deliver(handler, log, pair, **how)
     handler._send_response.side_effect = lambda response, matched: _ForwardingHandler._send_response(
         handler, response, matched
     )
@@ -252,11 +256,13 @@ def test_scoped_delivery() -> None:
     handler = Mock(spec=_ForwardingHandler)
     handler._proxy.log = ExchangeLog()
     handler._proxy.fault = first
+    handler._wired.return_value = None
     handler.headers = {"X-Lesstests-Execution": "A"}
     handler._request.return_value = exchange.request
     handler._read_body.return_value = b""
     handler._proxy.response.side_effect = lambda exchange: _LoggingServer.response(handler._proxy, exchange)
     handler._keep.side_effect = lambda pair: _ForwardingHandler._keep(handler, pair)
+    handler._deliver.side_effect = lambda log, pair, **how: _ForwardingHandler._deliver(handler, log, pair, **how)
 
     handler._request.side_effect = lambda _: replace(exchange.request, headers=Headers(tuple(handler.headers.items())))
 

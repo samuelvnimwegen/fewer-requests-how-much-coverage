@@ -15,6 +15,7 @@ from tempfile import TemporaryFile
 from typing import Self
 
 from lesstests.api_traffic.request_response import Exchange
+from lesstests.privacy import message as safe_message
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.layout import Call, SuiteRecording
@@ -50,9 +51,14 @@ class ArrivalLog(ExchangeLog):
         }
         self._line(row)
 
-    def fail(self, message: str) -> None:
-        """Write one line for a request that got no full answer."""
-        self._line({"ns": time.time_ns(), "error": message})
+    def fail(self, message: str, sent_ns: int | None = None, *, answered: bool = False) -> None:
+        """Keep delivery errors separate from requests the API never answered."""
+        row: dict[str, object] = {"ns": time.time_ns(), "error": safe_message(message)}
+        if sent_ns is not None:
+            row["sent_ns"] = sent_ns
+        if answered:
+            row["answered"] = True
+        self._line(row)
 
     def _line(self, row: dict[str, object]) -> None:
         with self._write:

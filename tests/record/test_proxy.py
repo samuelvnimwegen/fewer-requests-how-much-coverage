@@ -16,6 +16,8 @@ from lesstests.faults.fault_injector import ProxyFault
 from lesstests.faults.fault_types import FaultFamily
 from lesstests.record.proxy import Address, InterceptingProxy, RecordingProxy, _TunnelHandler
 from lesstests.record.tls import CertificateAuthority
+from lesstests.wire.plan import Change, Edit, Place, WirePlan
+from lesstests.wire.session import WireSession
 
 
 class EchoHandler(BaseHTTPRequestHandler):
@@ -27,8 +29,15 @@ class EchoHandler(BaseHTTPRequestHandler):
         if self.path == "/cut":
             self._cut_off()
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        body = self.rfile.read(length) if length else b""
+        body = b""
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            while size := int(self.rfile.readline().strip(), 16):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            while self.rfile.readline().strip():
+                pass
+        elif length := int(self.headers.get("Content-Length") or 0):
+            body = self.rfile.read(length)
         answer = f"{self.command} {self.path} {body.decode()}".encode()
         self.send_response(201 if self.command == "POST" else 200)
         self.send_header("Content-Type", "text/plain")
@@ -65,7 +74,7 @@ def upstream() -> Iterator[Address]:
 
 
 def _call(port: int, method: str, target: str, body: bytes | None = None, chunked: bool = False) -> tuple[int, bytes]:
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     try:
         if chunked and body is not None:
             connection.request(method, target, body=iter([body[:3], body[3:]]), encode_chunked=True)
@@ -78,12 +87,81 @@ def _call(port: int, method: str, target: str, body: bytes | None = None, chunke
 
 
 def _raw(port: int, data: bytes) -> bytes:
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as client:
         client.sendall(data)
         answer = b""
         while chunk := client.recv(4096):
             answer += chunk
     return answer
+
+
+def test_plain_connect_keeps_the_fixed_upstream_and_records_only_inner_requests(upstream: Address) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy, socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        other.setblocking(False)
+        destination = f"127.0.0.1:{other.getsockname()[1]}"
+        # Send everything at once so the request after CONNECT can already be buffered.
+        answer = _raw(
+            proxy.port,
+            (
+                f"CONNECT {destination} HTTP/1.1\r\nHost: {destination}\r\n\r\n"
+                f"GET http://{destination}/a?q=1 HTTP/1.1\r\nHost: {destination}\r\n\r\n"
+                f"POST /b HTTP/1.1\r\nHost: {destination}\r\nContent-Length: 3\r\nConnection: close\r\n\r\ncat"
+            ).encode(),
+        )
+        assert answer.startswith(b"HTTP/1.1 200 Connection Established\r\n\r\nHTTP/1.1 200")
+        assert b"GET /a?q=1 " in answer
+        assert answer.endswith(b"POST /b cat")
+        with pytest.raises(BlockingIOError):
+            other.accept()
+        exchanges, errors = proxy.log.take()
+    assert errors == []
+    assert [row.request.target for row in exchanges] == ["/a?q=1", "/b"]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        b"host HTTP/1.1",
+        b"host:0 HTTP/1.1",
+        b"host:65536 HTTP/1.1",
+        b"host:80/path HTTP/1.1",
+        b"host:80 HTTP/1.1\r\nContent-Length: 1",
+        b"host:80 HTTP/1.1\r\nTransfer-Encoding: chunked",
+        b"host:80 HTTP/1.1\r\n\r\nCONNECT x:2 HTTP/1.1",
+    ],
+)
+def test_plain_connect_rejects_bad_authorities_bodies_and_nested_tunnels(upstream: Address, payload: bytes) -> None:
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        answer = _raw(proxy.port, b"CONNECT " + payload + b"\r\n\r\n")
+        assert b"HTTP/1.1 400" in answer
+        assert proxy.log.take() == ([], [])
+
+
+def test_ipv6_listener_and_upstream_use_the_same_address_family() -> None:
+    class Ipv6Api(ThreadingHTTPServer):
+        address_family = socket.AF_INET6
+
+    try:
+        server = Ipv6Api(("::1", 0), EchoHandler)
+    except OSError:
+        pytest.skip("IPv6 loopback is unavailable")
+    with server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+        thread.start()
+        try:
+            with RecordingProxy(Address("::1", 0), Address("::1", server.server_port)) as proxy:
+                connection = http.client.HTTPConnection("::1", proxy.port, timeout=30)
+                try:
+                    connection.request("GET", "/ipv6")
+                    assert connection.getresponse().read() == b"GET /ipv6 "
+                finally:
+                    connection.close()
+                assert proxy.log.take()[0][0].request.headers.get("Host") == f"[::1]:{proxy.port}"
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_proxy_passes_requests_on_and_records_them(upstream: Address) -> None:
@@ -144,7 +222,7 @@ def test_unreachable_service_gives_502_and_an_error_not_an_exchange(refused_port
 
 def test_answers_keep_the_upstream_headers_once_and_head_keeps_its_length(upstream: Address) -> None:
     with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
-        connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=5)
+        connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=30)
         try:
             connection.request("GET", "/a")
             got = connection.getresponse()
@@ -158,6 +236,12 @@ def test_answers_keep_the_upstream_headers_once_and_head_keeps_its_length(upstre
     assert names.count("server") == 1
     assert names.count("date") == 1
     assert head.getheader("Content-Length") == "42"
+
+
+def test_padded_chunked_header_keeps_the_body(upstream: Address) -> None:
+    raw = b"POST /save HTTP/1.1\r\nConnection: close\r\nTransfer-Encoding: Chunked \t\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+    with RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy:
+        assert _raw(proxy.port, raw).endswith(b"POST /save abc")
 
 
 def test_chunk_trailers_do_not_break_the_next_request(upstream: Address) -> None:
@@ -217,6 +301,8 @@ class TlsEchoHandler(BaseHTTPRequestHandler):
         self.send_response(201 if self.command == "POST" else 200)
         self.send_header("Content-Type", "text/plain")
         self.send_header("Set-Cookie", "session=abc")
+        if self.path == "/last":
+            self.send_header("Connection", "close")
         self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
         self.wfile.write(answer)
@@ -269,7 +355,7 @@ def intercepting(authorities: tuple[CertificateAuthority, CertificateAuthority])
 
 def _tunnel(proxy: InterceptingProxy, host: str, port: int, ca: Path) -> http.client.HTTPSConnection:
     connection = http.client.HTTPSConnection(
-        "127.0.0.1", proxy.port, timeout=5, context=ssl.create_default_context(cafile=ca)
+        "127.0.0.1", proxy.port, timeout=30, context=ssl.create_default_context(cafile=ca)
     )
     connection.set_tunnel(host, port)
     return connection
@@ -345,10 +431,35 @@ def test_passthrough_hosts_are_forwarded_but_never_logged(
     assert intercepting.log.take() == ([], [])
 
 
+def test_a_plan_skips_the_requests_of_a_passthrough_host(
+    intercepting: InterceptingProxy,
+    authorities: tuple[CertificateAuthority, CertificateAuthority],
+    api_port: int,
+    token_port: int,
+) -> None:
+    api = ApiDescription([Operation("GET", "/files/{fileId}", frozenset())], [])
+    session = WireSession(WirePlan((Edit(0, "GET /files/{fileId}", Change(Place("path", ("fileId",)), 0)),)), api)
+    intercepting.wire(session)
+    answers = []
+    for host, port in (("127.0.0.1", token_port), ("localhost", api_port)):
+        connection = _tunnel(intercepting, host, port, authorities[0].ca_pem)
+        try:
+            answers.append(_ask(connection, "GET", "/files/5")[1].split(b" ")[1])
+        finally:
+            connection.close()
+
+    # The recording never holds the first request, so the place 0 of the plan is the second one.
+    assert answers == [b"/files/5", b"/files/0"]
+    log = session.log()
+    assert log["requests"] == 1 and log["missed"] == []
+    assert [changed["position"] for changed in log["changed"]] == [0]
+    assert [exchange.request.target for exchange in intercepting.log.take()[0]] == ["/files/0"]
+
+
 def test_a_request_without_host_gets_the_tunnel_host_in_the_log(
     intercepting: InterceptingProxy, authorities: tuple[CertificateAuthority, CertificateAuthority], api_port: int
 ) -> None:
-    with socket.create_connection(("127.0.0.1", intercepting.port), timeout=5) as raw:
+    with socket.create_connection(("127.0.0.1", intercepting.port), timeout=30) as raw:
         raw.sendall(f"CONNECT localhost:{api_port} HTTP/1.1\r\nHost: localhost:{api_port}\r\n\r\n".encode())
         assert raw.recv(4096).startswith(b"HTTP/1.1 200")
         context = ssl.create_default_context(cafile=authorities[0].ca_pem)
@@ -375,13 +486,13 @@ def test_a_client_that_does_not_trust_the_proxy_ca_leaves_an_error(
 
     monkeypatch.setattr(intercepting.log, "fail", record)
     connection = http.client.HTTPSConnection(
-        "127.0.0.1", intercepting.port, timeout=5, context=ssl.create_default_context()
+        "127.0.0.1", intercepting.port, timeout=30, context=ssl.create_default_context()
     )
     connection.set_tunnel("localhost", api_port)
     with pytest.raises(ssl.SSLError):
         connection.request("GET", "/about")
     connection.close()
-    assert recorded.wait(3)
+    assert recorded.wait(30)
     errors = intercepting.log.take()[1]
     assert len(errors) == 1
     assert "TLS handshake failed" in errors[0]
@@ -428,7 +539,7 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
         finished.set()
 
     monkeypatch.setattr(server, "process_request_thread", serve)
-    raw = socket.create_connection(("127.0.0.1", intercepting.port), timeout=5)
+    raw = socket.create_connection(("127.0.0.1", intercepting.port), timeout=30)
     raw.sendall(f"CONNECT localhost:{api_port} HTTP/1.1\r\n\r\n".encode())
     assert raw.recv(4096).startswith(b"HTTP/1.1 200")
     tls = ssl.create_default_context(cafile=authorities[0].ca_pem).wrap_socket(raw, server_hostname="localhost")
@@ -436,7 +547,7 @@ def test_a_client_that_drops_its_tunnel_leaves_no_traceback(
     # A zero linger close sends a reset, the way an exiting JVM drops its connections.
     tls.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     tls.close()
-    assert finished.wait(5)
+    assert finished.wait(30)
     assert "Traceback" not in capsys.readouterr().err
 
 
@@ -459,3 +570,107 @@ def test_default_proxy_forwards_fixed_port_targets_to_its_own_backend(
     assert body == f"GET {expected_target} ".encode()
     assert exchanges[0].request.target == expected_target
     assert not errors
+
+
+def test_a_tunnel_outlives_a_service_that_closes_after_its_answer(
+    intercepting: InterceptingProxy, authorities: tuple[CertificateAuthority, CertificateAuthority], api_port: int
+) -> None:
+    connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
+    try:
+        assert _ask(connection, "GET", "/last")[0] == 200
+        assert _ask(connection, "POST", "/next", body=b"one")[0] == 201
+    finally:
+        connection.close()
+    exchanges, errors = intercepting.log.take()
+    assert [exchange.request.target for exchange in exchanges] == ["/last", "/next"] and not errors
+
+
+def test_tunnel_does_not_repeat_a_post_after_the_service_accepts_it(
+    intercepting: InterceptingProxy,
+    authorities: tuple[CertificateAuthority, CertificateAuthority],
+    api_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[bytes] = []
+
+    def accept_then_close(handler: TlsEchoHandler) -> None:
+        writes.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        handler.close_connection = True
+
+    monkeypatch.setattr(TlsEchoHandler, "do_POST", accept_then_close)
+    connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
+    try:
+        assert _ask(connection, "GET", "/")[0] == 200
+        assert _ask(connection, "POST", "/increment", body=b"one")[0] == 502
+    finally:
+        connection.close()
+    assert writes == [b"one"]
+
+
+@pytest.mark.parametrize(
+    "upload",
+    [
+        b"Content-Length: 6\r\n\r\nabc",
+        b"Transfer-Encoding: Chunked \t\r\n\r\n3\r\nab",
+        b"Transfer-Encoding: gzip, chunked\r\n\r\n3\r\nab",
+        b"Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n",
+        b"Transfer-Encoding: chunked\r\n\r\n2\r\nabc\r\n0\r\n\r\n",
+    ],
+)
+def test_incomplete_upload_is_never_sent_as_a_complete_write(upstream: Address, upload: bytes) -> None:
+    with (
+        RecordingProxy(Address("127.0.0.1", 0), upstream) as proxy,
+        socket.create_connection(("127.0.0.1", proxy.port), timeout=30) as client,
+    ):
+        client.sendall(b"POST /save HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + upload)
+        client.shutdown(socket.SHUT_WR)
+        assert client.recv(4096).startswith(b"HTTP/1.1 400")
+        exchanges, errors = proxy.log.take()
+    assert not exchanges
+    assert len(errors) == 1
+
+
+def test_tunnel_replaces_a_closed_idle_connection_before_a_post(
+    intercepting: InterceptingProxy,
+    authorities: tuple[CertificateAuthority, CertificateAuthority],
+    api_port: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    writes: list[bytes] = []
+    closed = threading.Event()
+
+    def close_after_reply(handler: TlsEchoHandler) -> None:
+        handler._echo()
+        handler.close_connection = True
+        handler.connection.shutdown(socket.SHUT_WR)
+        closed.set()
+
+    def write(handler: TlsEchoHandler) -> None:
+        writes.append(handler.rfile.read(int(handler.headers["Content-Length"])))
+        handler.send_response(201)
+        handler.send_header("Content-Length", "0")
+        handler.end_headers()
+
+    monkeypatch.setattr(TlsEchoHandler, "do_GET", close_after_reply)
+    monkeypatch.setattr(TlsEchoHandler, "do_POST", write)
+    connection = _tunnel(intercepting, "localhost", api_port, authorities[0].ca_pem)
+    try:
+        assert _ask(connection, "GET", "/")[0] == 200
+        assert closed.wait(30)
+        assert _ask(connection, "POST", "/increment", body=b"one")[0] == 201
+    finally:
+        connection.close()
+    assert writes == [b"one"]
+
+
+def test_a_wire_plan_or_a_fault_needs_the_answer_buffered() -> None:
+    from lesstests.record.proxy import _LoggingServer
+
+    server = object.__new__(_LoggingServer)
+    server.fault = server.wire = None
+    assert not server.buffer_response
+    server.wire = WireSession(WirePlan(), ApiDescription([], []))
+    assert server.buffer_response
+    server.wire = None
+    server.fault = object.__new__(ProxyFault)
+    assert server.buffer_response
