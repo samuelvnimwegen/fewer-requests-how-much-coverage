@@ -53,7 +53,13 @@ defmodule LessTests do
   def owner(context) do
     name = id(context)
     list = System.get_env("LESSTESTS_EXPECT")
-    if list && name not in String.split(File.read!(list), "\n"), do: raise("Unexpected Phoenix test")
+
+    # Mix selects by line, and a loop can put several tests on one line.
+    if list && name not in String.split(File.read!(list), "\n") do
+      write(["other", name])
+      raise "This test shares a line with a picked test and is not on the list. This failure does not count"
+    end
+
     Process.put(__MODULE__, name)
     write(["owner", name])
     :ok
