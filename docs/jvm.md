@@ -160,8 +160,10 @@ This command exits after building a test agent and the listener in one jar.
 The agent uses ASM from Spring Core. With a custom `--classpath` include Spring Core
 as well as the runner jars. Keep Surefire's default system class loader. The agent goes in through
 `maven.surefire.debug` and `maven.failsafe.debug`, so the JVM options in your pom stay as they are, also with `@{argLine}`.
-Forks and time limits stay the same. Leave these two options out of your own command. If your pom sets
-`debugForkedProcess`, the agent goes in through `-DargLine`, and you then add it to an `argLine` in the pom yourself.
+Forks and time limits stay the same. Leave these two options out of your own command, `MAVEN_OPTS`, `MAVEN_ARGS` and
+the `.mvn` folder. JVM options that your pom gives in one of these two properties stay in front of the agent. If the pom
+sets `debugForkedProcess`, or one of the properties in a profile, in a module or with a `${...}`, the agent goes in through
+`-DargLine`, and you then add it to an `argLine` in the pom yourself.
 The Gradle init script adds the agent to each test worker when the listener jar
 contains it. No project edit is needed with the default setup.
 

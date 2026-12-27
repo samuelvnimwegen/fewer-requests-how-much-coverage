@@ -505,12 +505,13 @@ class WatchCommand:
             jvm = ("junit", "testng", "scalatest")
             if args.runner not in jvm or any(value is not None for value in proxy_options):
                 raise SystemExit("Use --in-process with --runner junit, testng or scalatest and no proxy addresses.")
-            Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
             folder = args.out.resolve()
+            options = [] if args.runner == "scalatest" else MavenAgent(folder / "lesstests.jar").add([])
+            Listener(args.runner).build(args.out, args.classpath, client=args.in_process)
             if args.runner == "scalatest":
                 print(self._sbt(folder, "=calls"), flush=True)
                 return
-            self._show_builds(folder, *map(shlex.quote, MavenAgent(folder / "lesstests.jar").add([])))
+            self._show_builds(folder, *map(shlex.quote, options))
             return
         if args.service and (args.listen is not None or args.upstream is not None):
             raise SystemExit("Use --service instead of --listen and --upstream.")

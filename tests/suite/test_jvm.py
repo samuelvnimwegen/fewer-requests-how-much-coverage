@@ -1,4 +1,5 @@
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -179,6 +180,98 @@ def test_agent_goes_through_arg_line_when_the_pom_has_its_own_debug_option(
     option = f'-javaagent:"{tmp_path / "run it/lesstests.jar"}"'
     assert agent.add(["mvn", "test"]) == ["mvn", "test", f"-DargLine={option}"]
     assert agent.add(["mvn", "-DargLine=-Xmx1g", "test"]) == ["mvn", f"-DargLine=-Xmx1g {option}", "test"]
+
+
+def _project(root: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]) -> tuple[MavenAgent, str]:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    monkeypatch.chdir(root)
+    return MavenAgent(root / "run/lesstests.jar"), f'-javaagent:"{root / "run/lesstests.jar"}"'
+
+
+def _property(value: str, kind: str = "surefire") -> str:
+    return f"<properties><maven.{kind}.debug>{value}</maven.{kind}.debug></properties>"
+
+
+@pytest.mark.parametrize("kind", ["surefire", "failsafe"])
+def test_the_agent_comes_after_the_debug_options_of_the_pom(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Requirement: The test JVM keeps the options that the project gives it."""
+    pom = f"<project>{_property('-Dapi.mode=test\n  -Xmx300m', kind)}</project>"
+    agent, option = _project(tmp_path, monkeypatch, {"pom.xml": pom})
+    values = {"surefire": option, "failsafe": option, kind: f"-Dapi.mode=test -Xmx300m {option}"}
+    assert agent.add(["mvn"]) == ["mvn", *(f"-Dmaven.{name}.debug={value}" for name, value in values.items())]
+
+
+@pytest.mark.parametrize("value", ["true", "5005", "false"])
+def test_a_debug_property_that_is_no_jvm_option_stops_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    agent, _ = _project(tmp_path, monkeypatch, {"pom.xml": _property(value)})
+    with pytest.raises(ValueError, match=r"Leave out maven\.surefire\.debug in pom\.xml"):
+        agent.add(["mvn", "test"])
+
+
+OWN = "<configuration><debugForkedProcess>-Dapi.mode=test</debugForkedProcess></configuration>"
+MODULES = {"pom.xml": "<modules><module>services</module></modules>"}
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"pom.xml": _property("${debug.options}")},
+        {"pom.xml": _property("-Da=&quot;b c&quot;")},
+        {"pom.xml": f"<profiles><profile>{_property('true')}</profile></profiles>"},
+        {"pom.xml": _property("-Xint") + f"<profiles><profile>{_property('-Xmx1g')}</profile></profiles>"},
+        MODULES | {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": _property("-Xint")},
+        MODULES | {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": OWN},
+        MODULES | {"services/pom.xml": "<module>api/other.xml</module>", "services/api/other.xml": OWN},
+    ],
+    ids=["reference", "entity", "profile", "two-values", "deep-property", "deep-option", "named-file"],
+)
+def test_the_agent_goes_through_arg_line_when_the_debug_option_is_unclear(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]
+) -> None:
+    agent, option = _project(tmp_path, monkeypatch, files)
+    assert agent.add(["mvn"]) == ["mvn", f"-DargLine={option}"]
+
+
+@pytest.mark.parametrize("path", ["", "<relativePath>../base/pom.xml</relativePath>"])
+def test_a_module_inherits_the_debug_option_of_a_parent_outside_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    parent = tmp_path / ("base/pom.xml" if path else "pom.xml")
+    parent.parent.mkdir(exist_ok=True)
+    parent.write_text(OWN)
+    pom = f"<project><parent><artifactId>base</artifactId>{path}</parent></project>"
+    agent, option = _project(tmp_path / "api", monkeypatch, {"pom.xml": pom})
+    assert agent.add(["mvn"]) == ["mvn", f"-DargLine={option}"]
+
+
+def test_a_comment_or_a_test_project_does_not_change_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = {"pom.xml": f"<!-- {_property('true')}\n{OWN} -->", "src/it/demo/pom.xml": OWN, "target/a/pom.xml": OWN}
+    agent, option = _project(tmp_path, monkeypatch, files)
+    assert agent.add([]) == [f"-Dmaven.{name}.debug={option}" for name in ("surefire", "failsafe")]
+
+
+@pytest.mark.parametrize("name", [".mvn/maven.config", ".mvn/jvm.config", "MAVEN_ARGS", "MAVEN_OPTS"])
+def test_a_debug_option_beside_the_command_stops_the_recording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    option = "-Dmaven.failsafe.debug=-Xint"
+    agent, _ = _project(tmp_path / "api", monkeypatch, {"pom.xml": ""})
+    if name.startswith("."):
+        # Maven looks for this folder upwards.
+        (tmp_path / ".mvn").mkdir()
+        (tmp_path / name).write_text(f"-B\n{option}\n")
+    else:
+        monkeypatch.setenv(name, option)
+    with pytest.raises(ValueError, match=rf"Leave out -Dmaven\.failsafe\.debug in {re.escape(name)}"):
+        agent.add(["mvn", "test"])
 
 
 @pytest.mark.parametrize(
