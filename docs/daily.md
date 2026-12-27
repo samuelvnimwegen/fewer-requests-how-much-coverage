@@ -9,6 +9,24 @@ that you fixed before. Tests that look alike in their traffic can still check di
 things, such as the limit of a value or one field of the answer. Keep the full run at night
 and before a release.
 
+## Is it worth it for your suite?
+
+Time a full run and a daily run before you set this up. Starting the runner and loading the
+application takes the same time in both, and a daily run also compares files.
+
+| Your suite | What to do |
+|---|---|
+| Runs in seconds | Run everything on each push. A daily run can take just as long |
+| Most commits change shared helpers, or a helper computes the name of an import | Run everything. The plan is out of use after a few commits |
+| Every bug must show on the push itself | Run everything |
+| Takes minutes, and most commits leave the test files alone | Use a daily run on a push and a full run at night |
+| The same, but with no full run at night | Add [`--rotate`](#run-left-out-tests-in-turns), and run everything before a release |
+
+A recording with repair runs the suite several times, so it has to serve many pushes to earn that
+back. Run [`daily --check`](#check-whether-to-record-again) on each push and record again when it asks,
+outside the push job so that nobody waits for it. A recording every night is simpler, but costs more computer time.
+On a busy day the plan of last night can be out of use after the first commits.
+
 ## Make the plan locally
 
 For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
