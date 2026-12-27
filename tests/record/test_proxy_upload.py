@@ -178,11 +178,12 @@ def test_the_connection_stays_usable_after_a_slow_upload() -> None:
 
 @pytest.mark.parametrize("rest", [b"", b"zz\r\n"])
 def test_a_slow_upload_that_breaks_off_is_never_complete_for_the_api(rest: bytes) -> None:
-    ended = threading.Event()
+    begun, ended = threading.Event(), threading.Event()
 
     def api(connection: socket.socket) -> None:
         with contextlib.suppress(ConnectionError):
-            data = _until(connection, b"\r\n\r\n")
+            data = _until(connection, b"one\r\n")
+            begun.set()
             while part := connection.recv(4096):
                 data += part
             assert b"0\r\n\r\n" not in data
@@ -190,7 +191,7 @@ def test_a_slow_upload_that_breaks_off_is_never_complete_for_the_api(rest: bytes
 
     with _proxy(api) as (client, log):
         client.sendall(_head(CHUNKED) + b"3\r\none\r\n")
-        time.sleep(0.15)
+        assert begun.wait(5)
         client.sendall(rest)
         client.shutdown(socket.SHUT_WR)
         assert _until(client, b"\r\n\r\n").startswith(b"HTTP/1.1 400")
