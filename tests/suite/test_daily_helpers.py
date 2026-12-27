@@ -1,3 +1,5 @@
+import ast
+import contextlib
 import hashlib
 import warnings
 from pathlib import Path
@@ -145,28 +147,89 @@ def test_a_test_folder_without_such_a_helper_keeps_its_plan(tmp_path: Path) -> N
     assert _hash(tmp_path, "tests/test_api.py") == before
 
 
-@pytest.mark.parametrize(
-    ("files", "changed"),
-    [
-        ({"app.py": "from flask import Flask\napp = Flask(__name__)"}, "app.py"),
-        ({"app.py": "import fastapi, store\napp = fastapi.FastAPI()", "store.py": ""}, "store.py"),
-        ({"app.py": "from flask import Flask\nclass ShopFlask(Flask):\n    pass\napp = ShopFlask('shop')"}, "app.py"),
-        ({"app.py": "from apiflask import APIFlask as Api\napp = Api(__name__)"}, "app.py"),
-        ({"app.py": "from aiohttp import web\napp = web.Application()"}, "app.py"),
-        ({"app.py": "import falcon.asgi\napp = falcon.asgi.App()"}, "app.py"),
-        ({"app.py": "import starlette.applications as s\napp = s.Starlette()"}, "app.py"),
-        ({"app.py": "def create():\n    from litestar import Litestar\n    return Litestar([])"}, "app.py"),
-        ({"app.py": "from api.web import make\napp = make()", "Procfile": "web: gunicorn app:app"}, "app.py"),
-        ({"app.py": "", "Dockerfile": 'CMD ["python", "app.py"]'}, "app.py"),
-        ({"app.py": "", "Dockerfile": "ENTRYPOINT gunicorn \\\n  # The port\n  -b :80 app:api"}, "app.py"),
-        ({"app.py": "", "Dockerfile": 'entrypoint ["python"]\ncmd ["app.py"]'}, "app.py"),
-        ({"app.py": "", "compose.yml": "services:\n  api:\n    command: uvicorn app:api"}, "app.py"),
-        ({"app.py": "", "compose.yml": "services:\n  api:\n    command:\n    - python\n    - app.py"}, "app.py"),
-        ({"app.py": "", "compose.yml": "services:\n  api:\n    entrypoint: >\n      python\n\n      app.py"}, "app.py"),
-        ({"app.py": "", "pyproject.toml": "[project.scripts]\nserve = 'app:main'"}, "app.py"),
-        ({"app.py": "", "pyproject.toml": "[tool.poetry.scripts]\n\nserve = 'app:main'\n\n[tool.ruff]\n"}, "app.py"),
-    ],
-)
+APPLICATIONS = [
+    ({"app.py": "from flask import Flask\napp = Flask(__name__)"}, "app.py"),
+    ({"app.py": "import fastapi, store\napp = fastapi.FastAPI()", "store.py": ""}, "store.py"),
+    ({"app.py": "from flask import Flask\nclass ShopFlask(Flask):\n    pass\napp = ShopFlask('shop')"}, "app.py"),
+    ({"app.py": "from apiflask import APIFlask\napp = APIFlask(__name__)"}, "app.py"),
+    ({"app.py": "from aiohttp import web\napp = web.Application()"}, "app.py"),
+    ({"app.py": "import falcon.asgi\napp = falcon.asgi.App()"}, "app.py"),
+    ({"app.py": "import starlette.applications as s\napp = s.Starlette()"}, "app.py"),
+    ({"app.py": "def create():\n    from litestar import Litestar\n    return Litestar([])"}, "app.py"),
+    ({"app.py": "from api.web import make\napp = make()", "Procfile": "web: gunicorn app:app"}, "app.py"),
+    ({"app.py": "", "Dockerfile": 'CMD ["python", "app.py"]'}, "app.py"),
+    ({"app.py": "", "Dockerfile": "ENTRYPOINT gunicorn \\\n  # The port\n  -b :80 app:api"}, "app.py"),
+    ({"app.py": "", "Dockerfile": 'entrypoint ["python"]\ncmd ["app.py"]'}, "app.py"),
+    ({"app.py": "", "compose.yml": "services:\n  api:\n    command: uvicorn app:api"}, "app.py"),
+    ({"app.py": "", "compose.yml": "services:\n  api:\n    command:\n    - python\n    - app.py"}, "app.py"),
+    ({"app.py": "", "compose.yml": "services:\n  api:\n    entrypoint: >\n      python\n\n      app.py"}, "app.py"),
+    ({"app.py": "", "pyproject.toml": "[project.scripts]\nserve = 'app:main'"}, "app.py"),
+    ({"app.py": "", "pyproject.toml": "[tool.poetry.scripts]\n\nserve = 'app:main'\n\n[tool.ruff]\n"}, "app.py"),
+]
+HELPERS = [
+    ("tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
+    ("shop/tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
+    ("e2e/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/test_pets.py": ""}),
+    ("e2e/pay/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/conftest.py": ""}),
+    ("fake_pay.py", "import flask\napp = flask.Flask('pay')", {}),
+    ("mocks/pay.py", "import flask\napp = flask.Flask('pay')", {}),
+    ("shop/testing.py", "import fastapi\napp = fastapi.FastAPI()", {}),
+    ("client.py", "text = 'app = Flask(__name__)'", {}),
+    ("client.py", "from flask import Flask\ndef call(app: Flask):\n    pass", {}),
+    ("client.py", "app = Flask(__name__)\nprint 'Python 2'", {}),
+    ("drinks.py", "class Bottle:\n    pass\ncola = Bottle()", {}),
+    ("client.py", "class ShopFlask:\n    pass\nshop = ShopFlask()", {}),
+    ("client.py", "from flask import Flask\nclass Flask:\n    pass\nshop = Flask()", {}),
+    ("client.py", "import flask\nclass Flask(flask.Flask):\n    pass\nshop = Flask()", {}),
+    ("client.py", "from flask import Flask\ndef Flask():\n    pass\nshop = Flask()", {}),
+    ("client.py", "from flask import Flask\ndef call(Flask):\n    return Flask()", {}),
+    ("client.py", "from flask import Flask\nFlask = dict\nshop = Flask()", {}),
+    ("client.py", "import flask\nclass MyFlask(flask.Flask):\n    pass\nclass MyFlask:\n    pass\nMyFlask()", {}),
+    ("client.py", "from .flask import Flask\nshop = Flask()", {}),
+    ("client.py", "from bottle import Bottle\ncola = Bottle()", {"bottle.py": ""}),
+    ("client.py", "from bottle.app import Bottle\ncola = Bottle()", {"bottle/__init__.py": ""}),
+    ("client.py", "from bottle.app import Bottle\ncola = Bottle()", {"bottle/app.py": ""}),
+    ("client.py", "from drinks import Jar as Flask\nfrom flask import Flask\ncola = Flask()", {}),
+    ("client.py", "import flask\nclass MyFlask:\n    pass\nclass MyFlask(flask.Flask):\n    pass\nMyFlask()", {}),
+    ("client.py", "from flask import Blueprint\npages = Blueprint('Flask', __name__)", {}),
+    ("client.py", "import flask, drinks\ncola = drinks.Bottle()", {}),
+    ("client.py", "from drinks import Jar as Flask\ncola = Flask()", {}),
+    ("kit/payments.py", "from flask import Flask\nclass Payments(Flask):\n    pass\npay = Payments('pay')", {}),
+    (
+        "payments.py",
+        "from flask import Flask\nclass Base(Flask):\n    pass\nclass PayFlask(Base):\n    pass\npay = PayFlask()",
+        {},
+    ),
+    ("payments.py", "from flask import Flask as Web\npay = Web('pay')", {}),
+    ("payments.py", "from apiflask import APIFlask as Api\npay = Api('pay')", {}),
+    ("payments.py", "from aiohttp.web import Application\npay = Application()", {}),
+    ("payments.py", "from falcon import App\npay = App()", {}),
+    ("payments.py", "from aiohttp.web import Application  # Not web.Application\npay = Application()", {}),
+    ("client.py", "import drinks.bottle\ncola = drinks.bottle.Bottle()", {"drinks/bottle.py": ""}),
+    ("client.py", "def call(self):\n    return self.bottle.Bottle()", {}),
+    ("postgres.py", "", {"compose.yaml": "services:\n  db:\n    image: postgres:alpine"}),
+    ("seed.py", "", {"compose.yaml": "services:\n  api:\n    command: serve\n    volumes: ['./seed.py:/seed.py']"}),
+    ("seed.py", "", {"compose.yaml": "services:\n  api:\n    command: serve # not seed.py"}),
+    ("python.py", "", {"Dockerfile": "FROM python:slim\nCMD serve"}),
+    ("seed.py", "", {"Dockerfile": "# python seed.py fills the test database\nCMD serve"}),
+    ("seed.py", "", {"Dockerfile": "COPY seed.py /\nRUN python seed.py\nCMD serve"}),
+    ("seed.py", "", {"Dockerfile": "HEALTHCHECK CMD python seed.py\nCMD serve"}),
+    ("seed.py", "", {"Dockerfile": "CMD npm run seed:data"}),
+    (
+        "seed.py",
+        "",
+        {"compose.yaml": "services:\n  api:\n    command: serve # python seed.py\n    user: seed:x"},
+    ),
+    ("seed.py", "", {"compose.yaml": "services:\n  a:\n    command: python -V\n  b:\n    command: run seed:data"}),
+    ("web.py", "", {"Procfile": "web:gunicorn shop:api"}),
+    ("pay.py", "", {"compose.test.yml": "services:\n  pay:\n    command: python pay.py"}),
+    ("pay.py", "", {"pyproject.toml": "[project.entry-points.pytest11]\npay = 'pay:plugin'"}),
+    ("pay.py", "", {"pyproject.toml": "[project.scripts"}),
+    ("pay.py", "", {"pyproject.toml": "[project.scripts]\n\n[tool.pay]\nmock = 'pay:plugin'"}),
+]
+
+
+@pytest.mark.parametrize(("files", "changed"), APPLICATIONS)
 @pytest.mark.parametrize(
     ("test", "folder"), [("tests/test_api.py", "tests"), ("tests/test_api.py", "."), ("e2e/test_api.py", "e2e")]
 )
@@ -184,57 +247,7 @@ def test_an_application_that_only_tests_import_stays_out(
     assert _hash(tmp_path, test) != before
 
 
-@pytest.mark.parametrize(
-    ("helper", "text", "others"),
-    [
-        ("tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
-        ("shop/tests/server.py", "import flask\napp = flask.Flask('pay')", {}),
-        ("e2e/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/test_pets.py": ""}),
-        ("e2e/pay/server.py", "import flask\napp = flask.Flask('pay')", {"e2e/conftest.py": ""}),
-        ("fake_pay.py", "import flask\napp = flask.Flask('pay')", {}),
-        ("mocks/pay.py", "import flask\napp = flask.Flask('pay')", {}),
-        ("shop/testing.py", "import fastapi\napp = fastapi.FastAPI()", {}),
-        ("client.py", "text = 'app = Flask(__name__)'", {}),
-        ("client.py", "from flask import Flask\ndef call(app: Flask):\n    pass", {}),
-        ("client.py", "app = Flask(__name__)\nprint 'Python 2'", {}),
-        ("drinks.py", "class Bottle:\n    pass\ncola = Bottle()", {}),
-        ("client.py", "class ShopFlask:\n    pass\nshop = ShopFlask()", {}),
-        ("client.py", "from flask import Flask\nclass Flask:\n    pass\nshop = Flask()", {}),
-        ("client.py", "import flask\nclass Flask(flask.Flask):\n    pass\nshop = Flask()", {}),
-        ("client.py", "from flask import Flask\ndef Flask():\n    pass\nshop = Flask()", {}),
-        ("client.py", "from flask import Flask\ndef call(Flask):\n    return Flask()", {}),
-        ("client.py", "from flask import Flask\nFlask = dict\nshop = Flask()", {}),
-        ("client.py", "import flask\nclass Shop(flask.Flask):\n    pass\nclass Shop:\n    pass\nshop = Shop()", {}),
-        ("client.py", "from .flask import Flask\nshop = Flask()", {}),
-        ("client.py", "from bottle import Bottle\ncola = Bottle()", {"bottle.py": ""}),
-        ("client.py", "from bottle.app import Bottle\ncola = Bottle()", {"bottle/__init__.py": ""}),
-        ("client.py", "from bottle.app import Bottle\ncola = Bottle()", {"bottle/app.py": ""}),
-        ("client.py", "from drinks import Jar as Flask\nfrom flask import Flask\ncola = Flask()", {}),
-        ("client.py", "import flask\nclass Shop:\n    pass\nclass Shop(flask.Flask):\n    pass\nshop = Shop()", {}),
-        ("client.py", "from flask import Blueprint\npages = Blueprint('Flask', __name__)", {}),
-        ("client.py", "import flask, drinks\ncola = drinks.Bottle()", {}),
-        ("client.py", "from drinks import Jar as Flask\ncola = Flask()", {}),
-        ("postgres.py", "", {"compose.yaml": "services:\n  db:\n    image: postgres:alpine"}),
-        ("seed.py", "", {"compose.yaml": "services:\n  api:\n    command: serve\n    volumes: ['./seed.py:/seed.py']"}),
-        ("seed.py", "", {"compose.yaml": "services:\n  api:\n    command: serve # not seed.py"}),
-        ("python.py", "", {"Dockerfile": "FROM python:slim\nCMD serve"}),
-        ("seed.py", "", {"Dockerfile": "# python seed.py fills the test database\nCMD serve"}),
-        ("seed.py", "", {"Dockerfile": "COPY seed.py /\nRUN python seed.py\nCMD serve"}),
-        ("seed.py", "", {"Dockerfile": "HEALTHCHECK CMD python seed.py\nCMD serve"}),
-        ("seed.py", "", {"Dockerfile": "CMD npm run seed:data"}),
-        (
-            "seed.py",
-            "",
-            {"compose.yaml": "services:\n  api:\n    command: serve # python seed.py\n    user: seed:x"},
-        ),
-        ("seed.py", "", {"compose.yaml": "services:\n  a:\n    command: python -V\n  b:\n    command: run seed:data"}),
-        ("web.py", "", {"Procfile": "web:gunicorn shop:api"}),
-        ("pay.py", "", {"compose.test.yml": "services:\n  pay:\n    command: python pay.py"}),
-        ("pay.py", "", {"pyproject.toml": "[project.entry-points.pytest11]\npay = 'pay:plugin'"}),
-        ("pay.py", "", {"pyproject.toml": "[project.scripts"}),
-        ("pay.py", "", {"pyproject.toml": "[project.scripts]\n\n[tool.pay]\nmock = 'pay:plugin'"}),
-    ],
-)
+@pytest.mark.parametrize(("helper", "text", "others"), HELPERS)
 def test_a_helper_with_an_application_of_its_own_counts(
     tmp_path: Path, helper: str, text: str, others: dict[str, str]
 ) -> None:
@@ -245,6 +258,39 @@ def test_a_helper_with_an_application_of_its_own_counts(
     assert before is not None
     _write(tmp_path, {helper: text + "\nchanged = 1"})
     assert _hash(tmp_path, "tests/test_api.py") != before
+
+
+class NamesOnly(HelperImports):
+    """The first rule, which looked only at the names of calls and at any name in a start file."""
+
+    _calls = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
+    _calls += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+
+    def _makes(self, path: Path) -> bool:
+        with contextlib.suppress(SyntaxError):
+            calls = [node.func for node in ast.walk(ast.parse(path.read_bytes())) if isinstance(node, ast.Call)]
+            return any(ast.unparse(call).endswith(self._calls) for call in calls)
+        return False
+
+    def _started(self) -> set[Path]:
+        files = [p for name in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(name)]
+        texts = [p.read_text() for p in files if "test" not in p.name]
+        if (config := self.root / "pyproject.toml").is_file():
+            texts += self._scripts.findall(config.read_text())
+        names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
+        return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
+
+
+@pytest.mark.parametrize("files", [files for files, _ in APPLICATIONS] + [{h: t} | o for h, t, o in HELPERS])
+def test_the_application_is_part_of_what_names_alone_find(tmp_path: Path, files: dict[str, str]) -> None:
+    """Requirement: a helper that the first rule saw never goes unseen, so a stricter rule only runs more tests."""
+    imports = [name.removesuffix(".py").replace("/", ".") for name in files if name.endswith(".py")]
+    _write(tmp_path, files | {"tests/test_api.py": f"import {', '.join(imports)}"})
+    tests = {tmp_path / "tests/test_api.py"}
+    first, now = NamesOnly(tmp_path, tests, []), HelperImports(tmp_path, tests, [])
+    outside = now.files - now.tests
+    assert now._applications(outside) <= first._applications(outside)
+    assert first.helpers <= now.helpers
 
 
 @pytest.mark.parametrize(
