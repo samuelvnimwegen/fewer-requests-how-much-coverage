@@ -92,6 +92,8 @@ def test_join_distinguishes_retries_from_other_rows_of_the_same_method(
     with (tmp_path / "marks.jsonl").open("w") as marks, (tmp_path / "exchanges.jsonl").open("w") as calls:
         for i, (name, row, outcome) in enumerate(rows):
             mark = {"test": name, "row": row, "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            if name.startswith("JUnit"):
+                mark["rows"] = []
             print(json.dumps(mark), file=marks)
             print(json.dumps({"ns": i * 10 + 1, "method": "GET", "target": f"/{i}", "status": 200}), file=calls)
     cli.main(["join", "--run", str(tmp_path)])

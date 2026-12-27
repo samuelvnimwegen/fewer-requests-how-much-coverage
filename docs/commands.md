@@ -534,6 +534,9 @@ Older versions refuse a recording with this field and ask for an update.
 A passing test in pytest or Node can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
 `unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
 
+A retried JUnit test can leave open [which data row sent a request](jvm.md#retries). `join` counts those requests in
+`mixed_rows`, with the same effect.
+
 ```bash
 uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/reduced
 ```

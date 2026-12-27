@@ -77,6 +77,20 @@ Custom display names can prevent a match. Check the report before trusting the p
 Repair counts a test as red when it [passes only on a retry](commands.md#how-repair-works)
 that the full run did not need. Turn retries off or run that test apart from the pick.
 
+### Retries
+
+Surefire `rerunFailingTestsCount` runs only the failed rows of a JUnit test again. The recording keeps the last
+attempt of every row. Two cases do not tell which row sent a request:
+
+* A test runs its rows at the same time. Run them one after another when you record.
+* An older development version of the listener made the recording. Record again.
+
+If such a test needed a retry, `join` names it and every pick keeps it.
+
+I checked this with JUnit 5.8, 5.14 and 6.1 and with Surefire 3.0 and 3.7. Surefire 3.0 can report the attempts in
+the wrong order, and then repair calls a retried test red. Surefire 2.22 does not run failed JUnit 5 tests again and
+cannot run JUnit 6. Gradle test-retry runs the whole method again.
+
 ### Java test server ports
 
 A test can pass while calling its own server directly. If `join` shows zero requests

@@ -13,8 +13,8 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass
-from itertools import zip_longest
+from dataclasses import dataclass, replace
+from itertools import chain, zip_longest
 from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -395,6 +395,23 @@ class Mark:
     websockets: tuple[str, ...] = ()
     websockets_before: tuple[str, ...] = ()
     retried: bool = False
+    rows: tuple[tuple[str, int], ...] | None = None
+
+    def parts(self) -> Iterator["Mark"]:
+        """Split a method at the ends of its rows, so that a repeated row replaces only itself.
+
+        Yields:
+            One mark per row and one for the rest of the method.
+        """
+        if not self.rows:
+            yield self
+            return
+        start = self.start_ns
+        for row, end in self.rows:
+            # A failed row that nothing repeats fails the whole method, which the last mark of the test tells.
+            yield replace(self, start_ns=start, end_ns=end, outcome="passed", row=row, rows=())
+            start = end
+        yield replace(self, start_ns=start, rows=())
 
 
 class SuiteJoin:
@@ -421,20 +438,22 @@ class SuiteJoin:
                 raise ValueError("Each test id must be nonempty and fit on one line.")
             if workers.setdefault(mark.test, mark.worker) != mark.worker:
                 raise ValueError(f"Test {mark.test!r} ran on different workers. Use a unique id for each test.")
-            if mark.end_ns < mark.start_ns:
+            parts = list(mark.parts())
+            if any(part.end_ns < part.start_ns for part in parts):
                 raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
             windows = self._windows.setdefault(mark.worker, [])
             if windows and mark.start_ns < windows[-1].end_ns:
                 raise ValueError(f"Tests {windows[-1].test!r} and {mark.test!r} overlap. Run each worker serially.")
-            windows.append(mark)
+            windows.extend(parts)
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
         self._incomplete_requests: Counter[str] = Counter()
+        self._mixed_rows: Counter[str] = Counter()
         self._websockets: dict[int | None, Counter[str]] = {}
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
-        for mark in self.marks:
+        for mark in chain.from_iterable(self._windows.values()):
             if mark.row is None and "#" in mark.test and not any(part in mark.test for part in ("/", "::", "@")):
                 old[mark.test] += 1
             elif mark.row not in ("data", "retry"):
@@ -476,6 +495,7 @@ class SuiteJoin:
                     tuple(row.get("websockets", ())),
                     tuple(row.get("websockets_before", ())),
                     row.get("retried") is True,
+                    tuple((key, int(end)) for key, end in row["rows"]) if "rows" in row else None,
                 )
             )
         join = cls(marks)
@@ -516,7 +536,16 @@ class SuiteJoin:
     @property
     def again(self) -> list[str]:
         """The tests with more than one attempt, in run order."""
-        return list(dict.fromkeys(mark.test for mark in self.marks if mark.retried or not self._final(mark)))
+        parts = sorted(chain.from_iterable(self._windows.values()), key=attrgetter("start_ns"))
+        return list(dict.fromkeys(part.test for part in parts if part.retried or not self._final(part)))
+
+    def _mixed(self, mark: Mark) -> bool:
+        """Tell whether an earlier attempt of a JUnit method does not say which row sent a request.
+
+        Returns:
+            True for a recording by an older listener and for rows that ran at the same time.
+        """
+        return mark.rows is None and mark.row not in (None, "data", "retry")
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
@@ -538,6 +567,7 @@ class SuiteJoin:
             self.unanswered,
             incomplete_requests=incomplete,
             unseen_websockets=self._unseen(),
+            mixed_rows={test: n for test, n in self._mixed_rows.items() if outcomes[test] == "passed"},
             retried=self.again,
         )
 
@@ -557,16 +587,23 @@ class SuiteJoin:
         """
         found: Counter[str] = Counter()
         for mark in self.marks:
+            # Only pytest notes WebSockets and only JUnit notes rows. A mark with both would need a count per row.
             if mark.websockets and mark.outcome == "passed" and self._final(mark):
                 found[mark.test] += self._missed(mark.websockets, mark.start_ns)
         return dict(+found)
 
-    def websocket_notices(self, recording: SuiteRecording) -> Iterator[str]:
-        """Say which WebSockets went around the proxy.
+    def notices(self, recording: SuiteRecording) -> Iterator[str]:
+        """Say which retried tests mix up their rows and which WebSockets went around the proxy.
 
         Yields:
-            One line for the tests and one for the time outside them, if any.
+            One line for each kind of test and one for the WebSockets outside them, if any.
         """
+        if mixed := recording.mixed_rows:
+            tests = "1 retried test does" if len(mixed) == 1 else f"{len(mixed)} retried tests do"
+            yield (
+                f"{tests} not tell which data row sent a request, such as {safe_message(next(iter(mixed)))!r}. "
+                f"Every pick keeps {'it' if len(mixed) == 1 else 'them'}. See docs/jvm.md#retries."
+            )
         if found := recording.unseen_websockets:
             tests = "1 passing test" if len(found) == 1 else f"{len(found)} passing tests"
             yield (
@@ -579,6 +616,7 @@ class SuiteJoin:
 
     def _calls(self, exchanges: Path) -> Iterator[Call]:
         self._incomplete_requests.clear()
+        self._mixed_rows.clear()
         self._websockets.clear()
         self.unowned = self.unanswered = self.incomplete = self.retried = 0
         self.unnamed.clear()
@@ -595,9 +633,11 @@ class SuiteJoin:
                 seen[hashlib.sha256(row["target"].encode()).hexdigest()] += 1
             if mark is None:
                 self.unnamed.update(engine for start, end, engine in self.nameless if start <= sent <= end)
+            if "error" in row and row.get("answered"):
+                continue
+            if mark and self._mixed(mark) and not self._final(mark):
+                self._mixed_rows[mark.test] += 1
             if "error" in row:
-                if row.get("answered"):
-                    continue
                 self.unanswered += 1
                 if row.get("status") or not row.get("method") or not row.get("target"):
                     if mark and self._final(mark) and mark.outcome == "passed":
@@ -631,7 +671,8 @@ class SuiteJoin:
             both = (suite, self._calls(folder / EXCHANGES))
             old, new = ((fields(call) for call in calls if call.status is not None) for calls in both)
             same = all(before == after for before, after in zip_longest(old, new))
-            return same and suite.head.unseen_websockets == self._unseen()
+            now, kept = self._recording([]), attrgetter("unseen_websockets", "mixed_rows")
+            return same and kept(suite.head) == kept(now)
 
     def write(self, folder: Path) -> tuple[SuiteRecording, int]:
         """Write the joined file without keeping the calls in memory.
@@ -648,7 +689,7 @@ class SuiteJoin:
                 calls.write(json.dumps(call.to_dict()) + "\n")
                 count += 1
             recording = self._recording([])
-            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets)
+            self.with_requests.update(recording.incomplete_requests, recording.unseen_websockets, recording.mixed_rows)
             calls.seek(0)
             with TemporaryDirectory(dir=folder) as temporary:
                 layout = Path(temporary) / LAYOUT

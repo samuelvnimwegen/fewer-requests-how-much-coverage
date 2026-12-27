@@ -168,13 +168,14 @@ def test_junit_groups_cases_of_one_method_and_keeps_any_failure(tmp_path: Path) 
         tmp_path,
         '<testcase classname="Pets" name="many(int)[1]"><failure/></testcase>'
         '<testcase classname="Pets" name="many(int)[2]"/>'
+        '<testcase classname="Pets" name="old{String, int}[1]"><failure/></testcase>'
         '<testcase classname="Pets" name="factory()[1]"/>'
         '<testcase classname="Pets" name="other[1](value)"><skipped/></testcase>'
         '<testcase classname="Pets" name="other[2](two)"/>'
         '<testcase classname="Pets$Group" name="first()"/>',
     )
-    tests = ["Pets#many", "Pets#factory", "Pets#other", "Pets$Group#first"]
-    assert report.red(tests, JUnitIds()) == {"Pets#many", "Pets#other"}
+    tests = ["Pets#many", "Pets#old", "Pets#factory", "Pets#other", "Pets$Group#first"]
+    assert report.red(tests, JUnitIds()) == {"Pets#many", "Pets#old", "Pets#other"}
     assert report.red(["Pets#ot"], JUnitIds()) is None
 
 

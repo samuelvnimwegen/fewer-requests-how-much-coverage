@@ -190,6 +190,9 @@ final class SuiteMark {
 
     String test;
     String row = "data";
+    // The rows inside a method and their ends. A build tool can run one of them again.
+    StringBuilder rows;
+    private String openRow;
     long start = now();
     long end;
     Outcome outcome = Outcome.passed;
@@ -197,6 +200,21 @@ final class SuiteMark {
     static long now() {
         Instant time = Instant.now();
         return time.getEpochSecond() * 1_000_000_000L + time.getNano();
+    }
+
+    static String key(String id) {
+        return java.util.UUID.nameUUIDFromBytes(id.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    /** Rows that run at the same time have no windows of their own, so the join has to say that. */
+    void startRow(String id) {
+        if (openRow != null) rows = null;
+        openRow = id;
+    }
+
+    void endRow(String id) {
+        openRow = null;
+        if (rows != null) rows.append(rows.length() == 0 ? "" : ",").append("[\"").append(key(id)).append("\",").append(now()).append("]");
     }
 
     void include(Outcome status) {
@@ -219,6 +237,7 @@ final class SuiteMark {
         // A test without a hash counts as changed.
         String digest = capture && !unsuccessful.contains(test) && !SuiteFiles.edited(test) ? source(test) : "";
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"" + SuiteFiles.first(test);
+        if (rows != null) extra += ",\"rows\":[" + rows + "]";
         String line = "{\"test\":" + text(test) + ",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);

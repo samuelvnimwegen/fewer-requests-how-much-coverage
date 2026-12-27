@@ -122,12 +122,14 @@ class JUnitReport:
 
     @staticmethod
     def _method(name: str) -> str:
-        """Drop the row from a name. Surefire writes factory()[1], many(int)[2] and TestNG names like many[1](value).
+        """Drop the row from a name.
+
+        Surefire writes factory()[1], many(int)[2] and before 3.0 many{int}[2]. TestNG writes many[1](value).
 
         Returns:
             The name of the method.
         """
-        return name.partition("(")[0].partition("[")[0]
+        return re.split(r"[(\[{]", name, maxsplit=1)[0]
 
     def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
         """List the outcomes per test and per name in the report, in the order of the report.
