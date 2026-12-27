@@ -289,7 +289,7 @@ def test_pytest_marker_is_not_a_module_launcher(tmp_path: Path, capsys: pytest.C
     from lesstests.suite.runners import PytestSuite
 
     suite = PytestSuite(["pytest", "-m", "pytest", "tests"])
-    assert suite.default_repair(tmp_path) == "pytest {tests} --junitxml={report}"
+    assert suite.default_repair(tmp_path) == "pytest -p no:randomly {tests} --junitxml={report}"
     suite.explain_missing(5)
     assert "-m pytest" in capsys.readouterr().err
 

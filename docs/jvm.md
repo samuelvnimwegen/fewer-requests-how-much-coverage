@@ -73,8 +73,8 @@ LESSTESTS_TESTS="$PWD/checked/repaired.txt" ./gradlew -I run/lesstests.gradle te
 The runner decides the order. Use standard XML names that include the method.
 Spock features keep their full names, with all rows of a `where` block under one name.
 Custom display names can prevent a match. Check the report before trusting the pick.
-Repair counts a TestNG test as red when it passes only on a retry, since the report also
-lists the first attempt as skipped. Turn retries off or run that test apart from the pick.
+Repair counts a test as red when it [passes only on a retry](commands.md#how-repair-works)
+that the full run did not need. Turn retries off or run that test apart from the pick.
 
 ### Java test server ports
 

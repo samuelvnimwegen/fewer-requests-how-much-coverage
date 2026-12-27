@@ -397,6 +397,8 @@ class SuitePicker:
             summary["routes"] = self.traffic.shapes.summary()
         if self.listed:
             summary["required_tests"] = len(self.listed)
+        if self.recording.retried:
+            summary["retried"] = self.recording.retried
         if self.recording.incomplete_requests:
             summary["incomplete_tests"] = len(self.incomplete)
         if self.traffic.incomplete_uploads:

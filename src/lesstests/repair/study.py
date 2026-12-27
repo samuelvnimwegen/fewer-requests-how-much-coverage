@@ -145,6 +145,8 @@ class AloneStudy:
 class RepairReport:
     """The summary of a repair in a few lines of Markdown."""
 
+    NO_RESET = "No --before command. If the API keeps state, the checks began on what the recording left."
+
     def __init__(self, summary: dict[str, Any], display: Display | None = None) -> None:
         """Keep the summary written by `AloneStudy.repair`."""
         self.summary = summary

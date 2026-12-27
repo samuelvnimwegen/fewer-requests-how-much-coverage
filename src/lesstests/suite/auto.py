@@ -134,7 +134,7 @@ class AutoRun:
         print(f"Pick saved in {kept}")
         if runner is None:
             return code
-        runner.order = recording.tests
+        runner.order, runner.retried = recording.tests, recording.retried
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
             runner.prefix = suite.prefix(recording.tests, root)
@@ -145,6 +145,8 @@ class AutoRun:
             raise RuntimeError(f"{error}. Check the logs in {runner.folder}.") from error
         print(RepairReport(result, Display(recording)).markdown())
         print(f"Checked list saved in {checked / 'repaired.txt'}")
+        if self.upstream and not before:
+            print(RepairReport.NO_RESET)
         return code if result["green"] else 1
 
     def _record(self, suite: Suite, before: str | None) -> int:

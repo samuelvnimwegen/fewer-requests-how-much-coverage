@@ -481,6 +481,9 @@ class MarkWriter:
         self._running: dict[str, TestWindow] = {}
         self._remaining: set[str] = set()
 
+        # Pytest-rerunfailures starts and ends every attempt, and only the last one gets a row.
+        self._retried: set[str] = set()
+
     def pytest_collection_finish(self, session: Any) -> None:
         """Capture the file contents before the first test runs."""
         self._remaining = {item.nodeid for item in session.items}
@@ -496,6 +499,7 @@ class MarkWriter:
             mark.report(report)
             if report.outcome == "rerun":
                 self._sources.pop(report.nodeid, None)
+                self._retried.add(report.nodeid)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
@@ -508,6 +512,8 @@ class MarkWriter:
                 "outcome": mark.outcome,
                 "end_ns": time.time_ns(),
             }
+            if nodeid in self._retried:
+                row["retried"] = True
             if nodeid in self._sources:
                 row["source"] = self._sources[nodeid]
             if self._status:

@@ -222,7 +222,7 @@ If the API keeps state, add `--before ./reset-api` to reset it before every run.
 
 For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
 `PYTEST_ADDOPTS`. Default repair keeps the launcher and drops the original options
-and test paths. For a custom launcher use `--runner pytest` and give the repair
+and test paths. It keeps pytest-randomly from changing the order. For a custom launcher use `--runner pytest` and give the repair
 command, for example `--repair 'python -m pytest -p no:randomly {tests} --junitxml={report}'`.
 
 If the first default pytest check gives no usable report, look for a setup option
@@ -861,7 +861,7 @@ uv run lesstests repair --order runs/vault/reduced/order.txt --kept runs/vault/r
 
 ### How repair works
 
-1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks.
+1. The tool runs the pick `--repeats` times. It tries to repair tests that fail, error or skip every time. Intermittent failures still count in the final checks. For pytest and JVM tests, a test that passes only after a retry counts as red when the full run did not need that retry. If the full run needed one too, the test stays green with a warning.
 2. It tries earlier dropped tests for each red test in run order. With `--scope`, each trial runs the kept tests and candidates in that scope. Otherwise it runs the whole pick and tries candidates from the same file or class first, if the id names one. Trying all earlier candidates next can cost one extra run. Repair halves groups and keeps a group only if the target, added tests and previously passing tests pass. It can miss a smaller alternative. It repairs one red test at a time and only with tests that ran before it. If a fixed test makes a later test fail and only a dropped test in between would clean up, the list stays red and the exit code is 1. Add that test to the list by hand then.
 3. If an earlier repair added tests in this scope, it checks whether the red test now passes before adding more.
 4. If the list changed, it runs it `--repeats` times. Otherwise it reuses the first checks. Incomplete checks with no observed failure give an unverified verdict.
@@ -883,7 +883,7 @@ if the suite needs longer. A missing report without a timeout means you should c
 | `runs/run-001/` ... | Per run the list, the runner's output and its report |
 
 * With one needed test among `c` candidates the loop needs about `1 + 2 log2(c)` runs. A fix that needs several tests can need many more.
-* `repair` supplies ids in recorded order. Check that your runner respects it. A different order can break the pick.
+* `repair` supplies ids in recorded order. If a single report shows another order, it prints one line. Check that your runner respects the order. A different order can break the pick.
 * A green test after a repair is not proof that it passes for the right reason. An added test can also just leave something behind that makes the check pass.
 * A test of the list that is missing from the report makes the run count as no result. The same applies when the command fails but the report shows every requested test passing. In the loop that counts as red.
 * If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.

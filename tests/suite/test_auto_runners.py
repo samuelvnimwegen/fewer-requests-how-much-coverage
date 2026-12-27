@@ -212,7 +212,7 @@ def test_pytest_repair_reuses_the_launcher(command: str, tmp_path: Path) -> None
     from lesstests.suite.runners import suite_for
 
     suite = suite_for([*command.split(), "tests"])
-    assert suite.runner("", tmp_path, {}, None).command == command + " {tests} --junitxml={report}"
+    assert suite.runner("", tmp_path, {}, None).command == command + " -p no:randomly {tests} --junitxml={report}"
 
 
 def test_a_custom_jvm_command_reads_xml_and_rejects_missing_inputs(tmp_path: Path) -> None:

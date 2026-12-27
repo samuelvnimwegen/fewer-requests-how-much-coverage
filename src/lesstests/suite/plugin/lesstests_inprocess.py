@@ -100,6 +100,7 @@ class Recorder:
         self.conflict: str | None = None
         self.last: dict[str, TestWindow | None] = {}
         self.pending: set[str] = set()
+        self.retried: set[str] = set()
         self.requests: list[Request] = []
         self._tornado_sockets: WeakSet[Any] = WeakSet()
         self._webtest: ContextVar[dict[str, Any] | None] = ContextVar("webtest", default=None)
@@ -152,6 +153,7 @@ class Recorder:
             window.report(report)
             if report.outcome == "rerun":
                 self.sources.pop(report.nodeid, None)
+                self.retried.add(report.nodeid)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Only count attempts that finished and reported a result."""
@@ -235,6 +237,8 @@ class Recorder:
             head["recorded"] = self.recorded
         if self.unanswered:
             head["unanswered"] = self.unanswered
+        if retried := [test for test in outcomes if test in self.retried]:
+            head["retried"] = retried
         with private_file(self.path) as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(row) + "\n" for row in self.rows)

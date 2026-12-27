@@ -246,7 +246,27 @@ class PytestSuite(Suite):
         Returns:
             The command for the selected node ids.
         """
-        return _literal(self._launcher()) + " {tests} --junitxml={report}"
+        # Without the plugin its own options are unknown and stop pytest, so a project that sets one keeps it.
+        names = ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg")
+        files = [path for place in dict.fromkeys(self._places()) for name in names if (path := place / name).is_file()]
+        settings = [os.environ.get("PYTEST_ADDOPTS", ""), *(path.read_text("utf-8", "replace") for path in files)]
+        used = any("--randomly" in text for text in settings)
+        order = "--randomly-dont-reorganize" if used else "-p no:randomly"
+        return f"{_literal(self._launcher())} {order} {{tests}} --junitxml={{report}}"
+
+    def _places(self) -> list[Path]:
+        """List the folders that can hold the root of this suite.
+
+        Returns:
+            The working folder, the test paths of the command and the parents of both.
+        """
+        here = Path.cwd()
+        places = [here, *here.parents]
+        for word in self.command[len(self._launcher()) :]:
+            target = here / word.partition("::")[0]
+            if os.path.exists(target):  # noqa: PTH110
+                places.extend([target, *target.parents])
+        return places
 
     def _launcher(self) -> list[str]:
         """Find the start of the pytest options.
@@ -273,11 +293,7 @@ class PytestSuite(Suite):
             The relative path to the root, or an empty text when it is the working folder or unknown.
         """
         here = Path.cwd()
-        places = [*([root] if root else []), here, *here.parents]
-        for word in self.command[len(self._launcher()) :]:
-            target = here / word.partition("::")[0]
-            if os.path.exists(target):  # noqa: PTH110
-                places.extend([target, *target.parents])
+        places = [*([root] if root else []), *self._places()]
         files = {test.partition("::")[0] for test in tests}
         found = next((place for place in places if all((place / file).is_file() for file in files)), here)
         return "" if found.resolve() == here.resolve() else os.path.relpath(found) + os.sep
@@ -360,12 +376,14 @@ class MarkedRunner(CommandRunner):
         if code not in (0, 1):
             return None
         try:
-            outcomes = {mark.test: mark.outcome for mark in SuiteJoin.read(report / MARKS).marks}
+            join = SuiteJoin.read(report / MARKS)
         except (OSError, ValueError, KeyError, TypeError):
             return None
+        outcomes = {mark.test: mark.outcome for mark in join.marks}
         if outcomes.keys() != set(tests) or (code and "failed" not in outcomes.values()):
             return None
-        return {test for test, outcome in outcomes.items() if outcome != "passed"}
+        red = {test for test, outcome in outcomes.items() if outcome != "passed"}
+        return self.after_retries(red, [test for test in join.again if test not in red], code)
 
 
 @dataclass(frozen=True)

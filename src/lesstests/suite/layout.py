@@ -207,6 +207,7 @@ class SuiteRecording:
     unowned: int = 0
     unanswered: int = 0
     incomplete_requests: dict[str, int] = field(default_factory=dict, kw_only=True)
+    retried: list[str] = field(default_factory=list, kw_only=True)
     source_sha256: str | None = field(default=None, kw_only=True, repr=False, compare=False)
     by_test: dict[str, list[Call]] = field(init=False, repr=False)
 
@@ -235,6 +236,8 @@ class SuiteRecording:
         head: dict[str, Any] = {"tests": self.tests, "outcomes": self.outcomes, "unowned": self.unowned}
         if self.unanswered:
             head["unanswered"] = self.unanswered
+        if self.retried:
+            head["retried"] = self.retried
         if self.incomplete_requests:
             # Older versions would drop these tests. They stop on a text in `unowned` and print it.
             head["unowned"] = "Update lesstests to read incomplete_requests"
@@ -281,6 +284,7 @@ class SuiteRecording:
                 head.unowned,
                 head.unanswered,
                 incomplete_requests=head.incomplete_requests,
+                retried=head.retried,
                 source_sha256=head.source_sha256,
             )
 
@@ -332,6 +336,7 @@ class SuiteFile:
         ):
             raise ValueError(f"{file.name} needs valid incomplete_requests counts for passing tests")
         self.head.incomplete_requests = incomplete
+        self.head.retried = [test for test in raw.get("retried", []) if test in self.head.by_test]
         self.start = file.tell() if file.seekable() else None
         self.requests: Counter[str] = Counter()
 
@@ -449,6 +454,7 @@ class SuiteParts:
             sum(p.head.unowned for p in parts),
             sum(p.head.unanswered for p in parts),
             incomplete_requests={test: n for p in parts for test, n in p.head.incomplete_requests.items()},
+            retried=[test for part in parts for test in part.head.retried],
         )
 
     def __iter__(self) -> Iterator[Call]:

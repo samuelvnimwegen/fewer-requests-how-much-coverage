@@ -77,14 +77,15 @@ class JUnitReport:
         with private_file(self.path) as file:
             ET.ElementTree(suite).write(file, encoding="unicode")
 
-    def _cases(self) -> Iterator[tuple[str, str, str]]:
+    def _cases(self) -> Iterator[tuple[str, str, str, bool]]:
         paths = self.path.glob("TEST-*.xml") if self.path.is_dir() else [self.path]
         for path in paths:
             with path.open("rb") as stream:
                 for _, element in ET.iterparse(stream):
                     if element.tag == "testcase":
                         outcome = next((k for k in ("error", "skipped", "failure") if element.find(k) is not None), "")
-                        yield element.get("classname") or "", element.get("name") or "", outcome
+                        flaky = any(element.find(k) is not None for k in ("flakyFailure", "flakyError"))
+                        yield element.get("classname") or "", element.get("name") or "", outcome, flaky
                     # Clearing drops output text but leaves the child tag for the enclosing testcase.
                     element.clear()
 
@@ -96,7 +97,7 @@ class JUnitReport:
         """
         try:
             # The list reads to the end, so an error before a broken part does not count.
-            return any([outcome in {"error", "skipped"} for _, _, outcome in self._cases()])
+            return any([outcome in {"error", "skipped"} for _, _, outcome, _ in self._cases()])
         except (OSError, ET.ParseError):
             return False
 
@@ -109,6 +110,40 @@ class JUnitReport:
         """
         return name.partition("(")[0].partition("[")[0]
 
+    def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
+        """List the outcomes per test and per name in the report, in the order of the report.
+
+        Returns:
+            An empty outcome for a pass. Surefire notes a failure before a pass inside the case. It comes first here.
+        """
+        wanted = {ids.case(test): test for test in tests}
+        found: dict[str, dict[str, list[str]]] = {}
+        for class_name, name, outcome, flaky in self._cases():
+            test = wanted.get((class_name, name))
+            if test is None and isinstance(ids, JUnitIds):
+                test = wanted.get((class_name, self._method(name)))
+            if test is not None:
+                found.setdefault(test, {}).setdefault(name, []).extend(["failure", outcome] if flaky else [outcome])
+        return found
+
+    def retried(self, tests: list[str], ids: IdStyle) -> list[str]:
+        """Find the tests that passed only after a retry.
+
+        Pytest writes a case without an outcome for the first try. Other reports can repeat a name for every data
+        row, so there an earlier try has to show that it did not pass.
+
+        Returns:
+            Those tests, in the order of the report.
+        """
+        return [
+            test
+            for test, names in self.attempts(tests, ids).items()
+            if not any(outcomes[-1] for outcomes in names.values())
+            and any(
+                len(outcomes) > 1 if isinstance(ids, PytestIds) else any(outcomes[:-1]) for outcomes in names.values()
+            )
+        ]
+
     def outside(self, tests: list[str], order: Iterable[str], ids: IdStyle) -> list[str]:
         """Find the tests of the suite that ran although the list leaves them out.
 
@@ -119,7 +154,7 @@ class JUnitReport:
         dropped = {case: test for test in order if (case := ids.case(test)) not in listed}
         ran = set[tuple[str, str]]()
         try:
-            for class_name, name, outcome in self._cases():
+            for class_name, name, outcome, _ in self._cases():
                 key = class_name, name
                 if isinstance(ids, JUnitIds) and key not in listed and key not in dropped:
                     key = class_name, self._method(name)
@@ -142,7 +177,7 @@ class JUnitReport:
         failed: dict[tuple[str, str], bool | None] = dict.fromkeys(wanted.values())
         extra_failure = False
         try:
-            for class_name, name, outcome in self._cases():
+            for class_name, name, outcome, _ in self._cases():
                 if strict and outcome in {"skipped", "error"}:
                     return None
                 red = bool(outcome)
@@ -189,6 +224,8 @@ class CommandRunner:
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
     order: list[str] = field(default_factory=list, kw_only=True)
+    retried: list[str] = field(default_factory=list, kw_only=True)
+    _told: set[str] = field(default_factory=set, init=False)
     prefix: str = field(default="", kw_only=True)
 
     # Linux refuses one argument of 128 KiB or more, and `sh -c` gets the whole command as one.
@@ -285,6 +322,11 @@ class CommandRunner:
                 "Look for a path or filter in the command or the runner settings that adds tests"
             )
         red = JUnitReport(report).red(tests, self.ids, strict=self.strict)
+        if red is not None:
+            red = self.after_retries(red, JUnitReport(report).retried(tests, self.ids), code)
+            ran = list(JUnitReport(report).attempts(tests, self.ids))
+            if ran != tests and not report.is_dir():
+                self._once("The runner used another order than the list, which holds the tests in recorded order.")
         self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
             print(
@@ -293,6 +335,35 @@ class CommandRunner:
                 file=sys.stderr,
             )
             return None
+        return red
+
+    def _once(self, text: str) -> None:
+        """Print a line about the suite only for the first run that shows it."""
+        if text not in self._told:
+            self._told.add(text)
+            print(text, file=sys.stderr)
+
+    def after_retries(self, red: set[str], passed: list[str], code: int) -> set[str]:
+        """Judge the tests that passed only after a retry.
+
+        A retry that the full run did not need can hide that a dropped test is missing. `retried` holds the others.
+
+        Returns:
+            The red tests with the first kind and without the second.
+        """
+        for test in passed:
+            if test in red and code:
+                # Then a data row with the same name failed.
+                continue
+            name = message(test)
+            if test in self.retried:
+                red = red - {test}
+                self._once(f"{name} needed a retry, as in the full run. It is flaky and does not count as red.")
+            else:
+                red = red | {test}
+                self._once(
+                    f"{name} passed only after a retry. The recording shows no retry for it, so it counts as red."
+                )
         return red
 
     def _shell(self, command: str, log: IO[str]) -> int | None:
