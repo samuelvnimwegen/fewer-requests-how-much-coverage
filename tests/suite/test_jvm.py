@@ -219,22 +219,50 @@ MODULES = {"pom.xml": "<modules><module>services</module></modules>"}
 
 
 @pytest.mark.parametrize(
+    ("files", "poms"),
+    [
+        ({"pom.xml": _property("${debug.options}")}, "pom.xml"),
+        ({"pom.xml": _property("-Da=&quot;b c&quot;")}, "pom.xml"),
+        ({"pom.xml": f"<profiles><profile>{_property('true')}</profile></profiles>"}, "pom.xml"),
+        (
+            {"pom.xml": _property("-Xint") + f"<profiles><profile>{_property('-Xmx1g')}</profile></profiles>"},
+            "pom.xml",
+        ),
+        (
+            MODULES | {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": _property("-Xint")},
+            "services/api/pom.xml",
+        ),
+        ({"pom.xml": _property("-Xint"), "api/pom.xml": _property("-Xmx1g")}, "api/pom.xml, pom.xml"),
+    ],
+    ids=["reference", "entity", "profile", "two-values", "deep-property", "two-poms"],
+)
+def test_an_unclear_debug_property_gives_a_warning_and_never_costs_the_agent(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    files: dict[str, str],
+    poms: str,
+) -> None:
+    """Requirement: A module with its own `argLine` ignores `-DargLine`, so that is no way out here."""
+    agent, option = _project(tmp_path, monkeypatch, files)
+    assert agent.add(["mvn"]) == ["mvn", *(f"-Dmaven.{name}.debug={option}" for name in ("surefire", "failsafe"))]
+    assert capsys.readouterr().err.splitlines() == [
+        f"Warning: The value of maven.surefire.debug in {poms} does not reach the test JVM during this recording."
+    ]
+
+
+@pytest.mark.parametrize(
     "files",
     [
-        {"pom.xml": _property("${debug.options}")},
-        {"pom.xml": _property("-Da=&quot;b c&quot;")},
-        {"pom.xml": f"<profiles><profile>{_property('true')}</profile></profiles>"},
-        {"pom.xml": _property("-Xint") + f"<profiles><profile>{_property('-Xmx1g')}</profile></profiles>"},
-        MODULES | {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": _property("-Xint")},
-        MODULES | {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": OWN},
-        MODULES | {"services/pom.xml": "<module>api/other.xml</module>", "services/api/other.xml": OWN},
+        {"services/pom.xml": "<module>api</module>", "services/api/pom.xml": OWN},
+        {"services/pom.xml": "<module>api/other.xml</module>", "services/api/other.xml": OWN},
     ],
-    ids=["reference", "entity", "profile", "two-values", "deep-property", "deep-option", "named-file"],
+    ids=["folder", "named-file"],
 )
-def test_the_agent_goes_through_arg_line_when_the_debug_option_is_unclear(
+def test_a_deep_module_with_its_own_debug_option_is_found(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: dict[str, str]
 ) -> None:
-    agent, option = _project(tmp_path, monkeypatch, files)
+    agent, option = _project(tmp_path, monkeypatch, MODULES | files)
     assert agent.add(["mvn"]) == ["mvn", f"-DargLine={option}"]
 
 
