@@ -7,11 +7,12 @@ import pytest
 from fake_restcov import FakeRestCov
 
 from lesstests import cli
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.select.selection import Budget
-from lesstests.select.study import SelectionStudy
+from lesstests.select.selection_comparison import SelectionStudy
 from lesstests.subject.java import JavaTest, Outcome
 
 

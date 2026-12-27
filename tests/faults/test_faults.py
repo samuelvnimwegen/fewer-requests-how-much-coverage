@@ -9,10 +9,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from lesstests.api_traffic.api_specification import ApiDescription, Operation
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.cli import main
-from lesstests.faults.faults import Edit, FaultFamily, ProxyFault, ResponseFaults
-from lesstests.http.api import ApiDescription, Operation
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.faults.fault_discovery import ResponseFaults
+from lesstests.faults.fault_injector import ProxyFault
+from lesstests.faults.fault_types import Edit, FaultFamily
 from lesstests.record.proxy import (
     Address,
     ExchangeLog,
@@ -22,7 +24,8 @@ from lesstests.record.proxy import (
     _LoggingServer,
     _TunnelHandler,
 )
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 API = ApiDescription([Operation("GET", "/pets/{pet}", frozenset())], [])

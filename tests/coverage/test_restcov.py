@@ -5,9 +5,10 @@ from typing import Any
 import pytest
 from fake_restcov import FakeReport, FakeRestCov
 
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, RestCov, RestCovReport, SuiteCoverage
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 
@@ -178,3 +179,15 @@ class TestSuiteCoverageMeasure:
         assert coverage.per_test == expected
         assert coverage.full == CoverageSet.union(expected.values())
         assert recording.logs_of(self.empty_test) not in restcov.measured
+
+
+def test_coverage_json_preserves_an_undecodable_query_byte(tmp_path: Path) -> None:
+    test = JavaTest("a.B", "c")
+    key = "GET /a " + b"\xff".decode("utf-8", errors="surrogateescape")
+    items = CoverageSet([CoverageItem(Criterion.PARAMETER, key)])
+    path = tmp_path / "coverage.json"
+    SuiteCoverage({test: items}, items, {"parameter": 1}).save(path)
+    assert r"\udcff" in path.read_text(encoding="utf-8")
+    loaded = SuiteCoverage.load(path)
+    assert loaded.full == items
+    assert loaded.per_test == {test: items}

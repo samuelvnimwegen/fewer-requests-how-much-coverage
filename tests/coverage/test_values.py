@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 from typing import Any
 
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.coverage.values import DomainReader, ParameterValues, ValueDomain
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 PETSTORE: dict[str, Any] = {
@@ -347,3 +348,21 @@ def test_a_saved_count_is_used_while_it_fits(tmp_path: Path) -> None:
     assert count.per_test[test.test] == CoverageSet(
         [CoverageItem(Criterion.PARAMETER_VALUE, "GET /pet/findByStatus query:status=sold")]
     )
+
+
+def test_json_enum_items_keep_types_even_when_text_is_the_same(tmp_path: Path) -> None:
+    values = [True, "true", '"true"', 1, "1", None, "null"]
+    schema = {"properties": {"choice": {"enum": values}}}
+    body = {"content": {"application/json": {"schema": schema}}}
+    counter = _counter(tmp_path, _document({"/a": {"post": {"requestBody": body}}}))
+    requests = [_exchange("POST", "/a", json.dumps({"choice": value}).encode()) for value in values]
+    assert all(len(counter.items([request])) == 1 for request in requests)
+    assert len(counter.items(requests)) == counter.documented == len(values)
+
+
+def test_same_json_number_across_schemas_counts_once(tmp_path: Path) -> None:
+    schema = {"properties": {"choice": {"anyOf": [{"const": 1}, {"const": 1.0}, {"const": True}]}}}
+    body = {"content": {"application/json": {"schema": schema}}}
+    counter = _counter(tmp_path, _document({"/a": {"post": {"requestBody": body}}}))
+    assert counter.documented == 2
+    assert len(counter.items([_exchange("POST", "/a", b'{"choice": 1}')])) == 1

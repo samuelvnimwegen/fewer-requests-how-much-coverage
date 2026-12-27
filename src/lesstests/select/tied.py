@@ -8,7 +8,8 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array, hstack
 
-from lesstests.select.selection import CoverageMatrix, CoverageSelector
+from lesstests.select.selection import CoverageMatrix
+from lesstests.select.solver_constraints import reach_constraint
 from lesstests.subject.java import JavaTest
 
 
@@ -143,7 +144,7 @@ class TiedPicks:
         # The first block lets an item count only when a picked test reaches it. The second makes it count then.
         # Without the second a pick that reaches more items than Selected could pass as tied.
         return [
-            CoverageSelector.reach_constraint(reach),
+            reach_constraint(reach),
             LinearConstraint(hstack([test_of, -item_of], format="csr"), -np.inf, 0),
             LinearConstraint(count, wanted, wanted),
         ]

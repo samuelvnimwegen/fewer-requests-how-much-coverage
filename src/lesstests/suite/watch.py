@@ -14,7 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import Self
 
-from lesstests.http.exchange import Exchange
+from lesstests.api_traffic.request_response import Exchange
 from lesstests.record.proxy import Address, ExchangeLog, RecordingProxy
 from lesstests.suite import plugin
 from lesstests.suite.layout import Call, SuiteRecording

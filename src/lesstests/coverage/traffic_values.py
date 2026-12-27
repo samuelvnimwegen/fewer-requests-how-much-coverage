@@ -9,7 +9,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from lesstests.http.exchange import Body, Headers, HttpRequest
+from lesstests.api_traffic.request_response import Body, Headers, HttpRequest
 
 type Scalar = str | int | float | bool | None
 type Item = tuple[str, ...]

@@ -4,9 +4,10 @@ from typing import Any
 
 import pytest
 
+from lesstests.labels.known_bug_retention import KnownBugsReport, KnownBugsStudy, SavedSelection
 from lesstests.labels.labels import LabelError, LabelFile
-from lesstests.labels.study import KnownBugsReport, KnownBugsStudy, SavedSelection
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 
 OUTCOMES = {"a": Outcome.FAILED, "b": Outcome.FAILED, "c": Outcome.PASSED, "d": Outcome.FAILED, "e": Outcome.PASSED}

@@ -6,10 +6,13 @@ from pathlib import Path
 
 import pytest
 
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.failures import Failure
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.proxy import Address, RecordingProxy
-from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recorder, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_reset import EveryClass, EveryTest
+from lesstests.record.recording_storage import Recording
+from lesstests.record.test_recorder import Recorder
 from lesstests.subject.java import JavaSuite, JavaTest, JvmRunner, MavenProject, Outcome, RunResult
 
 SUITE = """package suite;

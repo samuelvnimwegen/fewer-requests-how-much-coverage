@@ -6,15 +6,16 @@ from types import SimpleNamespace
 import pytest
 from fake_restcov import FakeRestCov
 
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
 from lesstests.coverage.traffic import TrafficCoverage
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.select import tied
 from lesstests.select.baselines import BaselineCatalog
 from lesstests.select.filling import FILLING_RULES, FewestRequests
 from lesstests.select.selection import Budget, CoverageMatrix, CoverageSelector, CoverBudget
-from lesstests.select.study import SelectionStudy, StudyReport
+from lesstests.select.selection_comparison import SelectionStudy, StudyReport
 from lesstests.select.tied import PickWorth, TiedPicks
 from lesstests.subject.java import JavaTest, Outcome
 

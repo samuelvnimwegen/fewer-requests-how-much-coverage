@@ -11,6 +11,7 @@ Recordings hold full request and response bodies. Keep them out of this public r
 | `restcov-logs/` | The same exchanges as RESTCov log files, one folder per test |
 | `testng/` | The report and console output per test, from TestNG or `LesstestsJUnit` |
 | `coverage/coverage.json` | The coverage items of every test and of the whole suite, under RESTCov's seven criteria, with the documented total of each |
+| `coverage/coverage-comparison.json` | Made by `coverage`. The tests, requests and items per criterion of all saved traffic (`observed`) and of the tests with a verdict (`eligible`), the tests without a verdict, the items only they reached and, with code coverage, the JaCoCo counts of both |
 | `coverage/parameter-values.json` | Made by `coverage`. The parameter value items of every test, the documented total, the sha256 of the API description and the paths the counter could not split |
 | `selection/logs/*.tar.gz` | One archive per checked suite with the exact request and response files RESTCov read. Extract it to get the suite folder and one folder per test. If the check or packing fails, the new files stay in the unpacked folder and any older archive stays in place. |
 | `selection/report.md` | Items lost under each criterion per budget for Selected and each baseline, the regression and smoke suites and, with JaCoCo, the rank of Selected for lines, branches and methods against each baseline. When red tests alone reach RESTCov items or `--traffic` is set, a table counts the red tests and their unique items kept, and traffic items kept and lost per family. |
@@ -27,6 +28,7 @@ With code coverage it also holds:
 | `code-coverage/idle.exec` | What Fineract covered running alone, which every count leaves out |
 | `code-coverage/classes/` | The server's class files, copied out of its image |
 | `code-coverage/check.json` | The count of all dumps that JaCoCo's own report agreed with, and the classes that ran without a class file |
+| `code-coverage/check-observed.json` | The same count with the dumps of tests without a verdict included, when there are any |
 
 ## The merge folder
 

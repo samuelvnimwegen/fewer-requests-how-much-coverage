@@ -8,8 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
 
+from lesstests.privacy import write_private
 from lesstests.record.policies import ResetPolicies
-from lesstests.record.recording import RecordedTest, Recorder, Recording, ResetTime
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_reset import ResetTime
+from lesstests.record.recording_storage import Recording
+from lesstests.record.test_recorder import Recorder
 from lesstests.rerun.order import RunOrder
 from lesstests.subject.subjects import Runners, SuiteCatalog
 
@@ -54,7 +58,7 @@ class RunLog:
 
     def save(self, path: Path) -> None:
         """Write the log as JSON."""
-        path.write_text(json.dumps(self.to_dict(), indent=1), encoding="utf-8")
+        write_private(path, json.dumps(self.to_dict(), indent=1))
 
 
 class ToolCommit:

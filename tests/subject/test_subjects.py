@@ -9,8 +9,8 @@ from typing import Any, cast
 
 import pytest
 
-from lesstests.merge.study import MergeStudy
-from lesstests.record.recording import Recording
+from lesstests.merge.merge_and_plan import MergeStudy
+from lesstests.record.recording_storage import Recording
 from lesstests.subject import subjects
 from lesstests.subject.java import JUnitLauncher, JUnitSuite, MavenProject
 from lesstests.subject.service import DockerService

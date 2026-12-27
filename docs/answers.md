@@ -16,7 +16,7 @@ Changes exit 1 even with gaps. A complete match exits 0. Bad input exits 2. A cr
 Both formats name each unjudged and extra exchange. Omitted tests are counted separately. Use independent references.
 
 Literal matching keeps method, normalized route, command, caller role and request inputs. IDs issued earlier in a test
-can replace literal values. The first visible credential identifies the main caller. Shape mode drops input values.
+can replace literal values. The first visible credential in each test names its main caller. Shape mode drops input values.
 Random inputs can prevent literal matches. Repeats pair by occurrence from zero. Reordering can mispair shape matches.
 
 Only keys common to every reference are expected. A missing key in a test that ran counts once. JSON gives the case,
@@ -29,4 +29,7 @@ count across references is required. Volatile fields are masked across the same 
 fields of one item together, for columns that agree or only gain values. A field that gains and loses values across
 references is left out of items, so two items can trade its values unseen. A `?` marks a masked child. One deep change
 can count for its leaf and for each item that holds it. Paths no reference has are ignored. JSON null prints as
-`"null"`, a missing value as `null`. Base64 and gzip are decoded. Other bodies are one text or binary leaf.
+`"null"`, a missing value as `null`. Base64 and gzip are decoded. For a response explicitly marked `br`, install the
+optional `Brotli` package with bounded decoding support. A complete stream can expand to at most 8 MiB.
+If decoding fails, the reader uses valid UTF-8 as is and warns for unreadable Brotli bytes. Other non JSON bodies
+also count as one text or binary leaf.

@@ -9,7 +9,7 @@ from scipy.optimize import Bounds, LinearConstraint, milp
 from scipy.sparse import csr_array, lil_array
 
 from lesstests.cases.case import Case
-from lesstests.select.selection import CoverageSelector
+from lesstests.select.solver_constraints import reach_constraint
 
 
 @dataclass(slots=True)
@@ -79,7 +79,7 @@ class CaseRemoval:
                 reach[index[case], column] = 1
         cost = np.r_[[self.requests[test] for test in tests], np.zeros(len(found))]
         constraints = [
-            CoverageSelector.reach_constraint(csr_array(reach)),
+            reach_constraint(csr_array(reach)),
             LinearConstraint(cost.reshape(1, -1), -np.inf, budget),
         ]
         whole, bounds = np.ones(len(cost)), Bounds(0, 1)

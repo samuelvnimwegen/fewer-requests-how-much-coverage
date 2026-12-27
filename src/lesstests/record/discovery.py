@@ -1,10 +1,21 @@
 """Find the current tests before deciding whether Record needs a fresh build."""
 
 import hashlib
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lesstests.subject.java import BuiltProject, GradleProject, JavaSuite, JavaTest, JUnitSuite, Overlay, SuiteFinder
+from lesstests.record.recording_storage import Recording
+from lesstests.subject.java import (
+    BuiltProject,
+    GradleProject,
+    JavaSuite,
+    JavaTest,
+    JUnitSuite,
+    MavenProject,
+    Overlay,
+    SuiteFinder,
+)
 
 
 class ResumeDiscovery:
@@ -12,13 +23,20 @@ class ResumeDiscovery:
 
     @classmethod
     def tests(
-        cls, source: Path, project: BuiltProject, overlays: tuple[Overlay, ...], suite: SuiteFinder
+        cls,
+        source: Path,
+        project: BuiltProject,
+        overlays: tuple[Overlay, ...],
+        suite: SuiteFinder,
+        recording: Recording | None = None,
     ) -> list[JavaTest] | None:
         """Discover without building when the available files allow it.
 
         Returns:
             The tests or None to fall back to normal preparation.
         """
+        if recording is not None and not cls._has_classes(project, recording):
+            return None
         if isinstance(suite, JavaSuite):
             current = JavaSuite(source, suite.package)
             for overlay in overlays:
@@ -35,6 +53,28 @@ class ResumeDiscovery:
                 return None
         return None
 
+    @staticmethod
+    def _has_classes(project: BuiltProject, recording: Recording) -> bool:
+        """Check each recorded class before JUnit can mistake a partial build for a smaller suite.
+
+        Returns:
+            Whether the build still has a class file for every recorded test.
+        """
+        try:
+            roots = project.test_roots
+            names = {JavaTest.from_id(path.stem).class_name for path in recording.tests_folder.glob("*.json")}
+            for name in names:
+                relative = Path(*name.split(".")).with_suffix(".class")
+                path = next((root / relative for root in roots if (root / relative).is_file()), None)
+                if path is None:
+                    return False
+                with path.open("rb") as stream:
+                    if stream.read(4) != b"\xca\xfe\xba\xbe":
+                        return False
+        except (OSError, ValueError):
+            return False
+        return True
+
     @classmethod
     def matches(cls, source: Path, project: BuiltProject, overlays: tuple[Overlay, ...]) -> bool:
         """Check that later commands still have the compiled copy of these inputs.
@@ -44,10 +84,18 @@ class ResumeDiscovery:
         """
         ignored = {"build", ".gradle", ".git"} if isinstance(project, GradleProject) else {"target", ".git"}
         try:
-            if not project.classpath or not any(
+            classpath = project.classpath
+            if not classpath or not any(
                 path.is_file() for root in project.test_roots for path in root.rglob("*.class")
             ):
                 return False
+            if isinstance(project, MavenProject) and not (project.workdir / "classpath.txt").read_text().strip():
+                return False
+            for entry in classpath.split(os.pathsep):
+                if entry.lower().endswith(".jar"):
+                    jar = project.run_folder / entry
+                    if not jar.is_file() or not jar.stat().st_size:
+                        return False
             expected = cls._inputs(source, ignored)
             if overlays:
                 with TemporaryDirectory() as folder:
@@ -56,7 +104,7 @@ class ResumeDiscovery:
                         expected = {p: value for p, value in expected.items() if not p.is_relative_to(overlay.target)}
                     expected.update(cls._inputs(Path(folder), set()))
             return expected == cls._inputs(project.workdir, ignored, copy=True)
-        except OSError:
+        except (OSError, ValueError):
             return False
 
     @staticmethod
@@ -70,6 +118,7 @@ class ResumeDiscovery:
             "lesstests-java.txt",
             "lesstests-jvm-args.txt",
             "lesstests-root.txt",
+            "lesstests-run-folder.txt",
         }
 
         def unreadable(error: OSError) -> None:

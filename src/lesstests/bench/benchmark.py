@@ -11,13 +11,15 @@ from typing import Any, Protocol, Self, cast
 
 from scipy.stats import wilcoxon
 
+from lesstests.api_traffic.api_specification import ApiDescription, ValueItem
+from lesstests.api_traffic.request_response import Exchange
 from lesstests.bench.versions import SuiteVersion, VersionPlan
+from lesstests.checkpoint import JsonCheckpoint
 from lesstests.coverage.code import BenchCode
 from lesstests.coverage.jacoco import CodeKept, NoServerCoverage, ServerCoverage
 from lesstests.coverage.restcov import CoverageSet, RestCov
-from lesstests.http.api import ApiDescription, ValueItem
-from lesstests.http.exchange import Exchange
-from lesstests.record.recording import RestCovLogFolder
+from lesstests.previous import PreviousResults
+from lesstests.record.restcov_logs import RestCovLogFolder
 from lesstests.subject.java import JavaTest, SuiteRun
 from lesstests.subject.service import Service
 
@@ -65,10 +67,10 @@ class BenchRun:
     def started(self) -> bool:
         """Whether the suite really ran to its end.
 
-        A JVM that dies before the first test leaves only errors and no request. A JVM that hit the suite timeout
-        sent requests but has no outcomes, so it doesn't count either.
+        TestNG and JUnit use error for missing or unknown verdicts. A JVM can send requests before it dies.
+        An ordinary failed assertion or skipped test still has a verdict.
         """
-        return self.finished and (self.requests > 0 or set(self.outcomes) != {"error"})
+        return self.finished and not self.outcomes.get("error", 0)
 
     def to_dict(self) -> dict[str, Any]:
         """Turn the run into JSON friendly data.
@@ -80,7 +82,7 @@ class BenchRun:
             "version": self.version,
             "round": self.round,
             "position": self.position,
-            "seconds": round(self.seconds, 3),
+            "seconds": self.seconds,
             "outcomes": self.outcomes,
             "requests": self.requests,
             "errors": self.errors,
@@ -113,7 +115,7 @@ class BenchRun:
 class Benchmark:
     """Runs every version once per round. The order rotates each round, so no version always runs first.
 
-    A run whose suite never started gets repeated, at most `ATTEMPTS` times. Its record moves to `runs/failed`.
+    A run without complete verdicts gets repeated, at most `ATTEMPTS` times. Its record moves to `runs/failed`.
     """
 
     ATTEMPTS = 3
@@ -145,7 +147,12 @@ class Benchmark:
         Returns:
             Every counted run.
         """
+        existing = (out / "runs" / "plan.json").is_file()
         self._claim(out)
+        if existing:
+            previous = PreviousResults(out)
+            for name in ("report.md", "code-coverage.json"):
+                previous.keep(out / name)
         schedule: list[tuple[SuiteVersion, int, int, Path, BenchRun | None]] = []
         for number in range(1, rounds + 1):
             for position, version in enumerate(self._order(number), start=1):
@@ -159,7 +166,7 @@ class Benchmark:
             for version, number, position, saved, run in schedule:
                 if run is None:
                     run = self._started(version, number, position, out)
-                    saved.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
+                    JsonCheckpoint.write(saved, run.to_dict())
                 runs.append(run)
                 if progress is not None:
                     progress(run)
@@ -196,37 +203,58 @@ class Benchmark:
                 said = "with" if before else "without"
                 raise ValueError(f"{out} holds runs {said} the JaCoCo agent. Pick a new --out")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(tests, indent=1), encoding="utf-8")
-        agent.write_text(json.dumps({"code_coverage": self._code.on}), encoding="utf-8")
+        # A plan without an agent marker means an old run without JaCoCo. Publish the plan last.
+        JsonCheckpoint.write(agent, {"code_coverage": self._code.on}, indent=None)
+        JsonCheckpoint.write(path, tests)
 
     @staticmethod
-    def repeated(out: Path) -> int:
-        """Count the runs that had to be repeated because their suite never started.
+    def repeated(out: Path, rounds: int | None = None) -> int:
+        """Count the runs that had to be repeated because their suite timed out or lacked a test verdict.
 
         Returns:
             The number of failed attempts on disk.
         """
-        return len(list((out / "runs" / "failed").glob("*.json")))
+        failed = (out / "runs" / "failed").glob("*.json")
+        if rounds is None:
+            return sum(1 for _ in failed)
+        prefixes = tuple(f"round-{number}-" for number in range(1, rounds + 1))
+        return sum(path.name.startswith(prefixes) for path in failed)
 
     def _started(self, version: SuiteVersion, number: int, position: int, out: Path) -> BenchRun:
-        """Run a version until its suite really starts, keeping every failed attempt.
+        """Run a version until its suite finishes, keeping every failed attempt.
 
         Returns:
-            The first run that started, or the last attempt when none did.
+            The first complete run, or the last attempt when none did.
         """
+        name = self.run_name(version.name, number)
+        saved = out / "runs" / f"{name}.json"
+        if saved.exists():
+            self._archive(out, name, saved)
         run = self._once(version, number, position, out)
-        for attempt in range(1, self.ATTEMPTS):
+        for _ in range(1, self.ATTEMPTS):
             if run.started:
                 break
-            name = self.run_name(version.name, number)
-            failed = out / "runs" / "failed" / f"{name}-attempt-{attempt}.json"
-            failed.parent.mkdir(parents=True, exist_ok=True)
-            failed.write_text(json.dumps(run.to_dict(), indent=1), encoding="utf-8")
-            reports = out / "testng" / name
-            if reports.exists():
-                reports.rename(out / "testng" / f"{name}-failed-{attempt}")
+            JsonCheckpoint.write(saved, run.to_dict())
+            self._archive(out, name, saved)
             run = self._once(version, number, position, out)
         return run
+
+    @staticmethod
+    def _archive(out: Path, name: str, saved: Path) -> None:
+        """Move a failed run and its reports aside before a retry, continuing the numbering across resumes."""
+        folder = out / "runs" / "failed"
+        folder.mkdir(parents=True, exist_ok=True)
+        reports = out / "testng" / name
+        attempt = 1
+        while True:
+            failed = folder / f"{name}-attempt-{attempt}.json"
+            target = reports.with_name(f"{name}-failed-{attempt}")
+            if not failed.exists() and not target.exists():
+                break
+            attempt += 1
+        if reports.exists():
+            reports.rename(target)
+        saved.rename(failed)
 
     def _order(self, number: int) -> list[SuiteVersion]:
         versions = self._plan.versions
@@ -310,11 +338,11 @@ class BenchReport:
         """Keep the plan, the counted runs, how many runs had to be repeated, and the server code each run kept.
 
         Raises:
-            ValueError: If a counted run never started, since kept coverage would compare against nothing.
+            ValueError: If a counted run timed out or lacks a verdict.
         """
         broken = [f"round {run.round} {run.version}" for run in runs if not run.started]
         if broken:
-            raise ValueError(f"These runs never started: {', '.join(broken)}")
+            raise ValueError(f"These runs failed to finish or never started: {', '.join(broken)}")
         self._plan = plan
         self._runs = runs
         self._repeated = repeated
@@ -327,13 +355,14 @@ class BenchReport:
             The report as Markdown.
         """
         rounds = sorted({run.round for run in self._runs})
+        reason = "timed out or lacked a test verdict" if self._repeated else "never started"
         lines = [
             "# Benchmark",
             "",
             f"{len(rounds)} rounds. Every version ran once per round as one whole suite in one JVM, in an order that "
             "rotates each round. Runtime is the wall clock of that JVM. Kept coverage counts the items of the "
             "Original run of the same round that this run also reached, as a median over the rounds. "
-            f"{self._repeated} runs were repeated because their suite never started.",
+            f"{self._repeated} runs were repeated because their suite {reason}.",
             "",
         ]
         columns = ["Version", "Tests", "Requests", "Runtime median (min to max)", "Runtime vs Original", "Passed"]
@@ -362,7 +391,8 @@ class BenchReport:
         if not kept:
             return ["" for _ in CodeKept.KINDS]
         return [
-            f"{statistics.median(run.share(kind) for run in kept):.1%} of {kept[0].reference.of(kind)}"
+            f"{statistics.median(run.share(kind) for run in kept):.1%} of "
+            f"{self._totals([run.reference.of(kind) for run in kept])}"
             for kind in CodeKept.KINDS
         ]
 
@@ -386,6 +416,7 @@ class BenchReport:
         requests = statistics.median(run.requests for run in runs)
         passed = statistics.median(run.outcomes.get("passed", 0) for run in runs)
         kept, kept_values = [], []
+        totals, value_totals = [], []
         change = []
         for number in rounds:
             run, original = self._at(version.name, number), self._at(VersionPlan.ORIGINAL, number)
@@ -393,20 +424,29 @@ class BenchReport:
                 continue
             kept.append(self._share(run.coverage.items, original.coverage.items))
             kept_values.append(self._share(run.values, original.values))
+            totals.append(len(original.coverage.items))
+            value_totals.append(len(original.values))
             change.append((run.seconds - original.seconds) / original.seconds)
         runtime = f"{statistics.median(seconds):.1f} s ({min(seconds):.1f} to {max(seconds):.1f})"
         versus = "" if version.name == VersionPlan.ORIGINAL else f"{statistics.median(change):+.1%}"
-        original_items = self._at(VersionPlan.ORIGINAL, rounds[0])
-        total = len(original_items.coverage.items) if original_items else 0
-        total_values = len(original_items.values) if original_items else 0
         cells = [version.name, str(len(version.tests)), f"{requests:g}", runtime, versus, f"{passed:g}"]
         cells += [
-            f"{statistics.median(kept):.1%} of {total}",
-            f"{statistics.median(kept_values):.1%} of {total_values}",
+            f"{statistics.median(kept):.1%} of {self._totals(totals)}",
+            f"{statistics.median(kept_values):.1%} of {self._totals(value_totals)}",
         ]
         if self._code is not None:
             cells += self._code_cells(self._code, version, rounds)
         return "| " + " | ".join(cells) + " |"
+
+    @staticmethod
+    def _totals(counts: list[int]) -> str:
+        """Show the range when the Original reached different totals across rounds.
+
+        Returns:
+            One total or the smallest and largest totals.
+        """
+        low, high = min(counts), max(counts)
+        return str(low) if low == high else f"{low} to {high}"
 
     def _significance(self, rounds: list[int]) -> list[str]:
         """Test with the paired Wilcoxon signed rank test whether a version is faster than another.
@@ -436,7 +476,9 @@ class BenchReport:
         ]
         if len(pairs) < 5:
             return f"{version} against {other}: too few rounds for a test."
-        pvalue = cast(float, wilcoxon([a - b for a, b in pairs], alternative="less")[1])
+        differences = [a - b for a, b in pairs]
+        # If every pair ties, every choice of signs gives the observed rank sum.
+        pvalue = cast(float, wilcoxon(differences, alternative="less")[1]) if any(differences) else 1.0
         change = statistics.median((a - b) / b for a, b in pairs)
         return (
             f"{version} against {other}: faster in {sum(a < b for a, b in pairs)} of {len(pairs)} rounds, "

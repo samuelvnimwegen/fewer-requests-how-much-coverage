@@ -7,16 +7,18 @@ import zlib
 from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from functools import cached_property
 from pathlib import Path
 from typing import Any, Protocol, Self
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
+from lesstests.api_traffic.api_specification import ApiDescription
+from lesstests.api_traffic.request_response import Body, Exchange, Headers
 from lesstests.coverage.failures import Failure, Mask
 from lesstests.coverage.restcov import CoverageSet, Criterion
-from lesstests.http.api import ApiDescription
-from lesstests.http.exchange import Body, Exchange, Headers
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest
 
 type Item = tuple[str, ...]
@@ -46,8 +48,8 @@ class Request:
         try:
             if "gzip" in (headers.get("Content-Encoding") or "").lower():
                 data = gzip.decompress(data)
-            return json.loads(data) if data else None
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+            return json.loads(data, parse_float=Decimal) if data else None
+        except (ValueError, InvalidOperation, OSError, EOFError, zlib.error, RecursionError):
             return None
 
     @cached_property
@@ -94,10 +96,11 @@ class Request:
         pairs = zip(reversed(url.path.rstrip("/").split("/")), reversed(template), strict=False)
         path = {unquote(part) for part, name in pairs if name.startswith("{")}
         query = {value for _, value in parse_qsl(url.query)}
+        # Keep the existing spelling of decimal values when masking a failed check.
         body = {
-            value if isinstance(value, str) else json.dumps(value)
+            value if isinstance(value, str) else json.dumps(value, default=float)
             for _, value in self.fields
-            if isinstance(value, (str, int, float)) and not isinstance(value, bool)
+            if isinstance(value, (str, int, float, Decimal)) and not isinstance(value, bool)
         }
         return path | query | body
 
@@ -144,7 +147,7 @@ class Commands:
         """
         for request in requests:
             query = urlsplit(request.exchange.request.target).query
-            for value in parse_qs(query).get("command", []):
+            for value in parse_qs(query, errors="surrogateescape").get("command", []):
                 yield request.operation, value
 
 
@@ -204,8 +207,24 @@ class Readbacks:
         Yields:
             A collection path and top level field read back with its original scalar value.
         """
-        pending: dict[tuple[str, str, str], dict[str, Any]] = {}
-        seen: set[tuple[str, str, str]] = set()
+        yield from ReadbackState().items(requests)
+
+
+class ReadbackState:
+    """The creates that a later request of this test could read back."""
+
+    def __init__(self) -> None:
+        """Start a test without any writes."""
+        self.pending: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.seen: set[tuple[str, str, str]] = set()
+
+    def items(self, requests: list[Request]) -> Iterator[Item]:
+        """Continue the same test across batches of requests.
+
+        Yields:
+            Fields read back after a create.
+        """
+        pending, seen = self.pending, self.seen
         for request in requests:
             req, res = request.exchange.request, request.exchange.response
             url = urlsplit(req.target)
@@ -238,7 +257,7 @@ class Readbacks:
                     collection = "/".join("{}" if part.isdigit() else part for part in parent.split("/"))
                     for key, value in pending[location].items():
                         if (
-                            type(value) in {int, bool, float, str}
+                            type(value) in {int, bool, float, str, Decimal}
                             and type(returned.get(key)) is type(value)
                             and returned[key] == value
                         ):
@@ -287,7 +306,7 @@ class TrafficCoverage:
         """
         meta = recording.meta()
         api = ApiDescription.load(Path(meta["spec"]), meta.get("restcov_base_path"))
-        return cls.collect(recording.records(), api, full, names, recording.failures())
+        return cls.collect(recording.records_for_coverage(), api, full, names, recording.failures())
 
     @classmethod
     def collect(

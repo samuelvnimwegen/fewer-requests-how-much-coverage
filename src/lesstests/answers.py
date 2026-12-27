@@ -1,9 +1,8 @@
 """Find changes in the answers that agree across reference recordings."""
 
-import gzip
 import json
 import re
-import zlib
+import warnings
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from decimal import Decimal
@@ -11,16 +10,17 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any, Protocol, Self, override
 
+from lesstests.api_traffic.request_body_decompression import Brotli, plain_body
+from lesstests.api_traffic.request_response import Body, HttpResponse
 from lesstests.cases.case import Case, Inputs, Json, SentRequest
 from lesstests.cases.origins import RunIds
 from lesstests.cases.run import RecordingCases
-from lesstests.http.exchange import Body, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.privacy import CREDENTIAL
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 
 type LeafPath = tuple[str, ...]
 type Bags = dict[LeafPath, Counter[str]]
-
-CREDENTIALS = {"token", "accesstoken", "refreshtoken", "clientsecret", "password", "apikey", "authorization", "cookie"}
 
 
 class AnswerInputError(ValueError):
@@ -123,7 +123,7 @@ class ValueFilter:
         Returns:
             Whether to hide values under this key.
         """
-        return key.lower().replace("_", "").replace("-", "") in CREDENTIALS
+        return bool(CREDENTIAL.fullmatch(key))
 
     def path(self, parts: LeafPath) -> str:
         """Show a column without revealing protected object keys.
@@ -178,18 +178,21 @@ class Answer:
 
     @classmethod
     def read(cls, response: HttpResponse, number: int, display: ValueFilter) -> Self:
-        """Read gzip and JSON while keeping unreadable bodies as one leaf.
+        """Read JSON, including gzip and Brotli, keeping unreadable bodies as one leaf.
 
         Returns:
             The response to compare.
         """
-        data = response.body.data
+        coding = ",".join(v for k, v in response.headers.pairs if k.lower() == "content-encoding").strip().lower()
+        data = plain_body(response.body.data, "" if coding == "identity" else coding)
+        if data is None:
+            if coding == "br":
+                warnings.warn("Could not decode a br answer. " + Brotli.HELP, stacklevel=2)
+            return cls(response.status, *next(iter(response.body.to_dict().items())), number, display)
         root = "$"
         try:
-            if data.startswith(b"\x1f\x8b") or (response.headers.get("content-encoding") or "").lower() == "gzip":
-                data = gzip.decompress(data)
             value = json.loads(data, parse_int=Decimal, parse_float=Decimal)
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+        except (ValueError, RecursionError):
             root, value = next(iter(Body(data).to_dict().items()))
         return cls(response.status, root, value, number, display)
 

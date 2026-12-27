@@ -9,12 +9,13 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from lesstests.api_traffic.api_specification import ApiDescription, Operation
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.cli import main
-from lesstests.faults.faults import FaultFamily
-from lesstests.faults.run import FaultPlan, FaultRun, FaultSession, FaultTrial
-from lesstests.http.api import ApiDescription, Operation
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.faults.fault_types import FaultFamily
+from lesstests.faults.run_fault_injection import FaultPlan, FaultRun, FaultSession, FaultTrial
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject import java
 from lesstests.subject.java import JavaTest, JvmSettings, Outcome, RunResult
 from lesstests.subject.subjects import Connection, LocalSubject
@@ -188,8 +189,8 @@ def test_identity(tmp_path: Path) -> None:
     support = tmp_path / "package" / "support"
     support.mkdir(parents=True)
     with (
-        patch("lesstests.faults.run.subprocess.check_output", return_value=b"runtime") as command,
-        patch("lesstests.faults.run.SUPPORT", support),
+        patch("lesstests.faults.run_fault_injection.subprocess.check_output", return_value=b"runtime") as command,
+        patch("lesstests.faults.run_fault_injection.SUPPORT", support),
     ):
         keys = [run.identity({})]
         runner = support.parent / "faults" / "run.py"
@@ -202,7 +203,7 @@ def test_identity(tmp_path: Path) -> None:
         with patch("hashlib.file_digest", side_effect=lambda stream, name: hashlib.sha256(stream.read())) as digest:
             assert run.identity({}) == keys[-1]
             assert digest.called
-        with patch("lesstests.faults.run.version", return_value="another version"):
+        with patch("lesstests.faults.run_fault_injection.version", return_value="another version"):
             keys.append(run.identity({}))
         run.plan.seed += 1
         keys.append(run.identity({}))
@@ -242,7 +243,7 @@ def test_identity_takes_the_new_local_subjects_by_their_pinned_image(tmp_path: P
     spec.write_text("{}")
     rec.write_meta({"subject": subject, "spec": str(spec)})
     rec.project_folder.mkdir()
-    with patch("lesstests.faults.run.subprocess.check_output", return_value=b"runtime") as command:
+    with patch("lesstests.faults.run_fault_injection.subprocess.check_output", return_value=b"runtime") as command:
         run.identity({})
     image = command.call_args_list[0].args[0][-1]
     assert "@sha256:" in image
@@ -264,7 +265,7 @@ def test_fault_run_refuses_an_evomaster_recording_before_it_writes_anything(tmp_
     _plan(tmp_path, 1).save(plan)
     out = tmp_path / "out"
     with (
-        patch("lesstests.faults.run.subprocess.check_output") as command,
+        patch("lesstests.faults.run_fault_injection.subprocess.check_output") as command,
         pytest.raises(ValueError, match="no hook yet for the evomaster suite of restful-booker"),
     ):
         main(["fault-run", "--plan", str(plan), "--out", str(out), "--live"])
@@ -300,7 +301,7 @@ def test_a_fault_session_on_vampi_puts_the_testng_listener_into_the_copy(
     monkeypatch.setattr(java.subprocess, "run", lambda *args, **kwargs: done)
     plan = replace(_plan(tmp_path, 1), recording=str(rec.folder))
     with (
-        patch("lesstests.faults.run.subprocess.check_output", return_value=""),
+        patch("lesstests.faults.run_fault_injection.subprocess.check_output", return_value=""),
         FaultSession.open(plan, tmp_path, {}) as session,
     ):
         assert session.testng

@@ -13,12 +13,12 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Self, cast
 from urllib.parse import urlsplit
 
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.tls import CertificateAuthority
 from lesstests.subject.java import JvmSettings, MavenProject
 
 if TYPE_CHECKING:
-    from lesstests.faults.faults import ProxyFault
+    from lesstests.faults.fault_injector import ProxyFault
 
 HOP_BY_HOP = ("connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade")
 

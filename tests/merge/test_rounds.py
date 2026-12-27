@@ -5,12 +5,13 @@ from pathlib import Path
 import pytest
 from fake_restcov import FakeRestCov
 
+from lesstests.api_traffic.api_specification import ApiDescription
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
-from lesstests.http.api import ApiDescription
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.merge.merge_and_plan import MergeFolder, MergeRoundRunner, MergeStudy
 from lesstests.merge.merger import GroupKey, MergedTest, MergePlanner, Merger
-from lesstests.merge.study import MergeFolder, MergeRoundRunner, MergeStudy
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import BuiltProject, CompileError, JavaTest, MavenProject, Outcome
 from lesstests.subject.subjects import PETSTORE
 

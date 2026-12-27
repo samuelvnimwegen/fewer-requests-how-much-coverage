@@ -1,6 +1,5 @@
 """The Merge step: one test takes over the parameter names of other tests that hit the same operation and status."""
 
-import ast
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -8,9 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from lesstests.api_traffic.api_specification import ApiDescription
 from lesstests.coverage.restcov import CoverageSet, Criterion, SuiteCoverage
-from lesstests.http.api import ApiDescription
-from lesstests.record.recording import RecordedTest
+from lesstests.record.recorded_test import RecordedTest
 from lesstests.subject.java import CompileError, JavaSuite, JavaTest, MaskedJava
 
 
@@ -22,16 +21,36 @@ class MapPair:
     value: str
 
     _LITERAL = re.compile(r'"(?:\\.|[^"\\\n])*"|-?\d+(?:\.\d+)?[LlFfDd]?|true|false|\'(?:\\.|[^\'\\\n])\'')
+    _ESCAPE = re.compile(r"\\(u+[0-9a-fA-F]{4}|[0-3][0-7]{2}|[0-7]{1,2}|.)")
+
+    @property
+    def literal_key(self) -> bool:
+        """Whether the whole key is one quoted string."""
+        return self.key.startswith('"') and self._LITERAL.fullmatch(self.key) is not None
 
     @property
     def name(self) -> str:
         """The key without its quotes, with its escape sequences read the way the Java compiler reads them."""
-        return ast.literal_eval(self.key)
+        return self._ESCAPE.sub(self._unescape, self.key[1:-1])
+
+    @staticmethod
+    def _unescape(match: re.Match[str]) -> str:
+        """Read a Java escape, including a space and up to three octal digits.
+
+        Returns:
+            The character the escape stands for.
+        """
+        code = match[1]
+        if code.startswith("u") and len(code) > 1:
+            return chr(int(code[-4:], 16))
+        if code[0] in "01234567":
+            return chr(int(code, 8))
+        return {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", "s": " "}.get(code, code)
 
     @property
     def portable(self) -> bool:
         """Whether the pair is plain literals, so it compiles in any other test method."""
-        return self.key.startswith('"') and self._LITERAL.fullmatch(self.value) is not None
+        return self.literal_key and self._LITERAL.fullmatch(self.value) is not None
 
     def to_java(self) -> str:
         """Write the pair as a map entry.
@@ -56,7 +75,7 @@ class MapArgument:
         Returns:
             The names, without quotes.
         """
-        return {pair.name for pair in self.pairs if pair.key.startswith('"')}
+        return {pair.name for pair in self.pairs if pair.literal_key}
 
     def with_pairs(self, extra: Iterable[MapPair]) -> str:
         """Write a new map with the old pairs plus some more.
@@ -108,6 +127,10 @@ class JavaTestFile:
         """Read and mask the file."""
         self.path = path
         self.source = MaskedJava(path.read_text(encoding="utf-8"))
+        self._methods: dict[str, list[tuple[re.Match[str], int]]] = defaultdict(list)
+        for owner, match, body in JavaSuite.methods(self.source):
+            if owner == path.stem:
+                self._methods[match.group("name")].append((match, body))
 
     def method(self, name: str) -> TestMethodSource | None:
         """Find a test method that the Merge step can edit.
@@ -116,10 +139,10 @@ class JavaTestFile:
             The method, or None when it is missing, sends more than one helper call, or its maps aren't literal.
         """
         masked = self.source.masked
-        match = next((m for m in JavaSuite.TEST_METHOD.finditer(masked) if m.group("name") == name), None)
-        if match is None:
+        methods = self._methods.get(name, [])
+        if len(methods) != 1:
             return None
-        body_open = masked.index("{", match.end())
+        match, body_open = methods[0]
         body_close = self.source.closing(body_open)
         calls = list(self._HELPER.finditer(masked, body_open, body_close))
         if len(calls) != 1:
@@ -247,7 +270,7 @@ class MergeGroup:
     @property
     def base(self) -> MergeMember:
         """The member that the merged copies start from. Ties go to the first test by name."""
-        return min(self.members, key=lambda member: (-len(member.query | member.headers), member.test))
+        return min(self.members, key=lambda member: (-len(member.query) - len(member.headers), member.test))
 
     def additions(self, donors: Iterable[MergeMember]) -> tuple[list[MapPair], list[MapPair]]:
         """The pairs the donors add to the base, one value per name, first donor first.
@@ -350,9 +373,13 @@ class MergePlanner:
         query, headers = group.additions(donors)
         if not query and not headers:
             return None
-        base = group.base.test
-        test = JavaTest(base.class_name, f"lesstestsMerged{number}")
-        return MergedTest(test, group.key, base, [donor.test for donor in donors], query, headers, round_number)
+        base = group.base
+        name = f"lesstestsMerged{number}"
+        masked = self._files[base.source.file].source.masked
+        while re.search(rf"(?<![\w$]){name}\s*\(", masked):
+            name += "_"
+        test = JavaTest(base.test.class_name, name)
+        return MergedTest(test, group.key, base.test, [donor.test for donor in donors], query, headers, round_number)
 
     def _group(self, key: GroupKey) -> MergeGroup:
         return next(group for group in self.groups if group.key == key)

@@ -4,10 +4,13 @@ from typing import Self
 
 import pytest
 
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.record.policies import AfterDifference, AfterUnsafe, AfterWrites, Once, ResetPolicies
 from lesstests.record.proxy import Address, Proxy
-from lesstests.record.recording import EveryClass, EveryTest, RecordedTest, Recorder, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_reset import EveryClass, EveryTest
+from lesstests.record.recording_storage import Recording
+from lesstests.record.test_recorder import Recorder
 from lesstests.subject.java import JavaTest, JvmRunner, MavenProject, Outcome, RunResult
 
 A, B, C, D = (JavaTest("s.Api", name) for name in "abcd")

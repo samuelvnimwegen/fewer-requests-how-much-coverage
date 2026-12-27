@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.rerun.order import RunOrder
 from lesstests.subject.java import JavaTest, Outcome
 

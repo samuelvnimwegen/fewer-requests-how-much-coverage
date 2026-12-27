@@ -10,15 +10,16 @@ import pytest
 from fake_restcov import FakeRestCov
 
 from lesstests import cli
+from lesstests.api_traffic.request_response import Body, Exchange, Headers, HttpRequest, HttpResponse
 from lesstests.bench import benchmark
 from lesstests.coverage import code, jacoco
 from lesstests.coverage import restcov as restcov_module
 from lesstests.coverage.restcov import Criterion, SuiteCoverage
 from lesstests.coverage.values import ParameterValues
-from lesstests.http.exchange import Body, Exchange, Headers, HttpRequest, HttpResponse
-from lesstests.merge import study as merge_study
-from lesstests.record import recording as recording_module
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.merge import merge_and_plan as merge_study
+from lesstests.record import test_recorder as recording_module
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.rerun import run as rerun_module
 from lesstests.rerun.order import RunOrder
 from lesstests.subject import subjects
@@ -295,7 +296,8 @@ class FakeBenchmark:
         return []
 
     @staticmethod
-    def repeated(out: Path) -> int:
+    def repeated(out: Path, rounds: int) -> int:
+        assert rounds >= 1
         return 0
 
     @staticmethod
@@ -765,7 +767,15 @@ def test_select_draws_the_tied_picks_by_name(
         cli.main([*common, "--baselines", "tied", "--filling-rule", "cover-twice"])
 
 
-@pytest.mark.parametrize("budgets", [[], ["--budgets", "75", "50", "25"], ["--budgets", "cover", "75", "50", "25"]])
+@pytest.mark.parametrize(
+    "budgets",
+    [
+        [],
+        ["--budgets", "75", "50", "25"],
+        ["--budgets", "cover", "75", "50", "25"],
+        ["--budgets", "cover", "75%", "50", "25%"],
+    ],
+)
 def test_percentage_budgets_keep_their_selected_and_random_tests(
     tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], budgets: list[str]
 ) -> None:
@@ -1282,7 +1292,7 @@ except SystemExit as error:
     assert error.code == 0
 assert not {"numpy", "scipy", "lesstests.suite.pick", "lesstests.record.proxy"} & sys.modules.keys()
 main(["reduce", "--recording", sys.argv[1], "--out", sys.argv[2]])
-unused = {"scipy.stats", "lesstests.answers", "lesstests.bench.benchmark", "lesstests.merge.study"}
+unused = {"scipy.stats", "lesstests.answers", "lesstests.bench.benchmark", "lesstests.merge.merge_and_plan"}
 assert unused.isdisjoint(sys.modules)
 """
     subprocess.run([sys.executable, "-c", script, recording, tmp_path / "out"], check=True)
@@ -1323,3 +1333,163 @@ def test_budget_traffic_combines_with_parameter_values_and_baselines(
     report = (folder / "report.md").read_text().split("## What the red tests show")[1]
     assert "| Greedy | 1 | 0 | 1 | 1 |" in report
     assert "| Tied picks (" in report
+
+
+def test_coverage_and_selection_keep_only_current_results(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    args = ["--recording", str(recording.folder), "--restcov", "restcov.py"]
+    cli.main(["coverage", *args])
+    values = recording.folder / "coverage" / "parameter-values.json"
+    assert values.exists()
+    spec = Path(recording.meta()["spec"])
+    spec.rename(tmp_path / "moved.json")
+    cli.main(["coverage", *args])
+    assert not values.exists()
+    for budget in ("50", "25"):
+        cli.main(["select", *args, "--draws", "1", "--budgets", budget])
+    logs = recording.folder / "selection" / "logs"
+    assert (logs / "selected-25-0.tar.gz").exists()
+    assert not (logs / "selected-50-0.tar.gz").exists()
+    assert len(recording.records()) == 4
+
+
+def test_select_does_not_mix_old_budget_logs_with_a_new_study(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _recording(tmp_path / "rec")
+    args = ["select", "--recording", str(recording.folder), "--restcov", "restcov.py", "--draws", "1"]
+    for budget in ("50", "25"):
+        cli.main([*args, "--budgets", budget])
+    logs = recording.folder / "selection" / "logs"
+    assert (logs / "selected-25-0.tar.gz").exists()
+    assert not (logs / "selected-50-0.tar.gz").exists()
+
+
+@pytest.mark.parametrize("kind", ["bench", "merge"])
+def test_plan_protects_existing_results_before_changing_metadata(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]], kind: str
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "plan"
+    args = ["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)]
+    cli.main(args)
+    saved = out / ("bench/runs/plan.json" if kind == "bench" else "merges.json")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text('{"Original": ["different"]}')
+    original = (out / "meta.json").read_bytes()
+    with pytest.raises(ValueError, match="another --out"):
+        cli.main(args)
+    assert (out / "meta.json").read_bytes() == original
+    assert saved.read_text() == '{"Original": ["different"]}'
+
+
+def test_plan_can_repeat_over_matching_benchmark_without_touching_runs(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _merge_ready_recording(tmp_path)
+    out = tmp_path / "plan"
+    args = ["plan", "--recording", str(recording.folder), "--restcov", "restcov.py", "--out", str(out)]
+    cli.main(args)
+    versions = json.loads((out / "plan.json").read_text())["versions"]
+    runs = out / "bench/runs"
+    runs.mkdir(parents=True)
+    (runs / "plan.json").write_text(json.dumps({row["name"]: row["tests"] for row in versions}))
+    measured = runs / "round-1-original.json"
+    measured.write_text("measured")
+    cli.main(args)
+    assert measured.read_text() == "measured"
+
+
+def test_prerequisites_count_toward_every_pick_and_failures_are_distinct(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    recording = _recording(tmp_path / "rec")
+    (recording.folder / "spec.json").write_text('{"paths": {}}')
+    # Two setup steps without items must come along to cover a. One was red when recorded.
+    for name, outcome in [("setup", Outcome.FAILED), ("start", Outcome.PASSED)]:
+        recording.save(RecordedTest(JavaTest("suite.Api", name), outcome, 1))
+    requires = {"suite.Api.a": ["suite.Api.start"], "suite.Api.start": ["suite.Api.setup"]}
+    path = tmp_path / "needs.json"
+    path.write_text(json.dumps({"requires": requires, "failed_alone": ["suite.Api.a", "suite.Api.b"]}))
+    args = ["--recording", str(recording.folder), "--restcov", "fake", "--prerequisites", str(path)]
+    out = tmp_path / "plan"
+    cli.main(["plan", *args, "--objective", "tests", "--out", str(out)])
+    cli.main(["select", *args, "--objective", "tests"])
+    selection = recording.folder / "selection"
+    selected = json.loads((selection / "selection.json").read_text())["groups"]["Select"]
+    plan = json.loads((out / "plan.json").read_text())
+    assert plan["versions"][1] == selected
+    assert len(selected["tests"]) == 6 and selected["failed_alone"] == 2
+    for report in [out / "plan.md", selection / "report.md"]:
+        assert "Select kept 2 tests that did not pass alone" in report.read_text()
+
+    cli.main(["select", *args, "--budgets", "50", "cover"])
+    study = json.loads((selection / "selection.json").read_text())
+    half, cover = study["versions"]
+    assert half["tests"] == ["suite.Api.b", "suite.Api.c", "suite.Api.d"]
+    assert half["red"]["tests"] == 0 and half["failed_alone"] == 1
+    assert cover["tests"] == selected["tests"]
+    assert study["named"][0]["tests"] == selected["tests"]
+    assert "50% | 1 |" in (selection / "report.md").read_text()
+
+    cli.main(["select", *args, "--passing-only", "--budgets", "100"])
+    study = json.loads((selection / "selection.json").read_text())
+    assert study["pool"] == 3 and study["versions"][0]["tests"] == half["tests"]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ('{"requires":{"suite.Api.a":["unknown"]}}', "unknown"),
+        ('{"requires":{"suite.Api.a":["suite.Api.a"]}}', "cycle"),
+        ('{"requires":{"suite.Api.a":["suite.Api.b"],"suite.Api.b":["suite.Api.a"]}}', "cycle"),
+        ('{"requires":{"suite.Api.a":"suite.Api.b"}}', "list"),
+        ('{"requires":{},"requires":{}}', "Repeated"),
+        ('{"requires":{},"failed_alone":["other"]}', "other"),
+        ('{"require":{}}', "requires"),
+        ('{"requires":{}}', "failed_alone"),
+    ],
+)
+def test_invalid_prerequisites_stop_before_selection(tmp_path: Path, text: str, message: str) -> None:
+    recording = _recording(tmp_path / "rec")
+    recording.write_meta({"reset": "every class"})
+    path = tmp_path / "needs.json"
+    path.write_text(text)
+    with pytest.raises(SystemExit, match=message):
+        cli.main(["select", "--recording", str(recording.folder), "--prerequisites", str(path)])
+
+
+def test_isolated_failures_default_to_every_test_recording_and_survive_plan_load(
+    tmp_path: Path, restcov: tuple[FakeRestCov, list[tuple[Path, Path]]]
+) -> None:
+    from lesstests.bench.versions import VersionPlan
+
+    recording = _recording(tmp_path / "rec")
+    (recording.folder / "spec.json").write_text('{"paths": {}}')
+    record = recording.records()[0]
+    record.outcome = Outcome.FAILED
+    recording.save(record)
+    path = tmp_path / "needs.json"
+    path.write_text('{"requires": {}}')
+    args = ["--recording", str(recording.folder), "--restcov", "fake", "--prerequisites", str(path)]
+    out = tmp_path / "plan"
+    cli.main(["plan", *args, "--out", str(out)])
+    plan = VersionPlan.load(out / "plan.json")
+    assert plan.versions[1].failed_alone == 1
+    assert "Select kept 1 test that did not pass alone" in plan.markdown()
+    plan.save(out / "again.json")
+    assert (out / "again.json").read_bytes() == (out / "plan.json").read_bytes()
+    with pytest.raises(SystemExit, match="Selected only"):
+        cli.main(["select", *args, "--draws", "2"])
+
+
+@pytest.mark.parametrize("meta", [{"image": "live API"}, {"policy": "once"}])
+def test_shared_service_needs_a_separate_failure_list(tmp_path: Path, meta: dict[str, str]) -> None:
+    recording = _recording(tmp_path / "rec")
+    recording.write_meta(meta)
+    path = tmp_path / "needs.json"
+    path.write_text('{"requires": {}}')
+    with pytest.raises(SystemExit, match="failed_alone"):
+        cli.main(["plan", "--recording", str(recording.folder), "--prerequisites", str(path), "--out", "unused"])

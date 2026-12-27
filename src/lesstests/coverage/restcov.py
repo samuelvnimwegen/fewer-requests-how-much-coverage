@@ -3,13 +3,15 @@
 import json
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Self
 
-from lesstests.record.recording import Recording
+from lesstests.privacy import write_private
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest
 
 
@@ -315,20 +317,32 @@ class SuiteCoverage:
             The coverage of the suite.
 
         Raises:
-            ValueError: If the tests together do not add up to the whole suite.
+            ValueError: If recording stopped early or the tests together do not add up to the whole suite.
         """
         per_test: dict[JavaTest, CoverageSet] = {}
-        for record in recording.records():
+        for record in recording.records_for_coverage(report=True):
             if record.requests == 0:
                 per_test[record.test] = CoverageSet()
                 continue
             report = restcov.measure(recording.logs_of(record.test), out / "tests" / record.test.id)
             per_test[record.test] = report.items()
-        whole = restcov.measure(recording.logs_folder, out / "suite")
+        whole = cls.whole(recording, restcov, per_test, out / "suite")
         coverage = cls(per_test, whole.items(), whole.totals())
         if coverage.of(per_test) != coverage.full:
             raise ValueError("The items of the single tests do not add up to the items of the whole suite")
         return coverage
+
+    @staticmethod
+    def whole(recording: Recording, restcov: RestCov, tests: Collection[JavaTest], out: Path) -> RestCovReport:
+        """Run RESTCov once on the logs of some tests together.
+
+        Returns:
+            The report.
+        """
+        if {path.name for path in recording.logs_folder.glob("*") if path.is_dir()} == {test.id for test in tests}:
+            return restcov.measure(recording.logs_folder, out)
+        with TemporaryDirectory() as work:
+            return restcov.measure(recording.gather_logs(tests, Path(work) / "logs"), out)
 
     @classmethod
     def load_if_current(cls, path: Path, recording: Recording) -> Self | None:
@@ -340,7 +354,9 @@ class SuiteCoverage:
         if not path.exists() or path.stat().st_mtime < recording.last_change:
             return None
         coverage = cls.load(path)
-        return coverage if set(coverage.per_test) == {record.test for record in recording.records()} else None
+        return (
+            coverage if set(coverage.per_test) == {record.test for record in recording.records_for_coverage()} else None
+        )
 
     @property
     def has_values(self) -> bool:
@@ -375,7 +391,7 @@ class SuiteCoverage:
             "tests": {test.id: items.to_list() for test, items in sorted(self.per_test.items())},
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        write_private(path, json.dumps(raw, indent=1))
 
     @classmethod
     def load(cls, path: Path) -> Self:

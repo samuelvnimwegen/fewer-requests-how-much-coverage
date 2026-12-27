@@ -8,7 +8,8 @@ from typing import Any, Self
 
 from lesstests.bench.versions import VersionPlan
 from lesstests.coverage.jacoco import CodeCheck, CodeCounter, CodeKept, JaCoCo, KeptPair, ServerCode
-from lesstests.record.recording import Recording
+from lesstests.privacy import write_private
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest
 
 
@@ -119,13 +120,36 @@ class RecordingCode:
             The covered counts of all tests without the idle mask, and the classes that ran without a class file.
         """
         recording = self._recordings[0]
-        saved = recording.code_folder / "check.json"
-        dumps = sorted((recording.code_folder / "exec").glob("*.exec"))
+        dumps = sorted(self.recorded())
+        complete = set(dumps) == set((recording.code_folder / "exec").glob("*.exec"))
+        return self._checked(dumps, "check", complete)
+
+    def check_observed(self) -> CodeCheck | None:
+        """Do the same check with the dumps of the tests without a verdict included.
+
+        Returns:
+            The covered counts of all saved tests, or None when one of them has no dump.
+        """
+        eligible = set(self.recorded())
+        try:
+            dumps = sorted(self.files(record.test for record in self._recordings[0].records()))
+        except FileNotFoundError:
+            return None
+        return self.check() if set(dumps) == eligible else self._checked(dumps, "check-observed", True)
+
+    def _checked(self, dumps: list[Path], name: str, reuse: bool) -> CodeCheck:
+        """Count some dumps, or reuse the saved count while it is newer than every dump and record.
+
+        Returns:
+            The counts that JaCoCo's own report agrees with.
+        """
+        recording = self._recordings[0]
+        saved = recording.code_folder / f"{name}.json"
         newest = max((path.stat().st_mtime for path in dumps), default=0.0)
-        if saved.exists() and saved.stat().st_mtime >= newest:
+        if reuse and saved.exists() and saved.stat().st_mtime >= max(newest, recording.last_change):
             return CodeCheck.from_dict(json.loads(saved.read_text(encoding="utf-8")))
-        checked = self._counter.check(dumps, recording.code_folder / "check" / "report.xml")
-        saved.write_text(json.dumps(checked.to_dict(), indent=1), encoding="utf-8")
+        checked = self._counter.check(dumps, recording.code_folder / name / "report.xml")
+        write_private(saved, json.dumps(checked.to_dict(), indent=1))
         return checked
 
     def annotate(self, plan: VersionPlan) -> None:
@@ -141,7 +165,7 @@ class RecordingCode:
         Returns:
             The file paths.
         """
-        return self.files(record.test for record in self._recordings[0].records())
+        return self.files(record.test for record in self._recordings[0].records_for_coverage())
 
     def pairs[K: Hashable](self, pairs: list[KeptPair[K]]) -> dict[K, CodeKept]:
         """Count any pairs of dumps with this recording's classes and idle dump, such as benchmark runs.

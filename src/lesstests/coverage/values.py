@@ -16,10 +16,12 @@ from pathlib import Path
 from typing import Any, Self
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from lesstests.api_traffic.api_specification import METHODS, ApiDescription
+from lesstests.api_traffic.request_response import Exchange, HttpRequest
 from lesstests.coverage.restcov import CoverageItem, CoverageSet, Criterion, SuiteCoverage
-from lesstests.http.api import METHODS, ApiDescription
-from lesstests.http.exchange import Exchange, HttpRequest
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.privacy import write_private
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest
 
 # Swagger 2 `collectionFormat` and OpenAPI 3 `style` name the separator of a list sent as one text.
@@ -39,6 +41,17 @@ class ValueDomain:
     separator: str | None = None
 
     @staticmethod
+    def child(path: str, name: str) -> str:
+        """Append a JSON field name without treating its punctuation as part of the path.
+
+        Returns:
+            The child path, with an empty or ambiguous name in quotes and brackets.
+        """
+        if not name or any(char in name for char in ".[]\\"):
+            return f"{path}[{json.dumps(name)}]"
+        return f"{path}.{name}" if path else name
+
+    @staticmethod
     def text_of(value: Any) -> str:
         """Write one documented value as text, the way it shows in an item.
 
@@ -53,7 +66,16 @@ class ValueDomain:
         Returns:
             The item, like `GET /pet/findByStatus query:status=sold`.
         """
-        key = f"{operation} {self.location}:{self.name}={self.text_of(value)}"
+        text = self.text_of(value)
+        # When two JSON values have the same text, quoting every string also keeps '"true"' distinct from 'true'.
+        if (
+            self.location == "body"
+            and isinstance(value, str)
+            and len({self.text_of(v) for v in self.values}) < len(self.values)
+        ):
+            text = json.dumps(value)
+        name = json.dumps(self.name) if "=" in self.name or self.name.startswith('"') else self.name
+        key = f"{operation} {self.location}:{name}={text}"
         return CoverageItem(Criterion.PARAMETER_VALUE, key)
 
     def sent(self, request: "SentRequest") -> Iterator[Any]:
@@ -165,7 +187,7 @@ class SentRequest:
                 self._walk(entry, path + "[]")
         elif isinstance(value, dict):
             for key, entry in value.items():
-                self._walk(entry, f"{path}.{key}" if path else str(key))
+                self._walk(entry, ValueDomain.child(path, key))
         else:
             self.leaves.setdefault(path, []).append(value)
 
@@ -211,7 +233,11 @@ class DomainReader:
         joined: dict[tuple[str, str], ValueDomain] = {}
         for domain in domains:
             known = joined.get((domain.location, domain.name))
-            values = {json.dumps(value): value for value in (*(known.values if known else ()), *domain.values)}
+            values: dict[str, Any] = {}
+            for value in (*(known.values if known else ()), *domain.values):
+                # The body matcher treats 1 and 1.0 as equal. Text parameters need their exact spelling.
+                numeric = domain.location == "body" and isinstance(value, float) and value.is_integer()
+                values.setdefault(json.dumps(int(value) if numeric else value), value)
             separator = known.separator if known else domain.separator
             joined[domain.location, domain.name] = ValueDomain(
                 domain.location, domain.name, (*values.values(),), separator
@@ -283,20 +309,23 @@ class DomainReader:
         Returns:
             One set per field path.
         """
-        return [ValueDomain(location, path, values) for path, values in self._collect(schema).items()]
+        return [
+            ValueDomain(location, path, values)
+            for path, values in self._collect(schema, body=location == "body").items()
+        ]
 
-    def _collect(self, schema: Any) -> dict[str, tuple[Any, ...]]:
+    def _collect(self, schema: Any, *, body: bool = False) -> dict[str, tuple[Any, ...]]:
         """Walk a schema and join what several branches say about one path.
 
         Returns:
             The closed set of every path, like `""` for the schema itself and `[]` for its list items.
         """
         merged: dict[str, dict[str, Any]] = {}
-        for path, values in self._walk(schema, "", frozenset()):
+        for path, values in self._walk(schema, "", frozenset(), body):
             merged.setdefault(path, {}).update({json.dumps(value): value for value in values})
         return {path: tuple(values.values()) for path, values in merged.items()}
 
-    def _walk(self, schema: Any, path: str, seen: frozenset[str]) -> Iterator[tuple[str, tuple[Any, ...]]]:
+    def _walk(self, schema: Any, path: str, seen: frozenset[str], body: bool) -> Iterator[tuple[str, tuple[Any, ...]]]:
         """Visit a schema and every schema under it.
 
         Yields:
@@ -309,11 +338,14 @@ class DomainReader:
             yield path, values
         for key in ("allOf", "oneOf", "anyOf"):
             for branch in schema.get(key) or []:
-                yield from self._walk(branch, path, seen)
+                yield from self._walk(branch, path, seen, body)
         for name, field in (schema.get("properties") or {}).items():
-            yield from self._walk(field, f"{path}.{name}" if path else name, seen)
+            child = f"{path}.{name}" if path else name
+            if body:
+                child = ValueDomain.child(path, name)
+            yield from self._walk(field, child, seen, body)
         if "items" in schema:
-            yield from self._walk(schema["items"], path + "[]", seen)
+            yield from self._walk(schema["items"], path + "[]", seen, body)
 
     @staticmethod
     def _closed(schema: Any) -> tuple[Any, ...]:
@@ -384,7 +416,7 @@ class ParameterValues:
     """Counts the parameter value items each test reaches, and keeps them in their own file next to RESTCov's."""
 
     # A saved count from another reader is counted again, so a fix to the reader reaches old recordings.
-    READER = 2
+    READER = 4
     FILE = "parameter-values.json"
 
     def __init__(self, api: ApiDescription, domains: dict[str, list[ValueDomain]], spec_sha256: str = "") -> None:
@@ -463,7 +495,7 @@ class ParameterValues:
 
         # A new file and a rename, so a job that reads at the same time never sees half a file.
         partial = path.with_suffix(".partial")
-        partial.write_text(json.dumps(raw, indent=1), encoding="utf-8")
+        write_private(partial, json.dumps(raw, indent=1))
         partial.replace(path)
 
     def saved(self, recording: Recording) -> ValueCount | None:
@@ -476,7 +508,7 @@ class ParameterValues:
         if not path.exists() or path.stat().st_mtime < recording.last_change:
             return None
         raw = json.loads(path.read_text(encoding="utf-8"))
-        tests = {record.test.id for record in recording.records()}
+        tests = {record.test.id for record in recording.records_for_coverage()}
         fits = (raw.get("reader"), raw.get("spec_sha256"), set(raw.get("tests", {})))
         if fits != (self.READER, self._spec_sha256, tests):
             return None

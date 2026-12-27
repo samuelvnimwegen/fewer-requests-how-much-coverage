@@ -13,10 +13,11 @@ from lesstests.bench.versions import SuiteVersion, VersionPlan
 from lesstests.coverage.code import BenchCode, RecordingCode
 from lesstests.coverage.jacoco import CodeCounts, CodeKept, ServerCode
 from lesstests.coverage.restcov import CoverageSet, SuiteCoverage
-from lesstests.merge import study as merge_study
+from lesstests.merge import merge_and_plan as merge_study
+from lesstests.merge.merge_and_plan import MergeStudy, PlanStudy
 from lesstests.merge.merger import MergeOutcome
-from lesstests.merge.study import MergeStudy, PlanStudy
-from lesstests.record.recording import RecordedTest, Recording
+from lesstests.record.recorded_test import RecordedTest
+from lesstests.record.recording_storage import Recording
 from lesstests.subject.java import JavaTest, Outcome
 from lesstests.subject.subjects import FINERACT, FINERACT_JVM_FLAGS, GOOGLE_DRIVE, PETSTORE, SUBJECTS
 
