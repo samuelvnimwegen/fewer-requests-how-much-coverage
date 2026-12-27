@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from lesstests.privacy import private_file
+from lesstests.privacy import private_file, write_private
 from lesstests.repair.runner import JUnitReport
 from lesstests.suite.layout import Call, SuiteRecording
 
@@ -105,7 +105,7 @@ class PhoenixTests:
             env = dict(os.environ, MIX_ENV="test", LESSTESTS_EVENTS=str(events))
             if expected:
                 names = Path(folder) / "expected"
-                names.write_text("\n".join(expected), "utf-8")
+                write_private(names, "\n".join(expected))
                 env["LESSTESTS_EXPECT"] = str(names)
             command = ["elixir", "-r", str(HOOK), "-S", "mix", "test", "--max-cases", "1", "--seed", "0"]
             command.extend(["--formatter", "LessTests.Formatter", "--formatter", "ExUnit.CLIFormatter"])
