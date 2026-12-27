@@ -84,7 +84,7 @@ class Request:
         self.complete = True
 
 
-class Recorder(PlainIds):
+class Recorder:
     """Track test boundaries on each worker and combine the workers on the controller."""
 
     def __init__(self, config: Any, path: Path) -> None:
@@ -105,6 +105,9 @@ class Recorder(PlainIds):
         self.last: dict[str, TestWindow | None] = {}
         self.pending: set[str] = set()
         self.retried: set[str] = set()
+        self.ids = PlainIds()
+        # Kept apart, since a worker can end while the controller follows a test of another one.
+        self.worker_ids = PlainIds()
         self.requests: list[Request] = []
         self._tornado_sockets: WeakSet[Any] = WeakSet()
         self._webtest: ContextVar[dict[str, Any] | None] = ContextVar("webtest", default=None)
@@ -128,13 +131,9 @@ class Recorder(PlainIds):
             },
         )
 
-    @pytest.hookimpl(tryfirst=True)
-    def pytest_runtestloop(self, session: Any) -> None:
-        """Come before the loop of xdist, which registers later and so would run first."""
-        super().pytest_runtestloop(session)
-
     def pytest_collection_finish(self, session: Any) -> None:
         """Hash the collected files before any test runs on this worker."""
+        self.ids.learn(getattr(session, "items", []))
         if os.getenv("LESSTESTS_SOURCES") == "1" and (
             hasattr(self.config, "workerinput") or self.config.getoption("dist", default="no") == "no"
         ):
@@ -142,6 +141,7 @@ class Recorder(PlainIds):
 
     def pytest_runtest_logstart(self, nodeid: str) -> None:
         """Include fixture setup in this test."""
+        nodeid = self.ids.name(nodeid)
         if nodeid in self.running:
             self.conflict = nodeid
         self.running[nodeid] = TestWindow(nodeid)
@@ -157,17 +157,19 @@ class Recorder(PlainIds):
     def pytest_runtest_logreport(self, report: Any) -> None:
         """Keep the worst outcome across all phases."""
         worker = getattr(report, "worker_id", "")
-        if worker and self.workers.setdefault(report.nodeid, worker) != worker:
-            self.conflict = report.nodeid
-        if window := self.running.get(report.nodeid):
+        test = self.ids.name(report.nodeid)
+        if worker and self.workers.setdefault(test, worker) != worker:
+            self.conflict = test
+        if window := self.running.get(test):
             window.report(report)
             if report.outcome == "rerun":
-                self.sources.pop(report.nodeid, None)
-                self.retried.add(report.nodeid)
+                self.sources.pop(test, None)
+                self.retried.add(test)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Only count attempts that finished and reported a result."""
         self.current = None
+        nodeid = self.ids.name(nodeid)
         window = self.running.pop(nodeid, None)
         if window is not None and window.outcome is not None:
             self.last[nodeid] = window
@@ -186,6 +188,7 @@ class Recorder(PlainIds):
             self.unowned += data["unowned"]
             self.unanswered += data["unanswered"]
             self.incomplete += data["incomplete"]
+            self.worker_ids.found.update(data["groups"])
             # Every worker collects the whole suite. Keep only hashes all workers agree on.
             hashes = data.get("sources", {})
             OpenedFiles.merge(self.opened, data.get("opened", {}))
@@ -234,9 +237,11 @@ class Recorder(PlainIds):
                 "unowned": self.unowned,
                 "unanswered": self.unanswered,
                 "incomplete": self.incomplete,
+                "groups": self.ids.found,
             }
             return
-        outcomes = {test: window.outcome for test, window in self.last.items() if window is not None}
+        plain = self.worker_ids.name
+        outcomes = {plain(test): window.outcome for test, window in self.last.items() if window is not None}
         head = {"tests": list(outcomes), "outcomes": outcomes, "unowned": self.unowned, "request_count": len(self.rows)}
         # The xdist controller knows the collection size but has no local items. Before pytest 8 it has no list at all.
         items = getattr(session, "items", [])
@@ -252,7 +257,7 @@ class Recorder(PlainIds):
                 head["opened"] = self.opened
         if self.unanswered:
             head["unanswered"] = self.unanswered
-        if retried := [test for test in outcomes if test in self.retried]:
+        if retried := [plain(test) for test, window in self.last.items() if window and test in self.retried]:
             head["retried"] = retried
         with private_file(self.path) as file:
             file.write(json.dumps(head) + "\n")
