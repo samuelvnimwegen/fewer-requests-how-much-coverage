@@ -398,17 +398,16 @@ counts if it calls the class by another name, such as `Payments(...)` for a clas
 unseen. Keep test data out of a file that starts the application, because a change of it goes unseen too.**
 
 **Python files read as data.** If the recorded suite read a Python file of the project this way, or listed a folder below
-`test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. Reads by
+`test/` or `tests/`, a change of that file or of the file names in that folder brings back every test. The same happens if
+the application or a helper does the reading, for example when a test serves the whole `tests` folder as static files. An
+edit of a test file that was served then brings back all tests. Let such a test serve a small folder of its own. Reads by
 other programs go unseen.
-
-This also happens if the application or a helper does the reading, for example when a test serves the whole `tests`
-folder as static files. An edit of a test file that was served then brings back all tests. Let such a test serve a small
-folder of its own.
 
 ### Limits
 
 Only passing tests with requests and with every recorded item covered can
-be left out, even with a percentage budget. Skipping an earlier test can leave the client or server in a
+be left out, even with a percentage budget. Matching traffic does not prove
+matching assertions. Skipping an earlier test can leave the client or server in a
 different state during the daily run even if every remaining test passes.
 
 A Python file that the suite read as data can bring back every test. See [pytest](#pytest).
