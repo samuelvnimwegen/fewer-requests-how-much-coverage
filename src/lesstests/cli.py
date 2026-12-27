@@ -1449,6 +1449,8 @@ class DailyCommand:
         if not plan.dropped:
             print("This plan leaves out no tests. Run the full suite until it changes.")
             return
+        if often := DailyPlan.often(plan.opened, Path.cwd()):
+            print(often)
         print(f"Up to {len(plan.dropped)} of {len(plan.sources)} tests can be left out. Review ids before committing.")
         if args.rotate:
             print(f"Each of them still runs on one of every {args.rotate} workdays.")

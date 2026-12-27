@@ -173,3 +173,47 @@ def test_a_malformed_list_is_refused(project: Project, opened: object) -> None:
     (project.root / "daily.json").write_text(DailyPlan.encode(plan | {"opened": opened}))
     with pytest.raises(ValueError, match="Invalid daily plan"):
         DailyPlan(project.root / "daily.json")
+
+
+def test_both_runs_name_the_opened_file_that_brings_every_test_back(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: A user can see which file cost the savings, who opened it and what to do."""
+    body = "(HERE / 'test_page.py').read_text(); list(HERE.iterdir())"
+    project.write({"tests/test_api.py": READER.format(body), "tests/test_page.py": "LIMIT = 5"})
+    project.plan()
+    opened = " A test, a helper or the application opened it while the suite was recorded, so all 2 tests {}run."
+    opened += " Record again after this change."
+    for name, change in {
+        "tests/test_page.py": ("LIMIT = 9", "tests/test_page.py changed."),
+        "tests/test_new.py": ("", "The names of the Python files in tests/ changed."),
+    }.items():
+        project.write({"tests/test_page.py": "LIMIT = 5", name: change[0]})
+        capsys.readouterr()
+        assert DailyPlan(project.root / "daily.json").stale(None)
+        assert change[1] + opened.format("would ") in capsys.readouterr().out.splitlines()
+        run = project.pytest("--lesstests-daily", "daily.json", "tests/test_api.py")
+        assert change[1] + opened.format("") in run.stdout
+
+
+def test_the_plan_warns_about_opened_files_that_change_often(
+    project: Project, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: Test files and application code get one line at once, with at most three names."""
+    names = ["tests/test_a.py", "tests/b_test.py", "shop/a.py", "shop/b.py", "shop/c.py", "docs/example.py"]
+    names.append("tests/plugins/one.py")
+    project.write({"shop/__init__.py": "", **dict.fromkeys(names, "")})
+    project.write({"tests/test_api.py": READER.format(f"[open(name).close() for name in {names}]")})
+    project.plan()
+    lines = [line for line in capsys.readouterr().out.splitlines() if "opened" in line]
+    assert lines == [
+        "An edit of shop/a.py, shop/b.py, shop/c.py or 2 more files brings back all tests, since the recorded suite "
+        "opened them as data. See docs/daily.md#limits."
+    ]
+
+
+def test_the_plan_stays_quiet_about_normal_data_files(project: Project, capsys: pytest.CaptureFixture[str]) -> None:
+    body = "open('docs/example.py').close(); open('tests/plugins/one.py').close(); list(HERE.iterdir())"
+    project.write({"tests/test_api.py": READER.format(body), "docs/example.py": "", "tests/plugins/one.py": ""})
+    assert len(project.plan()["opened"]) == 3
+    assert "opened" not in capsys.readouterr().out

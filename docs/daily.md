@@ -365,6 +365,9 @@ count when the test, a fixture or a helper imports them. Star imports and dynami
 imports can bring back extra tests. Root tests also check Python files at the root.
 If the recorded suite read a project's Python file as data, or listed a folder below `test/` or `tests/`, a change of that
 file or of the Python file names in that folder brings back every test. Reads by other programs go unseen.
+This also happens if the application or a helper does the reading, for example when a test serves the whole `tests`
+folder as static files. An edit of a test file that was served then brings back all tests. Let such a test serve a small
+folder of its own.
 For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
 files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
 application file imports or names in text such as `"shop.urls"`. Application code stays out.

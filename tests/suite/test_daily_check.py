@@ -147,4 +147,7 @@ def test_names_the_shared_file_that_brings_back_every_test(project: Path, capsys
     assert DailyPlan(project).stale(None)
     line, reason = capsys.readouterr().out.splitlines()
     assert "5 changed or possibly removed" in line
-    assert reason == "All tests would run, since docs/a.py and 1 other changed or cannot be followed."
+    assert reason == (
+        "docs/a.py and 1 other changed. A test, a helper or the application opened them while the suite was recorded, "
+        "so all 5 tests would run. Record again after this change."
+    )

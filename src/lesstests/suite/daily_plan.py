@@ -124,6 +124,41 @@ class DailyPlan:
         )
 
     @staticmethod
+    def brought_back(edited: list[str], tests: int, verb: str) -> str:
+        """Say which opened Python file or folder costs a pytest plan its savings.
+
+        Returns:
+            What changed, who opened it and what to do.
+        """
+        first = f"The names of the Python files in {edited[0]}" if edited[0].endswith("/") else edited[0]
+        others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""
+        return (
+            f"{first}{others} changed. A test, a helper or the application opened {'them' if others else 'it'} while "
+            f"the suite was recorded, so all {tests} tests {verb}. Record again after this change."
+        )
+
+    @staticmethod
+    def often(opened: dict[str, str], root: Path) -> str:
+        """Name the opened test files and application code, since their next edit brings back every test.
+
+        Returns:
+            One sentence, or an empty text if the suite only opened other files.
+        """
+        files = []
+        for name in sorted(opened):
+            path = Path(name)
+            code = {"test", "tests"}.isdisjoint(path.parts) and (root / path.parent / "__init__.py").is_file()
+            if path.match("test_*.py") or path.match("*_test.py") or (path.suffix == ".py" and code):
+                files.append(name)
+        if not files:
+            return ""
+        more = f" or {len(files) - 3} more file{'s' * (len(files) > 4)}" if len(files) > 3 else ""
+        return (
+            f"An edit of {', '.join(files[:3])}{more} brings back all tests, since the recorded suite opened "
+            f"{'them' if len(files) > 1 else 'it'} as data. See docs/daily.md#limits."
+        )
+
+    @staticmethod
     def _digest(path: Path) -> str | None:
         try:
             if path.suffix == ".class":
@@ -190,6 +225,8 @@ class DailyPlan:
         if modules:
             for line in JvmFiles.reasons(edited, "would run"):
                 print(line)
+        elif edited and all(name.endswith((".py", "/")) for name in edited):
+            print(self.brought_back(edited, len(self.sources), "would run"))
         elif edited:
             others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""
             print(f"All tests would run, since {edited[0]}{others} changed or cannot be followed.")
