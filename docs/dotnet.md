@@ -28,6 +28,12 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
     --run 'python -m lesstests.suite.dotnet --file {file} --report {report}'
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.dotnet --file checked/repaired.txt --report report.xml
+```
+
 Use a new folder. To record part of the project, add a VSTest filter such as
 `--filter FullyQualifiedName~Conduit.IntegrationTests.ApiTests`. Wait for every
 call in its test method. Calls from constructors and fixture cleanup are outside

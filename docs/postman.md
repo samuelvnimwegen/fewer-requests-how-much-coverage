@@ -62,6 +62,8 @@ It also checks each item's iterations, visits and number of active assertions
 against `run/checks.json`. Equal counts do not prove the same assertions ran.
 Repair only tries adding earlier items. A changed jump can still need manual work.
 
+For a [CI job](commands.md#run-the-finished-list) keep `smaller.json` in Git and run the last line there.
+
 `--export` writes a new file without running it. It keeps selected items in
 their original order with their enclosing folders, scripts, variables and auth.
 Use `--kept pick/cover.txt` to export the unchecked pick instead. A pick covers

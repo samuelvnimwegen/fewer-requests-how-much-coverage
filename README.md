@@ -41,7 +41,8 @@ increment, so repair restores it. The daily run should pass three tests and
 leave one out. Keep the run folder private. URLs and bodies can contain secrets.
 
 The smaller list is in `run/checked/repaired.txt`. With pytest 8.2 or newer you run it with
-`python -m pytest @run/checked/repaired.txt`. The [quick start](docs/quick-start.md) explains this example step by step.
+`python -m pytest @run/checked/repaired.txt`. [Other runners](docs/commands.md#run-the-finished-list) have their own command.
+The [quick start](docs/quick-start.md) explains this example step by step.
 
 ## What do you use?
 

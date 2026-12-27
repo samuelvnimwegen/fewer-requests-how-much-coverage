@@ -916,6 +916,29 @@ if the suite needs longer. A missing report without a timeout means you should c
 * If the report shows that a dropped test also ran, `repair` and `auto` stop and name it. A path in the pytest `addopts` or a `--run` without `{tests}` and `{file}` can cause this. Such a run says nothing about the list alone.
 * If all requested tests pass but the command exits with an error, check the named log. Turn off any coverage limit for this command if the smaller list cannot meet it.
 
+## Run the finished list
+
+`repaired.txt` holds one test id per line. After `auto` it is `run/checked/repaired.txt`. Your tests stay as they are,
+so you give the list to the runner each time. In the JavaScript command `tests` stands for the arguments of your own suite.
+
+| Runner | Command |
+|---|---|
+| pytest 8.2 or newer | `python -m pytest @run/checked/repaired.txt` |
+| Jest, Vitest, Mocha, `node:test`, Playwright | `node "$JS" "$RUNNER" --file run/checked/repaired.txt -- tests` with [these variables](javascript.md#check-the-pick) |
+| Maven | `mvn test -Dtest="$(paste -sd, run/checked/repaired.txt)"`, with several modules [add one option](jvm.md#check-the-pick) |
+| Gradle | `LESSTESTS_TESTS="$PWD/run/checked/repaired.txt" ./gradlew -I run/lesstests.gradle test --rerun-tasks` |
+| Postman | [Export a smaller collection](postman.md#check-the-pick-and-export-it) and run that with Newman |
+| Other runners | The command stands below the check of the pick in [your guide](README.md#what-do-you-use) |
+
+**In a CI job.** Run the list on each push and the full suite at night and before a release.
+Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.
+Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
+lesstests for each command that starts with `python -m lesstests.suite` or uses `$JS`. For Gradle, commit `run/lesstests.gradle` too.
+For sbt, let the job build `lesstests.jar` with the `watch` command of [its guide](jvm.md#scalatest-with-sbt).
+
+A fixed list never runs a new test. For pytest, Jest, Vitest, Mocha, JUnit and TestNG use a
+[daily plan](daily.md), which does. With another runner, record again after you add, rename or move tests.
+
 ## boundary
 
 Try boundary values in a list of tests kept from a Java recording. Use a disposable local API.

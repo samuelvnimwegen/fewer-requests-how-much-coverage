@@ -84,6 +84,13 @@ API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/co
 ```
 
 The wrapper gets the quoted ids in order. Use `{file}` for a longer list.
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job. The ids of this script hold no spaces.
+
+```sh
+API=http://127.0.0.1:7701 sh suite.sh report.xml $(cat checked/repaired.txt)
+```
+
 Map each `Class#name` to exactly one matching XML case. Reset state with
 `--before` if needed.
 
@@ -125,6 +132,12 @@ lesstests join --run run
 lesstests reduce --recording run/suite.jsonl --out pick
 API=http://127.0.0.1:7701 lesstests repair --order pick/order.txt --kept pick/cover.txt \
     --out checked --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+API=http://127.0.0.1:7701 python -m lesstests.suite.go --file checked/repaired.txt --report report.xml
 ```
 
 The ids are `go#` followed by `t.Name()`. Keep names and table order stable.
@@ -184,6 +197,8 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked \
     --ids junit --run 'python -m lesstests.suite.go --file {file} --report {report}'
 ```
 
+For the finished list, use the command of the part above without `API`.
+
 A failed Go replay writes its JUnit report before exiting with code 1.
 Repair reads that report to find the failed tests.
 A panic ends the whole Go process. The tests after it count as failed, so repair
@@ -202,11 +217,11 @@ finite bodies and avoid streaming tests. The file contains URLs and bodies.
 Keep it private. Headers are left out.
 
 Even with `-parallel=1`, paused parents can resume in a different order.
-For a serial run add `--serial` to **both** Python commands, including the one
+For a serial run add `--serial` to **every** Python command, including the one
 inside `repair`. The launcher prints counts by file. A temporary Go overlay
 omits lines containing only `name.Parallel()` in the package's `*_test.go`
-files. To include a shared helper, use `--serial ../tests/api.go` in both
-commands. The original files stay untouched. Check that those methods only
+files. To include a shared helper, use `--serial ../tests/api.go` in each
+command. The original files stay untouched. Check that those methods only
 control scheduling. This changes the run and can hide concurrency bugs.
 Other forms, such as a call with a trailing comment, still cause a refusal
 if Go pauses a test.

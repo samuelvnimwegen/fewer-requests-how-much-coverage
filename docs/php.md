@@ -26,6 +26,12 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.php --pest --file {file} --report {report} -- tests/Feature/Accessories/Api'
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.php --pest --file checked/repaired.txt --report report.xml -- tests/Feature/Accessories/Api
+```
+
 The id includes the class Pest makes from the file and the full name in its JUnit report. Two files can both have a test called `requires permission`. Each data set has its own id. Give random data a fixed name so the id stays the same on the next run. A test that skips or fails after calling the API keeps its request.
 
 Run serially. The helper refuses `--parallel` and `-p`. Use the same paths and order each time and leave out other filters. Pest normally filters by description before it adds the data set. For repair the helper replaces PHPUnit's include filter in that process to match complete JUnit names, then checks the exact list and order. This depends on PHPUnit internals. I checked PHP 8.3.6, Pest 3.8.7, PHPUnit 11.5.56 and Laravel 12.76.0. A small suite also ran right with Pest 2.36, 4.7 and 5.5.
@@ -83,6 +89,12 @@ python -m lesstests.suite.php --out run -- tests/Feature
 lesstests reduce --recording run/suite.jsonl --out pick
 lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out checked \
   --run 'python -m lesstests.suite.php --file {file} --report {report} -- tests/Feature'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.php --file checked/repaired.txt --report report.xml -- tests/Feature
 ```
 
 The recorder loads the PHPUnit hooks before the project's normal bootstrap. It writes `marks.jsonl`, `exchanges.jsonl` and `suite.jsonl` and returns PHPUnit's exit code. One id is one JUnit case, for example `Tests.Feature.ApiTest#testGet with data set #0`. Named data sets keep the quoted name. Data sets without a name are told apart by their number, so record again after adding or moving one. Every id must be unique and fit on one line. The runner selects literal ids with a single PHPUnit filter and rejects a different list or order before publishing the XML. Avoid random order, process isolation, extra filters and options that stop the run early. Very large picks can exceed the command or regular expression size limit.

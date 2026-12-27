@@ -63,6 +63,10 @@ lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --id
 mvn test -Dtest="$(paste -sd, checked/repaired.txt)"
 ```
 
+With several Maven modules, add `-Dsurefire.failIfNoSpecifiedTests=false` to both commands, since a module without a picked test fails otherwise.
+Copy the reports with `cp */target/surefire-reports/TEST-*.xml {reports}/`.
+See [where a CI job runs the finished list](commands.md#run-the-finished-list).
+
 The Gradle script uses `Class.method` filters and writes XML with method names in place of display names.
 
 ```bash
@@ -212,6 +216,13 @@ Repair starts the same agent without a recording. It leaves out every test that 
 lesstests repair --order pick/order.txt --kept pick/cover.txt --out checked --ids junit \
     --run 'rm -f target/test-reports/*.xml; LESSTESTS_TESTS={file} JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
     sbt --server "set every fork := true" "testOnly *"; cp target/test-reports/TEST-*.xml {reports}/'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```bash
+LESSTESTS_TESTS="$PWD/checked/repaired.txt" JAVA_TOOL_OPTIONS="-javaagent:$PWD/run/lesstests.jar" \
+    sbt --server "set every fork := true" "testOnly *"
 ```
 
 * A test starts before its `beforeEach`. Requests in `afterEach`, `beforeAll` and `afterAll` stay outside the tests.

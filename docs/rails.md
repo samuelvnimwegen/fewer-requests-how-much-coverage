@@ -13,6 +13,12 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.ruby --file {file} --report {report} test/integration/*_test.rb'
 ```
 
+[Run the finished list](commands.md#run-the-finished-list) with this command, also in a CI job.
+
+```sh
+python -m lesstests.suite.ruby --file checked/repaired.txt --report report.xml test/integration/*_test.rb
+```
+
 Each test id is the actual class and method, such as `Api::PetsTest#test_get_pet`. The runner fixes the Minitest seed at 1 for class order and selects the requested methods of each class in list order.
 
 ## RSpec
@@ -24,6 +30,12 @@ python -m lesstests.suite.ruby --rspec --out run spec/requests/*_spec.rb
 lesstests reduce --recording run/suite.jsonl --out pick
 lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out checked \
   --run 'python -m lesstests.suite.ruby --rspec --file {file} --report {report} spec/requests/*_spec.rb'
+```
+
+[Run the finished list](commands.md#run-the-finished-list) in the same way.
+
+```sh
+python -m lesstests.suite.ruby --rspec --file checked/repaired.txt --report report.xml spec/requests/*_spec.rb
 ```
 
 ## Sinatra, Grape and other Rack apps
@@ -38,7 +50,7 @@ lesstests repair --ids junit --order pick/order.txt --kept pick/cover.txt --out 
   --run 'python -m lesstests.suite.ruby --rack --rspec --file {file} --report {report} spec/api/*_spec.rb'
 ```
 
-Or do all of it with one command. Leave out `--rspec` for Minitest.
+For the finished list add `--rack` to the command of your runner above. Or do the recording and the check with one command. Leave out `--rspec` for Minitest.
 
 ```sh
 lesstests auto --runner rails --out run --repair -- --rack --rspec spec/api/*_spec.rb
