@@ -48,3 +48,39 @@ def test_a_runner_that_runs_every_row_of_a_method_is_named(tmp_path: Path, order
     """Requirement: If the pick names one row, its other rows count as dropped tests that also ran."""
     report = _report(tmp_path, [test.partition("#")[2] for test in order[1:]])
     assert report.outside(order[2:], order, JUnitIds()) == [order[1]]
+
+
+@pytest.mark.parametrize(
+    ("method", "name"),
+    [
+        # Gradle
+        ("GET pets {id} gives a pet", "GET pets {id} gives a pet()"),
+        ("GET pets {id}", "GET pets {id}()"),
+        ("GET pets {} twice", "GET pets {} twice(int)[1]"),
+        ("GET pets (new)", "GET pets (new)()"),
+        ("GET pets (new) twice", "GET pets (new) twice(int, List)[1]"),
+        # Surefire 3
+        ("GET pets {id}", "GET pets {id}"),
+        ("GET pets {id}", "GET pets {id}(int)[2]"),
+        ("GET pets {id}", "GET pets {id}[1]"),
+        ("GET pets (new)", "GET pets (new)[1]"),
+        # Surefire 2
+        ("GET pets {id}", "GET pets {id}{int}[1]"),
+        ("many", "many{int}[2]"),
+        ("many", "many{int[], String}[2]"),
+        ("one", "one{TestInfo}"),
+        # TestNG
+        ("many", "many[1](a {b})"),
+    ],
+)
+def test_a_name_with_brackets_is_found(tmp_path: Path, method: str, name: str) -> None:
+    """Requirement: Kotlin, Groovy and Spock tests can have brackets in their name, as in GET pets {id}."""
+    report = _report(tmp_path, [name])
+    test = f"Api#{method}"
+    assert report.red([test], JUnitIds()) == set()
+    assert list(report.attempts([test], JUnitIds())) == [test]
+    assert report.outside(["Api#other"], ["Api#other", test], JUnitIds()) == [test]
+
+
+def test_a_brace_in_a_name_does_not_make_it_another_test(tmp_path: Path) -> None:
+    assert _report(tmp_path, ["pets{id}()"]).red(["Api#pets"], JUnitIds()) is None
