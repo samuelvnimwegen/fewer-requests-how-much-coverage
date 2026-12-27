@@ -1,6 +1,7 @@
 """Check which files of Jest, Vitest and Mocha a daily plan follows from the settings, mocks and linked folders."""
 
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -213,6 +214,92 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "support/values.js",
         ),
         ("vitest", {VITEST: 'export default { test: { root: "./src" } };'}, "src/__mocks__/cookie.js"),
+        (
+            "jest",
+            {
+                JEST: 'module.exports = { projects: ["<rootDir>/jest.unit.js"] };',
+                "jest.unit.js": 'module.exports = { setupFiles: ["<rootDir>/config/setup.js"] };',
+            },
+            "config/setup.js",
+        ),
+        (
+            "jest",
+            {
+                JEST: 'module.exports = { projects: ["<rootDir>/tools/unit.js"] };',
+                "tools/unit.js": 'module.exports = { ...require("./parts") };',
+                "tools/parts.js": 'module.exports = { rootDir: "..", setupFiles: ["<rootDir>/config/setup.js"] };',
+            },
+            "config/setup.js",
+        ),
+        (
+            "mocha",
+            {
+                ".mocharc.json": '{"extends": "./.mocharc.base.json"}',
+                ".mocharc.base.json": '{"require": ["./config/setup.js"]}',
+            },
+            "config/setup.js",
+        ),
+        (
+            "vitest",
+            {
+                VITEST: 'export default { test: { projects: [{ extends: "./vite.base.ts" }] } };',
+                "vite.base.ts": 'export default { test: { setupFiles: ["./config/setup.ts"] } };',
+            },
+            "config/setup.ts",
+        ),
+        (
+            "jest",
+            {
+                JEST: "const path = require('path');\n"
+                "module.exports = { rootDir: path.join(__dirname, 'config'), setupFiles: ['<rootDir>/setup.js'] };"
+            },
+            "config/setup.js",
+        ),
+        ("jest", {"test/api.test.js": "read(__dirname + '/../fixtures/pets.json');"}, "fixtures/pets.json"),
+        ("jest", {"test/deep/x.js": "read(process.cwd() + '/fixtures/pets.json');"}, "fixtures/pets.json"),
+        ("jest", {"test/deep/x.js": "read(`${__dirname}/../../data/pets.json`);"}, "data/pets.json"),
+        (
+            "jest",
+            {"test/api.test.js": "const DIR = path.join(__dirname, '../fixtures');\nread(`${DIR}/pets.json`);"},
+            "fixtures/pets.json",
+        ),
+        ("jest", {"test/api.test.js": "const SPEC = 'openapi.yaml';\nread(SPEC);"}, "openapi.yaml"),
+        (
+            "jest",
+            {
+                JEST: 'module.exports = { projects: ["<rootDir>/packages/*/jest.api.js"] };',
+                "packages/api/jest.api.js": 'module.exports = { setupFiles: ["<rootDir>/setup.js"] };',
+            },
+            "packages/api/setup.js",
+        ),
+        (
+            "jest",
+            {
+                "jest.config.js": 'module.exports = { rootDir: ".", ...require("./conf/base") };',
+                "conf/base.js": 'module.exports = { setupFiles: ["<rootDir>/tools/setup.js"] };',
+                "conf/tools/setup.js": "",
+            },
+            "tools/setup.js",
+        ),
+        ("mocha", {".mocharc.json": '{"node-option": ["import=./tools/setup.mjs"]}'}, "tools/setup.mjs"),
+        (
+            "vitest",
+            {
+                VITEST: 'import path, { join } from "node:path";\n'
+                'export default { test: { setupFiles: path.join(import.meta.dirname, "tools", "setup.ts") } };'
+            },
+            "tools/setup.ts",
+        ),
+        (
+            "vitest",
+            {
+                "test/api.test.js": "const load: NodeRequire = createRequire(import.meta.url);\n"
+                'load("../support/fake.cjs");'
+            },
+            "support/fake.cjs",
+        ),
+        ("jest", {}, ".env"),
+        ("mocha", {}, ".env.local"),
         ("jest", {JEST: 'module.exports = { roots: ["<rootDir>/src"] };'}, "src/__mocks__/cookie.js"),
     ],
 )
@@ -235,11 +322,37 @@ def test_the_recording_names_an_import_that_keeps_a_test_in(capfd: pytest.Captur
 
 def test_a_mere_word_or_a_start_file_is_no_data() -> None:
     """Requirement: test data such as the word package.json does not tie the plan to the file with that name."""
-    text = 'const app = "../bin/www";\nawait write(join(folder, "package.json"));\nread("names.txt");'
-    project = Project("jest", {"test/api.test.js": text, "bin/www": "old", "names.txt": "old"})
-    assert not {"package.json", "bin/www"} & project.plan().keys()
+    text = 'const app = "../bin/www";\nawait write(join(folder, "package.json"));\nread(x, "names.txt", "README.md");'
+    project = Project("jest", {"test/api.test.js": text, "bin/www": "", "README.md": "", "names.txt": "old"})
+    assert not {"package.json", "README.md", "bin/www"} & project.plan().keys()
     project.write({"names.txt": "new"})
     assert project.edited() == "names.txt"
+
+
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 0)() == 0, reason="root can read every folder")
+@pytest.mark.parametrize("name", ["data/postgres", "test/postgres", "test/secret.json"])
+def test_what_nobody_can_read_stops_no_recording(name: str) -> None:
+    """Requirement: a database folder of another user stops neither the recording nor the check."""
+    file = name if name.endswith(".json") else f"{name}/base.json"
+    project = Project("jest", {file: "{}"})
+    mode = Path(name).stat().st_mode
+    Path(name).chmod(0)
+    try:
+        project.plan()
+        assert project.edited() == ""
+    finally:
+        Path(name).chmod(mode)
+
+
+def test_a_name_that_many_files_share_keeps_the_test_in() -> None:
+    """Requirement: if nobody can say which file a test means, that test always runs."""
+    files = {f"data/{number}/pets.json": "" for number in range(6)}
+    project = Project("jest", {"test/api.test.js": "read(`${DIR}/pets.json`);", "test/load.js": "", **files})
+    project.plan()
+    assert not [name for name in project.opened if name.startswith("data/")]
+    project.write({"test/load.js": "read(`${DIR}/pets.json`);"})
+    project.plan()
+    assert project.edited() == "test/load.js: pets.json"
 
 
 def test_a_new_file_that_replaces_a_folder_counts() -> None:
@@ -249,6 +362,49 @@ def test_a_new_file_that_replaces_a_folder_counts() -> None:
     assert project.edited() == ""
     project.write({"test/lib.js": "new"})
     assert project.edited() == "test/lib.js"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        (JEST, 'module.exports = { preset: "../../jest.preset.js" };'),
+        (JEST, "const path = require('path');\nmodule.exports = { x: path.join(__dirname, '../../jest.preset.js') };"),
+        (JEST, "module.exports = { setupFiles: [`${__dirname}/../../jest.preset.js`] };"),
+        (JEST, 'module.exports = { preset: "@shop/config" };'),
+        ("package.json", '{"jest": {"setupFiles": ["<rootDir>/../../jest.preset.js"]}}'),
+    ],
+)
+def test_settings_that_name_a_file_outside_the_project_bring_back_every_test(
+    tmp_path: Path, name: str, text: str
+) -> None:
+    """Requirement: a plan of one package of a repository does not miss the settings that it shares."""
+    inside = tmp_path / "packages/api"
+    shared = {"jest.preset.js": "", "packages/config/package.json": "{}", "packages/config/jest-preset.js": ""}
+    Project.write({**shared, "coverage/api/x.json": ""})
+    (tmp_path / "node_modules/@shop").mkdir(parents=True)
+    (tmp_path / "node_modules/@shop/config").symlink_to("../../packages/config")
+    inside.mkdir(parents=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(inside)
+        project = Project("jest", {JEST: 'module.exports = { coverageDirectory: "../../coverage/api" };'})
+        project.plan()
+        assert project.edited() == ""
+        project.write({name: text})
+        project.plan()
+        assert project.edited().startswith(name) and project.edited().endswith(("jest.preset.js", "@shop/config"))
+
+
+@pytest.mark.parametrize("text", ['require("@shop/config")', '{ preset: "@shop/config" }'])
+def test_a_shared_config_package_is_no_application(text: str) -> None:
+    """Requirement: an index.js that only the settings load counts, with the files that it names."""
+    folder = "packages/config/"
+    files = {f"{folder}package.json": "{}", f"{folder}setup.js": "old"}
+    files[f"{folder}index.js"] = 'module.exports = { setupFiles: [require.resolve("./setup.js")] };'
+    project = Project("jest", {JEST: f"module.exports = {text};", **files})
+    Path("node_modules/@shop").mkdir(parents=True)
+    Path("node_modules/@shop/config").symlink_to("../../packages/config")
+    assert {f"{folder}index.js", f"{folder}setup.js"} <= project.plan().keys()
+    assert project.edited() == ""
 
 
 @pytest.mark.parametrize("place", ["support", "../outside"])
@@ -277,6 +433,7 @@ def test_a_linked_folder_counts_like_a_folder_of_the_tests(tmp_path: Path, place
     [
         "const path = require('path');\nmodule.exports = { setupFiles: [path.join(process.env.HOME, 'setup.js')] };",
         "module.exports = { setupFiles: [`./config/${process.env.KIND}.js`] };",
+        "const folder = 'config';\nmodule.exports = { setupFiles: ['./' + folder + '/setup.js'] };",
     ],
 )
 def test_settings_that_nobody_can_follow_bring_back_every_test(text: str) -> None:
@@ -291,15 +448,19 @@ def test_ordinary_settings_keep_the_plan() -> None:
     text = """import path from "node:path";
 import { defineConfig } from "vitest/config";
 const names = new Set(["a", "b"]);
+const here = typeof __dirname !== "undefined" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
-  resolve: { alias: { "@": path.resolve(__dirname, "./src"), src: `${process.cwd()}/src` } },
+  resolve: { alias: { "@": path.resolve(__dirname, "./src"), src: `${process.cwd()}/src`, lib: path.join(here, "x") } },
+  server: { proxy: { "/api": { rewrite: p => `/v1${p}` } } },
   build: { external: id => [...names].some(name => id.startsWith(`${name}/`)), banner: ["a", "b"].join("/") },
   test: { include: ["test/**/*.test.js"], coverage: { reportsDirectory: "./coverage" },
-    outputFile: `reports/${process.env.NAME}.xml`, env: { URL: `http://localhost:${process.env.PORT}/api` } },
+    outputFile: `./reports/${process.env.NAME}`,
+    cacheDir: path.join(os.tmpdir(), "shop"), env: { URL: `http://localhost:${process.env.PORT}/api` } },
   plugins: [{ resolveId(id) { return Promise.resolve(id); } }],
 });
 """
-    project = Project("vitest", {VITEST: text, "node_modules/vitest/index.js": ""})
+    files = {"node_modules/vitest/index.js": "", ".env": "OUT=../"}
+    project = Project("vitest", {VITEST: text, **files})
     assert not [name for name in project.plan() if ": " in name]
     assert project.edited() == ""
 
@@ -316,7 +477,9 @@ def test_a_plan_of_an_older_lesstests_leaves_out_nothing(capsys: pytest.CaptureF
     with pytest.raises(SystemExit) as stop:
         main(["daily", "--check", "daily.json"])
     assert stop.value.code == 1
-    assert "this plan comes from an older lesstests" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "this plan comes from an older lesstests" in output
+    assert "Record again with LESSTESTS_SOURCES=1 and make a new plan." in output
 
 
 @pytest.mark.parametrize("test", ["test_api.py::test_{}", "com.shop.Api#{}", "playwright#a.js/{}"])
@@ -331,7 +494,12 @@ def test_only_a_javascript_plan_can_be_older(test: str) -> None:
 def test_settings_with_many_brackets_stay_fast() -> None:
     """Requirement: no text of 200 kB makes the search for paths slow."""
     head = "const path = require('path');\n"
-    for text in ("path.join(" * 20_000, "(a(b(c)" * 30_000, "path.join(__dirname, f(g(h(1))), 'a')," * 5_000):
+    for text in (
+        "path.join(" * 20_000,
+        "(a(b(c)" * 30_000,
+        "path.join(__dirname, f(g(h(1))), 'a')," * 5_000,
+        "a" * 200_000,
+    ):
         project = Project("jest", {JEST: head + text})
         started = time.perf_counter()
         project.plan()

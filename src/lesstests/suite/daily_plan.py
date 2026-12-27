@@ -271,7 +271,10 @@ class DailyPlan:
             for line in JvmFiles.reasons(edited, "would run"):
                 print(line)
         elif self._older:
-            print("All tests would run, since this plan comes from an older lesstests and can miss changed files.")
+            print(
+                "All tests would run, since this plan comes from an older lesstests and can miss changed files. "
+                "Record again with LESSTESTS_SOURCES=1 and make a new plan."
+            )
         elif edited and all(name.endswith((".py", "/")) for name in edited):
             print(self.brought_back(edited, len(self.sources), "would run"))
         elif edited:

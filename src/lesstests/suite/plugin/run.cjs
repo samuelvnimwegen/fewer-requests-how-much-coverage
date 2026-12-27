@@ -345,7 +345,7 @@ async function main() {
       const { RULE, edited } = require("./helpers.cjs"), changed = edited(process.cwd(), plan.opened || {});
       if (changed) {
         console.log(changed === RULE
-          ? "All tests run, since this plan comes from an older lesstests and can miss changed files. Make the plan again."
+          ? "All tests run, since this plan comes from an older lesstests and can miss changed files. Record again with LESSTESTS_SOURCES=1 and make a new plan."
           : `All tests run, since ${changed} changed or cannot be followed.`);
         plan.sources = {};
         plan.dropped = {};

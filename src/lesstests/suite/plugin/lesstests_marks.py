@@ -696,13 +696,18 @@ class OpenedFiles:
             The names of its data files and its mocks.
         """
         real = folder.resolve()
-        if not folder.is_dir() or any(place.is_relative_to(real) for place in above):
+        if not os.path.isdir(folder) or any(place.is_relative_to(real) for place in above):
             return
-        for path in folder.iterdir():
+        try:
+            names = os.listdir(folder)
+        except PermissionError:
+            # The tests cannot read such a folder either. The data of a database container is one.
+            return
+        for path in (folder / name for name in names):
             name = path.relative_to(root).as_posix()
-            if path.is_dir() and not cls._skipped.fullmatch(path.name):
+            if os.path.isdir(path) and not cls._skipped.fullmatch(path.name):
                 yield from cls._data(root, path, (*above, real))
-            elif path.is_file() and (name.endswith((".json", ".yaml", ".yml", ".csv")) or "__mocks__/" in name):
+            elif os.path.isfile(path) and (name.endswith((".json", ".yaml", ".yml", ".csv")) or "__mocks__/" in name):
                 yield name
 
     @staticmethod
