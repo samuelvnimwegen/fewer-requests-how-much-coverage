@@ -38,6 +38,12 @@ notices it in Jest, Vitest, Mocha and `node:test` (tried with Node 18.20 and new
 it. With another client or runner, such as Playwright, check that `reduce` reports your
 WebSocket calls.
 
+A request that a test writes by hand on a plain socket also goes around the proxy,
+and `join` can miss it. Look for a helper that polls the server with a normal client
+and a test that then writes its own request. The recording holds only the calls of
+the helper, so `reduce` can drop the test. Put the ids of such tests in a file, one
+per line as in `run/suite.jsonl`, and give it to [`reduce --keep`](any-suite.md).
+
 Use this only for tests that call one API. The proxy sends every request to
 `--upstream`, even if the client names a different host. Node fetch and Netty
 can send CONNECT for plain HTTP. A TLS handshake is refused and counts as
