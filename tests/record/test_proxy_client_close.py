@@ -27,7 +27,9 @@ class _Api(BaseHTTPRequestHandler):
         self.close_connection = self.path == "/open"
 
     def do_HEAD(self) -> None:  # noqa: N802
-        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+        events = b"Content-Type: text/event-stream\r\nTransfer-Encoding: chunked"
+        head = events if self.path == "/events" else b"Content-Length: 2"
+        self.wfile.write(b"HTTP/1.1 200 OK\r\n" + head + b"\r\n\r\n")
 
 
 @pytest.fixture
@@ -56,6 +58,7 @@ def _options(head: bytes) -> list[str]:
         ("GET", "/open"),
         ("GET", "/upgrade"),
         ("HEAD", "/length"),
+        ("HEAD", "/events"),
     ],
 )
 def test_the_answer_says_that_the_connection_ends(port: int, method: str, target: str, asked: str) -> None:
@@ -63,8 +66,9 @@ def test_the_answer_says_that_the_connection_ends(port: int, method: str, target
     with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
         client.sendall(f"{method} {target} HTTP/1.1\r\nHost: x\r\nConnection: {asked}\r\n\r\n".encode())
         with client.makefile("rb") as stream:
-            head = stream.read().partition(b"\r\n\r\n")[0]
+            head, _, body = stream.read().partition(b"\r\n\r\n")
     assert _options(head).count("close") == 1
+    assert method == "GET" or not body
 
 
 def test_a_connection_that_stays_open_does_not_say_close(port: int) -> None:
