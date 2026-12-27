@@ -15,6 +15,12 @@ class JvmFiles:
         rb"|params/ParameterizedTest))|testng/annotations/Test);"
     )
     _name = re.compile(rb"[\w/.$\x80-\xff]+")
+    _builds = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+    _settings = re.compile(
+        r"(.*/)?(pom\.xml|(?!lesstests)[^/]*\.gradle(\.kts)?|gradle(-wrapper)?\.properties|[^/]*\.versions\.toml"
+        r"|(buildSrc|build-logic|\.mvn)/.*)"
+    )
+    _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
 
     def __init__(self, root: Path) -> None:
         """Start from the folder with the compiled test classes."""
@@ -60,8 +66,46 @@ class JvmFiles:
         roots = [folder / self.root.name for folder in sorted(classes.iterdir())]
         return [folder for folder in [*roots, classes.with_name("resources") / self.root.name] if folder.is_dir()]
 
+    @classmethod
+    def _module(cls, folder: Path) -> bool:
+        return any((folder / name).is_file() for name in cls._builds)
+
+    def _project(self) -> Path:
+        """Find the outermost folder with a build file, but stay inside the repository.
+
+        Returns:
+            That folder, or the folder with the test classes without a build file.
+        """
+        top = self.root
+        for place in (self.root, *self.root.parents):
+            if self._module(place):
+                top = place
+            if (place / ".git").exists():
+                break
+        return top
+
+    def settings(self) -> dict[str, str]:
+        """Hash every build file of the project. A parent or another module can set a version or a property.
+
+        Returns:
+            The hash of each file.
+        """
+        top, found = self._project(), dict[str, str]()
+        for place, folders, names in os.walk(top):
+            output = {"target", "build", "out"} if self._module(Path(place)) else set[str]()
+            folders[:] = [
+                name
+                for name in folders
+                if not self._skipped.fullmatch(name) and (name not in output or self._module(Path(place, name)))
+            ]
+            for path in (Path(place, name) for name in names):
+                name = path.relative_to(top).as_posix()
+                if self._settings.fullmatch(name) and path.is_file():
+                    found[f"{self.PREFIX}build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        return found
+
     def opened(self) -> dict[str, str]:
-        """Hash all files but the test classes. A test class that another class names counts as well.
+        """Hash the build files and all test files but the test classes that no other class names.
 
         Returns:
             The hash of each file.
@@ -88,7 +132,7 @@ class JvmFiles:
                 # The length of a name or an L can stand right before it.
                 others = {re.sub(rb"\$[^/]*$", b"", word[i:]) for i in range(min(3, len(word)))}
                 used |= (others & tests) - {self._family(name).encode()}
-        return {
+        return self.settings() | {
             self.PREFIX + name: digest
             for name, digest in found.items()
             if not name.endswith(".class") or self._family(name).encode() not in tests - used
