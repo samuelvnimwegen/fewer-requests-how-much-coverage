@@ -1,5 +1,6 @@
 import hashlib
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -38,7 +39,7 @@ def test_bad_final_verdict_stops_scripts_after_writing_evidence(
     order = ["t.py::setup"] if setup else []
     order.append("t.py::needs_setup")
     with pytest.raises(SystemExit) as stopped:
-        _repair(tmp_path, order, f"{sys.executable} {script} {{file}} {{report}}", "--max-runs", "3")
+        _repair(tmp_path, order, f"{shlex.join([sys.executable, str(script)])} {{file}} {{report}}", "--max-runs", "3")
     assert stopped.value.code == 1
     assert (tmp_path / "repaired.txt").read_text().splitlines() == order
     assert json.loads((tmp_path / "repair.json").read_text())["green"] is False
@@ -97,7 +98,7 @@ def test_a_command_that_runs_dropped_tests_too_never_gives_a_green_list(
         _repair(
             tmp_path,
             ["t.py::setup", "t.py::needs_setup"],
-            f"{sys.executable} {script} {tmp_path / 'all'} {{report}} {mark}",
+            f"{shlex.join([sys.executable, str(script), str(tmp_path / 'all')])} {{report}} {mark}",
         )
     assert not (tmp_path / "repaired.txt").exists()
     assert not (tmp_path / "runs/run-002").exists()

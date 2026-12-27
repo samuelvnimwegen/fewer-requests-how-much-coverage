@@ -270,7 +270,7 @@ paths:
         Call("grey", "GET", "/c", 200),
     ]
     default = run_gaps(tmp_path, doc, calls)
-    summary = capsys.readouterr().out
+    summary = capsys.readouterr().out.replace(str(default), "")
     assert "--show" in summary and "/a" not in summary and "/b" not in summary
     path = tmp_path / "second.json"
     run_gaps(tmp_path, doc, calls, "--show", "--out", str(path))

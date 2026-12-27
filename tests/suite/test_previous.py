@@ -1,4 +1,5 @@
 import json
+import shlex
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -42,7 +43,7 @@ def test_failed_repair_keeps_old_runs_out_of_current_results(tmp_path: Path) -> 
     order.write_text("t.py::last\n")
     out = tmp_path / "checked"
     args = ["repair", "--order", str(order), "--kept", str(order), "--out", str(out), "--run"]
-    cli.main([*args, f"{sys.executable} {script} {{file}} {{report}}"])
+    cli.main([*args, f"{shlex.join([sys.executable, str(script)])} {{file}} {{report}}"])
     assert json.loads((out / "repair.json").read_text())["green"]
     notes = out / "runs" / "notes.txt"
     notes.write_text("manual")

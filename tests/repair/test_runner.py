@@ -1,4 +1,5 @@
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -13,7 +14,7 @@ from lesstests.repair.runner import CommandRunner, JUnitIds, JUnitReport, Pytest
 
 def _runner(tmp_path: Path, before: str | None = None, max_runs: int | None = None) -> CommandRunner:
     (tmp_path / "fake_runner.py").write_text(FAKE_RUNNER)
-    command = f"{sys.executable} {tmp_path / 'fake_runner.py'} {{file}} {{report}}"
+    command = f"{shlex.join([sys.executable, str(tmp_path / 'fake_runner.py')])} {{file}} {{report}}"
     return CommandRunner(command, tmp_path / "runs", PytestIds(), before, max_runs=max_runs)
 
 
@@ -86,7 +87,7 @@ def test_the_runner_runs_the_list_in_order_and_reads_the_red_tests(tmp_path: Pat
 def test_the_runner_can_pass_the_ids_on_the_command_line(tmp_path: Path) -> None:
     """Requirement: `{tests}` becomes the quoted ids, so an id with a space or a bracket stays one argument."""
     script = "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(chr(10).join(sys.argv[2:]))"
-    command = f'{sys.executable} -c "{script}" {tmp_path / "seen.txt"} {{tests}}'
+    command = f"{shlex.join([sys.executable, '-c', script, str(tmp_path / 'seen.txt')])} {{tests}}"
     CommandRunner(command, tmp_path / "runs", PytestIds())(["t.py::a b", "t.py::c[$x]"])
     assert (tmp_path / "seen.txt").read_text() == "t.py::a b\nt.py::c[$x]"
 
@@ -94,7 +95,7 @@ def test_the_runner_can_pass_the_ids_on_the_command_line(tmp_path: Path) -> None
 def test_the_reset_command_runs_before_every_run(tmp_path: Path) -> None:
     """Requirement: Each run starts from a fresh server, so the reset comes first every time."""
     marker = tmp_path / "resets.txt"
-    runner = _runner(tmp_path, before=f"echo reset >> {marker}")
+    runner = _runner(tmp_path, before=f"echo reset >> {shlex.quote(str(marker))}")
     runner(["t.py::setup"])
     runner(["t.py::setup"])
     assert marker.read_text() == "reset\nreset\n"
@@ -125,7 +126,7 @@ def test_a_run_past_its_time_is_no_result_and_leaves_no_process(
         return wait(process, timeout=0.01)
 
     monkeypatch.setattr(subprocess.Popen, "wait", wait_for_child)
-    command = f"sleep 30 & echo $! > {pid_file}; wait"
+    command = f"sleep 30 & echo $! > {shlex.quote(str(pid_file))}; wait"
     runner = CommandRunner(command, tmp_path / "runs", PytestIds(), timeout=0.5)
     assert runner(["t.py::setup"]) is None
     assert _gone(int(pid_file.read_text()))
@@ -149,7 +150,7 @@ def test_an_empty_list_starts_no_run(tmp_path: Path) -> None:
 def test_a_test_id_that_holds_a_mark_is_not_filled_in(tmp_path: Path) -> None:
     """Requirement: The marks are filled in one pass, so `{report}` inside an id stays as it is."""
     script = "import sys; from pathlib import Path; Path(sys.argv[1]).write_text(chr(10).join(sys.argv[2:]))"
-    command = f'{sys.executable} -c "{script}" {tmp_path / "seen.txt"} {{tests}}'
+    command = f"{shlex.join([sys.executable, '-c', script, str(tmp_path / 'seen.txt')])} {{tests}}"
     CommandRunner(command, tmp_path / "runs", PytestIds())(["t.py::a[{report}]"])
     assert (tmp_path / "seen.txt").read_text() == "t.py::a[{report}]"
 
