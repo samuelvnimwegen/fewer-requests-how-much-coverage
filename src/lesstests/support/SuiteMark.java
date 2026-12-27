@@ -287,7 +287,8 @@ final class SuiteFiles {
     private static final List<String> BUILDS = List.of(
             "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts");
     private static final Pattern SETTINGS = Pattern.compile("(.*/)?(pom\\.xml|(?!lesstests)[^/]*\\.gradle(\\.kts)?"
-            + "|gradle(-wrapper)?\\.properties|[^/]*\\.versions\\.toml|(buildSrc|build-logic|\\.mvn)/.*)");
+            + "|(gradle(-wrapper)?|versions)\\.properties|[^/]*(\\.versions\\.toml|\\.lockfile)"
+            + "|gradle/verification-metadata\\.xml|(buildSrc|build-logic|\\.mvn)/.*)");
     private static final Pattern SKIPPED = Pattern.compile("\\.(?!mvn$).*|node_modules");
     private static final Pattern OUTPUT = Pattern.compile("target|build|out");
     private static final Map<Path, SuiteFiles> modules = new HashMap<>();
@@ -297,6 +298,7 @@ final class SuiteFiles {
     private final String prefix;
     private final Map<String, String> found = new TreeMap<>();
     private final Map<String, String> classes = new TreeMap<>();
+    private final Map<String, String> resources = new TreeMap<>();
     private boolean written;
     private Boolean edited;
 
@@ -436,7 +438,7 @@ final class SuiteFiles {
     }
 
     private void add(String prefix, Path folder) throws IOException {
-        Map<String, String> texts = new TreeMap<>(), digests = new TreeMap<>();
+        Map<String, String> texts = new TreeMap<>(), digests = new TreeMap<>(), notes = new TreeMap<>();
         try (var files = Files.walk(folder, FileVisitOption.FOLLOW_LINKS)) {
             for (Path path : (Iterable<Path>) files.filter(Files::isRegularFile)::iterator) {
                 String name = folder.relativize(path).toString().replace('\\', '/');
@@ -444,7 +446,10 @@ final class SuiteFiles {
                 if (!prefix.isEmpty() && name.matches("META-INF/(MANIFEST\\.MF|maven/.*)")) continue;
                 byte[] data = Files.readAllBytes(path);
                 digests.put(prefix + name, hash(data));
-                if (name.endsWith(".class")) texts.put(prefix + name, new String(data, StandardCharsets.ISO_8859_1));
+                String text = new String(data, StandardCharsets.ISO_8859_1);
+                if (name.endsWith(".class")) texts.put(prefix + name, text);
+                // A testng.xml only lists its test classes.
+                else if (data.length < 1 << 20 && !text.contains("<suite")) notes.put(prefix + name, text);
             }
         }
         // A recording can keep the jar with this listener inside the project.
@@ -455,12 +460,14 @@ final class SuiteFiles {
         if (!prefix.isEmpty() && !tests && texts.values().stream().noneMatch(text -> LIBRARY.matcher(text).find())) return;
         digests.forEach((name, digest) -> found.merge(name, digest, (one, two) -> hash((one + two).getBytes(StandardCharsets.UTF_8))));
         texts.forEach((name, text) -> classes.merge(name, text, String::concat));
+        notes.forEach((name, text) -> resources.merge(name, text, String::concat));
     }
 
     /** Leave out the test classes, except one that another class names. */
     private Map<String, String> read() throws IOException {
         found.clear();
         classes.clear();
+        resources.clear();
         for (Path folder : roots) add("", folder);
         settings();
         for (var other : others().entrySet()) {
@@ -476,7 +483,9 @@ final class SuiteFiles {
         Set<String> tests = new HashSet<>(), names = new HashSet<>(), used = new HashSet<>();
         classes.forEach((name, text) -> { if (TEST.matcher(text).find()) tests.add(family(name)); });
         for (String test : tests) names.add(test.replaceFirst(".*//", ""));
-        classes.forEach((name, text) -> {
+        // A service file or spring.factories can name a class inside a test class.
+        resources.putAll(classes);
+        resources.forEach((name, text) -> {
             // A suite only lists its test classes.
             if (text.contains("/Suite;")) return;
             String own = family(name).replaceFirst(".*//", "");
@@ -499,6 +508,7 @@ final class SuiteFiles {
         });
         found.clear();
         classes.clear();
+        resources.clear();
         return result;
     }
 

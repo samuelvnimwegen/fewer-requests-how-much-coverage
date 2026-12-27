@@ -307,7 +307,7 @@ Application code never counts, because the tests are there to check it.
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See the [limits](#limits). | Other data files, packages and settings outside the test folder. |
 | Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
-| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties` and version catalog of the project, with all files in `buildSrc`, `build-logic` and `.mvn`. | Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
+| JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class or a test resource names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties`, version catalog and lock file of the project, `versions.properties`, `gradle/verification-metadata.xml` and all files in `buildSrc`, `build-logic` and `.mvn`. | Data files that a test reads by path outside its compiled classes and resources, such as `fixtures/pets.json` or a `testng.xml` in the project folder. Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
 
 A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
@@ -339,7 +339,8 @@ Java and Kotlin without guessing the source path. A change to that class, or to 
 brings back its methods. The plan also holds every other file in the folders with the compiled tests and their
 resources, except test classes that no other class names. If one of those files changes, every method runs and
 the output names the file. A class without a test annotation of its own counts as such a file, so an edit of a
-test class that only inherits its tests brings back everything. Classes named only in a suite class do not count as named.
+test class that only inherits its tests brings back everything. Classes named only in a suite class or a `testng.xml` do not count as named,
+nor do names in a resource of 1 MB or more. An edit of a `testng.xml` in the test resources brings back everything.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
 Make the plan again after an update of lesstests, since an older plan holds only the test classes.
 A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
