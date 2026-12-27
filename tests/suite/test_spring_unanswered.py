@@ -97,7 +97,7 @@ public class Clients {
         public String getMethod() { return "POST"; }
         public String getUri() { return uri; }
         public Object getEntity() { return this; }
-        public boolean isRepeatable() { return true; }
+        public boolean isRepeatable() { return !uri.endsWith("/once"); }
         public InputStream getContent() { return new ByteArrayInputStream(new byte[]{1, 2}); }
     }
 
@@ -134,6 +134,7 @@ public class Clients {
         mark.test = "Api#test";
         SpringCalls.startApache(new Apache("/app"));
         Client.call(() -> SpringCalls.startApache(new Apache("/rest/failed")));
+        Client.call(() -> SpringCalls.startApache(new Apache("/rest/once")));
         Apache answered = new Apache("/rest/answered");
         Client.call(() -> SpringCalls.startApache(answered));
         Client.call(() -> SpringCalls.apache(new Answer(), answered));
@@ -176,6 +177,7 @@ public class Clients {
         ("/rest/answered", 201, b"\x01\x02", False),
         ("/rest/failed", None, b"\x01\x02", False),
         ("/rest/late", None, b"\x01\x02", False),
+        ("/rest/once", None, b"", True),
         ("/web/failed", None, b"", False),
         ("/web/late", None, b"", False),
         ("/web/upload", None, b"", True),

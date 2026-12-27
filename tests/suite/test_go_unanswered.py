@@ -1,6 +1,9 @@
 import json
+import os
 import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TextIO
 
@@ -68,11 +71,51 @@ func TestAnswered(t *testing.T) {
     defer lessTests(t)()
     lessTestsServeHTTP(t,http.NotFoundHandler(),httptest.NewRecorder(),httptest.NewRequest("GET","/pets",nil))
 }
+type refuses struct{ testing.TB }
+func (refuses) Fatal(...interface{}) { panic("refused") }
+func TestSameRecorder(t *testing.T) {
+    defer lessTests(t)()
+    defer func(){ if recover() != "refused" { t.Fatal("The second answer would hold the first one") } }()
+    w := httptest.NewRecorder()
+    lessTestsServeHTTP(t,http.NotFoundHandler(),w,httptest.NewRequest("GET","/first",nil))
+    lessTestsServeHTTP(refuses{t},http.NotFoundHandler(),w,httptest.NewRequest("GET","/second",nil))
+}
 """)
     path = tmp_path / "suite.jsonl"
     GoTests.record(path, ".")
     suite = SuiteRecording.load(path)
     assert suite.unanswered == 1
-    assert suite.outcomes == {"go#TestPanic": "passed", "go#TestAnswered": "passed"}
+    assert suite.outcomes == {"go#TestPanic": "passed", "go#TestAnswered": "passed", "go#TestSameRecorder": "passed"}
+    assert [call.target for call in suite.by_test["go#TestSameRecorder"]] == ["/first"]
     assert [call.status for call in suite.by_test["go#TestAnswered"]] == [404]
     assert suite.by_test["go#TestPanic"] == [Call("go#TestPanic", "POST", "/pets?id=7", None, b"sent")]
+
+
+@pytest.mark.skipif(shutil.which("go") is None, reason="needs the Go compiler")
+def test_every_end_of_a_go_test_reaches_the_control_port(tmp_path: Path) -> None:
+    """Requirement: Go runs a cleanup before it marks a test with a panic as failed."""
+    (tmp_path / "go.mod").write_text("module pets\n\ngo 1.19\n")
+    GoTests.install("pets", tmp_path / "lesstests_test.go")
+    ends = {"TestPass": "", "TestFail": "t.Fail()", "TestSkip": "t.Skip()", "TestPanic": "panic(1)"}
+    bodies = "".join(f"func {name}(t *testing.T) {{\n defer lessTests(t)()\n {end}\n}}\n" for name, end in ends.items())
+    (tmp_path / "api_test.go").write_text('package pets\nimport "testing"\n' + bodies)
+    marks: list[tuple[str, str]] = []
+
+    class Control(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            marks.append((self.path, self.rfile.read(int(self.headers["Content-Length"])).decode()))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Control) as server:
+        threading.Thread(target=server.serve_forever).start()
+        env = dict(os.environ, GOWORK="off", LESSTESTS_CONTROL_PORT=str(server.server_port))
+        done = subprocess.run(["go", "test", "."], cwd=tmp_path, env=env, capture_output=True, text=True, check=False)
+        server.shutdown()
+    assert "panic: 1" in done.stdout
+    seen = ["passed", "failed", "skipped", "failed"]
+    expected = [(f"/{event}", f"go#{name}") for name, end in zip(ends, seen, strict=True) for event in ("start", end)]
+    assert marks == expected
