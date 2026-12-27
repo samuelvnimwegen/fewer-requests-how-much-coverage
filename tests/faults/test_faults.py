@@ -121,6 +121,7 @@ def test_forwarded_bytes_and_headers() -> None:
     handler._request.return_value = exchange.request
     handler._read_body.return_value = b""
     handler._send_upstream.return_value = exchange.response
+    handler._finish_headers.return_value = b""
     handler._wired.return_value = None
     server = Mock(spec=_LoggingServer)
     server.log = proxy.log

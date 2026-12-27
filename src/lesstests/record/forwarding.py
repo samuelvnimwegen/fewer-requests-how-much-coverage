@@ -9,7 +9,7 @@ import ssl
 import time
 from collections.abc import Callable
 from functools import partial
-from io import BufferedReader
+from io import BufferedReader, BytesIO
 from typing import cast
 
 from lesstests.faults.faults import ProxyFault
@@ -29,7 +29,7 @@ class _ForwardingHandler(_RequestHandler):
     """Passes one request on to the upstream and hands the exchange to the proxy."""
 
     protocol_version = "HTTP/1.1"
-    # Headers and body are separate writes. Waiting for the header ACK stalls persistent clients.
+    # Headers and body can be separate writes. Waiting for the header ACK stalls persistent clients.
     disable_nagle_algorithm = True
 
     _stream: _Stream | WebSocketPipe | None = None
@@ -167,9 +167,13 @@ class _ForwardingHandler(_RequestHandler):
             return
         for key, value in response.headers.without(*HOP_BY_HOP, "content-length").pairs:
             self.send_header(key, value)
-        self.send_header("Content-Length", str(len(response.body.data)))
-        self.end_headers()
-        self.wfile.write(response.body.data)
+        body = response.body.data
+        self.send_header("Content-Length", str(len(body)))
+
+        # A client can act between two writes. Only the start is copied, since a body can be large.
+        self.wfile.write(self._finish_headers() + body[:65536])
+        if len(body) > 65536:
+            self.wfile.write(memoryview(body)[65536:])
 
     def __getattr__(self, name: str) -> Callable[[], None]:
         """Forward every method, since an API may use names such as LIST or QUERY.
@@ -189,6 +193,19 @@ class _ForwardingHandler(_RequestHandler):
         if self._old and not self.close_connection:
             self.send_header("Connection", "keep-alive")
         super().end_headers()
+
+    def _finish_headers(self) -> bytes:
+        """End the headers without sending them.
+
+        Returns:
+            The status line and the headers.
+        """
+        output, self.wfile = self.wfile, BytesIO()
+        try:
+            self.end_headers()
+            return self.wfile.getvalue()
+        finally:
+            self.wfile = output
 
     def _keep(self, exchange: Exchange) -> HttpResponse:
         """Store the response the client receives.
@@ -404,17 +421,17 @@ class _ForwardingHandler(_RequestHandler):
                     self.send_header(key, value)
         elif answer.length is not None:
             self.send_header("Content-Length", str(answer.length + len(first)))
-        try:
-            self.end_headers()
-        except OSError as error:
-            self._write_error = error
+        head = self._finish_headers()
         data = bytearray(first)
-        self._write_part(first)
 
         listens = self._streams and self._upload is None and not self._told
         waiting = selectors.DefaultSelector()
         waiting.register(upstream, selectors.EVENT_READ)
         try:
+            # An API often sends its headers and first part together. They stay together if that part is here now.
+            if first or not self._starts(answer, upstream):
+                self._write_part(head + first)
+                head = b""
             while answer.length != 0:
                 if listens and not self._told and not waiting.select(0) and not self._holds(answer, upstream):
                     self._await_answer(upstream)
@@ -423,17 +440,19 @@ class _ForwardingHandler(_RequestHandler):
                 data.extend(part)
                 # Record before sending the final bytes that release a waiting test.
                 if answer.length == 0:
-                    self._ending = part
+                    self._ending = head + part
                 elif chunked:
-                    self._write_part(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                    self._write_part(head + f"{len(part):x}\r\n".encode() + part + b"\r\n")
                 else:
-                    self._write_part(part)
+                    self._write_part(head + part)
+                head = b""
         except (OSError, http.client.IncompleteRead) as error:
             if not stream.cut and not (listens and self._told):
                 raise http.client.HTTPException(f"Interrupted upstream stream: {error}") from error
             stream.stop()
         finally:
             waiting.close()
+            self._write_part(head)
 
         # An API that stops since its client left halfway cut the answer, as the proxy does after a second.
         if listens and self._told and answer.length:
@@ -453,39 +472,58 @@ class _ForwardingHandler(_RequestHandler):
             self._ending = b"0\r\n" + bytes(trailers) + b"\r\n"
         return bytes(data)
 
-    @staticmethod
-    def _holds(answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
-        """Look for data that was read before but not used, which a selector cannot see.
+    def _starts(self, answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
+        """Look whether the first part of the body is here, without waiting for it.
 
         Returns:
-            True if a read has something to start with.
+            True if a read returns data at once.
+        """
+        # An upload still writes to this connection in its own thread, and a look changes the time limit of both.
+        held = self._peek(answer, upstream) if self._upload is None else b""
+        if not answer.chunked:
+            return bool(held)
+
+        # A read waits for the whole size line of a chunk and then for data. The size 0 ends the body.
+        size, _, data = held.partition(b"\n")
+        return bool(data and size.partition(b";")[0].strip(b" \t\r0"))
+
+    @staticmethod
+    def _peek(answer: http.client.HTTPResponse, upstream: socket.socket) -> bytes:
+        """Look at the next bytes of the answer without waiting. A selector cannot see what was read before.
+
+        Returns:
+            The bytes in the buffer, or nothing if none are here.
         """
         limit = upstream.gettimeout()
         upstream.settimeout(0)
         try:
-            held = answer.fp.peek(1)
+            return answer.fp.peek(1)
+        except ssl.SSLWantReadError:
+            return b""
         finally:
             upstream.settimeout(limit)
+
+    @classmethod
+    def _holds(cls, answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
+        """Look for data that was read before but not used.
+
+        Returns:
+            True if a read has something to start with.
+        """
+        held = cls._peek(answer, upstream)
 
         # Between two chunks the end of the last one is left, and a read would wait for the next.
         return bool(held) and not (answer.chunked and answer.chunk_left == 0 and held == b"\r\n")
 
-    @staticmethod
-    def _arrived(answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
+    @classmethod
+    def _arrived(cls, answer: http.client.HTTPResponse, upstream: socket.socket) -> bool:
         """Give the body a moment to arrive, so a slow one does not hold back its headers.
 
         Returns:
             True if a read returns at once with data or with the end of the connection.
         """
-        # Some of the body can already sit in the buffer, where a selector cannot see it.
-        limit = upstream.gettimeout()
-        upstream.settimeout(0)
-        try:
-            with contextlib.suppress(ssl.SSLWantReadError):
-                if answer.fp.peek(1):
-                    return True
-        finally:
-            upstream.settimeout(limit)
+        if cls._peek(answer, upstream):
+            return True
         with selectors.DefaultSelector() as selector:
             selector.register(upstream, selectors.EVENT_READ)
             return bool(selector.select(0.02))
