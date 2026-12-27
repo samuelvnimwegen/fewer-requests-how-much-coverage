@@ -10,7 +10,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles, PytestSources
 
 
 def _pytest_hash(name: str, data: bytes) -> str:
@@ -114,6 +114,49 @@ def test_daily_refuses_old_recordings_and_bad_plans(tmp_path: Path) -> None:
     result = _pytest(tmp_path, "--lesstests-daily", "daily.json")
     assert result.returncode == pytest.ExitCode.USAGE_ERROR
     assert "daily" in result.stderr
+
+
+def test_js_selects_only_unchanged_covered_ids(tmp_path: Path) -> None:
+    import shutil
+
+    from lesstests.suite.watch import Watch
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text("""
+const runner = new (require("node:events").EventEmitter)();
+const names = process.argv.includes("partial") ? ["copy", "new"] : ["kept", "copy", "new"];
+const tests = names.map(name => ({ file: "api.js", titlePath: () => [name], retriedTest: () => null }));
+const suite = runner.suite = { tests, suites: [] };
+new (require(process.argv.at(-1)))(runner);
+runner.emit("start");
+runner.emit("suite", suite);
+for (const test of suite.tests) {
+  console.log("ran", test.titlePath()[0]);
+  runner.emit("test", test);
+  runner.emit("pass", test);
+}
+runner.emit("suite end", suite);
+runner.emit("end");
+""")
+    (tmp_path / "api.js").write_text("original")
+    digest = hashlib.sha256(b"original").hexdigest()
+    a, b = "mocha#api.js/kept@1", "mocha#api.js/copy@1"
+    plan = {"version": 1, "recorded": int(time.time()), "sources": {a: digest, b: digest}, "dropped": {b: [a]}}
+    plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(tmp_path, OpenedFiles.rule)}
+    (tmp_path / "daily.json").write_bytes(DailyPlan.encode(plan).replace("\n", "\r\n").encode())
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
+    result = subprocess.check_output(command, cwd=tmp_path, text=True)
+    assert "ran new" in result and "ran copy" not in result
+    assert "2 ran, 1 left out, 1 new or changed" in result
+    partial = subprocess.check_output([*command, "--", "partial"], cwd=tmp_path, text=True)
+    assert "ran copy" in partial and "2 ran, 0 left out" in partial
+    (tmp_path / "api.js").write_text("changed")
+    changed = subprocess.check_output(command, cwd=tmp_path, text=True)
+    assert "ran copy" in changed and "3 ran, 0 left out, 3 new or changed" in changed
 
 
 def test_a_filtered_witness_restores_the_copy_and_a_skipped_witness_fails_ci(tmp_path: Path) -> None:

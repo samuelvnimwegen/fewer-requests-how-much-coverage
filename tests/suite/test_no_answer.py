@@ -193,3 +193,13 @@ def test_why_names_an_unanswered_request(tmp_path: Path, capsys: pytest.CaptureF
     main(["reduce", "--recording", str(path), "--out", str(tmp_path)])
     main(["why", "a", "--recording", str(path), "--pick", str(tmp_path)])
     assert "1. GET /x no answer" in capsys.readouterr().out
+
+
+def test_why_finds_a_javascript_test_by_its_readable_title(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: a title copied from the runner output finds the test, although its id is encoded."""
+    test = "jest#src%2Fapi.test.ts/users/reads%20one%20user@1"
+    path = tmp_path / "suite.jsonl"
+    SuiteRecording([test], {test: "passed"}, [Call(test, "GET", "/x", 200)]).save(path)
+    main(["reduce", "--recording", str(path), "--out", str(tmp_path)])
+    main(["why", "reads one user", "--recording", str(path), "--pick", str(tmp_path)])
+    assert test in capsys.readouterr().out

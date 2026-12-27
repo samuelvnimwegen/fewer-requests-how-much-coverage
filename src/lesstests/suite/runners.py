@@ -11,7 +11,9 @@ from typing import ClassVar
 
 from lesstests.privacy import message
 from lesstests.repair.runner import PYTEST_CODES, CommandRunner, IdStyle, JUnitIds, PytestIds
-from lesstests.suite.watch import LAYOUT, Watch
+from lesstests.suite.watch import LAYOUT, MARKS, Watch
+
+NODE = ("jest", "vitest", "mocha", "playwright")
 
 
 def _literal(arguments: list[str]) -> str:
@@ -79,7 +81,7 @@ class Suite(ABC):
         return code == 1
 
 
-RUNNERS = ("pytest",)
+RUNNERS = ("pytest", "node", *NODE)
 
 
 class PytestSuite(Suite):
@@ -209,6 +211,42 @@ class PytestSuite(Suite):
                 print("Check your pytest setup options for private values before reusing them.", file=sys.stderr)
 
 
+@dataclass(frozen=True)
+class NodeSuite(Suite):
+    """The Node helper uses the project's local runner and its original filters."""
+
+    name: str
+    options: tuple[str, ...] = ()
+
+    def _launcher(self) -> list[str]:
+        return ["node", *self.options, str(Watch.plugin_folder().resolve() / "run.cjs"), self.name]
+
+    def recording(self, folder: Path, environment: dict[str, str], *, in_process: bool = False) -> list[str]:
+        """Enable the reporter.
+
+        Returns:
+            The helper command with the original runner arguments.
+        """
+        mode = ["--in-process", str(folder)] if in_process else ["--marks", str(folder / MARKS)]
+        return [*self._launcher(), *mode, "--", *self.command]
+
+    def default_repair(self, out: Path) -> str:
+        """Keep the original files and options for collection.
+
+        Returns:
+            The helper command with a list and a report.
+        """
+        return _literal(self._launcher()) + " --file {file} --report {report} -- " + _literal(self.command)
+
+    def test_failure(self, code: int) -> bool:
+        """Allow Mocha to return the number of failures.
+
+        Returns:
+            Whether the code could be a test failure.
+        """
+        return code == 1 or (self.name == "mocha" and 1 < code <= 255)
+
+
 def suite_for(command: list[str], runner: str | None = None) -> Suite:
     """Recognise the launcher once, before creating any output.
 
@@ -225,6 +263,31 @@ def suite_for(command: list[str], runner: str | None = None) -> Suite:
         not runner and (python_name in {"pytest", "py.test"} or re.fullmatch(r"python[\d.]*", python_name))
     ):
         return PytestSuite(command)
+    args = command
+    if name in {"npx", "yarn", "pnpm"} or (name == "npm" and command[1:2] == ["exec"]):
+        args = command[1:]
+        if args[:1] == ["exec"]:
+            args = args[1:]
+        if args[:1] in (["--"], ["--no-install"]):
+            args = args[1:]
+    if args:
+        name = runner or Path(args[0]).name
+        if name in {"node", "tsx"}:
+            split = args.index("--test") if "--test" in args else len(args)
+            options, files = args[1:split], args[split + 1 :]
+            if (
+                not files
+                or any(arg.startswith("-") for arg in files)
+                or re.search(r"(^|\s)--(test|watch)", " ".join(options))
+            ):
+                raise ValueError(f"Give explicit test files after {name} --test and only loader options before it.")
+            loader = ("--import", "tsx") if name == "tsx" else ()
+            return NodeSuite(files, "node", (*loader, *options))
+        if name in NODE:
+            args = args[1:]
+            if (name, args[:1]) in (("vitest", ["run"]), ("playwright", ["test"])):
+                args = args[1:]
+            return NodeSuite(args, name)
     raise ValueError(
-        "Cannot recognise the suite command. Give --runner and a command, for example --runner pytest -- ./run-tests."
+        "Cannot recognise the suite command. Give --runner and a command, for example --runner jest -- jest."
     )

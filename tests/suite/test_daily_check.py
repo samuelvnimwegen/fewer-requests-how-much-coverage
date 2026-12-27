@@ -7,6 +7,7 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 
 KEPT = "test_owner.py::test_kept"
 COPIES = [f"test_{i}.py::test_copy[{i}]" for i in range(4)]
@@ -84,6 +85,28 @@ def test_bad_plan_is_a_usage_error(project: Path, capsys: pytest.CaptureFixture[
     else:
         project.write_text(data)
     assert "daily" in _check(capsys, 2)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "path"),
+    [
+        ("jest#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
+        ("vitest#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
+        ("mocha#sub%2Fa%20b.test.js/", "sub/a b.test.js"),
+    ],
+)
+def test_preserves_runner_file_names(project: Path, capsys: pytest.CaptureFixture[str], prefix: str, path: str) -> None:
+    file = Path(path)
+    file.parent.mkdir()
+    file.write_bytes(Path("test_owner.py").read_bytes())
+    plan = json.loads(project.read_text())
+    plan["sources"] = {prefix + "one": DIGEST, prefix + "two": DIGEST}
+    plan["dropped"] = {prefix + "two": [prefix + "one"]}
+    plan["opened"] = {OpenedFiles.rule: OpenedFiles.digest(".", OpenedFiles.rule)}
+    project.write_text(DailyPlan.encode(plan))
+    assert "0 of 1" in _check(capsys, 0)
+    file.write_bytes(b"edited")
+    assert "1 of 1" in _check(capsys, 1)
 
 
 def test_bad_option_pairs_fail_without_writing(project: Path) -> None:

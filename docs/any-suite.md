@@ -181,10 +181,15 @@ Run the printed command in the suite folder. Stop the proxy after the run and us
 * For pytest, install pytest-xdist in the suite environment. The plugin sets the URL before loading the first `conftest.py`. Use local workers and keep the printed worker count. Avoid `--dist=each`, which repeats every test.
 * Keep `marks.jsonl.status` with the xdist marks. Join checks the worker results against it. Copying only the marks skips that check.
 * Join refuses a test id seen on different workers. A retry on the same worker keeps the last result.
+* For Jest or Vitest, add `--runner jest` or `--runner vitest` to `watch`. The helper sets the URL before loading the test file. Read it there or in a test hook. Earlier runner configuration can still see the main URL.
 * Each exchange has a `port` and a `worker`. Test marks use the same worker names, `gw0`, `gw1` and so on. The main process has no tests. The joined layout stays the same and lists tests by start time.
 
 Workers share the API, so a change by one worker can affect another test's answer and the items that `reduce` sees.
 Run `repair` serially (with `-n 0` for pytest) because it checks one order and cannot reproduce changes made by another worker during a test.
+
+## JavaScript and TypeScript API suites
+
+See [Node runners and servers in the test process](javascript.md).
 
 ## The items
 
@@ -534,6 +539,8 @@ pick each passed twice. See how [calls outside tests](#the-layout) count.
 |---|---|---|
 | pytest session fixture | First test using it | Yes |
 | pytest module fixture | First test using it in the module | Yes |
+| Jest `beforeAll` | First test in the group | Yes |
+| Jest `globalSetup` | Outside all tests | Yes |
 | Control port, login before `/start` | Outside all tests | Yes |
 
 ## Reading the report

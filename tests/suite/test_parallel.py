@@ -1,6 +1,7 @@
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import urllib.error
@@ -140,6 +141,60 @@ def test_worker_count_must_fit_the_available_ports(tmp_path: Path, count: str) -
     assert not (tmp_path / "exchanges.jsonl").exists()
 
 
+@pytest.mark.parametrize("runner", ["jest", "vitest"])
+def test_worker_command_and_marks_for_node(
+    tmp_path: Path, runner: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def serve(watch, ready):
+        with watch:
+            ready()
+
+    monkeypatch.setattr(Watch, "serve", serve)
+    cli.main(
+        [
+            "watch",
+            "--runner",
+            runner,
+            "--listen",
+            "0",
+            "--upstream",
+            "1",
+            "--workers",
+            "2",
+            "--url-env",
+            "PETS_URL",
+            "--out",
+            str(tmp_path),
+        ]
+    )
+    command = shlex.split(capsys.readouterr().out.splitlines()[-1])
+    urls = command[command.index("--urls") + 1].split(",")
+    assert len(set(urls)) == 3
+    assert command[command.index("--url-env") + 1] == "PETS_URL"
+    if not shutil.which("node"):
+        pytest.skip("Node is not installed")
+    worker = "JEST_WORKER_ID" if runner == "jest" else "VITEST_POOL_ID"
+    environment = dict(
+        os.environ,
+        LESSTESTS_RUNNER=runner,
+        LESSTESTS_MARKS=str(tmp_path / "marks.jsonl"),
+        LESSTESTS_URLS=",".join(urls),
+        LESSTESTS_URL_ENV="PETS_URL",
+        **{worker: "2"},
+    )
+    script = """
+const Marks = require(process.argv[1]);
+const marks = new Marks();
+if (process.env.PETS_URL !== process.argv[2]) throw Error("wrong proxy");
+marks.select("test", "a.js", ["name"]);
+marks.start("test");
+marks.end("test", "passed");
+marks.write();
+"""
+    subprocess.run(["node", "-e", script, Watch.plugin_folder() / "marks.cjs", urls[2]], env=environment, check=True)
+    assert SuiteJoin.read(tmp_path / "marks.jsonl").marks[0].worker == "gw1"
+
+
 def test_repeated_recording_outside_the_project_keeps_pytest_ids(tmp_path: Path) -> None:
     suite = tmp_path / "suite"
     suite.mkdir()
@@ -201,6 +256,18 @@ def test_delayed_worker_answers_use_request_time_when_available(tmp_path: Path) 
     exchanges.write_text(json.dumps(row) + "\n" + json.dumps(error) + "\n")
     assert [call.test for call in join.recording(exchanges).calls] == ["sender"]
     assert join.unanswered == 0
+
+
+@pytest.mark.parametrize("runner", ["mocha", "playwright"])
+def test_workers_require_a_runner_with_worker_urls(
+    tmp_path: Path, runner: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Watch, "serve", lambda *args: pytest.fail("Started the proxy"))
+    with pytest.raises(SystemExit, match="--workers.*pytest.*jest.*vitest"):
+        cli.main(
+            ["watch", "--listen", "0", "--upstream", "1", "--workers", "2", "--runner", runner, "--out", str(tmp_path)]
+        )
+    assert not (tmp_path / "exchanges.jsonl").exists()
 
 
 def test_parallel_join_uses_the_sending_worker_and_time_for_a_delayed_reply(tmp_path: Path) -> None:

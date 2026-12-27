@@ -150,6 +150,8 @@ class RepairLoop:
         owner, _, name = test.partition("#")
         if not name:
             return ""
+        if owner in {"jest", "vitest", "mocha", "playwright", "node"}:
+            return test.partition("/")[0]
         return owner
 
     def _restore(self, red: str, repair: Repair) -> None:

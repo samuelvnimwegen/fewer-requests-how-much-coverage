@@ -236,6 +236,10 @@ def test_an_intermittent_failure_does_not_veto_a_repair_but_counts_in_the_final_
         ("other.py::seed", "a.py::TestA::setup", "a.py::TestB::red[x::y#1]"),
         ("A#seed", "B#setup", "B#red"),
         ("App.Other#Seed", "App.Tests#Create", "App.Tests#Read(12)"),
+        *[
+            (f"{r}#a/seed@1", f"{r}#b/prepare@1", f"{r}#b/red@1")
+            for r in ("jest", "mocha", "vitest", "node", "playwright")
+        ],
     ],
 )
 def test_try_same_file_or_class_first_then_verify_the_whole_pick(

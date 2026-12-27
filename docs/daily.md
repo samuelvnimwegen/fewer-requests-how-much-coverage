@@ -18,6 +18,7 @@ application takes the same time in both, and a daily run also compares files.
 |---|---|
 | Runs in seconds | Run everything on each push. A daily run can take just as long |
 | Most commits change shared test helpers | Run everything. The plan is out of use after a few commits |
+| A JavaScript test helper computes the name of an import | Run everything. A daily run would do the same each time |
 | Every bug must show on the push itself | Run everything |
 | Takes minutes, and most commits leave the test files alone | Use a daily run on a push and a full run at night |
 | The same, but with no full run at night | Add [`--rotate`](#run-left-out-tests-in-turns), and run everything before a release |
@@ -30,6 +31,7 @@ On a busy day the plan of last night can be out of use after the first commits.
 ## Make the plan locally
 
 For clients such as Flask `test_client()`, skip to [direct pytest clients](#direct-pytest-clients).
+For Supertest, see [Jest](javascript.md#jest-and-supertest-in-one-process) or [Vitest](javascript.md#vitest).
 
 For a separate HTTP server, [install the wheel](quick-start.md#install-in-your-project) in the pytest
 environment. Run from the project root. Start a clean API on port 8000.
@@ -82,7 +84,8 @@ If a merge changes the file or an earlier plan has no checksum, make a new plan
 with `lesstests daily` as shown above. Use plans only from a trusted source.
 It holds the recording time, test ids,
 SHA256 hashes of test files, a list of covering ids for each dropped test and the
-relative paths of Python files that the suite read as data.
+relative paths of Python files that the suite read as data. A JavaScript or Java plan holds the
+relative paths and hashes of the helpers, data and settings of the tests.
 Even an id can expose a secret in a parameter. Never commit or upload the run
 folder, logs, reports or credentials. Ignore them in Git.
 
@@ -279,19 +282,58 @@ uses the selected run id and read access to Actions.
 
 ## Other runners and limits
 
+For Mocha, Jest and Vitest, use the [JavaScript helper](javascript.md).
+Set `LESSTESTS_SOURCES=1` on the Node recording command. After export run
+`node "$JS" "$RUNNER" --daily daily.json` with the same runner arguments.
+A test stays out only while its own file and the files of its covering tests are
+unchanged and part of the run. With Jest and Vitest those can be different files. The
+helper asks the runner for its list of files first. In a Vitest shard, or without that
+list, only tests in the same file can cover one another.
+When the run ends, every covering test must have passed in it. If one failed, was skipped
+or did not run, the command fails and names it. A name filter such as `-t` can cause this.
+Leave out watch mode. **Run the full Playwright suite.** Its helper
+can replay a list of selected ids but cannot safely exclude individual tests
+while still discovering new ones.
+
+The rules below read the text of the settings and the tests and do not run them, so keep a full run every night.
+
+A change of a helper, a data file, a snapshot or the settings brings back every JavaScript test. The run
+prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
+import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
+a test file this holds only for the tests of that file. `lesstests daily --run` names such test files.
+
+The settings count with every file they load, such as a base config, a preset or a setup file. A path written out,
+a template with `__dirname` and `path.join` or `path.resolve` with fixed parts are followed. If a part of such a path
+is only known while the settings run, as in `path.join(process.env.HOME, "setup.js")`, every run is a full run and
+names the settings file. Write the path out to use the plan. The same holds for settings that name a file or folder
+outside the current folder, such as `../../jest.preset.js` in a package of a larger repository. A linked folder
+inside a test folder counts like a normal one, but a link out of the project makes every run a full run.
+
+If the suite itself writes a file that a test names, such as a JSON database, each new content brings back every
+test. A JSON, YAML or CSV file that it writes into a test folder does the same in a fresh clone, where that file is
+missing, also if no test names it. The run names the file or folder. Let the suite write to a temporary folder to use the plan.
+
 ### What counts as a change
 
-Application code does not count, because the tests are there to check it. With pytest
-a file that only tests import counts as a helper though, so each change of it brings its tests back.
+Application code does not count, because the tests are there to check it. With pytest and
+JavaScript a file that only tests import counts as a helper though, so each change of it brings its tests back.
 With pytest, a file that makes the application, such as an `app.py` with `Flask(...)`, is application code even then.
 The part on [pytest](#pytest) has the exact rule.
 
 Record again and make a new plan after an update of lesstests. A plan from an older recording
-can hold fewer files, and a new plan from that recording does not help.
+can hold fewer files, and a new plan from that recording does not help. With such a plan every JavaScript test runs, and
+the output says so.
 
 | Runner | Brings tests back | Goes unseen |
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See [pytest](#pytest). | Other data files, packages and settings outside the test folder. |
+| Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. A data file elsewhere in the project whose name with its extension, such as `pets.json`, stands in a test or helper. If more than five files have that name, the test always runs. The bare names `package.json`, `tsconfig.json`, `README.md` and lock files do not count. With Jest and Vitest every `__mocks__` folder. Relative imports outside that folder that the application does not use, also through `jest.requireActual`, `vi.importActual`, a mock with a path or `createRequire`. The settings of the runner and of Babel, and the files they name or load. The files `.env`, `.env.local`, `.env.test` and `.env.test.local`. | Paths that a test or helper builds while it runs, a script that only `require.resolve`, `proxyquire`, `rewire` or a `@jest-environment` comment names, a setup file that the application also imports, other `.env` files, such as those of `envDir` or `--mode`, paths that the settings build in another way than named above, a settings file without `config` in its name that exports a function or the result of a call, a data file without an extension, a data file in a `build`, `dist` or `coverage` folder or in a folder that starts with a dot, snapshots that `snapshotResolver` puts outside the test folder, `tsconfig.json`, packages in `node_modules`, also if they link to a package of the same project, and files that only an environment variable names. |
+| Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
+
+A JavaScript test folder is the outermost folder with `test`, `tests`, `__tests__`, `spec`, `specs` or `e2e` as
+a word in its name. The application is every script that no test reaches, an `index`, `app`, `main` or `server`
+file next to `package.json` or in its `src`, `lib` or `app` folder, and all that these import. A script that only
+tests import counts as a helper, even in `src/`.
 
 ### pytest
 

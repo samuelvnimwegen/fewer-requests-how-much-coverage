@@ -16,7 +16,7 @@ from lesstests.suite.display import Display
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import PytestSuite, Suite
+from lesstests.suite.runners import NodeSuite, PytestSuite, Suite
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
 
@@ -65,6 +65,8 @@ class AutoRun:
             raise ValueError("--openapi app needs auto --in-process with pytest.")
         if self.base_path is not None and not self.openapi:
             raise ValueError("--base-path needs --openapi")
+        if not self.upstream and isinstance(suite, NodeSuite) and suite.name == "playwright":
+            raise ValueError("Playwright needs --upstream. Its runner cannot record in process.")
         if self.upstream and not self.upstream.port:
             raise ValueError("Set --upstream to the API port, from 1 to 65535.")
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", self.variable):
@@ -88,6 +90,11 @@ class AutoRun:
         code = self._record(suite, before)
         root = suite.take_root(self.out) if isinstance(suite, PytestSuite) else None
         marks = self.out / (LAYOUT if joined else MARKS)
+        if code and isinstance(suite, NodeSuite):
+            # The helper already printed the runner error and left the log unfinished.
+            status = self.out / f"{MARKS}.status"
+            if status.is_file() and status.read_bytes() == b"started\n":
+                return code
         if code and (not suite.test_failure(code) or not marks.is_file()):
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code

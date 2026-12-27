@@ -19,15 +19,19 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 
 | Client | Setting that worked for localhost and 127.0.0.1 |
 |---|---|
-| Requests, HTTPX, urllib and curl | Use the variables above. curl needs lowercase `http_proxy`. |
+| Requests, HTTPX, urllib, Axios on Node and curl | Use the variables above. curl needs lowercase `http_proxy`. |
 | aiohttp | The same variables work only if the session trusts the environment with `trust_env=True`. |
 | WebSocket in Python | `websockets` 17.4 and `websocket-client` 1.9.2 use the variables above. aiohttp 3.14.5 needs `trust_env=True` and also `ws_proxy=http://127.0.0.1:7700`. |
 | Tornado 6.6.2 | Its HTTP client and its `websocket_connect` ignore the variables. For a server in the test process use [`--in-process`](pytest.md). Otherwise change the address in the tests. |
+| Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. Node then prints a warning. If a test compares the error output, also set `NODE_OPTIONS=--disable-warning=UNDICI-EHPA`. |
+| WebSocket in Node 22.23.5, `ws` 7 and 8, socket.io 4 | Node's own `WebSocket` needs `NODE_USE_ENV_PROXY=1`. The packages also need [a small file](#websocket-packages-on-node). |
 
 A suite can use one client for REST calls and another for WebSockets. If only the first
 one follows the settings, the proxy sees the REST calls of a test and not its WebSocket.
-The pytest plugin notices this for Tornado, aiohttp and `websockets`. `join` names such a test and every pick keeps
-it. With another client or runner, check that `reduce` reports your
+The pytest plugin notices this for Tornado, aiohttp and `websockets`. The Node helper
+notices it in Jest, Vitest, Mocha and `node:test` (tried with Node 18.20 and newer) for
+`ws`, socket.io and Node's own `WebSocket`. `join` names such a test and every pick keeps
+it. With another client or runner, such as Playwright, check that `reduce` reports your
 WebSocket calls.
 
 A request that a test writes by hand on a plain socket also goes around the proxy,
@@ -37,7 +41,7 @@ the helper, so `reduce` can drop the test. Put the ids of such tests in a file, 
 per line as in `run/suite.jsonl`, and give it to [`reduce --keep`](any-suite.md).
 
 Use this only for tests that call one API. The proxy sends every request to
-`--upstream`, even if the client names a different host. A client
+`--upstream`, even if the client names a different host. Node fetch and Netty
 can send CONNECT for plain HTTP. A TLS handshake is refused and counts as
 unanswered. Stop `watch` with Ctrl+C, run `lesstests join --run run` and check
 the request count against the API log. Remove the proxy settings before repair.
@@ -64,3 +68,34 @@ Check the recorded count before trusting a pick.
 
 All ports count as one API. To keep two APIs separate, use one
 `--service NAME LISTEN UPSTREAM` per API with known ports.
+
+## WebSocket packages on Node
+
+The `ws` package opens its own connection and ignores `http_proxy`. The
+socket.io client uses `ws`. The tests still pass, but the proxy never sees
+their WebSockets. `lesstests join` then names the first of those tests, and every
+pick keeps them.
+
+If the server runs inside the test process, record with
+[`--in-process`](javascript.md#a-server-in-the-test-process) and skip this section. Otherwise save this as
+`ws-proxy.cjs`. It makes `ws` connect the way other Node requests do.
+
+```js
+const http = require("node:http");
+
+for (const name of ["get", "request"]) {
+  const original = http[name];
+  http[name] = (options, ...rest) =>
+    original(options?.createConnection && !options.agent ? { ...options, agent: http.globalAgent } : options, ...rest);
+}
+```
+
+Load it in the test process, next to the proxy settings from above.
+
+```sh
+export http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY=
+export NODE_USE_ENV_PROXY=1 NODE_OPTIONS="--require $PWD/ws-proxy.cjs"
+```
+
+This was tried with `ws://` addresses only, not with `wss://`. Remove the
+settings before repair.

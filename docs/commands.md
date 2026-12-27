@@ -175,8 +175,21 @@ For a pytest client that calls the app directly, use the same test command witho
 lesstests auto --in-process --out run --repair -- python -m pytest tests
 ```
 
-Use `--in-process` instead of proxy options for [pytest clients](any-suite.md).
-Only the original run records HTTP calls.
+For Mocha with a server in the test process, give the test file.
+
+```bash
+lesstests auto --in-process --out run --repair -- npx mocha test/api.js
+```
+
+For Node's own test runner, list each test file explicitly.
+
+```bash
+lesstests auto --in-process --out run --repair -- node --test test/api.test.js
+```
+
+Use `--in-process` instead of proxy options for [pytest clients](any-suite.md)
+and [Node servers](javascript.md#a-server-in-the-test-process) with Jest, Vitest, Mocha or explicit node:test files.
+Only the original run records HTTP calls. Playwright needs a proxy.
 
 | Option | What it does |
 |---|---|
@@ -188,7 +201,7 @@ Only the original run records HTTP calls.
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--runner` | Override detection with `pytest` |
+| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha` or `playwright` |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 | `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
 
@@ -199,6 +212,10 @@ If the API keeps state, add `--before ./reset-api` to reset it before every run.
 | Suite | Example after `--` |
 |---|---|
 | pytest | `python -m pytest tests` |
+| Jest | `npx jest tests/api` |
+| Vitest | `npx vitest run tests/api` |
+| Mocha | `npx mocha test/api.js` |
+| Playwright Test | `npx playwright test api.spec.ts` |
 
 For pytest the command gets the standalone marks plugin through `PYTHONPATH` and
 `PYTEST_ADDOPTS`. Default repair keeps the launcher and drops the original options
@@ -211,9 +228,15 @@ the check lost. For example, move `-m http_api` from the pytest command to
 Keep plugins that are only for recording on the original command. Pytest code 4 means
 a usage error. Code 5 means no tests were collected or selected.
 
+For [Node suites](javascript.md), install the
+runner locally. Give the runner name directly or through `npx`, `npm exec --`,
+`pnpm exec` or `yarn`. The Node helper runs the local package with the same
+filters for recording and repair. Give the underlying command for a package script.
+
 When tests fail, the command still picks from passing tests with requests and
 runs any requested repair. It returns 1 even if the launcher hid the failure or
-the repaired list passes. A runner error without a recorded
+the repaired list passes. Mocha can return a count of failures. The tool treats
+that as 1 when the recording shows failures. A runner error without a recorded
 failure stops the run without a pick. No requests in passing tests or a final
 list that fails a check also gives 1.
 
@@ -244,7 +267,7 @@ stop `watch` with Ctrl+C in the first terminal. Then join the logs.
 uv run lesstests join --run runs/meili
 ```
 
-For [parallel recording](any-suite.md#parallel-recording), add `--workers 4` to `watch` and set `--url-env` to the variable the suite reads for its base URL (default `API_URL`). This works with pytest-xdist.
+For [parallel recording](any-suite.md#parallel-recording), add `--workers 4` to `watch` and set `--url-env` to the variable the suite reads for its base URL (default `API_URL`). This works with pytest-xdist, Jest and Vitest.
 
 ## select
 
@@ -450,7 +473,7 @@ of `suite.jsonl`. Every pick keeps these tests, also when they have no other req
 Errors outside tests, in failed tests and in earlier attempts have no effect on the pick.
 Older versions refuse a recording with this field and ask for an update.
 
-A passing test in pytest can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
+A passing test in pytest or Node can open a WebSocket that [goes around the proxy](fixed-address.md). `join` counts it in
 `unseen_websockets` in the same head. Every pick keeps the test, and older versions refuse the file in the same way.
 
 ```bash
@@ -461,7 +484,7 @@ uv run lesstests reduce --recording runs/meili/suite.jsonl --out runs/meili/redu
 
 `lesstests why test_login --recording run/suite.jsonl --pick pick` shows calls, shared items and losses.
 After `auto` the folder is `--pick run/pick`.
-Give a full test id or a unique part.
+Give a full test id or a unique part. For JavaScript tests, part of the readable title works too.
 A folder uses `cover.txt` or the sole percentage list.
 Use `--pick pick/50.txt` to choose a percentage.
 Keep the original recording. For a single recording, `why` compares its SHA256 hash with the one in
@@ -699,6 +722,8 @@ since its requests never reach the replay.
 The counter tests read the port from `API_PORT`. Use `--port-env NAME` for another name or
 `--url-env BASE_URL` for a full HTTP URL. The runner must use this address for every API call.
 Use the same `--run`, `--ids`, `--cwd`, `--timeout` and report options as [repair](#repair).
+For example, the JavaScript helper takes `--ids junit` and
+`--run 'node "$JS" mocha --file {file} --report {report}'`.
 
 By default a local service gives each test its recorded answers. It guesses JSON or plain text
 and lacks the original headers, including cookies and redirect targets. For tests that need these,
@@ -797,6 +822,9 @@ forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job
 
 * pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
 
+The helpers for Jest, Mocha and `node:test` do not wait for an open server. If the pick leaves a client connection
+open, such as one to a database, the run does not count. Repair then looks for the dropped test that closes it.
+
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 
@@ -816,19 +844,20 @@ if the suite needs longer. A missing report without a timeout means you should c
 ## Run the finished list
 
 `repaired.txt` holds one test id per line. After `auto` it is `run/checked/repaired.txt`. Your tests stay as they are,
-so you give the list to the runner each time.
+so you give the list to the runner each time. In the JavaScript command `tests` stands for the arguments of your own suite.
 
 | Runner | Command |
 |---|---|
 | pytest 8.2 or newer | `python -m pytest @run/checked/repaired.txt` |
+| Jest, Vitest, Mocha, `node:test`, Playwright | `node "$JS" "$RUNNER" --file run/checked/repaired.txt -- tests` with [these variables](javascript.md#check-the-pick) |
 | Other runners | The command stands below the check of the pick in [your guide](README.md) |
 
 **In a CI job.** Run the list on each push and the full suite at night and before a release.
 Copy the list out of the private run folder, for example to `kept-tests.txt`. Read it first, since a test id can hold a secret.
 Commit that file and give its name to the command. The job needs the same setup and API as your full suite. It also needs
-lesstests for each command that starts with `python -m lesstests.suite`.
+lesstests for each command that starts with `python -m lesstests.suite` or uses `$JS`.
 
-A fixed list never runs a new test. For pytest use a
+A fixed list never runs a new test. For pytest, Jest, Vitest and Mocha use a
 [daily plan](daily.md), which does. With another runner, record again after you add, rename or move tests.
 
 ## boundary

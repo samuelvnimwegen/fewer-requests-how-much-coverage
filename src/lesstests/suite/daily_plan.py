@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from collections.abc import Iterable, Set
 from pathlib import Path
+from urllib.parse import unquote
 
 from .plugin.lesstests_marks import OpenedFiles, PytestSources
 from .rotation import Rotation
@@ -91,7 +92,15 @@ class DailyPlan:
         Returns:
             The files and folders that differ now.
         """
+        if self._older:
+            return [OpenedFiles.rule]
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
+
+    @property
+    def _older(self) -> bool:
+        """Whether helpers.cjs wrote this plan before it could follow all files. Its run then leaves out nothing."""
+        runners = ("jest#", "mocha#", "vitest#")
+        return OpenedFiles.rule not in self.opened and any(test.startswith(runners) for test in self.sources)
 
     def misplaced(self, tests: list[str], root: Path) -> str:
         """Say why a pytest run shares no test with the plan. Its ids start at the root folder that pytest chose.
@@ -133,6 +142,8 @@ class DailyPlan:
         if "::" in test:
             return Path(test.partition("::")[0])
         runner, _, title = test.partition("#")
+        if runner in {"jest", "mocha", "vitest"} and "/" in title:
+            return Path(unquote(title.partition("/")[0]))
         return Path(test)
 
     @classmethod
@@ -245,7 +256,12 @@ class DailyPlan:
             f"({len(lost) / max(total, 1):.0%}) planned omissions lost, "
             f"{restored} ({restored / max(total, 1):.0%}) affected by edits. {verdict}"
         )
-        if edited and all(name.endswith((".py", "/")) for name in edited):
+        if self._older:
+            print(
+                "All tests would run, since this plan comes from an older lesstests and can miss changed files. "
+                "Record again with LESSTESTS_SOURCES=1 and make a new plan."
+            )
+        elif edited and all(name.endswith((".py", "/")) for name in edited):
             print(self.brought_back(edited, len(self.sources), "would run"))
         elif edited:
             others = f" and {len(edited) - 1} other{'s' * (len(edited) > 2)}" if len(edited) > 1 else ""

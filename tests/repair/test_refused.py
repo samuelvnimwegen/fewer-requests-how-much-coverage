@@ -3,6 +3,8 @@
 import argparse
 import json
 import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -12,6 +14,7 @@ from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
 from lesstests.repair.runner import REFUSED, CommandRunner, PytestIds, RunStoppedError, refuse
+from lesstests.suite.watch import Watch
 
 ORDER = [f"t.py::a{number}" for number in range(6)] + ["t.py::setup", "t.py::kept"]
 # A short list fails as with a coverage limit. The whole list passes, so a search would find a way out.
@@ -147,6 +150,37 @@ def test_only_a_repair_run_of_a_wrapper_has_the_exit_code_for_a_refusal(capsys: 
             refuse(parser, error, repair)
         assert stopped.value.code == code
         assert capsys.readouterr().err.endswith("go.py: error: Overlap.\n")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [("process.on('exit', () => { process.exitCode = 1; });", REFUSED), ("test('b', () => process.exit(1));", 1)],
+)
+def test_the_node_helper_tells_a_refusal_from_a_test_that_ends_the_process(
+    tmp_path: Path, body: str, code: int
+) -> None:
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "a.test.js").write_text(f"const test = require('node:test');\ntest('a', () => {{}});\n{body}\n")
+    (tmp_path / "list").write_text("node#a.test.js/a@1\n" + "node#a.test.js/b@1\n" * (code == 1))
+    command = ["node", str(Watch.plugin_folder() / "run.cjs"), "node", "--file", "list", "--report", "report.xml"]
+    done = subprocess.run([*command, "--", "a.test.js"], cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == code, done.stdout + done.stderr
+    assert not (tmp_path / "report.xml").exists()
+    if code == REFUSED:
+        assert done.stderr.splitlines()[-1] == "Error: The runner failed outside a test."
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node")
+def test_a_runner_that_dies_while_it_writes_a_mark_is_no_refusal(tmp_path: Path) -> None:
+    jest = tmp_path / "node_modules/jest/bin/jest.js"
+    jest.parent.mkdir(parents=True)
+    jest.write_text(
+        "require('node:fs').appendFileSync(process.env.LESSTESTS_MARKS, '{\"test\": \"je'); process.exit(1);"
+    )
+    (tmp_path / "list").write_text("jest#a.js/a@1\n")
+    command = ["node", str(Watch.plugin_folder() / "run.cjs"), "jest", "--file", "list", "--report", "report.xml"]
+    assert subprocess.run(command, cwd=tmp_path, capture_output=True).returncode == 1
 
 
 def test_a_reason_hides_credentials(tmp_path: Path) -> None:

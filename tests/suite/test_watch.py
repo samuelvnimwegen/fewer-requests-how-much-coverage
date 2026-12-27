@@ -170,7 +170,7 @@ def test_the_join_writes_the_layout_in_run_order(tmp_path: Path) -> None:
     assert SuiteRecording.load(tmp_path / "suite.jsonl").calls == recording.calls
 
 
-@pytest.mark.parametrize("name", ["t::a"])
+@pytest.mark.parametrize("name", ["t::a", "jest#a@1", "vitest#a@1", "mocha#a@1", "playwright#a@1"])
 def test_a_test_that_ran_twice_is_listed_once_with_its_last_outcome(
     tmp_path: Path, name: str, capsys: pytest.CaptureFixture[str]
 ) -> None:

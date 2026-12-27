@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -10,13 +11,15 @@ import pytest
 
 from lesstests import cli
 from lesstests.suite.daily_plan import DailyPlan
-from lesstests.suite.plugin.lesstests_marks import PytestSources
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles, PytestSources
 from lesstests.suite.rotation import Rotation
+from lesstests.suite.watch import Watch
 
 # The days from Friday 25 December 2026 to Friday 1 January 2027 with a turn, for 5 workdays. Counted with sha256sum.
 TURNS = {
     "tests/test_api.py::test_copy": ["2026-12-29"],
     "tests/test_api.py::test_copy[é]": ["2026-12-25", "2026-12-26", "2026-12-27", "2027-01-01"],
+    "mocha#test%2Fapi.js/pets copy": ["2026-12-30"],
     "pets.ApiTest#copy": ["2026-12-29"],
 }
 WEEK = [(date(2026, 12, 25) + timedelta(days=i)).isoformat() for i in range(8)]
@@ -59,6 +62,34 @@ def test_python_follows_the_table(monkeypatch: pytest.MonkeyPatch) -> None:
             if Rotation(5).due(test):
                 days.append(day)
     assert found == TURNS
+
+
+def test_node_follows_the_table(tmp_path: Path) -> None:
+    """Requirement: Mocha, Jest and Vitest choose the same tests as Python on the same day."""
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is not installed")
+    package = tmp_path / "node_modules/mocha/bin"
+    package.mkdir(parents=True)
+    (package / "mocha.js").write_text("""
+const plan = JSON.parse(require("node:fs").readFileSync(process.env.LESSTESTS_DAILY));
+console.log("due", JSON.stringify(Object.keys(plan.due)), "out", Object.keys(plan.dropped).length);
+""")
+    opened = {OpenedFiles.rule: OpenedFiles.digest(tmp_path, OpenedFiles.rule)}
+    _save(tmp_path / "daily.json", "mocha#test%2Fapi.js/kept", list(TURNS), "a" * 64, opened=opened)
+    command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
+    found = {test: [] for test in TURNS}
+    for day in WEEK:
+        env = dict(os.environ, LESSTESTS_DAY=day)
+        output = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True, encoding="utf-8").stdout
+        due = json.loads(output.partition("due ")[2].partition(" out")[0])
+        assert f"out {len(TURNS) - len(due)}" in output
+        assert f"0 of these ran because it was their turn. Repeat this choice with LESSTESTS_DAY={day}." in output
+        for test in due:
+            found[test].append(day)
+    assert found == TURNS
+    result = subprocess.run(command, cwd=tmp_path, env=dict(os.environ, LESSTESTS_DAY="2026-2-30"), capture_output=True)
+    assert result.returncode == 1 and b"Expected LESSTESTS_DAY as a date" in result.stderr
 
 
 @pytest.mark.parametrize("workdays", [2, 3, 5, 7, 10, 30])
@@ -108,6 +139,10 @@ def test_a_broken_plan_is_refused(project: Path, more: dict[str, object]) -> Non
     _save(project / "daily.json", "test_api.py::test_kept", ["test_api.py::test_copy[0]"], digest, **more)
     with pytest.raises(ValueError, match="Invalid daily plan"):
         DailyPlan(project / "daily.json")
+    if node := shutil.which("node"):
+        command = [node, str(Watch.plugin_folder() / "run.cjs"), "mocha", "--daily", "daily.json"]
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 1 and "Invalid daily plan" in result.stderr
 
 
 @pytest.mark.parametrize("day", ["20261228", "2026-W53-1", "2026-02-30", "today"])

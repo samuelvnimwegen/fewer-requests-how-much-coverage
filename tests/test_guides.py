@@ -1,8 +1,21 @@
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).parents[1]
 DOCS = ROOT / "docs"
+
+
+@pytest.mark.parametrize("page", ["javascript.md"])
+def test_runner_guides_are_linked_from_the_recording_and_daily_instructions(page: str) -> None:
+    for source in ["any-suite.md", "daily.md", "commands.md"]:
+        assert f"]({page}" in (DOCS / source).read_text()
+    text = (DOCS / page).read_text()
+    assert "lesstests join" in text
+    assert "lesstests reduce" in text
+    assert "lesstests repair" in text
+    assert "LESSTESTS_SOURCES=1" in text
 
 
 def test_local_guide_links_still_resolve_after_moving_sections() -> None:

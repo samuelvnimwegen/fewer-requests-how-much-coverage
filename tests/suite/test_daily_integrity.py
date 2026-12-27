@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.watch import Watch
 
 
 @pytest.mark.parametrize("damage", ["missing", "edit", "merge"])
@@ -33,3 +35,11 @@ def test_damaged_daily_plan_is_rejected_before_selecting_tests(tmp_path: Path, d
         text=True,
     )
     assert result.returncode == pytest.ExitCode.USAGE_ERROR and "Make the plan again" in result.stderr
+    if node := shutil.which("node"):
+        js = subprocess.run(
+            [node, Watch.plugin_folder() / "run.cjs", "jest", "--daily", str(path)],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+        assert js.returncode and "Make the plan again" in js.stderr

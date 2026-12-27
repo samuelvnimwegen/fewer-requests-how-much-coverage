@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 
 
 class Rotation:
-    """The day of one run and the tests whose turn it is."""
+    """The day of one run and the tests whose turn it is. In run.cjs, rotate() follows the same rule."""
 
     VARIABLE = "LESSTESTS_DAY"
 
