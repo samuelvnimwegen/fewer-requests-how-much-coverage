@@ -436,13 +436,22 @@ class WatchCommand:
     def _sbt(cls, folder: Path, options: str = "") -> str:
         """Run ScalaTest in JVMs of its own, one after another, so that each loads the agent.
 
+        A client of sbt 2 joins these commands into one, and its plain `test` leaves out suites that passed before.
+
         Returns:
             The recording command for sbt.
+
+        Raises:
+            SystemExit: If the path holds a space.
         """
-        agent = shlex.quote(f'-javaagent:"{folder / "lesstests.jar"}"{options}')
+        # The start script of sbt splits this variable at each space and keeps any quotes.
+        if re.search(r"\s", str(folder)):
+            raise SystemExit(f"sbt cannot load an agent from a path with a space. Choose another --out than {folder}.")
+        agent = shlex.quote(f"-javaagent:{folder / 'lesstests.jar'}{options}")
         return (
             f"LESSTESTS_MARKS={shlex.quote(str(folder / 'marks.jsonl'))} JAVA_TOOL_OPTIONS={agent} "
-            "sbt 'set every fork := true' 'set every testForkedParallel := false' test" + cls._build_result(folder)
+            "sbt --server 'set every fork := true' 'set every testForkedParallel := false' 'testOnly *'"
+            + cls._build_result(folder)
         )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -754,8 +763,8 @@ class JoinCommand:
             )
         return (
             "ScalaTest with --in-process sees only route tests of Akka HTTP and Pekko HTTP. "
-            "Other tests need --listen and --upstream and a client that calls the --listen port. "
-            "This also holds for tests that call an http4s route or a Play controller directly. "
+            "Calls that go directly to an http4s route or a Play controller are not recorded. "
+            "Let such tests call a server, with --listen and --upstream and a client on the --listen port. "
             "See docs/jvm.md#scalatest-with-sbt."
         )
 
