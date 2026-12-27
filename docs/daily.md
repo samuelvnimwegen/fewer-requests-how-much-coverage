@@ -365,8 +365,11 @@ If the recorded suite read a project's Python file as data, or listed a folder b
 file or of the Python file names in that folder brings back every test. Reads by other programs go unseen.
 For tests outside such a folder, for example in `e2e/` or a Django app, the test file, its `conftest.py`
 files and their helpers count. A helper is a Python file they import, in any folder of the project, that no
-application file imports or names in text such as `"shop.urls"`. Application code stays out. A `main.py` that
-only tests import counts as a helper. If an import depends on running the code, such as `import_module(name)`,
+application file imports or names in text such as `"shop.urls"`. Application code stays out.
+A file that calls `Flask(...)`, `FastAPI(...)` or the like stays out too when only tests import it, with all it
+imports. So does a file that a `Procfile`, `Dockerfile`, compose file or `[project.scripts]` names. Such a file still
+counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper` in its path. **Give a helper outside
+the test folders such a name if it builds a small application for the tests, or its changes go unseen.** If an import depends on running the code, such as `import_module(name)`,
 the test always runs. A test inside a test folder
 counts its helpers from other folders the same way, but an unclear import there changes nothing.
 Data files next to these tests go unseen. `daily --check` can miss command line settings.

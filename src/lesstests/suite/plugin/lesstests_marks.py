@@ -85,6 +85,12 @@ class HelperImports:
         map(re.compile, (rb"print\s+[^\s(=.,)\]:]", rb"except\s[^\n:(]*,", rb"\{\{", rb"\{%", rb"\r(?!\n)"))
     )
 
+    _makers = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
+    _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+    # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
+    _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
+    _start = re.compile(r"([A-Za-z_][\w./]*?)(?:\.py\b|:[A-Za-z_])")
+
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
         """Index the Python files and tell helpers from application code."""
         self.root, self.names, self.words = root, dict[str, set[Path]](), {""}
@@ -117,6 +123,36 @@ class HelperImports:
         named = re.compile(b"|".join(sorted(set(words))))
         users = {p for p in self.files - reached if named.search(p.read_bytes())}
         self.helpers = reached - (self._follow(users, reached - self.tests, code=True) - self.tests)
+        outside = self.helpers - self.tests
+        self.helpers -= self._follow(self._applications(outside), outside, code=True)
+
+    def _applications(self, helpers: set[Path]) -> set[Path]:
+        """Find the application in a project where only the tests import it and a server starts it by name.
+
+        Returns:
+            The files that make an application or that a start file names, without a possible stand in for a service.
+        """
+        beside, started = {p.parent for p in self.tests} - {self.root}, self._started()
+        own = {p for p in helpers if beside.isdisjoint(p.parents)}
+        own -= {p for p in own if self._stand_in.search(p.relative_to(self.root).as_posix().lower())}
+        return {p for p in own if p in started or self._makes(p.read_bytes())}
+
+    def _makes(self, source: bytes) -> bool:
+        if any(name.encode() in source for name in self._makers):
+            with contextlib.suppress(SyntaxError, ValueError, RecursionError):
+                calls = [node.func for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
+                return any(ast.unparse(call).endswith(self._makers) for call in calls)
+        return False
+
+    def _started(self) -> set[Path]:
+        files = [p for n in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(n) if p.is_file()]
+        texts = [p.read_text("utf-8", "replace") for p in files if not self._stand_in.search(p.name.lower())]
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            table = tomllib.loads((self.root / "pyproject.toml").read_text("utf-8"))
+            for part in (table.get("project", {}), table.get("tool", {}).get("poetry", {})):
+                texts += map(str, part.get("scripts", {}).values())
+        names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
+        return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
 
     def of(self, inputs: set[Path]) -> set[Path]:
         """List what these files import, without application code.
