@@ -84,13 +84,24 @@ class HelperImports:
         map(re.compile, (rb"print\s+[^\s(=.,)\]:]", rb"except\s[^\n:(]*,", rb"\{\{", rb"\{%", rb"\r(?!\n)"))
     )
 
-    _makers = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
-    _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+    _makers = frozenset({"flask.Flask", "apiflask.APIFlask", "fastapi.FastAPI", "starlette.Starlette", "quart.Quart"})
+    _makers |= {"litestar.Litestar", "sanic.Sanic", "bottle.Bottle", "aiohttp.Application", "falcon.App", "falcon.API"}
     # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
     _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
     # Python 3.10 has no tomllib, and all versions have to give the same hash.
     _scripts = re.compile(r"^\[(?:project|tool\.poetry)\.scripts\][^\n]*((?:\n(?!\s*\[)[^\n]*)*)", re.MULTILINE)
     _start = re.compile(r"([A-Za-z_][\w./]*?)(?:\.py\b|:[A-Za-z_])")
+    # Only what follows these words starts. An image, a volume or a copied file is no application.
+    _commands = {
+        "Procfile": re.compile(r"^[\w-]+:([^\n]*)", re.MULTILINE),
+        "Dockerfile*": re.compile(r"^[ \t]*(?:CMD|ENTRYPOINT)\b([^\n]*)", re.MULTILINE | re.IGNORECASE),
+        "*compose*.y*ml": re.compile(
+            r"^([ \t]*)(?:command|entrypoint)[ \t]*:([^\n]*(?:\n\1(?:[ \t]+\S|-[ \t])[^\n]*|\n[ \t]*(?=\n))*)",
+            re.MULTILINE,
+        ),
+    }
+    # Other programs also take words such as seed:data.
+    _python = re.compile(r"\b(?:python[\d.]*|uvicorn|gunicorn|hypercorn|daphne|granian|waitress|flask|fastapi|uwsgi)\b")
 
     def __init__(self, root: Path, tests: set[Path], patterns: list[str]) -> None:
         """Index the Python files and tell helpers from application code."""
@@ -136,21 +147,71 @@ class HelperImports:
         beside, started = {p.parent for p in self.tests} - {self.root}, self._started()
         own = {p for p in helpers if beside.isdisjoint(p.parents)}
         own -= {p for p in own if self._stand_in.search(p.relative_to(self.root).as_posix().lower())}
-        return {p for p in own if p in started or self._makes(p.read_bytes())}
+        return {p for p in own if p in started or self._makes(p)}
 
-    def _makes(self, source: bytes) -> bool:
-        if any(name.encode() in source for name in self._makers):
-            with contextlib.suppress(SyntaxError, ValueError, RecursionError):
-                calls = [node.func for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call)]
-                return any(ast.unparse(call).endswith(self._makers) for call in calls)
+    def _makes(self, path: Path) -> bool:
+        source = path.read_bytes()
+        if not any(all(part.encode() in source for part in name.split(".")) for name in self._makers):
+            return False
+        with contextlib.suppress(SyntaxError, ValueError, RecursionError):
+            nodes = list(ast.walk(ast.parse(source)))
+            makers = self._imported(path, nodes)
+            for node in nodes:
+                if isinstance(node, ast.ClassDef):
+                    made = node.name not in makers and any(self._is_maker(base, makers) for base in node.bases)
+                    known = any(name.endswith(f".{node.name}") for name in self._makers)
+                    makers[node.name] = "flask.Flask" if made and not known else ""
+            return any(isinstance(node, ast.Call) and self._is_maker(node.func, makers) for node in nodes)
         return False
 
+    def _imported(self, path: Path, nodes: list[ast.AST]) -> dict[str, str]:
+        """Read what each name in a file stands for.
+
+        Returns:
+            The full name per name. It is empty for a name from this project and for one that the file binds itself.
+        """
+        origins = dict[str, str]()
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                found = [(a.asname or a.name.partition(".")[0], a.name, a.name if a.asname else "") for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                module = "." * node.level + (node.module or "")
+                found = [(a.asname or a.name, module, f"{module}.{a.name}") for a in node.names]
+            else:
+                continue
+            for name, module, full in found:
+                own = module[0] == "." or self._find(path, (module, module.partition(".")[0]), 0, code=False)
+                full = "" if own else full or name
+                origins[name] = full if origins.get(name, full) == full else ""
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                origins[node.name] = ""
+            elif isinstance(node, ast.arg):
+                origins[node.arg] = ""
+            elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                origins[node.id] = ""
+        return origins
+
+    def _is_maker(self, called: ast.expr, origins: dict[str, str]) -> bool:
+        name, _, rest = ast.unparse(called).partition(".")
+        parts = f"{origins.get(name, '')}.{rest}".strip(".").split(".")
+        # The class can also come from an inner module, such as flask.app.
+        return f"{parts[0]}.{parts[-1]}" in self._makers
+
     def _started(self) -> set[Path]:
-        files = [p for n in ("Procfile", "Dockerfile*", "*compose*.y*ml") for p in self.root.glob(n) if p.is_file()]
-        texts = [p.read_text("utf-8", "replace") for p in files if not self._stand_in.search(p.name.lower())]
+        starts = list[str]()
+        for pattern, command in self._commands.items():
+            for path in self.root.glob(pattern):
+                if path.is_file() and not self._stand_in.search(path.name.lower()):
+                    text = re.sub(r"(?m)^[ \t]*#[^\n]*\n?|[ \t]#[^\n]*", "", path.read_text("utf-8", "replace"))
+                    text = re.sub(r"\\[ \t]*\n", " ", text)
+                    found = [match[match.lastindex or 0] for match in command.finditer(text)]
+                    # A Dockerfile can name the program in ENTRYPOINT and the file in CMD.
+                    found = [" ".join(found)] if pattern == "Dockerfile*" else found
+                    starts += [start for start in found if self._python.search(start)]
         if (config := self.root / "pyproject.toml").is_file():
-            texts += self._scripts.findall(config.read_text("utf-8", "replace"))
-        names = {name.replace("/", ".") for text in texts for name in self._start.findall(text)}
+            starts += self._scripts.findall(config.read_text("utf-8", "replace"))
+        names = {name.replace("/", ".") for start in starts for name in self._start.findall(start)}
         return set[Path]().union(*(self._find(self.root / "Procfile", (name,), 0, code=True) for name in names))
 
     def of(self, inputs: set[Path]) -> set[Path]:
