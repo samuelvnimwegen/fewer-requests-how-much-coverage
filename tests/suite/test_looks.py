@@ -297,6 +297,79 @@ def test_long_json_strings_do_not_need_a_regex_stack_per_character() -> None:
             tracemalloc.stop()
 
 
+@pytest.mark.parametrize("tag", ["error", "skipped"])
+@pytest.mark.parametrize(
+    ("limit", "runs", "found", "stopped", "line"),
+    [
+        (200, 14, ["wrong value.string", "missing field"], 3, ""),
+        (
+            10,
+            10,
+            ["wrong value.string"],
+            2,
+            "The limit of 10 runs was reached before 5 changes were tried alone. "
+            "4 of them were in a group that ended in an error or skip. "
+            "Raise --max-runs and use a new output folder to try more changes.",
+        ),
+    ],
+    ids=["all", "limit"],
+)
+def test_a_field_that_stops_the_test_does_not_hide_the_check_on_another_field(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    tag: str,
+    limit: int,
+    runs: int,
+    found: list[str],
+    stopped: int,
+    line: str,
+) -> None:
+    """Requirement: A group that ends in an error or skip is split like a failure, so only single changes count."""
+    (tmp_path / "runner.py").write_text(f"""
+import os, sys, json, pathlib, urllib.request, urllib.error
+try:
+    data = json.load(urllib.request.urlopen(f"http://127.0.0.1:{{os.environ['API_PORT']}}/x"))
+except urllib.error.HTTPError:
+    data = {{}}
+tag = '<failure/>' if data.get('name') != 'rex' else ''
+if data.get('born') != '2020-01-31':
+    tag = '<{tag}/>'
+pathlib.Path(sys.argv[1]).write_text(f'<testcase classname="T" name="a">{{tag}}</testcase>')
+""")
+    path = tmp_path / "suite.jsonl"
+    body = b'{"born": "2020-01-31", "name": "rex", "age": 3, "end": null}'
+    SuiteRecording(["T#a"], {"T#a": "passed"}, [Call("T#a", "GET", "/x", 200, answer_body=body)]).save(path)
+    out = tmp_path / "out"
+    args = ["--recording", str(path), "--out", str(out), "--cwd", str(tmp_path), "--ids", "junit"]
+    run = shlex.quote(sys.executable) + " runner.py {report} {file}"
+    main(["looks", *args, "--run", run, "--max-runs", str(limit)])
+    result = json.loads((out / "looks.json").read_text())
+    row = result["tests"]["T#a"]
+    assert result["runs"] == runs
+    assert [(c["change"], c["path"]) for c in row["checks"]] == [(change, ["name"]) for change in found]
+    assert row["outcomes"]["error or skip"] == stopped
+    printed = capsys.readouterr().out
+    assert line in printed and line in (out / "looks.md").read_text()
+    assert ("was reached" in printed) == bool(line)
+
+
+def test_parts_of_a_stopped_group_wait_for_all_groups_that_failed_or_never_ran() -> None:
+    """Requirement: A small run limit goes to failed groups first and nulls stay last."""
+    from lesstests.suite.looks import STOPPED, Evidence
+
+    data = b'{"a": "x", "b": "x", "c": "x", "d": "x", "end": null}'
+    status, values, missing, nulls = Probe.groups(0, "GET /x", Call("one", "GET", "/x", 200, answer_body=data))
+    row = Evidence("one")
+    row.groups.extend([status, missing, nulls])
+    row.record(values, STOPPED, 3)
+    assert [(len(g.changes), g.turn) for g in row.groups] == [(1, 0), (5, 0), (2, 1), (2, 1), (1, 2)]
+    assert row.counts == {}
+    stopped = row.groups[2]
+    del row.groups[2]
+    row.record(stopped, "failed", 4)
+    assert [(g.changes, g.turn) for g in row.groups][:2] == [((c,), 0) for c in stopped.changes]
+
+
 def test_large_report_puts_evidence_and_the_run_limit_before_excluded_tests(tmp_path: Path) -> None:
     from lesstests.repair.runner import CommandRunner
     from lesstests.suite.looks import Evidence, Looks

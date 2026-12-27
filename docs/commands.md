@@ -806,10 +806,12 @@ the server. The address given to the tests leads through the proxy.
 3. Each run changes one answer. It tries a status, wrong values, missing fields, empty lists
    and an empty body for nonempty bodies the JSON editor cannot read. A path through an array
    changes all matching elements together. The tool tries groups of fields at one depth and splits
-   failing or diverging groups in half. Only a failure on a single change counts.
+   groups that fail, diverge or end in an XML error or skip in half. Only a failure on a single change counts.
 4. `--max-runs` defaults to 200, including both unchanged runs. The tool admits tests in recording
    order while it can reserve a first change for each. It takes turns among those tests until the
-   budget runs out. Passing groups may hide checks when changes cancel each other out.
+   budget runs out. The parts of a group that ended in an error or skip wait for the other groups. If the
+   budget runs out, the output says how many changes were never tried alone.
+   Passing groups may hide checks when changes cancel each other out.
 5. After all other changes, each `null` gets the text `changed` in its place. This finds a check like
    `body.get("error") is None`. A client that reads a number or a date there can fail for that reason alone.
    The report calls this change `wrong value.null`.
@@ -817,7 +819,7 @@ the server. The address given to the tests leads through the proxy.
 The new output folder holds `looks.md`, `looks.json` and the logs in `runs/`. The reports include
 exclusions, changes left untried and the answer number, operation, status, path and change for each
 failure. A null path component stands for an array position. An empty path means the whole answer.
-A change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
+A single change that ends in an XML error or skip cannot be judged. JUnit reports most exceptions that way.
 The output counts these changes and the exit code stays 0. If a run leaves no report, a broken one or
 one that does not fit the requested test or the exit code, the command still writes both files. It then
 ends with exit code 1 and says how many changes had no usable report.
