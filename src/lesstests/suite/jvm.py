@@ -5,6 +5,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import ClassVar
@@ -205,7 +206,7 @@ class MavenAgent:
         """Put the agent after the options that the pom gives the test JVM.
 
         Returns:
-            The value per option, or None if the poms do not show what Maven will use.
+            The value per option, or None if a pom makes Maven ignore them.
 
         Raises:
             ValueError: If the value is no JVM option, such as true, which makes the tests wait for a debugger.
@@ -216,13 +217,20 @@ class MavenAgent:
         values: dict[str, str] = dict.fromkeys(self._options, self._agent)
         for name in self._options:
             pattern = rf"<{re.escape(name)}>([^<]*)<"
-            if not (given := [value for text in poms.values() for value in re.findall(pattern, text)]):
+            given = {pom: found for pom, text in poms.items() if (found := re.findall(pattern, text))}
+            if not given:
                 continue
             # A value in a profile or in one module does not count for every run.
-            own = re.sub(r"(?s)<profiles>.*?</profiles>", "", poms.get(Path("pom.xml").resolve(), ""))
-            if len(given) > 1 or re.findall(pattern, own) != given or re.search(r"[$&]", given[0]):
-                return None
-            if (value := " ".join(given[0].split())) and not value.startswith("-"):
+            root = Path("pom.xml").resolve()
+            own = re.findall(pattern, re.sub(r"(?s)<profiles>.*?</profiles>", "", poms.get(root, "")))
+            if given != {root: own[:1]} or re.search(r"[$&]", own[0]):
+                named = ", ".join(sorted(os.path.relpath(pom) for pom in given))
+                print(
+                    f"Warning: The value of {name} in {named} does not reach the test JVM during this recording.",
+                    file=sys.stderr,
+                )
+                continue
+            if (value := " ".join(own[0].split())) and not value.startswith("-"):
                 raise ValueError(f"Leave out {name} in pom.xml. The recording needs it to load the test agent.")
             values[name] = f"{value} {self._agent}".strip()
         return values
