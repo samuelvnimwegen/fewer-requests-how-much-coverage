@@ -189,6 +189,7 @@ class PytestSources:
         self.root, self.tests, self.plugins = root, tests, plugins
         self.shared: dict[Path | None, tuple[Any, set[Path], set[Path]]] = {}
         self.imports: dict[Path, set[Path]] = {}
+        self.hashes: dict[Path, bytes] = {}
         self.patterns = plugins.getplugin("pytestconfig").getini("python_files") if plugins else self._patterns()
         self.helpers: HelperImports | None = None
 
@@ -290,11 +291,14 @@ class PytestSources:
         return self.shared[folder]
 
     def _input(self, path: Path) -> bytes:
-        if not path.resolve().is_relative_to(self.root) or not path.is_file():
-            raise ValueError("Expected a file inside the project.")
-        with path.open("rb") as file:
-            name = path.relative_to(self.root).as_posix().encode()
-            return name + b"\0" + hashlib.file_digest(file, "sha256").digest()
+        # Many test files share the same helpers, and one run reads one state of the project.
+        if path not in self.hashes:
+            if not path.resolve().is_relative_to(self.root) or not path.is_file():
+                raise ValueError("Expected a file inside the project.")
+            with path.open("rb") as file:
+                name = path.relative_to(self.root).as_posix().encode()
+                self.hashes[path] = name + b"\0" + hashlib.file_digest(file, "sha256").digest()
+        return self.hashes[path]
 
     def digest(self, path: Path) -> str | None:
         """Include only the ancestor fixtures that pytest loaded when running.
