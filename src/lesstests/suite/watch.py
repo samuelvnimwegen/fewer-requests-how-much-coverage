@@ -483,6 +483,19 @@ class SuiteJoin:
         join.opened = opened
         return join
 
+    @classmethod
+    def seconds(cls, path: Path) -> float | None:
+        """Add up how long each worker of the recording ran its tests.
+
+        Returns:
+            The seconds, or None without a complete marks file.
+        """
+        try:
+            windows = cls.read(path)._windows.values()
+        except (OSError, ValueError, KeyError):
+            return None
+        return sum(marks[-1].end_ns - marks[0].start_ns for marks in windows) / 1e9
+
     def _window(self, ns: int, worker: str | None) -> Mark | None:
         """Find the test running on this worker at a time.
 

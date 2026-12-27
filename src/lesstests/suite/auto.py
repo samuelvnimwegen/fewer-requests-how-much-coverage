@@ -146,6 +146,7 @@ class AutoRun:
         if runner is None:
             return code
         runner.order, runner.retried = recording.tests, recording.retried
+        runner.recorded = SuiteJoin.seconds(self.out / MARKS)
         if isinstance(suite, PytestSuite) and not repair:
             runner.first_missing = suite.explain_missing
             runner.prefix = suite.prefix(recording.tests, root)

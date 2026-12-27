@@ -892,6 +892,9 @@ If that run cannot be used either, it stops and prints the reason and the path o
 | A listed test has no result, the report is missing or broken, or the time is up | Add dropped tests back. A test can end the process or wait forever because an earlier test is missing |
 | A listed test failed, also in a hook that the runner counts for that test | Repair that test |
 
+If a run takes longer than the tests of the recording did, and at least a minute, `repair` says so once and names
+the output file. It does not stop the run. A connection that stays open can keep a runner waiting forever, so set
+`--timeout` in CI.
 A timeout leaves the runner's output and the time limit in `output.txt`. Raise `--timeout`
 if the suite needs longer. A missing report without a timeout means you should check `--run` first.
 

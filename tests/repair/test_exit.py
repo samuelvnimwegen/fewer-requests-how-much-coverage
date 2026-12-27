@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -6,6 +7,7 @@ import pytest
 from fake_runner import FAKE_RUNNER
 
 from lesstests import cli
+from lesstests.repair.runner import CommandRunner
 
 
 def _repair(folder: Path, order: list[str], command: str, *options: str) -> None:
@@ -100,3 +102,42 @@ def test_a_command_that_runs_dropped_tests_too_never_gives_a_green_list(
     assert not (tmp_path / "repaired.txt").exists()
     assert not (tmp_path / "runs/run-002").exists()
     assert "green" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("folder", [".", "run"])
+@pytest.mark.parametrize(
+    ("ends", "same", "note"), [([5, 6], True, False), ([0, 0], True, True), ([0, 0], False, False)]
+)
+def test_a_run_longer_than_its_recording_gets_one_note(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    folder: str,
+    ends: list[int],
+    same: bool,
+    note: bool,
+) -> None:
+    """Requirement: A runner that hangs is named with its output, and a pick of another recording says nothing."""
+    monkeypatch.setattr(CommandRunner, "PATIENCE", 0.1)
+    recording, pick = tmp_path / folder, tmp_path / "pick"
+    recording.mkdir(exist_ok=True)
+    pick.mkdir()
+    test = "t.py::needs_setup"
+    rows = [
+        {"test": f"{test}{worker}", "start_ns": 0, "end_ns": end * 10**9, "outcome": "passed", "worker": f"gw{worker}"}
+        for worker, end in enumerate(ends)
+    ]
+    (recording / "marks.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
+    head = {"tests": [test], "outcomes": {test: "passed"}, "unowned": 0, "request_count": 0}
+    (recording / "suite.jsonl").write_text(json.dumps(head) + "\n")
+    digest = hashlib.sha256((recording / "suite.jsonl").read_bytes() if same else b"").hexdigest()
+    (pick / "reduction.json").write_text(json.dumps({"recording_sha256": digest}))
+    for name in ("order.txt", "cover.txt"):
+        (pick / name).write_text(f"{test}\n")
+    lists = ["--order", str(pick / "order.txt"), "--kept", str(pick / "cover.txt"), "--out", str(tmp_path / "out")]
+    with pytest.raises(SystemExit):
+        cli.main(["repair", *lists, "--run", "sleep 0.5 # {tests} {report}", "--repeats", "1", "--max-runs", "1"])
+    errors = capsys.readouterr().err
+    assert errors.count("This run already takes longer than the recording (0 s).") == int(note)
+    assert ("run-001/output.txt. Stop it with Ctrl+C." in errors) == note
+    assert cli.RepairCommand.recorded(pick / "order.txt") == (sum(ends) if same else None)
