@@ -377,7 +377,7 @@ nor do names in a resource of 1 MB or more. An edit of a `testng.xml` in the tes
 names, brings back everything.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
 A resource that each build writes anew, such as one with the build time, brings back every test each time. The output
-names it. Give it a fixed value in test builds and make the plan again.
+names it. Give it a fixed value in test builds and record again.
 Several modules can share one plan. A change in the test files of a module then brings back the tests of that module only. If a module
 uses the test classes, test jar or Gradle test fixtures of another one, these count for both. The normal classes of
 another module count when one of them names JUnit, TestNG or REST Assured. If the test process does not show which
