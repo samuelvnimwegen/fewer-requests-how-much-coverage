@@ -84,8 +84,10 @@ class HelperImports:
         map(re.compile, (rb"print\s+[^\s(=.,)\]:]", rb"except\s[^\n:(]*,", rb"\{\{", rb"\{%", rb"\r(?!\n)"))
     )
 
-    _makers = frozenset({"flask.Flask", "apiflask.APIFlask", "fastapi.FastAPI", "starlette.Starlette", "quart.Quart"})
-    _makers |= {"litestar.Litestar", "sanic.Sanic", "bottle.Bottle", "aiohttp.Application", "falcon.App", "falcon.API"}
+    _makers = ("Flask", "FastAPI", "Starlette", "Litestar", "Sanic", "Quart", "Bottle")
+    _makers += ("web.Application", "falcon.App", "falcon.asgi.App", "falcon.API")
+    _frameworks = frozenset({"flask", "apiflask", "fastapi", "starlette", "litestar", "sanic", "quart", "bottle"})
+    _frameworks |= {"aiohttp", "falcon"}
     # Tests can build a stand in for another service with the same calls. Missing a change of it hides a failure.
     _stand_in = re.compile(r"test|mock|fake|stub|fixture|dummy|helper|support")
     # Python 3.10 has no tomllib, and all versions have to give the same hash.
@@ -151,38 +153,38 @@ class HelperImports:
 
     def _makes(self, path: Path) -> bool:
         source = path.read_bytes()
-        if not any(all(part.encode() in source for part in name.split(".")) for name in self._makers):
+        if not any(name.encode() in source for name in self._makers):
             return False
         with contextlib.suppress(SyntaxError, ValueError, RecursionError):
             nodes = list(ast.walk(ast.parse(source)))
-            makers = self._imported(path, nodes)
+            origins = self._origins(path, nodes)
             for node in nodes:
                 if isinstance(node, ast.ClassDef):
-                    made = node.name not in makers and any(self._is_maker(base, makers) for base in node.bases)
-                    known = any(name.endswith(f".{node.name}") for name in self._makers)
-                    makers[node.name] = "flask.Flask" if made and not known else ""
-            return any(isinstance(node, ast.Call) and self._is_maker(node.func, makers) for node in nodes)
+                    built = any(self._is_maker(base, origins) for base in node.bases)
+                    own = node.name in origins or node.name in self._makers
+                    origins[node.name] = "flask" if built and not own else ""
+            return any(isinstance(node, ast.Call) and self._is_maker(node.func, origins) for node in nodes)
         return False
 
-    def _imported(self, path: Path, nodes: list[ast.AST]) -> dict[str, str]:
-        """Read what each name in a file stands for.
+    def _origins(self, path: Path, nodes: list[ast.AST]) -> dict[str, str]:
+        """Read which package each name in a file comes from.
 
         Returns:
-            The full name per name. It is empty for a name from this project and for one that the file binds itself.
+            The package per name. It is empty for a name from this project and for one that the file binds itself.
         """
         origins = dict[str, str]()
         for node in nodes:
             if isinstance(node, ast.Import):
-                found = [(a.asname or a.name.partition(".")[0], a.name, a.name if a.asname else "") for a in node.names]
+                found = [(alias.asname or alias.name.partition(".")[0], alias.name) for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
-                module = "." * node.level + (node.module or "")
-                found = [(a.asname or a.name, module, f"{module}.{a.name}") for a in node.names]
+                found = [(alias.asname or alias.name, "." * node.level + (node.module or "")) for alias in node.names]
             else:
                 continue
-            for name, module, full in found:
-                own = module[0] == "." or self._find(path, (module, module.partition(".")[0]), 0, code=False)
-                full = "" if own else full or name
-                origins[name] = full if origins.get(name, full) == full else ""
+            for name, module in found:
+                package = module.partition(".")[0]
+                if self._find(path, (module, package), 0, code=False):
+                    package = ""
+                origins[name] = package if origins.get(name, package) == package else ""
         for node in nodes:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 origins[node.name] = ""
@@ -193,10 +195,9 @@ class HelperImports:
         return origins
 
     def _is_maker(self, called: ast.expr, origins: dict[str, str]) -> bool:
-        name, _, rest = ast.unparse(called).partition(".")
-        parts = f"{origins.get(name, '')}.{rest}".strip(".").split(".")
-        # The class can also come from an inner module, such as flask.app.
-        return f"{parts[0]}.{parts[-1]}" in self._makers
+        # A class with another name, such as Payments(Flask), can stand in for a service, so it counts as a helper.
+        name = ast.unparse(called)
+        return name.endswith(self._makers) and origins.get(name.partition(".")[0]) in self._frameworks
 
     def _started(self) -> set[Path]:
         starts = list[str]()

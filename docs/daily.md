@@ -375,8 +375,9 @@ application file imports or names in text such as `"shop.urls"`. Application cod
 A file that imports `Flask`, `FastAPI` or the like from the framework and calls it stays out too when only tests import
 it, with all it imports. So does a file that a Python command starts in a `Procfile`, in `CMD` or `ENTRYPOINT` of a
 `Dockerfile` or in `command` or `entrypoint` of a compose file, and one that `[project.scripts]` names. In doubt the
-file counts. Such a file also counts in a folder with tests, or with `test`, `fake`, `mock`, `stub` or `helper` in its
-path. **Give a helper outside the test folders such a name if it builds a small application for the tests, or its
+file counts. Such a file also counts in a folder with tests, with `test`, `fake`, `mock`, `stub` or `helper` in its
+path, or if it calls the class by another name, such as `Payments(...)` for a class built on `Flask`.
+**Give a helper outside the test folders such a name if it builds a small application for the tests, or its
 changes go unseen. Keep test data out of a file that starts the application, because a change of it goes unseen too.**
 If an import depends on running the code, such as `import_module(name)`,
 the test always runs. A test inside a test folder
