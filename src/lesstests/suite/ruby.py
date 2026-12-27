@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file, write_private
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, RunStoppedError, refuse
 from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 
 
@@ -49,9 +49,9 @@ class RailsTests:
         if (folder / "invalid").exists():
             raise ValueError("Unsupported Rails run. Check for parallel tests, background requests or streaming input.")
         if not (folder / MARKS).exists():
-            raise ValueError("No Rails tests completed. Check the test files and log.")
+            raise RunStoppedError("No Rails tests completed. Check the test files and log.")
         if not (folder / "complete").exists():
-            raise ValueError("Rails stopped before the end of the run.")
+            raise RunStoppedError("Rails stopped before the end of the run.")
         join = SuiteJoin.read(folder / MARKS)
         if self.framework == "rspec" and (folder / "complete").read_text() != str(len(join.marks)):
             raise ValueError("RSpec stopped early. Record the full suite again without fail_fast.")
@@ -143,7 +143,7 @@ def main() -> int:
             parser.error("--file needs --report")
         return runner.run(args.file.read_text(encoding="utf-8").splitlines(), args.report)
     except (OSError, ValueError) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

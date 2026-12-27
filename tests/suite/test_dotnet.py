@@ -117,7 +117,7 @@ def test_a_project_on_the_new_test_platform_stops_with_the_way_out(
     with pytest.raises(SystemExit) as error:
         main()
     message = capsys.readouterr().err
-    assert error.value.code == 2 and str(tmp_path / "global.json") in message
+    assert error.value.code == (78 if "--file" in args else 2) and str(tmp_path / "global.json") in message
     assert "Microsoft.Testing.Platform" in message and "needs VSTest" in message
     assert not list(project.iterdir())
 

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
 from lesstests.privacy import private_file, write_private
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, RunStoppedError, refuse
 from lesstests.suite.plugin.lesstests_marks import valid_id
 
 
@@ -203,12 +203,14 @@ class GoTests:
         """Report a panic, which ends the whole Go process. Repair can then look for a missing earlier test.
 
         Raises:
-            ValueError: If the last test that started did not fail.
+            RunStoppedError: If the last test that started did not fail.
         """
         results = GoTests([f"go#{name}" for name in entered])._results(events, code, serial=serial)
         last = entered[-1]
         if results[last] != "fail":
-            raise ValueError("Go stopped before the end of the test list without a failed test. Check the test log.")
+            raise RunStoppedError(
+                "Go stopped before the end of the test list without a failed test. Check the test log."
+            )
         late = len(self.names) - len(entered)
         tests = "test" if late == 1 else "tests"
         print(f"{last} failed and Go stopped there. {late} later {tests} did not run and count as failed.")
@@ -248,7 +250,7 @@ class GoTests:
                 raise ValueError(f"Go ran an unexpected test {name!r}. Check subtest paths.")
         completed = [name for name in results if name in wanted]
         if completed != self.names or started != results.keys() - {""}:
-            raise ValueError("Go did not finish the exact test list in order. Check t.Parallel and subtest names.")
+            raise RunStoppedError("Go did not finish the exact test list in order. Check t.Parallel and subtest names.")
         failed = {name for name in self.names if results[name] == "fail"}
         if code != int(bool(failed)) or results.get("") != ("fail" if failed else "pass"):
             raise ValueError("Go package result does not match the selected tests. Check TestMain and the test log.")
@@ -302,7 +304,7 @@ def main() -> None:
             if code := tests.run(args.report, args.serial):
                 raise SystemExit(code)
     except (OSError, ValueError) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

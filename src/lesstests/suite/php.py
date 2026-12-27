@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from lesstests.privacy import private_file, write_private
+from lesstests.repair.runner import RunStoppedError, refuse
 from lesstests.suite.watch import EXCHANGES, MARKS, SuiteJoin
 
 
@@ -57,12 +58,13 @@ class PhpTests:
 
         Raises:
             ValueError: If a case is ambiguous or the process failed outside the tests.
+            RunStoppedError: If PHPUnit left no complete XML.
         """
         outcomes: dict[str, str] = {}
         try:
             xml = ET.parse(report)
-        except ET.ParseError as error:
-            raise ValueError("Incomplete or invalid JUnit XML. Check the test log. Run PHPUnit again.") from error
+        except (FileNotFoundError, ET.ParseError) as error:
+            raise RunStoppedError("Incomplete or invalid JUnit XML. Check the test log. Run PHPUnit again.") from error
         for case in xml.iter("testcase"):
             owner, name = case.get("classname"), case.get("name")
             test = f"{owner}#{name}"
@@ -176,7 +178,7 @@ def main() -> int:
         else:
             return runner.run(args.file.read_text(encoding="utf-8").splitlines(), args.report)
     except (OSError, ValueError, ET.ParseError) as error:
-        parser.error(str(error))
+        refuse(parser, error, args.file is not None)
 
 
 if __name__ == "__main__":

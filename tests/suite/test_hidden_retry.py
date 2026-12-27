@@ -93,6 +93,21 @@ def test_a_test_that_also_needed_a_retry_in_the_recording_stays_green(
     assert capsys.readouterr().err.count("test_counter.py::test_flaky needed a retry") == 1
 
 
+def test_auto_stops_at_a_check_that_cannot_be_used(auto: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    """Requirement: A coverage limit that only the picked list misses brings no test back."""
+    Path("conftest.py").write_text("""
+def pytest_sessionfinish(session):
+    if session.config.option.xmlpath:
+        session.exitstatus = 1
+""")
+    with pytest.raises(SystemExit):
+        cli.main([*auto, "test_counter.py", "-k", "not second"])
+    error = capsys.readouterr().err
+    assert "all requested tests passed. See run/checked/runs/run-002/output.txt" in error
+    assert len(list(Path("run/checked/runs").iterdir())) == 2
+    assert not Path("run/checked/repaired.txt").exists()
+
+
 CASE = '<testcase classname="A" name="a">{}</testcase>'
 
 

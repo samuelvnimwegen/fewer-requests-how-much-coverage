@@ -6,7 +6,7 @@ import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-from lesstests.repair.runner import JUnitReport
+from lesstests.repair.runner import JUnitReport, refuse
 from lesstests.suite.control import Control
 
 
@@ -98,4 +98,4 @@ class SerialCases(ABC):
                 Control.send(args.control, "done", "")
             raise SystemExit(int(bool(code)))
         except (OSError, ValueError, ImportError, http.client.HTTPException) as error:
-            parser.error(str(error))
+            refuse(parser, error, args.file is not None)

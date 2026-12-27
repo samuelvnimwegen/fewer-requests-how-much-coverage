@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import ClassVar
 
 from lesstests.privacy import message
-from lesstests.repair.runner import CommandRunner, IdStyle, JUnitIds, PytestIds
+from lesstests.repair.runner import PYTEST_CODES, CommandRunner, IdStyle, JUnitIds, PytestIds
 from lesstests.suite.jvm import SERIAL, Listener
 from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
 
@@ -300,9 +300,8 @@ class PytestSuite(Suite):
 
     def explain_missing(self, code: int) -> None:
         """Explain the first unusable pytest check without replaying recording plugins."""
-        reasons = {4: "command line usage error", 5: "no tests collected or selected"}
-        if code in reasons:
-            print(f"The first repair run exited with pytest code {code} ({reasons[code]}).", file=sys.stderr)
+        if code in PYTEST_CODES:
+            print(f"The first repair run exited with pytest code {code} ({PYTEST_CODES[code]}).", file=sys.stderr)
         options: list[str] = []
         valued = {"-m", "-c", "-p", "-o", "--ds", "--rootdir", "--confcutdir", "--import-mode", "--override-ini"}
         args = iter(self.command[len(self._launcher()) :])
@@ -376,12 +375,19 @@ class MarkedRunner(CommandRunner):
         """
         if code not in (0, 1):
             return None
+        if not (report / MARKS).exists():
+            self.refused = "The build ended before any test ran"
+            return None
         try:
             join = SuiteJoin.read(report / MARKS)
         except (OSError, ValueError, KeyError, TypeError):
             return None
         outcomes = {mark.test: mark.outcome for mark in join.marks}
         if outcomes.keys() != set(tests) or (code and "failed" not in outcomes.values()):
+            # Without the result of a listed test, that test may have ended the JVM.
+            if outcomes.keys() >= set(tests):
+                self.refused = "The build failed outside the tests or ran tests that are not in the list"
+                self._usable = False
             return None
         red = {test for test, outcome in outcomes.items() if outcome != "passed"}
         return self.after_retries(red, [test for test in join.again if test not in red], code)

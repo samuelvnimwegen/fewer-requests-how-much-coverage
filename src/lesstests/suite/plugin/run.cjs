@@ -175,6 +175,14 @@ function results(marks) {
   return cases;
 }
 
+// A listed test without a result can have ended the runner, perhaps because an earlier test is missing.
+function unfinished(marks, file) {
+  let rows;
+  try { rows = fs.readFileSync(marks, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line)); } catch { return true; }
+  const done = new Set(rows.filter(row => row.outcome).map(row => row.test));
+  return !rows.some(row => row.error) && fs.readFileSync(file, "utf8").split(/\r?\n/).some(test => test && !done.has(test));
+}
+
 function report(cases, file, xml) {
   const picked = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
   if (picked.length !== cases.size || picked.some(test => !cases.has(test))) {
@@ -374,12 +382,18 @@ async function main() {
       await finish(output);
     }
     process.exitCode = status || Number(failed);
+  } catch (error) {
+    const output = process.env.LESSTESTS_MARKS;
+    if (xml && output && fs.existsSync(output) && unfinished(output, file)) error.stopped = true;
+    throw error;
   } finally {
     if (temp) fs.rmSync(temp, { recursive: true, force: true });
   }
 }
 
 main().catch(error => {
-  console.error(error);
-  process.exitCode = 1;
+  // Repair reads the reason in the last line and stops at code 78, the REFUSED of the other wrappers.
+  const refused = process.argv.includes("--report") && !error.stopped;
+  console.error(refused ? String(error) : error);
+  process.exitCode = refused ? 78 : 1;
 });

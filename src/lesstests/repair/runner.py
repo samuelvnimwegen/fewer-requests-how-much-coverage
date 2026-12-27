@@ -1,5 +1,6 @@
 """Run a list of tests with the suite's own runner and read the red tests from its JUnit report."""
 
+import argparse
 import contextlib
 import os
 import re
@@ -15,10 +16,26 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import mkdtemp
 from types import FrameType
-from typing import IO, ClassVar, Protocol
+from typing import IO, ClassVar, NoReturn, Protocol
 
 from lesstests.privacy import message, private_file, write_private
 from lesstests.repair.loop import OutOfRuns
+
+# The exit code of a wrapper that refuses a repair run. Test runners use low codes and shells use 126 and up.
+REFUSED = 78
+PYTEST_CODES = {4: "command line usage error", 5: "no tests collected or selected"}
+NO_REPORT = "The runner wrote no report. Check --run and the report path."
+
+
+class RunStoppedError(ValueError):
+    """The runner ended before the listed tests did. A missing earlier test can be the cause."""
+
+
+def refuse(parser: argparse.ArgumentParser, error: Exception, repair: bool) -> NoReturn:
+    """End a wrapper with its reason. In a repair run the exit code tells a refusal from a runner that stopped."""
+    if not repair or isinstance(error, RunStoppedError):
+        parser.error(str(error))
+    parser.exit(REFUSED, f"{parser.prog}: error: {error}\n")
 
 
 class IdStyle(Protocol):
@@ -223,6 +240,8 @@ class CommandRunner:
     environment: dict[str, str] | None = None
     strict: bool = False
     stopped: bool = field(default=False, init=False)
+    refused: str = field(default="", init=False)
+    _usable: bool = field(default=False, init=False)
     explain_missing: bool = field(default=False, kw_only=True)
     first_missing: Callable[[int], None] | None = field(default=None, kw_only=True)
     order: list[str] = field(default_factory=list, kw_only=True)
@@ -232,6 +251,27 @@ class CommandRunner:
 
     # Linux refuses one argument of 128 KiB or more, and `sh -c` gets the whole command as one.
     ARGUMENT_LIMIT: ClassVar[int] = 128 * 1024
+
+    def trial(self, tests: list[str]) -> set[str] | None:
+        """Run a list for repair, which looks for missing tests after a run without a result.
+
+        A refused run says nothing about a missing test. One can be bad luck, so the list gets a second try.
+        After a usable run, a list that a wrapper refuses is only a failed trial.
+
+        Returns:
+            The red tests, or None for no usable report.
+
+        Raises:
+            RuntimeError: If a list was refused twice.
+        """
+        red = self(tests)
+        if self.refused and not self._usable:
+            red = self(tests)
+            if self.refused:
+                reason = f"{self.refused.rstrip('.')}. See {self._log()}"
+                raise RuntimeError(f"The run cannot be used and says nothing about a missing test. {reason}")
+        self._usable |= red is not None
+        return red
 
     def __call__(self, tests: list[str]) -> set[str] | None:
         """Run the tests in the given order, after the reset command when there is one.
@@ -256,7 +296,8 @@ class CommandRunner:
                 raise ValueError(f"The JUnit report cannot distinguish {other!r} from {test!r}. Use unique names.")
         self.runs += 1
         self.stopped = False
-        run = self.folder / f"run-{self.runs:03d}"
+        self.refused = ""
+        run = self._log().parent
         run.mkdir(mode=0o700, parents=True, exist_ok=True)
         listed, report = run / "tests.txt", run / "report.xml"
         write_private(listed, "".join(f"{test}\n" for test in tests))
@@ -291,9 +332,15 @@ class CommandRunner:
             if code is None:
                 self._timeout(log, "runner")
                 return None
-            if self.explain_missing and not report.exists():
-                self._explain(log, "The runner wrote no report. Check --run and the report path.")
+            written = any(report.glob("TEST-*.xml")) if report.is_dir() else report.exists()
+            if self.explain_missing and not written:
+                self._explain(log, NO_REPORT)
         red = self.result(report, tests, code)
+        if red is None and code in (126, 127, REFUSED) and not report.is_file():
+            lines = self._log().read_text("utf-8", "replace").removesuffix(f"\n{NO_REPORT}\n").split("\n")
+            self.refused = message(next((line for line in reversed(lines) if line.strip()), f"Exit code {code}"))
+        elif red is None and isinstance(self.ids, PytestIds) and code in PYTEST_CODES:
+            self.refused = f"Pytest exited with code {code} ({PYTEST_CODES[code]})"
         if red is None and self.runs == 1 and self.first_missing:
             self.first_missing(code)
         return red
@@ -305,8 +352,10 @@ class CommandRunner:
     def _explain(self, log: IO[str], message: str) -> None:
         """Keep the reason for a missing result with the output the runner already wrote."""
         print(f"\n{message}", file=log)
-        path = self.folder / f"run-{self.runs:03d}" / "output.txt"
-        print(f"{message} See {path}.", file=sys.stderr)
+        print(f"{message} See {self._log()}.", file=sys.stderr)
+
+    def _log(self) -> Path:
+        return self.folder / f"run-{self.runs:03d}" / "output.txt"
 
     def result(self, report: Path, tests: list[str], code: int) -> set[str] | None:
         """Read a completed run.
@@ -331,9 +380,13 @@ class CommandRunner:
                 self._once("The runner used another order than the list, which holds the tests in recorded order.")
         self.stopped = red is None and JUnitReport(report).stopped()
         if code and red == set():
+            self.refused = f"The command ended with code {code} although all requested tests passed"
+
+            # More tests can lift a coverage limit, so a search would bring back tests that no test needs.
+            self._usable = False
             print(
-                f"The command ended with code {code} although all requested tests passed. "
-                f"See {report.parent / 'output.txt'}. If a coverage limit caused this, turn it off for this command.",
+                f"{self.refused}. See {report.parent / 'output.txt'}. "
+                "If a coverage limit caused this, turn it off for this command.",
                 file=sys.stderr,
             )
             return None
