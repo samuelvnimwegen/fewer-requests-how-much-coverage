@@ -1,5 +1,7 @@
 """A pick may name a test whose rows show up one by one in the report. Those rows are no dropped tests."""
 
+import itertools
+import re
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
@@ -69,6 +71,7 @@ def test_a_runner_that_runs_every_row_of_a_method_is_named(tmp_path: Path, order
         ("many", "many{int}[2]"),
         ("many", "many{int[], String}[2]"),
         ("one", "one{TestInfo}"),
+        ("made", "made{TestInfo}[1][1]"),
         # TestNG
         ("many", "many[1](a {b})"),
     ],
@@ -80,6 +83,21 @@ def test_a_name_with_brackets_is_found(tmp_path: Path, method: str, name: str) -
     assert report.red([test], JUnitIds()) == set()
     assert list(report.attempts([test], JUnitIds())) == [test]
     assert report.outside(["Api#other"], ["Api#other", test], JUnitIds()) == [test]
+
+
+def test_no_name_is_lost_that_a_cut_at_the_first_bracket_finds() -> None:
+    """Requirement: The search for longer names finds each test that the plain cut finds."""
+    methods = ["get", "GET pets", "GET pets {id}", "GET pets (new)", "x{a}", "x(a)", "x[1]", "f {a} [b]"]
+    types = ["", "()", "(int)", "(String[])", "(String[], int)", "(Map)"]
+    rows = ["", "[2]", "[1][2]", "[1][2][3]", "[0: a]", "[a{b}(c)]", "[1](v)", "[1](v{x}[2])", "(1, 2) [0]", "[1] v"]
+    known = {("Api", method) for method in methods}
+    names = list(map("".join, itertools.product(methods, types, rows)))
+
+    # Surefire 2 takes out () and changes every other round bracket.
+    names += [name.replace("()", "").replace("(", "{").replace(")", "}") for name in names]
+    cut = {name for name in names if ("Api", re.split(r"[(\[{]", name)[0]) in known}
+    assert len(cut) > 100
+    assert [name for name in cut if JUnitReport._method("Api", name, known) not in known] == []
 
 
 def test_a_brace_in_a_name_does_not_make_it_another_test(tmp_path: Path) -> None:

@@ -135,7 +135,9 @@ class JUnitReport:
         row = re.sub(r"\[\d+\]$", "", name)
         types = re.sub(r"(\([^()]*\)|\{[^{}]*\})$", "", row)
         first = name.partition("(")[0].partition("[")[0]
-        cases = [(class_name, plain) for plain in (row, types, first)]
+        # Surefire 2 has no round brackets and writes factory{TestInfo}[1][2] for a test inside a container.
+        brace = [first.partition("{")[0]] if "(" not in name else []
+        cases = [(class_name, plain) for plain in (row, types, first, *brace)]
         return next((case for case in cases if case in known), (class_name, name))
 
     def attempts(self, tests: list[str], ids: IdStyle) -> dict[str, dict[str, list[str]]]:
