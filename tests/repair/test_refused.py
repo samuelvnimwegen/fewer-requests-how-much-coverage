@@ -15,7 +15,9 @@ from fake_runner import FAKE_RUNNER
 from lesstests import cli
 from lesstests.repair.runner import REFUSED, CommandRunner, JUnitIds, PytestIds, RunStoppedError, refuse
 from lesstests.repair.suite_repair import AloneStudy, RepairReport, Scope
+from lesstests.suite.go import GoTests
 from lesstests.suite.runners import MarkedRunner
+from lesstests.suite.rust import RustTests
 from lesstests.suite.watch import MARKS, Watch
 
 ORDER = [f"t.py::a{number}" for number in range(6)] + ["t.py::setup", "t.py::kept"]
@@ -175,6 +177,36 @@ def test_only_a_repair_run_of_a_wrapper_has_the_exit_code_for_a_refusal(capsys: 
             refuse(parser, error, repair)
         assert stopped.value.code == code
         assert capsys.readouterr().err.endswith("go.py: error: Overlap.\n")
+
+
+@pytest.mark.parametrize(
+    ("module", "test", "options"),
+    [
+        ("go", "go#TestA", []),
+        ("dotnet", "A#a", []),
+        ("rust", "rust#a", ["--lib"]),
+    ],
+)
+def test_every_wrapper_says_that_it_refused_a_list(tmp_path: Path, module: str, test: str, options: list[str]) -> None:
+    """Requirement: A list with the same test twice, or a missing runner, can never be a missing test."""
+    (tmp_path / "list").write_text(f"{test}\n{test}\n")
+    lists = ["--file", "list", "--report", "report.xml"]
+    done = subprocess.run(
+        [sys.executable, "-m", f"lesstests.suite.{module}", *lists, *options],
+        cwd=tmp_path,
+        env={"PATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == REFUSED, done.stderr
+    assert f"{module}.py: error: " in done.stderr.splitlines()[-1]
+
+
+def test_wrappers_tell_a_runner_that_ended_early_from_a_refusal(tmp_path: Path) -> None:
+    with pytest.raises(RunStoppedError):
+        RustTests.outcome("a", "running 1 test\n", 134)
+    with pytest.raises(RunStoppedError):
+        GoTests(["go#TestA", "go#TestB"]).report(['{"Action": "run", "Test": "TestA"}'], 1, tmp_path / "report.xml")
 
 
 @pytest.mark.parametrize(

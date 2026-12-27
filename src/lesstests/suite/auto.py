@@ -5,7 +5,7 @@ import re
 import socket
 import sys
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from lesstests.record.proxy import Address
@@ -17,8 +17,8 @@ from lesstests.suite.jvm_files import JvmFiles
 from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.openapi import OpenApiRoutes
 from lesstests.suite.pick import ReductionReport, SuitePicker
-from lesstests.suite.runners import JvmSuite, NodeSuite, PytestSuite, Suite
-from lesstests.suite.watch import LAYOUT, MARKS, SuiteJoin, Watch
+from lesstests.suite.runners import JvmSuite, NodeSuite, PytestSuite, Suite, WrapperSuite
+from lesstests.suite.watch import EXCHANGES, LAYOUT, MARKS, SuiteJoin, Watch
 
 
 @dataclass(frozen=True)
@@ -73,6 +73,8 @@ class AutoRun:
         if not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", self.variable):
             raise ValueError("Give a valid environment variable name for the API address.")
         direct = self._environment(self.upstream)
+        if isinstance(suite, WrapperSuite):
+            suite = replace(suite, variable=self.variable, direct=direct.get(self.variable, ""))
         checked = self.out / "checked"
         runner = suite.runner(repair, self.out, direct, before) if repair is not None else None
         if not before:
@@ -90,22 +92,28 @@ class AutoRun:
             spec = OpenApiRoutes.source(self.openapi, self.out / LAYOUT, self.upstream)
         code = self._record(suite, before)
         root = suite.take_root(self.out) if isinstance(suite, PytestSuite) else None
+        wrapper = isinstance(suite, WrapperSuite)
+        if wrapper:
+            joined = not suite.spec.join
         marks = self.out / (LAYOUT if joined else MARKS)
         if code and isinstance(suite, NodeSuite):
             # The helper already printed the runner error and left the log unfinished.
             status = self.out / f"{MARKS}.status"
             if status.is_file() and status.read_bytes() == b"started\n":
                 return code
-        if code and (not suite.test_failure(code) or not marks.is_file()):
+        if code and (wrapper or not suite.test_failure(code) or not marks.is_file()):
+            if wrapper and (not marks.is_file() or not marks.stat().st_size):
+                print(suite.spec.hint, file=sys.stderr)
             print(f"Suite exited with code {code}. No pick or repair was made.", file=sys.stderr)
             return code
         if self.openapi == "app" and spec:
             if not spec.is_file() or spec.is_symlink():
                 raise ValueError("No description saved for --openapi app. Use a description file instead.")
             print(f"Saved OpenAPI description in {spec}")
+        hint = suite.spec.hint if wrapper else suite.hint
         if joined and not marks.is_file():
-            raise ValueError(f"No {LAYOUT}. {suite.hint}")
-        recording = SuiteRecording.load(marks) if joined else self._join(marks, suite.hint)
+            raise ValueError(f"No {LAYOUT}. {hint}")
+        recording = SuiteRecording.load(marks) if joined else self._join(marks, hint)
         failed = sum(outcome == "failed" for outcome in recording.outcomes.values())
         if code and not failed:
             print(f"Suite exited with code {code} outside a failed test. No pick or repair was made.", file=sys.stderr)
@@ -119,6 +127,8 @@ class AutoRun:
         if not (
             recording.calls or recording.incomplete_requests or recording.unseen_websockets or recording.mixed_rows
         ):
+            if wrapper:
+                print(hint, file=sys.stderr)
             if not self.upstream:
                 print("No HTTP requests recorded for the tests.", file=sys.stderr)
             return 1
@@ -166,11 +176,13 @@ class AutoRun:
             ValueError: If the proxy would forward requests to itself.
             RuntimeError: If the reset fails.
         """
+        control = 0 if isinstance(suite, WrapperSuite) and suite.spec.control else None
         stack = ExitStack()
+        code = None
         try:
             watch = None
             if self.upstream:
-                watch = stack.enter_context(Watch(self.listen, self.upstream, self.out))
+                watch = stack.enter_context(Watch(self.listen, self.upstream, self.out, control=control))
             proxy = Address(self.listen.host, watch.port) if watch else None
             if (
                 proxy
@@ -189,13 +201,39 @@ class AutoRun:
             environment = self._environment(proxy)
             source = f"with {self.variable}={environment[self.variable]}" if proxy else "in process"
             print(f"Recording {source} into {self.out}", flush=True)
-            command = suite.recording(self.out.resolve(), environment, in_process=proxy is None)
+            if watch and watch.control_port:
+                environment["LESSTESTS_CONTROL_PORT"] = str(watch.control_port)
+            # Direct wrappers create their own fresh directory inside the private run folder.
+            stage = isinstance(suite, WrapperSuite) and suite.spec.fresh
+            folder = self.out.resolve()
+            target = folder / "recording" if stage else folder
+            if stage and target.exists():
+                raise ValueError(f"{target} already exists. The wrapper needs a fresh recording folder.")
+            command = suite.recording(target, environment, in_process=proxy is None)
             if self.openapi == "app":
                 environment["PYTEST_ADDOPTS"] = "--lesstests-openapi " + environment["PYTEST_ADDOPTS"]
             status = CommandRunner.run(command, env=environment)
-            return status if status >= 0 else 128 - status
+            if stage and target.is_dir():
+                for name in (LAYOUT, MARKS, EXCHANGES, f"{MARKS}.status", f"{EXCHANGES}.status"):
+                    if (target / name).is_file():
+                        (target / name).replace(folder / name)
+                try:
+                    target.rmdir()
+                except OSError:
+                    print(f"Kept the wrapper folder at {target}.", file=sys.stderr)
+            code = status if status >= 0 else 128 - status
+            return code
         finally:
-            stack.close()
+            try:
+                stack.close()
+            except ValueError as error:
+                # Missing control marks must not hide a reset error or the runner's failure code.
+                if not isinstance(suite, WrapperSuite) or not suite.spec.control:
+                    raise
+                if code == 0:
+                    raise ValueError(f"{error} {suite.spec.hint}") from error
+                if code:
+                    print(f"{error} {suite.spec.hint}", file=sys.stderr)
 
     def _join(self, marks: Path, hint: str) -> SuiteRecording:
         """Match responses to tests and explain missing traffic.

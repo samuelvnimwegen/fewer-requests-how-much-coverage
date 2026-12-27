@@ -25,6 +25,7 @@ http_proxy=http://127.0.0.1:7700 no_proxy= NO_PROXY= \
 | Tornado 6.6.2 | Its HTTP client and its `websocket_connect` ignore the variables. For a server in the test process use [`--in-process`](pytest.md). Otherwise change the address in the tests. |
 | Node fetch (22.23.5) | Add `NODE_USE_ENV_PROXY=1` to those variables. Node then prints a warning. If a test compares the error output, also set `NODE_OPTIONS=--disable-warning=UNDICI-EHPA`. |
 | WebSocket in Node 22.23.5, `ws` 7 and 8, socket.io 4 | Node's own `WebSocket` needs `NODE_USE_ENV_PROXY=1`. The packages also need [a small file](#websocket-packages-on-node). |
+| Rust reqwest 0.12.23 | Use the variables above with system proxy support enabled. Clear any conflicting `HTTP_PROXY`. |
 | Java HttpClient, HttpURLConnection and OkHttp | Use `-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=7700 -Dhttp.nonProxyHosts=` in the test JVM. The last option clears the local bypass. |
 | Apache HttpClient 4 and 5 | The Java options worked with `HttpClients.createSystem()`. `createDefault()` ignored them. |
 | Netty | Point the application's `HttpProxyHandler` at `127.0.0.1:7700`. Netty alone ignored the Java options. |
@@ -67,7 +68,8 @@ this header can cause that too. Run such tests without the proxy.
 
 The client must send a full HTTP URL or use CONNECT followed by plain HTTP.
 Calling the proxy directly with just a path gives it no destination.
-Check the recorded count before trusting a pick.
+Go's default HTTP client bypasses the proxy for loopback even with an empty
+`no_proxy`. Check the recorded count before trusting a pick.
 
 All ports count as one API. To keep two APIs separate, use one
 `--service NAME LISTEN UPSTREAM` per API with known ports.

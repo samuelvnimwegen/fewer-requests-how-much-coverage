@@ -9,7 +9,7 @@ import pytest
 
 from lesstests.repair.runner import JUnitIds, JUnitReport
 
-# The names come from real reports of Surefire 3.5.2.
+# The names come from real reports of Surefire 3.5.2. The .NET helper writes one per theory.
 JUNIT = ["Api#one", "Api#many", "Api#again", "Api#made"]
 JUNIT_ROWS = ["many(int)[1]", "many(int)[2]"]
 
@@ -26,8 +26,9 @@ def _report(folder: Path, names: list[str]) -> JUnitReport:
     [
         (JUNIT, JUNIT[1:2], JUNIT_ROWS),
         (JUNIT, JUNIT[2:], ["again()[1]", "again()[2]", "made()[1]", "made()[2]"]),
+        (["Api#One", "Api#Many"], ["Api#Many"], ["Many"]),
     ],
-    ids=["surefire", "repeated-and-factory"],
+    ids=["surefire", "repeated-and-factory", "xunit"],
 )
 def test_the_rows_of_a_picked_test_are_not_dropped_tests(
     tmp_path: Path, order: list[str], picked: list[str], ran: list[str]

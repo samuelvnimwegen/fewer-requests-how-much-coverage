@@ -209,7 +209,7 @@ Only the original run records HTTP calls. Playwright needs a proxy.
 | `--budget` | `cover` by default, or a percentage such as `50` |
 | `--report` | Explain the pick before repair in [Markdown and HTML](any-suite.md#reading-the-report) under `pick/` |
 | `--before` | Shell command to reset the API before the original suite and each repair run |
-| `--runner` | Override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
+| `--runner` | Choose a [suite wrapper](#suite-wrappers) or override detection with `pytest`, `node`, `jest`, `vitest`, `mocha`, `playwright`, `junit`, `testng`, `maven` or `gradle` |
 | `--classpath` | Jars for compiling a JVM listener if the Maven or Gradle cache lacks them |
 | `--repair` | Check the pick with the same runner, or supply a [repair command](#repair) |
 | `--scope` | Use this [repair scope](#repair) in place of the automatic file or class preference. Requires `--repair`. |
@@ -263,7 +263,8 @@ runs any requested repair. It returns 1 even if the launcher hid the failure or
 the repaired list passes. Mocha can return a count of failures. The tool treats
 that as 1 when the recording shows failures. A runner error without a recorded
 failure stops the run without a pick. No requests in passing tests or a final
-list that fails a check also gives 1.
+list that fails a check also gives 1. The [suite wrappers](#suite-wrappers) below
+stop without a pick when a test fails or the runner reports an error.
 
 Ctrl+C interrupts the runner and allows up to ten seconds for cleanup before
 sending SIGTERM. After two more seconds it kills any remaining processes in
@@ -271,6 +272,31 @@ the group. A second Ctrl+C skips the wait. The command exits with 130.
 SIGTERM, for example from `timeout` or a cancelled CI job, and a closed terminal
 do the same, but a second one does not skip the wait.
 Use a new folder to try again.
+
+### Suite wrappers
+
+Set up the hooks in the project first. Give the wrapper name to `--runner`
+and put its test options and paths after `--`. Choose a new output folder each time.
+These two wrappers record in process without a proxy.
+
+| Setup | Example |
+|---|---|
+| [Go handlers](control.md#go-handlers-without-a-network-server) | `lesstests auto --runner go --out run --repair -- --run '^TestPets'` |
+| [ASP.NET Core](dotnet.md) | `lesstests auto --runner dotnet --out run --repair -- --runner nunit --filter Pets` |
+
+Go's `--run` and the .NET filter apply only to recording.
+Repair uses the exact ids in the pick.
+
+For [Rust](rust.md), start the API first.
+The tests must read the address from the variable you name.
+
+```sh
+lesstests auto --runner rust --upstream 7701 --url-env API --out run --repair -- --test api
+```
+
+All three wrappers stop on a nonzero recording exit code and return it without a pick.
+On success, `auto` joins the files when needed, writes the pick under `run/pick`
+and uses the same wrapper for each requested check under `run/checked`.
 
 ## watch and join
 
@@ -877,6 +903,7 @@ the output file. It does not stop the run. A connection, thread or process that 
 forever, so set `--timeout` in CI. `auto` has no such option, so give its CI job a time limit. This happens when the pick leaves out the test or class whose last hook closes it:
 
 * pytest waits for a normal thread or a `multiprocessing` process that a class or module hook should stop. Start and stop it in one session fixture.
+* Go waits 60 seconds for a child process that writes to the test output, and then fails. Start and stop it in `TestMain`.
 
 The helpers for Jest, Mocha and `node:test` do not wait for an open server. If the pick leaves a client connection
 open, such as one to a database, the run does not count. Repair then looks for the dropped test that closes it.

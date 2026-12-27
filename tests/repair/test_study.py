@@ -290,6 +290,25 @@ def test_explicit_scope_wins_over_the_file_preference(tmp_path: Path) -> None:
     assert result["green"] and runs[2] == order
 
 
+@pytest.mark.parametrize(
+    ("other", "setup", "red"),
+    [
+        ("go#TestOther", "go#TestApi/seed", "go#TestApi/read#01"),
+    ],
+)
+def test_repair_uses_all_candidates_when_no_file_matches(tmp_path: Path, other: str, setup: str, red: str) -> None:
+    runs: list[list[str]] = []
+
+    def run(tests: list[str]) -> set[str]:
+        runs.append(tests)
+        return set() if setup in tests else {red}
+
+    order = [other, setup, red]
+    result = AloneStudy(order, [red], Scope(), run).repair(tmp_path)
+    assert runs[2] == order
+    assert result["green"] and result["repairs"][0]["added"] == [setup]
+
+
 def test_repair_excludes_a_second_writer_even_during_the_first_run(tmp_path: Path) -> None:
     pytest.importorskip("fcntl")
     other = AloneStudy(ORDER, ORDER[:2], Scope(), _run, 1)
