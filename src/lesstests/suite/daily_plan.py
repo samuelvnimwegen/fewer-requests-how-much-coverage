@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -104,6 +105,23 @@ class DailyPlan:
         if title:
             return Path(runner.replace(".", "/") + ".class")
         return Path(test)
+
+    @classmethod
+    def always(cls, sources: dict[str, str | None]) -> str:
+        """Name the files that a plan cannot check for changes.
+
+        Returns:
+            One sentence, or an empty text if every test has a hash.
+        """
+        files = Counter(str(cls._file(test)) for test, digest in sources.items() if not digest)
+        if not files:
+            return ""
+        names = ", ".join(f"{name} ({count})" for name, count in files.most_common(3))
+        more = f" and {len(files) - 3} more files" if len(files) > 3 else ""
+        return (
+            f"{files.total()} of {len(sources)} tests run every time, since their file cannot be checked for "
+            f"changes: {names}{more}. Look there for a computed or missing import, or a repeated test id."
+        )
 
     @staticmethod
     def _digest(path: Path) -> str | None:

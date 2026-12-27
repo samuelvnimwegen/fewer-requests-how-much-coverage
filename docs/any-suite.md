@@ -357,6 +357,9 @@ links to other path definitions. The other items still come from the recording.
 lesstests gaps --recording run/suite.jsonl --openapi api.yaml
 ```
 
+`api.yaml` stands for the OpenAPI file of the project. Without one, use the URL of the running API or
+record a pytest suite [with `--openapi app`](pytest.md#when-the-client-calls-the-app-directly-or-uses-an-aiohttp-test-server).
+
 Check what the whole suite missed before choosing a smaller suite. The table
 counts documented items once per operation. The command creates a private
 `run/gaps.json` beside the recording. Use `--out another.json` to choose a new
@@ -520,6 +523,13 @@ the required tests.
 A second recording can keep different tests even when the item counts stay the same.
 For example, an optional answer field may appear in a different test. To check a pick,
 record twice from the same starting state and compare the test ids in both `cover.txt` files.
+
+```bash
+diff <(sort run/pick/cover.txt) <(sort second/pick/cover.txt)
+```
+
+Do not give both recordings to one `reduce`. Several `--recording` options are for
+[parts with different tests](#reduce-parts-together).
 
 ## Shared login
 

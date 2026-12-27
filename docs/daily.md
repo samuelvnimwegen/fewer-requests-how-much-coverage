@@ -69,6 +69,7 @@ lesstests daily --run run --kept run/checked/repaired.txt --out daily.json &&
 python -m pytest tests -p lesstests.suite.plugin --lesstests-daily daily.json
 ```
 
+To see why a test can stay out, run `lesstests why test_name --recording run/suite.jsonl --pick run/pick`.
 On later pushes run only the last line with the same settings. See the
 [GitHub Actions example](#github-actions) for a nightly recording and a daily run.
 For a manual recording, set `LESSTESTS_SOURCES=1` on pytest, keep `run/suite.jsonl` separate
@@ -295,8 +296,8 @@ while still discovering new ones.
 A change of a helper, a data file, a snapshot or the settings brings back every JavaScript test. The run
 prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
 import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
-a test file this holds only for the tests of that file. Make the plan again after an update of lesstests, since an older
-JavaScript plan holds only the test files.
+a test file this holds only for the tests of that file. `lesstests daily --run` names such test files.
+Make the plan again after an update of lesstests, since an older JavaScript plan holds only the test files.
 
 ### What counts as a change
 

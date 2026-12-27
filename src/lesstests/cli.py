@@ -1179,6 +1179,11 @@ class GapsCommand:
         except (KeyError, TypeError) as error:
             raise ValueError("Expected suite.jsonl from `lesstests join`. Check --recording.") from error
         path = OpenApiRoutes.source(args.openapi, args.recording)
+        if not path.exists():
+            raise ValueError(
+                f"No API description at {path}. Give --openapi an OpenAPI file from the project, "
+                "or http://127.0.0.1:PORT/openapi.json of the running API."
+            )
         routes = OpenApiRoutes.load(path, recording.calls, args.base_path, with_sources=True)
         GapReport(recording, routes).write(args.out or args.recording.with_name("gaps.json"), show=args.show)
 
@@ -1432,12 +1437,15 @@ class DailyCommand:
         if args.rotate is not None and args.rotate < 2:
             raise ValueError("--rotate needs at least 2 workdays. With 1 every test runs each time.")
         from lesstests.suite.daily import DailyPick
+        from lesstests.suite.daily_plan import DailyPlan
 
         pick = args.pick or args.kept.parent
         if not args.pick and args.kept.resolve() == (args.run / "checked/repaired.txt").resolve():
             pick = args.run / "pick"
         plan = DailyPick(args.run, RepairCommand.ids(args.kept), pick)
         plan.save(args.out, args.rotate)
+        if always := DailyPlan.always(plan.sources):
+            print(always)
         if not plan.dropped:
             print("This plan leaves out no tests. Run the full suite until it changes.")
             return

@@ -380,6 +380,7 @@ async function main() {
       if (helpers) writePrivate(output, helpers.add(output));
       if (direct) await finish(process.env.LESSTESTS_EXCHANGES);
       await finish(output);
+      if (failed) console.error("Some tests failed, but the recording is complete and lesstests join can read it.");
     }
     process.exitCode = status || Number(failed);
   } catch (error) {

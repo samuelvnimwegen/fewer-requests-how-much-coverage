@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import numpy as np
 from scipy.optimize import Bounds, milp
@@ -403,7 +404,11 @@ class PickExplanation:
             ValueError: If the test id is missing or ambiguous.
         """
         recording = self.picker.recording
-        matches = [query] if query in recording.tests else [test for test in recording.tests if query in test]
+        matches = (
+            [query]
+            if query in recording.tests
+            else [test for test in recording.tests if query in test or query in unquote(test)]
+        )
         if not matches:
             raise ValueError("No test matches that id.")
         if len(matches) > 1:
