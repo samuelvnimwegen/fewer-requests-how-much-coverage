@@ -69,21 +69,27 @@ class DailyJvm:
     def _check(self, marks: Path) -> int:
         outcomes: dict[str, set[str]] = {}
         changed = set()
-        edited = None
+        edited = dict[str, str]()
         if marks.is_file():
             for row in LogStatus.rows(marks):
                 if "error" in row:
                     raise ValueError(row["error"])
                 if "changed" in row:
-                    edited = row["changed"].removeprefix(JvmFiles.PREFIX)
+                    folder, _, file = row["changed"].removeprefix(JvmFiles.PREFIX).partition("//")
+                    edited[folder] = file
                     continue
                 test = row["test"]
                 outcomes.setdefault(test, set()).add(row["outcome"])
                 if not row.get("source") or row["source"] != self.plan.sources.get(test):
                     changed.add(test)
-        if edited:
-            print(f"All tests run, since {edited} changed.")
-            changed.update(outcomes)
+        for folder, file in edited.items():
+            reason = f"{file.replace('//', '/')} changed" if file else "the plan does not hold this folder"
+            print(f"All tests in {folder or 'the test folder'} run, since {reason}.")
+            if any(module.written(file) for module in JvmFiles.modules([JvmFiles.PREFIX + folder], Path.cwd())):
+                print(
+                    f"The build itself writes {file}. If it changes in every build, for example by the build time, "
+                    "no test can stay out. Give it a fixed value in test builds and make the plan again."
+                )
         # JUnit can discover the same test several times before execution.
         omitted = {test for test, results in outcomes.items() if results == {"omitted"}}
         ran = sum(bool({"passed", "failed"} & results) for results in outcomes.values())

@@ -3,11 +3,13 @@
 import hashlib
 import os
 import re
+import zipfile
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 
 class JvmFiles:
-    """The files of one test class folder, as SuiteFiles in SuiteMark.java sees them."""
+    """The files of the tests in one module, as SuiteFiles in SuiteMark.java sees them."""
 
     PREFIX = "jvm/"
     _test = re.compile(
@@ -15,16 +17,50 @@ class JvmFiles:
         rb"|params/ParameterizedTest))|testng/annotations/Test);"
     )
     _name = re.compile(rb"[\w/.$\x80-\xff]+")
+    _library = re.compile(rb"org/(junit|testng)/|io/restassured/")
+    _test_jar = re.compile(r"-(tests?|test-fixtures)\.jar$")
+    # Each build writes a new date to these files of a jar.
+    _dated = re.compile(r"META-INF/(MANIFEST\.MF|maven/.*)")
     _builds = ("pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+
     _settings = re.compile(
         r"(.*/)?(pom\.xml|(?!lesstests)[^/]*\.gradle(\.kts)?|gradle(-wrapper)?\.properties|[^/]*\.versions\.toml"
         r"|(buildSrc|build-logic|\.mvn)/.*)"
     )
     _skipped = re.compile(r"\.(?!mvn$).*|node_modules")
 
-    def __init__(self, root: Path) -> None:
-        """Start from the folder with the compiled test classes."""
-        self.root = root
+    def __init__(self, project: Path, label: str) -> None:
+        """Start from the folder with the compiled test classes, named from the project folder."""
+        self.project, self.root = project, project / label
+        self.prefix = f"{self.PREFIX}{label}//"
+
+    @classmethod
+    def _module(cls, folder: Path) -> bool:
+        return any((folder / name).is_file() for name in cls._builds)
+
+    @classmethod
+    def modules(cls, opened: Iterable[str], folder: Path) -> list["JvmFiles"]:
+        """Find the modules of a plan from any folder of the project.
+
+        Returns:
+            One object for each folder with compiled tests that the plan holds.
+        """
+        top = folder
+        for place in (folder, *folder.parents):
+            if cls._module(place):
+                top = place
+            if (place / ".git").exists():
+                break
+        labels = {name.removeprefix(cls.PREFIX).partition("//")[0] for name in opened if name.startswith(cls.PREFIX)}
+        return [cls(top, label) for label in sorted(labels)]
+
+    def find(self, name: str) -> Path | None:
+        """Find a compiled test class or a resource.
+
+        Returns:
+            The file in this module, if any.
+        """
+        return next((path for root in self._roots() if (path := root / name).is_file()), None)
 
     @staticmethod
     def _family(name: str) -> str:
@@ -61,28 +97,52 @@ class JvmFiles:
             The folders of this test set.
         """
         classes = self.root.parent.parent
-        if classes.name != "classes":
+        if classes.name != "classes" or not classes.is_dir():
             return [self.root]
         roots = [folder / self.root.name for folder in sorted(classes.iterdir())]
         return [folder for folder in [*roots, classes.with_name("resources") / self.root.name] if folder.is_dir()]
 
     @classmethod
-    def _module(cls, folder: Path) -> bool:
-        return any((folder / name).is_file() for name in cls._builds)
+    def _files(cls, path: Path) -> Iterator[tuple[str, bytes]]:
+        """Read a folder or a jar.
 
-    def _project(self) -> Path:
-        """Find the outermost folder with a build file, but stay inside the repository.
+        Yields:
+            The name and the content of each file.
+        """
+        if path.is_file():
+            with zipfile.ZipFile(path) as jar:
+                yield from ((name, jar.read(name)) for name in jar.namelist() if not name.endswith("/"))
+        for folder, _, names in os.walk(path, followlinks=True):
+            yield from (
+                (file.relative_to(path).as_posix(), file.read_bytes()) for file in map(Path(folder).joinpath, names)
+            )
+
+    def written(self, name: str) -> bool:
+        """Tell a resource that the build made or filtered from one that it only copied.
 
         Returns:
-            That folder, or the folder with the test classes without a build file.
+            True if no resource folder of the module holds the same file.
         """
-        top = self.root
-        for place in (self.root, *self.root.parents):
-            if self._module(place):
-                top = place
-            if (place / ".git").exists():
-                break
-        return top
+        copy = self.find(name)
+        if not copy or copy.suffix == ".class":
+            return False
+        module = next((folder for folder in copy.parents if self._module(folder)), copy.parent)
+        same = (
+            path.is_file() and path.read_bytes() == copy.read_bytes() for path in module.glob(f"src/*/resources/{name}")
+        )
+        return not any(same)
+
+    def edited(self, recorded: dict[str, str]) -> set[str]:
+        """Compare this module with the plan. The daily run also checks jars outside the project.
+
+        Returns:
+            The files that differ now.
+        """
+        before = {name: digest for name, digest in recorded.items() if name.startswith(self.prefix)}
+        parts = {name.removeprefix(self.prefix).rpartition("//")[0] for name in before} - {""}
+        outside = {part for part in parts if "/" not in part and not (self.project / part).exists()}
+        before = {n: d for n, d in before.items() if n.removeprefix(self.prefix).rpartition("//")[0] not in outside}
+        return {name for name, _ in before.items() ^ self.opened(sorted(parts - outside)).items()}
 
     def settings(self) -> dict[str, str]:
         """Hash every build file of the project. A parent or another module can set a version or a property.
@@ -90,8 +150,8 @@ class JvmFiles:
         Returns:
             The hash of each file.
         """
-        top, found = self._project(), dict[str, str]()
-        for place, folders, names in os.walk(top):
+        found = dict[str, str]()
+        for place, folders, names in os.walk(self.project):
             output = {"target", "build", "out"} if self._module(Path(place)) else set[str]()
             folders[:] = [
                 name
@@ -99,30 +159,39 @@ class JvmFiles:
                 if not self._skipped.fullmatch(name) and (name not in output or self._module(Path(place, name)))
             ]
             for path in (Path(place, name) for name in names):
-                name = path.relative_to(top).as_posix()
+                name = path.relative_to(self.project).as_posix()
                 if self._settings.fullmatch(name) and path.is_file():
-                    found[f"{self.PREFIX}build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    found[f"build file {name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
         return found
 
-    def opened(self) -> dict[str, str]:
-        """Hash the build files and all test files but the test classes that no other class names.
+    def opened(self, others: Iterable[str] = ()) -> dict[str, str]:
+        """Hash all files but the test classes. A test class that another class names counts as well.
 
         Returns:
-            The hash of each file.
+            The hash of each file, also of those that this module uses from the other folders and jars.
         """
         found: dict[str, str] = {}
         classes: dict[str, bytes] = {}
-        for root in self._roots():
-            for folder, _, names in os.walk(root, followlinks=True):
-                for path in (Path(folder, name) for name in names):
-                    data, name = path.read_bytes(), path.relative_to(root).as_posix()
-                    digest = hashlib.sha256(data).hexdigest()
-                    found[name] = (
-                        hashlib.sha256((found[name] + digest).encode()).hexdigest() if name in found else digest
-                    )
-                    if name.endswith(".class"):
-                        classes[name] = classes.get(name, b"") + data
-        tests = {self._family(name).encode() for name, data in classes.items() if self._test.search(data)}
+        places = [("", root) for root in self._roots()] + [(f"{name}//", self.project / name) for name in others]
+        for prefix, place in places:
+            files = {
+                prefix + name: data
+                for name, data in self._files(place)
+                if not prefix or not self._dated.fullmatch(name)
+            }
+            texts = {name: data for name, data in files.items() if name.endswith(".class")}
+            last = place.name
+            tests = self._test_jar.search(last) if last.endswith(".jar") else "test" in last.lower()
+            if prefix and not tests and not any(map(self._library.search, texts.values())):
+                continue
+            for name, data in files.items():
+                digest = hashlib.sha256(data).hexdigest()
+                found[name] = hashlib.sha256((found[name] + digest).encode()).hexdigest() if name in found else digest
+            for name, data in texts.items():
+                classes[name] = classes.get(name, b"") + data
+        found |= self.settings()
+        tests = {self._family(name) for name, data in classes.items() if self._test.search(data)}
+        names = {test.rpartition("//")[2].encode() for test in tests}
         used = set[bytes]()
         for name, data in classes.items():
             # A suite only lists its test classes.
@@ -130,10 +199,12 @@ class JvmFiles:
                 continue
             for word in {match.replace(b".", b"/") for match in self._name.findall(data)}:
                 # The length of a name or an L can stand right before it.
-                others = {re.sub(rb"\$[^/]*$", b"", word[i:]) for i in range(min(3, len(word)))}
-                used |= (others & tests) - {self._family(name).encode()}
-        return self.settings() | {
-            self.PREFIX + name: digest
+                words = {re.sub(rb"\$[^/]*$", b"", word[i:]) for i in range(min(3, len(word)))}
+                used |= (words & names) - {self._family(name).rpartition("//")[2].encode()}
+        return {self.prefix: hashlib.sha256(b"").hexdigest()} | {
+            self.prefix + name: digest
             for name, digest in found.items()
-            if not name.endswith(".class") or self._family(name).encode() not in tests - used
+            if not name.endswith(".class")
+            or (test := self._family(name)) not in tests
+            or test.rpartition("//")[2].encode() in used
         }
