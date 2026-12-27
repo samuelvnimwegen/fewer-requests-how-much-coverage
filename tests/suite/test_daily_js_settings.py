@@ -156,6 +156,64 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             {"test/api.test.js": 'require("node:module").createRequire(__filename)("../support/fake");'},
             "support/fake.js",
         ),
+        ("jest", {"test/api.test.js": 'fs.readFileSync("fixtures/pets.json");'}, "fixtures/pets.json"),
+        ("mocha", {"test/api.test.js": 'read(path.join(__dirname, "../fixtures/pets.sql"));'}, "fixtures/pets.sql"),
+        (
+            "vitest",
+            {
+                "test/api.test.js": 'import * as path from "node:path";\n'
+                'read(path.join(import.meta.dirname, "..", "fixtures", "pets.txt"));'
+            },
+            "fixtures/pets.txt",
+        ),
+        (
+            "jest",
+            {
+                "test/api.test.js": 'require("./load");',
+                "test/load.js": "const { join } = require('path');\nread(join('fixtures', 'pets.json'));",
+            },
+            "fixtures/pets.json",
+        ),
+        ("jest", {}, "babel.config.js"),
+        ("jest", {}, ".babelrc"),
+        ("jest", {"babel.config.json": '{"plugins": ["./babel/values.js"]}'}, "babel/values.js"),
+        ("jest", {"package.json": '{"babel": {"plugins": ["./babel/values.js"]}}'}, "babel/values.js"),
+        ("mocha", {}, ".babelrc.json"),
+        ("vitest", {}, ".env.test"),
+        ("vitest", {"test/api.test.js": 'toMatchFileSnapshot("../golden/pets.html");'}, "golden/pets.html"),
+        (
+            "vitest",
+            {"test/api.test.js": 'readFileSync(new URL("../golden/pets.sql", import.meta.url));'},
+            "golden/pets.sql",
+        ),
+        (
+            "vitest",
+            {
+                VITEST: 'import path from "node:path";\nexport default { resolve: { alias: '
+                '{ "@kit": path.resolve(import.meta.dirname, "support") } } };',
+                "test/api.test.js": 'import { one } from "@kit/values.js";',
+            },
+            "support/values.js",
+        ),
+        (
+            "vitest",
+            {
+                VITEST: "export default { resolve: { alias: "
+                '[{ find: "@kit", replacement: fileURLToPath(new URL("./support", import.meta.url)) }] } };',
+                "test/api.test.js": 'import { one } from "@kit/values.js";',
+            },
+            "support/values.js",
+        ),
+        (
+            "vitest",
+            {
+                "package.json": '{"main": "server.js", "imports": {"#kit/*": {"default": "./support/*"}}}',
+                "test/api.test.js": 'import { one } from "#kit/values.js";',
+            },
+            "support/values.js",
+        ),
+        ("vitest", {VITEST: 'export default { test: { root: "./src" } };'}, "src/__mocks__/cookie.js"),
+        ("jest", {JEST: 'module.exports = { roots: ["<rootDir>/src"] };'}, "src/__mocks__/cookie.js"),
     ],
 )
 def test_a_change_of_a_file_that_the_tests_load_counts(runner: str, files: dict[str, str], name: str) -> None:
@@ -167,6 +225,30 @@ def test_a_change_of_a_file_that_the_tests_load_counts(runner: str, files: dict[
     assert project.edited() == ""
     project.write({name: "new"})
     assert project.edited() == name
+
+
+def test_the_recording_names_an_import_that_keeps_a_test_in(capfd: pytest.CaptureFixture[str]) -> None:
+    """Requirement: a reader learns which import turns the plan off."""
+    Project("jest", {"test/api.test.js": 'require("#fix/values");'}).plan()
+    assert "test/api.test.js, since lesstests cannot follow this in it: #fix/values" in capfd.readouterr().err
+
+
+def test_a_mere_word_or_a_start_file_is_no_data() -> None:
+    """Requirement: test data such as the word package.json does not tie the plan to the file with that name."""
+    text = 'const app = "../bin/www";\nawait write(join(folder, "package.json"));\nread("names.txt");'
+    project = Project("jest", {"test/api.test.js": text, "bin/www": "old", "names.txt": "old"})
+    assert not {"package.json", "bin/www"} & project.plan().keys()
+    project.write({"names.txt": "new"})
+    assert project.edited() == "names.txt"
+
+
+def test_a_new_file_that_replaces_a_folder_counts() -> None:
+    """Requirement: Node takes lib.js before lib/index.js, so a new lib.js brings every test back."""
+    project = Project("jest", {"test/api.test.js": 'require("./lib");', "test/lib/index.js": "old"})
+    project.plan()
+    assert project.edited() == ""
+    project.write({"test/lib.js": "new"})
+    assert project.edited() == "test/lib.js"
 
 
 @pytest.mark.parametrize("place", ["support", "../outside"])
@@ -235,3 +317,22 @@ def test_a_plan_of_an_older_lesstests_leaves_out_nothing(capsys: pytest.CaptureF
         main(["daily", "--check", "daily.json"])
     assert stop.value.code == 1
     assert "this plan comes from an older lesstests" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("test", ["test_api.py::test_{}", "com.shop.Api#{}", "playwright#a.js/{}"])
+def test_only_a_javascript_plan_can_be_older(test: str) -> None:
+    """Requirement: a plan of another runner never asks for a new plan because of the JavaScript rule."""
+    kept, copy = test.format("kept"), test.format("copy")
+    plan = {"version": 1, "recorded": 1, "sources": {kept: "a" * 64, copy: "a" * 64}, "dropped": {copy: [kept]}}
+    Path("daily.json").write_text(DailyPlan.encode(plan))
+    assert OpenedFiles.rule not in DailyPlan(Path("daily.json")).edited(Path.cwd())
+
+
+def test_settings_with_many_brackets_stay_fast() -> None:
+    """Requirement: no text of 200 kB makes the search for paths slow."""
+    head = "const path = require('path');\n"
+    for text in ("path.join(" * 20_000, "(a(b(c)" * 30_000, "path.join(__dirname, f(g(h(1))), 'a')," * 5_000):
+        project = Project("jest", {JEST: head + text})
+        started = time.perf_counter()
+        project.plan()
+        assert time.perf_counter() - started < 10
