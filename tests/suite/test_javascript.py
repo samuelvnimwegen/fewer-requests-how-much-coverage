@@ -828,6 +828,71 @@ test.after(() => { throw Error("cleanup failed"); });
     assert CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path)([row.test]) == {row.test}
 
 
+OPEN_CONNECTION = """
+const { test, describe, it, after } = require("node:test");
+const { appendFileSync } = require("node:fs");
+const server = require("node:net").createServer().listen(0);
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+after(async () => { await wait(200); appendFileSync("ran", "slow "); });
+describe("closes", () => {
+  after(() => server.close());
+  it("one", () => {});
+});
+test("open", () => { %s });
+after(() => { appendFileSync("ran", "late "); %s });
+"""
+
+
+@pytest.mark.parametrize(
+    ("test", "hook", "red"),
+    [("", "", False), ('throw Error("test")', "", True), ("", 'throw Error("hook")', True)],
+    ids=["green", "test fails", "hook fails"],
+)
+def test_node_part_ends_with_an_open_connection(node: str, tmp_path: Path, test: str, hook: str, red: bool) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text(OPEN_CONNECTION % (test, hook))
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path, timeout=20)
+    assert runner(["node#api.cjs/open@1"]) == ({"node#api.cjs/open@1"} if red else set())
+    assert (tmp_path / "ran").read_text() == "slow late "
+    pick = next(tmp_path.glob("attempts/**/tests.txt"))
+    assert subprocess.run([*command, "--file", pick, "--", "api.cjs"], cwd=tmp_path, timeout=20).returncode == red
+
+
+def test_node_part_keeps_all_output_when_it_leaves_an_open_connection(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    text = 'after(() => { process.stdout.write("x".repeat(3e6) + "END"); process.stderr.write("y".repeat(3e6)); });'
+    (tmp_path / "api.cjs").write_text(OPEN_CONNECTION % ("", "") + text)
+    # The reader is late, so the pipe is full when Node wants to leave.
+    run = shlex.join(command) + " --file {file} --report {report} -- api.cjs 2>&1 | (sleep 3; cat) > output"
+    runner = CommandRunner(run, tmp_path / "attempts", JUnitIds(), cwd=tmp_path, timeout=20)
+    assert runner(["node#api.cjs/open@1"]) == set()
+    output = (tmp_path / "output").read_bytes()
+    assert output.count(b"x") >= 3_000_000 and b"END" in output and output.count(b"y") >= 3_000_000
+
+
+def test_node_part_of_a_broken_file_ends_with_an_open_connection(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text(OPEN_CONNECTION % ("", "") + 'throw Error("broken file");')
+    (tmp_path / "pick").write_text("node#api.cjs/open@1")
+    run = [*command, "--file", "pick", "--report", "report.xml", "--", "api.cjs"]
+    assert subprocess.run(run, cwd=tmp_path, timeout=20).returncode == 1
+    assert not (tmp_path / "report.xml").exists()
+
+
+def test_node_full_suite_still_waits_for_an_open_connection(node: str, tmp_path: Path) -> None:
+    command = _node_test(node)
+    (tmp_path / "api.cjs").write_text("""
+const test = require("node:test");
+const { writeFileSync } = require("node:fs");
+const server = require("node:net").createServer().listen(0);
+test("passed", () => {});
+setTimeout(() => server.close(() => writeFileSync("closed", "")), 2500);
+""")
+    subprocess.run([*command, "--marks", "marks", "--", "api.cjs"], cwd=tmp_path, check=True, timeout=20)
+    assert (tmp_path / "closed").exists()
+
+
 def test_node_failed_suite_setup_fails_only_its_own_tests(node: str, tmp_path: Path) -> None:
     command = _node_test(node)
     (tmp_path / "api.cjs").write_text("""
