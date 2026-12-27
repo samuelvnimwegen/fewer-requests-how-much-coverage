@@ -8,6 +8,7 @@ import pytest
 
 from lesstests.suite.daily_plan import DailyPlan
 from lesstests.suite.plugin.lesstests_marks import OpenedFiles
+from lesstests.suite.rotation import Rotation
 from lesstests.suite.watch import Watch
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
@@ -94,7 +95,7 @@ class DailySuite:
         )
         (root / "daily.json").write_text(self.plan(self.copy))
 
-    def plan(self, *dropped: str) -> str:
+    def plan(self, *dropped: str, **more: object) -> str:
         """Leave out tests that `owner` covers.
 
         Returns:
@@ -107,7 +108,7 @@ class DailySuite:
         opened = {"helper.js": OpenedFiles.digest(self.root, "helper.js")}
         covers = {test: [self.owner] for test in dropped}
         plan = {"version": 1, "recorded": 1, "sources": sources, "opened": opened, "dropped": covers}
-        return DailyPlan.encode(plan)
+        return DailyPlan.encode(plan | more)
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
         """Start the daily run.
@@ -170,6 +171,31 @@ def test_a_file_can_have_all_its_tests_left_out(suite: DailySuite) -> None:
     result = suite.run()
     assert result.returncode == 0, result.stderr
     assert "1 ran, 2 left out" in result.stdout
+
+
+@pytest.mark.parametrize("turn", ["copy", "own"])
+def test_only_the_test_whose_turn_it_is_comes_back(
+    suite: DailySuite, monkeypatch: pytest.MonkeyPatch, turn: str
+) -> None:
+    """Requirement: Taking turns also works for a test that a test in another file covers."""
+    (suite.root / "daily.json").write_text(suite.plan(suite.copy, suite.own, version=2, rotate=3))
+    for day in range(1, 29):
+        monkeypatch.setenv(Rotation.VARIABLE, f"2026-06-{day:02}")
+        due = [test for test in (suite.copy, suite.own) if Rotation(3).due(test)]
+        if due == [getattr(suite, turn)]:
+            break
+    else:
+        pytest.fail("With 3 workdays these ids share every turn. Change a title.")
+    result = suite.run()
+    assert result.returncode == 0, result.stderr
+    assert "2 ran, 1 left out, 0 new or changed" in result.stdout
+    assert "1 of these ran because it was their turn" in result.stdout
+
+    # The returned test really ran, and the other one still leans on the covering test.
+    assert suite.run(**{turn: "failed"}).returncode == 1
+    left = {"copy": "own", "own": "copy"}[turn]
+    assert suite.run(**{left: "failed"}).returncode == 0
+    assert f"{suite.owner} failed" in suite.run(owner="failed").stderr
 
 
 def test_a_jest_file_without_marks_still_fails(tmp_path: Path) -> None:
