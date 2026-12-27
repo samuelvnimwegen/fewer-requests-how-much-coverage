@@ -580,6 +580,8 @@ class AutoCommand:
 
     name = "auto"
     help = "record and reduce an API suite in one command, with optional repair"
+    # Options that only reduce has.
+    _later = ("--budgets", "--keep", "--looks")
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Declare the proxy, runner and reduction options."""
@@ -602,15 +604,24 @@ class AutoCommand:
         parser.add_argument("--scope", help="regular expression that names the server a test uses during repair")
         parser.add_argument("--before", help="shell command to reset the API before each run")
         ReduceCommand.add_pick_options(parser)
+        for option in self._later:
+            parser.add_argument(option, nargs="*", help=argparse.SUPPRESS)
         parser.add_argument("suite", nargs=argparse.REMAINDER, help="-- python -m pytest tests")
 
     def run(self, args: argparse.Namespace) -> None:
         """Run the suite once and check the pick on request.
 
         Raises:
-            ValueError: If in process recording is combined with proxy options.
+            ValueError: If in process recording is combined with proxy options or an option belongs to reduce.
             SystemExit: On interruption, a failed command or an unusable recording.
         """
+        for option in self._later:
+            if getattr(args, option[2:]) is not None:
+                recording = shlex.quote(str(args.out / "suite.jsonl"))
+                raise ValueError(
+                    f"{self.name} has no {option}. Use --budget for one pick, or run {self.name} without it and then "
+                    f"lesstests reduce --recording {recording} --out pick {option} ..."
+                )
         from lesstests.repair.study import Scope
         from lesstests.suite.auto import AutoRun
         from lesstests.suite.runners import WRAPPERS, suite_for
