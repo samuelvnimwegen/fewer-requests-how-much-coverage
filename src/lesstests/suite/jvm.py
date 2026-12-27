@@ -199,6 +199,19 @@ class MavenAgent:
             if used := next((name for name in self._options if name in text), None):
                 raise ValueError(f"Leave out -D{used}{place}. The recording needs it to load the test agent.")
 
+    @staticmethod
+    def _warn_replaced(poms: dict[Path, str]) -> None:
+        """Name the poms with an `argLine` in a plugin, since Maven then ignores ours on the command line."""
+        # The command line does win from a property, and reaches `${argLine}`. For `@{argLine}` Surefire reads the pom.
+        texts = {pom: re.sub(r"(?s)<properties>.*?</properties>", "", text) for pom, text in poms.items()}
+        own = re.compile(r"<argLine>(?![^<]*\$\{argLine\})")
+        if named := ", ".join(sorted(os.path.relpath(pom) for pom, text in texts.items() if own.search(text))):
+            print(
+                f"Warning: A plugin in {named} sets its own argLine, so the test agent may be missing there. "
+                "The recording then has no requests of those tests.",
+                file=sys.stderr,
+            )
+
     def _values(self) -> dict[str, str] | None:
         """Put the agent after the options that the pom gives the test JVM.
 
@@ -210,6 +223,7 @@ class MavenAgent:
         """
         poms = self._poms()
         if any("<debugForkedProcess>" in text for text in poms.values()):
+            self._warn_replaced(poms)
             return None
         values: dict[str, str] = dict.fromkeys(self._options, self._agent)
         for name in self._options:
