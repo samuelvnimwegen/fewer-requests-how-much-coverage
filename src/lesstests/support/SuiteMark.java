@@ -192,6 +192,8 @@ final class SuiteMark {
     String row = "data";
     // The rows inside a method and their ends. A build tool can run one of them again.
     StringBuilder rows;
+    // A build tool can run a failed test again in a new run of the framework.
+    int attempt;
     private String openRow;
     long start = now();
     long end;
@@ -238,6 +240,7 @@ final class SuiteMark {
         String digest = capture && !unsuccessful.contains(test) && !SuiteFiles.edited(test) ? source(test) : "";
         String extra = digest.isEmpty() ? "" : ",\"source\":\"" + digest + "\"" + SuiteFiles.first(test);
         if (rows != null) extra += ",\"rows\":[" + rows + "]";
+        if (attempt > 0) extra += ",\"attempt\":" + attempt;
         String line = "{\"test\":" + text(test) + ",\"start_ns\":" + start + ",\"end_ns\":" + end
                 + ",\"row\":\"" + row + "\",\"outcome\":\"" + outcome + "\"" + extra + "}\n";
         append(Path.of(path), line);

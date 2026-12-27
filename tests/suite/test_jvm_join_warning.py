@@ -105,6 +105,28 @@ def test_join_distinguishes_retries_from_other_rows_of_the_same_method(
     assert head["unowned"] == 2
 
 
+def test_a_pick_does_not_trust_a_request_of_a_failed_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: only the failed attempt of the first test reached /orders, so the pick needs the second test."""
+    monkeypatch.chdir(tmp_path)
+    rows = [("T#flaky", "failed", 0), ("T#stable", "passed", 0), ("T#flaky", "passed", 1), ("T#flaky", "passed", 1)]
+    # Another fork can run the same test once more and starts its count again.
+    rows.append(("T#flaky", "passed", 0))
+    with Path("marks.jsonl").open("w") as marks, Path("exchanges.jsonl").open("w") as calls:
+        for i, (name, outcome, attempt) in enumerate(rows):
+            mark = {"test": name, "row": "data", "start_ns": i * 10, "end_ns": i * 10 + 5, "outcome": outcome}
+            print(json.dumps(mark | ({"attempt": attempt} if attempt else {})), file=marks)
+            for j, target in enumerate(["/orders"] * (i < 2) + ["/pets"] * (name == "T#flaky")):
+                call = {"ns": i * 10 + 1 + j, "method": "GET", "target": target, "status": 200, "answer_body": ""}
+                print(json.dumps(call), file=calls)
+    cli.main(["join", "--run", "."])
+    cli.main(["reduce", "--recording", "suite.jsonl", "--out", "pick"])
+    assert Path("pick/cover.txt").read_text().split() == ["T#flaky", "T#stable"]
+    assert "3 from earlier attempts" in capsys.readouterr().out
+    assert SuiteJoin.read(Path("marks.jsonl")).again == ["T#flaky"]
+
+
 def test_old_jvm_marks_warn_once_and_keep_all_rows(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "lesstests.jar").touch()
     (tmp_path / "build.status").write_text("0")
