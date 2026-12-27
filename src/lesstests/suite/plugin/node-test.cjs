@@ -4,6 +4,7 @@ const { pathToFileURL } = require("node:url");
 const { AsyncLocalStorage } = require("node:async_hooks");
 const path = require("node:path");
 const Marks = require("./marks.cjs");
+const later = setTimeout;
 
 if (!registerHooks) throw Error("Use Node 22.18 or newer for node:test");
 const file = process.argv[2];
@@ -91,12 +92,23 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
   marks.enter(root);
   let cleanupFailed = false;
   const reported = new Set();
+
+  // A part can leave out the hook that closes a connection, and then Node waits forever. This timer keeps
+  // nothing alive, so it only fires in that case.
+  const leave = () => marks.pick && later(() => {
+    if (complete) return;
+    if (!invalid && (stack.length > 1 || root.children.length)) return leave();
+    try { finish(); } catch (error) { console.error(error); }
+    process.stdout.write("", () => process.stderr.write("", () => process.exit()));
+  }, 1000).unref();
+
   // A file hook can fail without a matching test:complete.
   stream.on("test:fail", data => {
     if (data.todo !== undefined || reported.has(data.details.error)) return;
     cleanupFailed = true;
     process.exitCode = 1;
     console.error(data.name, data.details.error);
+    leave();
   });
   stream.on("test:dequeue", data => {
     const item = stack.at(-1).children.shift();
@@ -133,19 +145,23 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
       marks.end(item, skipped ? "skipped" : failed ? "failed" : "passed");
     }
   });
-  stream.on("end", () => {
+  function finish() {
     if (invalid || stack.length !== 1 || root.children.length) throw invalid || Error("Incomplete node:test run");
     marks.leave(root, cleanupFailed);
     marks.write();
     complete = true;
-  });
+  }
+  stream.on("end", () => complete || finish());
   stream.resume();
   // A file can await test() at the top level. Load it before Node defers execution until all files load.
   try {
     if (!marks.pick || selected.has(root.id)) await import(pathToFileURL(file));
+    // The last hook of the file runs after its tests and other hooks.
+    if (marks.pick) test.after(leave);
   } catch (error) {
     invalid = error;
     console.error(error);
     process.exitCode = 2;
+    leave();
   }
 } });
