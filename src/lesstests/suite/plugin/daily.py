@@ -34,7 +34,7 @@ class Daily:
         """Use only witnesses that survived other collection filters."""
         edited = self.plan.edited(config.rootpath)
         if edited:
-            print(f"All tests run, since the recorded suite read {edited[0]} and it changed.")
+            print(self.plan.brought_back(edited, len(items), "run"))
         current = {} if edited else sources(items)
         same = {test for test, digest in current.items() if digest and digest == self.plan.sources.get(test)}
         self.changed = sum(item.nodeid not in same for item in items)
