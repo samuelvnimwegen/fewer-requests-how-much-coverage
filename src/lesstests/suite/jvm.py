@@ -156,35 +156,83 @@ class MavenAgent:
     The debug options come on top of both.
     """
 
-    _options = ("-Dmaven.surefire.debug", "-Dmaven.failsafe.debug")
+    _options = ("maven.surefire.debug", "maven.failsafe.debug")
 
     def __init__(self, jar: Path) -> None:
         """Quote the path, since Maven splits the value at each space."""
         self._agent = f'-javaagent:"{jar}"'
 
     @staticmethod
-    def _debugs() -> bool:
-        """Look for a pom that sets the debug option, since Maven then ignores the command line.
+    def _poms() -> dict[Path, str]:
+        """Read the poms of the project with their modules and local parents, without comments.
 
         Returns:
-            True if a pom here or one folder down sets it.
+            The text per file.
         """
-        poms = [path for path in (Path("pom.xml"), *Path().glob("*/pom.xml")) if path.is_file()]
-        return any("<debugForkedProcess>" in path.read_text("utf-8", errors="replace") for path in poms)
+        found: dict[Path, str] = {}
+        left = [Path("pom.xml"), *Path().glob("*/pom.xml")]
+        while left:
+            path = left.pop()
+            pom = (path / "pom.xml" if path.is_dir() else path).resolve()
+            if pom in found or not pom.is_file():
+                continue
+            found[pom] = text = re.sub(r"(?s)<!--.*?-->", "", pom.read_text("utf-8", errors="replace"))
+            named = re.findall(r"<(?:module|subproject|relativePath)>\s*([^<]+?)\s*<", text)
+            if "<parent>" in text and "<relativePath" not in text:
+                named.append("../pom.xml")
+            left += [pom.parent / name for name in named]
+        return found
+
+    def _refuse_own(self, command: list[str]) -> None:
+        """Stop when Maven gets one of the options from the user.
+
+        Raises:
+            ValueError: If the command, the environment or a Maven file has the option.
+        """
+        root = next((path for path in (Path.cwd(), *Path.cwd().parents) if (path / ".mvn").is_dir()), Path.cwd())
+        places = {"": " ".join(command)} | {f" in {name}": os.getenv(name, "") for name in ("MAVEN_ARGS", "MAVEN_OPTS")}
+        for name in (".mvn/maven.config", ".mvn/jvm.config"):
+            if (root / name).is_file():
+                places[f" in {name}"] = (root / name).read_text("utf-8", errors="replace")
+        for place, text in places.items():
+            if used := next((name for name in self._options if name in text), None):
+                raise ValueError(f"Leave out -D{used}{place}. The recording needs it to load the test agent.")
+
+    def _values(self) -> dict[str, str] | None:
+        """Put the agent after the options that the pom gives the test JVM.
+
+        Returns:
+            The value per option, or None if the poms do not show what Maven will use.
+
+        Raises:
+            ValueError: If the value is no JVM option, such as true, which makes the tests wait for a debugger.
+        """
+        poms = self._poms()
+        if any("<debugForkedProcess>" in text for text in poms.values()):
+            return None
+        values: dict[str, str] = dict.fromkeys(self._options, self._agent)
+        for name in self._options:
+            pattern = rf"<{re.escape(name)}>([^<]*)<"
+            if not (given := [value for text in poms.values() for value in re.findall(pattern, text)]):
+                continue
+            # A value in a profile or in one module does not count for every run.
+            own = re.sub(r"(?s)<profiles>.*?</profiles>", "", poms.get(Path("pom.xml").resolve(), ""))
+            if len(given) > 1 or re.findall(pattern, own) != given or re.search(r"[$&]", given[0]):
+                return None
+            if (value := " ".join(given[0].split())) and not value.startswith("-"):
+                raise ValueError(f"Leave out {name} in pom.xml. The recording needs it to load the test agent.")
+            values[name] = f"{value} {self._agent}".strip()
+        return values
 
     def add(self, command: list[str]) -> list[str]:
         """Add the agent and keep the other options.
 
         Returns:
             The Maven command.
-
-        Raises:
-            ValueError: If the command has a debug option of its own.
         """
-        if used := next((name for name in self._options if any(name[2:] in arg for arg in command)), None):
-            raise ValueError(f"Leave out {used}. The recording needs it to load the test agent.")
-        if not self._debugs():
-            return [*command, *(f"{name}={self._agent}" for name in self._options)]
+        self._refuse_own(command)
+        if values := self._values():
+            return [*command, *(f"-D{name}={value}" for name, value in values.items())]
         merged = [f"{arg} {self._agent}" if arg.startswith("-DargLine=") else arg for arg in command]
         return merged if merged != command else [*command, f"-DargLine={self._agent}"]
 
