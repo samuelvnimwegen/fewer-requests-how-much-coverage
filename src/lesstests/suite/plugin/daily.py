@@ -21,9 +21,10 @@ class Daily:
         """
         try:
             self.plan = DailyPlan(path)
+            self.rotation = self.plan.rotate()
         except (OSError, ValueError) as error:
             raise pytest.UsageError(f"Cannot read daily plan {path}: {error}") from error
-        self.left = self.changed = 0
+        self.left = self.changed = self.turns = 0
         self.ran: set[str] = set()
         self.required: set[str] = set()
         self.passed: dict[str, set[str]] = {}
@@ -49,6 +50,7 @@ class Daily:
             else:
                 remaining.append(item)
         self.left = len(omitted)
+        self.turns = sum(test in same and same.issuperset(owners) for test, owners in self.plan.due.items())
         if omitted:
             config.hook.pytest_deselected(items=omitted)
             items[:] = remaining
@@ -77,3 +79,5 @@ class Daily:
             f"lesstests: {len(self.ran)} ran, {self.left} left out, {self.changed} new or changed, "
             f"recording {age // 86400}d {age // 3600 % 24}h old"
         )
+        if self.rotation:
+            terminalreporter.write_line(self.rotation.summary(self.turns))

@@ -9,6 +9,7 @@ from urllib.parse import unquote
 
 from .jvm_files import JvmFiles
 from .plugin.lesstests_marks import OpenedFiles, PytestSources
+from .rotation import Rotation
 
 
 class DailyPlan:
@@ -44,9 +45,12 @@ class DailyPlan:
             self.sources: dict[str, str | None] = plan["sources"]
             self.dropped: dict[str, list[str]] = plan["dropped"]
             self.opened: dict[str, str] = plan.get("opened", {})
+            self.workdays: int | None = plan.get("rotate")
             if (
                 type(plan["version"]) is not int
-                or plan["version"] != 1
+                # Older versions do not know the field and would leave out more. They refuse version 2.
+                or plan["version"] != (2 if "rotate" in plan else 1)
+                or ("rotate" in plan and (type(self.workdays) is not int or self.workdays < 2))
                 or type(self.recorded) is not int
                 or self.recorded < 0
                 or not isinstance(self.sources, dict)
@@ -66,6 +70,19 @@ class DailyPlan:
                 raise ValueError(f"Invalid daily plan {path}")
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"Invalid daily plan {path}. Make the plan again.") from error
+        self.due: dict[str, list[str]] = {}
+
+    def rotate(self) -> Rotation | None:
+        """Take the tests whose turn it is from the omissions.
+
+        Returns:
+            The day of this run, or None if the plan does not rotate.
+        """
+        if self.workdays is None:
+            return None
+        rotation = Rotation(self.workdays)
+        self.due = {test: self.dropped.pop(test) for test in list(self.dropped) if rotation.due(test)}
+        return rotation
 
     def edited(self, root: Path) -> list[str]:
         """Compare what the recorded suite read as data.

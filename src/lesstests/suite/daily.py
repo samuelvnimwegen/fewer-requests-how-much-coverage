@@ -163,9 +163,11 @@ class DailyPick:
             if self.sources[test] and items and items <= owners.keys():
                 self.dropped[test] = sorted({owners[item] for item in items})
 
-    def save(self, path: Path) -> None:
+    def save(self, path: Path, workdays: int | None = None) -> None:
         """Write a new file without overwriting an earlier pick."""
         plan = {"version": 1, "recorded": self.recorded, "sources": self.sources, "dropped": self.dropped}
+        if workdays:
+            plan |= {"version": 2, "rotate": workdays}
         if self.opened:
             plan["opened"] = self.opened
         with private_file(path, exclusive=True) as file:
