@@ -308,6 +308,8 @@ the output names the file. A class without a test annotation of its own counts a
 test class that only inherits its tests brings back everything. Classes named only in a suite class do not count as named.
 Use the same build tool, JDK and compiler settings as the recording. A change to any of them can change the bytes.
 Make the plan again after an update of lesstests, since an older plan holds only the test classes.
+A build with several modules that have different helpers or resources runs every test each time, since the plan holds the
+files of all modules together. Run `daily` for one module at a time there.
 Run the full suite when a file outside those folders changes, for example in a shared test module.
 
 ### Limits

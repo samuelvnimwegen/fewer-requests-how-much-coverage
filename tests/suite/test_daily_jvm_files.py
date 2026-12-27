@@ -22,9 +22,10 @@ PROGRAM = """
 package lesstests;
 class Program {
     public static void main(String[] ids) {
+        // JUnit asks this at discovery, before the test plan starts.
+        java.util.List<String> kept = java.util.Arrays.stream(ids).filter(id -> !SuiteMark.omit(id)).toList();
         SuiteMark.begin();
-        for (String id : ids) {
-            if (SuiteMark.omit(id)) continue;
+        for (String id : kept) {
             SuiteMark mark = new SuiteMark();
             mark.test = id;
             mark.end = SuiteMark.now();
@@ -175,3 +176,13 @@ def test_a_changed_file_brings_back_the_tests(
     if change != "ApiTest":
         assert "All tests run, since " in output
         assert change in output
+
+
+def test_a_change_brings_back_the_tests_of_every_process(
+    project: Project, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Requirement: a build with more modules or forks runs every test and does not stop at the second process."""
+    project.compile({"Kit": SOURCES["Kit"].replace("1", "2")})
+    assert not project.daily(monkeypatch, capsys)[0]
+    rows = project.run(project.folder / "daily.jsonl", LESSTESTS_OMIT=str(project.folder / "rules"))
+    assert [row.get("outcome", "changed") for row in rows] == ["changed", *["passed"] * 3] * 2
