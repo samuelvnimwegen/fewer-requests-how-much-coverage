@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite.control import Control
 from lesstests.suite.robot import RobotCases
 from lesstests.suite.watch import MARKS, SuiteJoin
@@ -123,3 +124,16 @@ def test_robot_keeps_an_ordinary_failure_that_mentions_the_signal_text() -> None
         data, SimpleNamespace(status="FAIL", tags=[], message="Missing text: Execution terminated by signal")
     )
     cases.finish(1, None)
+
+
+def test_robot_counts_a_skip_that_ran_again_as_a_failed_attempt(tmp_path: Path) -> None:
+    """Requirement: The robotframework-retryfailed listener turns a failed attempt into a skip before we see it."""
+    cases = RobotCases(None, None)
+    data = SimpleNamespace(source=Path("pets.robot"), name="Gets Rex")
+    for status in ("SKIP", "PASS"):
+        cases.start_test(data, None)
+        cases.end_test(data, SimpleNamespace(status=status, tags=[], message=""))
+    report = JUnitReport(tmp_path / "report.xml")
+    cases.finish(0, report.path)
+    test = cases.identity(data)
+    assert report.retried([test], JUnitIds()) == [test]

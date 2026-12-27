@@ -29,6 +29,7 @@ Scenarios with the same name can still change places unseen. Older lists without
 keep working by line.
 Keep files, arguments and working directory unchanged. Use distinct source lines.
 The helper wraps each scenario attempt, including its hooks and cleanup. Only the
-final attempt owns requests. Suite, feature and rule hooks run outside these
+final attempt owns requests. Repair counts a scenario as [red](commands.md#how-repair-works)
+if it passes only on a retry that the full run did not need. Suite, feature and rule hooks run outside these
 windows and count as unowned. Discard a run on callback or runner errors.
 Add [a reset command](commands.md#repair) for state that survives between runs.

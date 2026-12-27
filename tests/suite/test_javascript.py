@@ -264,7 +264,9 @@ runner.onAfterRunFiles();
     assert RequestOwners.at(join, tmp_path, failed.start_ns, passed.start_ns) == [None, passed.test]
 
 
-def test_repair_can_select_one_duplicate_and_read_its_final_outcome(node: str, tmp_path: Path) -> None:
+def test_repair_can_select_one_duplicate_and_read_its_final_outcome(
+    node: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     # Mimic the Jest event stream without installing any npm packages.
     modules = tmp_path / "node_modules"
     (modules / "jest-environment-node").mkdir(parents=True)
@@ -301,7 +303,11 @@ emit("run_finish");
     test = "jest#api.test.js/same@2"
     assert runner([test]) == {test}
     runner.command += " -- retry"
+    assert runner([test]) == {test}
+    assert "passed only after a retry" in capsys.readouterr().err
+    runner.retried = [test]
     assert runner([test]) == set()
+    assert "needed a retry, as in the full run" in capsys.readouterr().err
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 

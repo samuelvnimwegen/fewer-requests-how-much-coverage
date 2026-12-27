@@ -170,6 +170,8 @@ function results(marks) {
       const file = decodeURIComponent(row.test.split("#")[1].split("/")[0]);
       throw Error(`Jest ran ${file} in more than one project. Choose one with --selectProjects or --projects after --.`);
     }
+    const before = cases.get(row.test);
+    row.retried = !!before && (before.retried || before.outcome === "failed");
     cases.set(row.test, row);
   }
   return cases;
@@ -189,9 +191,9 @@ function report(cases, file, xml) {
     throw new Error("The runner did not report exactly the picked tests. Check the suite and runner options.");
   }
   if (!xml) return;
-  const rows = [...cases].map(([test, { outcome }]) => {
+  const rows = [...cases].map(([test, { outcome, retried }]) => {
     const [runner, name] = test.split("#");
-    const result = outcome === "passed" ? "" : outcome === "failed" ? "<failure/>" : "<skipped/>";
+    const result = outcome === "passed" ? (retried ? "<flakyFailure/>" : "") : outcome === "failed" ? "<failure/>" : "<skipped/>";
     return `<testcase classname="${runner}" name="${name}">${result}</testcase>`;
   });
   writePrivate(xml, "<testsuite>\n" + rows.join("\n") + "\n</testsuite>\n");

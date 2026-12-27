@@ -26,5 +26,6 @@ Use the same files, options and working directory. Add [a reset command](command
 for persistent state. The helper matches the file and test name literally, even for
 `*` and `?`. Give tests in one file distinct names. Test setup and teardown belong
 to that test. Suite hooks stay outside and count as unowned. If a listener retries
-a case in this run, only the final attempt owns calls. Discard a run on callback
-or runner errors. A matching pick can still need earlier tests.
+a case in this run, only the final attempt owns calls. Repair counts the case as
+[red](commands.md#how-repair-works) if the full run did not need the retry.
+Discard a run on callback or runner errors. A matching pick can still need earlier tests.

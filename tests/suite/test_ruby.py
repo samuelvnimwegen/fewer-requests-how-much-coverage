@@ -10,6 +10,7 @@ import pytest
 
 from lesstests.repair.runner import JUnitIds, JUnitReport
 from lesstests.suite import ruby
+from lesstests.suite.layout import SuiteRecording
 from lesstests.suite.ruby import RailsTests
 
 MINITEST = ["Api::PetsTest#test_get/#name", "Api::PetsTest#test_add_猫", "Api::PetsTest#test_skip"]
@@ -76,6 +77,23 @@ def test_rails_refuses_unsafe_recordings(tmp_path: Path, monkeypatch: pytest.Mon
     with pytest.raises(ValueError):
         RailsTests("minitest", ["api.rb"]).record(tmp_path / "run")
     assert not (tmp_path / "run/suite.jsonl").exists()
+
+
+def test_an_example_that_passed_on_a_retry_says_so_in_the_report(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(command: list[str], *, env: dict[str, str], check: bool) -> subprocess.CompletedProcess[bytes]:
+        result = _rails(command, env=env, check=check)
+        marks = Path(env["LESSTESTS_RUBY_RUN"]) / "marks.jsonl"
+        marks.write_text(marks.read_text().replace('"passed"}', '"passed", "retried": true}'))
+        return result
+
+    monkeypatch.setattr(subprocess, "run", run)
+    runner = RailsTests("rspec", ["pets.rb"])
+    assert runner.run(RSPEC, tmp_path / "report.xml") == 1
+    assert JUnitReport(tmp_path / "report.xml").retried(RSPEC, JUnitIds()) == RSPEC[:1]
+    runner.record(tmp_path / "run")
+    assert SuiteRecording.load(tmp_path / "run/suite.jsonl").retried == RSPEC[:1]
 
 
 def test_rails_names_the_test_that_ran_twice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -150,7 +168,8 @@ RSPEC_STUB = """
 require "ostruct"
 module RSpec
   EXAMPLES = JSON.parse(ENV.fetch("EXAMPLES")).map do |id, title|
-    OpenStruct.new(id: id, full_description: title, execution_result: OpenStruct.new(status: :passed))
+    errors = title.end_with?("retried") ? {retry_exceptions: [RuntimeError.new]} : {retry_exceptions: []}
+    OpenStruct.new(id: id, full_description: title, execution_result: OpenStruct.new(status: :passed), metadata: errors)
   end
   def self.configuration = OpenStruct.new(reporter: self)
   def self.register_listener(listener, *) = @listener = listener
@@ -191,6 +210,10 @@ def test_an_example_that_took_the_number_of_a_picked_one_gives_no_report(
         assert runner.run([test], report) == 0
         assert JUnitReport(report).red([test], JUnitIds()) == set()
         report.unlink()
+    monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets retried"]]))
+    assert runner.run([f"rspec#{place} Pets retried"], report) == 0
+    assert JUnitReport(report).retried([f"rspec#{place} Pets retried"], JUnitIds()) == [f"rspec#{place} Pets retried"]
+    report.unlink()
     monkeypatch.setenv("EXAMPLES", json.dumps([[place, "Pets delete"]]))
     with pytest.raises(ValueError, match="Record again if the tests changed"):
         runner.run([f"rspec#{place} Pets [new] add a 猫"], report)
