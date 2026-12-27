@@ -105,11 +105,19 @@ class HelperImports:
         Raises:
             ValueError: If an import cannot be known without running the code.
         """
-        packages = {init for path in inputs for init in self._packages(path)}
-        found = self._follow(inputs | (packages & self.helpers), self.helpers)
+        found = self.named_by(inputs)
         if any(self._imports(path, code=False)[1] for path in found):
             raise ValueError("Expected imports with fixed names.")
         return found - inputs
+
+    def named_by(self, inputs: set[Path]) -> set[Path]:
+        """Follow the imports that the code itself names.
+
+        Returns:
+            The files given, their helpers and other test files.
+        """
+        packages = {init for path in inputs for init in self._packages(path)}
+        return self._follow(inputs | (packages & self.helpers), self.helpers)
 
     @staticmethod
     def _module(path: Path) -> tuple[str, ...]:
@@ -320,11 +328,14 @@ class PytestSources:
                     digest.update(self._input(conf))
                     inputs.add(conf)
             needed = common | self._dependencies(inputs, candidates)
-            if suite is None:
-                # Parsing repeats the warnings of the project's own code, which pytest can turn into errors.
-                with warnings.catch_warnings(action="ignore"):
-                    self.helpers = self.helpers or HelperImports(self.root, self.tests, self.patterns)
-                needed |= self.helpers.of(inputs)
+            # Parsing repeats the warnings of the project's own code, which pytest can turn into errors.
+            with warnings.catch_warnings(action="ignore"):
+                self.helpers = self.helpers or HelperImports(self.root, self.tests, self.patterns)
+                if suite is None:
+                    needed |= self.helpers.of(inputs)
+                else:
+                    # The digest already holds the test folder, also when an import there has no fixed name.
+                    needed |= {p for p in self.helpers.named_by(inputs) - inputs if not p.is_relative_to(suite)}
             for imported in sorted(needed - {path}):
                 digest.update(self._input(imported))
             digest.update(test)
