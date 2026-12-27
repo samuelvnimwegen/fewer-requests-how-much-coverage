@@ -630,6 +630,8 @@ def sources(items: list[Any]) -> dict[str, str | None]:
 class OpenedFiles:
     """Note the project's Python files that the suite reads as data and the test folders it lists."""
 
+    # The name in helpers.cjs that tells a new JavaScript plan from an old one.
+    rule = "lesstests rule 2"
     _events = frozenset({"open", "os.listdir", "os.scandir"})
     _skipped = re.compile(r"\..*|node_modules|dist|build|coverage")
     _library = Path(os.__file__).parent.as_posix()
@@ -672,7 +674,7 @@ class OpenedFiles:
         path = os.path.realpath(os.path.join(root, name))
         data = b"missing"
         if name.endswith("/**"):
-            return hashlib.sha256("\0".join(sorted(cls._data(Path(root), name[:-3]))).encode()).hexdigest()
+            return hashlib.sha256("\0".join(sorted(cls._data(Path(root), Path(root, name[:-3])))).encode()).hexdigest()
         with contextlib.suppress(OSError, ValueError):
             if not path.startswith(os.path.join(os.path.realpath(root), "")):
                 pass
@@ -687,18 +689,21 @@ class OpenedFiles:
         return hashlib.sha256(data).hexdigest()
 
     @classmethod
-    def _data(cls, root: Path, folder: str) -> Iterator[str]:
-        """List what helpers.cjs lists below a JavaScript test folder.
+    def _data(cls, root: Path, folder: Path, above: tuple[Path, ...] = ()) -> Iterator[str]:
+        """List what helpers.cjs lists below a JavaScript test folder and the folders that it links to.
 
         Yields:
             The names of its data files and its mocks.
         """
-        for place, folders, files in os.walk(root / folder):
-            folders[:] = [name for name in folders if not cls._skipped.fullmatch(name)]
-            for name in files:
-                path = Path(place, name).relative_to(root).as_posix()
-                if path.endswith((".json", ".yaml", ".yml", ".csv")) or "__mocks__/" in path:
-                    yield path
+        real = folder.resolve()
+        if not folder.is_dir() or any(place.is_relative_to(real) for place in above):
+            return
+        for path in folder.iterdir():
+            name = path.relative_to(root).as_posix()
+            if path.is_dir() and not cls._skipped.fullmatch(path.name):
+                yield from cls._data(root, path, (*above, real))
+            elif path.is_file() and (name.endswith((".json", ".yaml", ".yml", ".csv")) or "__mocks__/" in name):
+                yield name
 
     @staticmethod
     def merge(found: dict[str, str], other: dict[str, str]) -> None:

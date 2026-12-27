@@ -17,8 +17,26 @@ const SETTINGS = {
 };
 
 // Before "from" stands a brace, a star, a comment or a name after import, export or as. Other text is no import.
-const IMPORT = /(?:(?:[}*/]|\b(?:import|export)(?:\s+\w+)?\s+[^\s"'`;(){},]+|\bas\s+[^\s"'`;(){},]+)\s*\bfrom|\bimport)\s*["']([^"'\n]+)["']|\b(?:require|import)\s*\(\s*(["'`])([^"'`\n$]+)\2\s*[,)]/g;
+const IMPORT = /(?:(?:[}*/]|\b(?:import|export)(?:\s+\w+)?\s+[^\s"'`;(){},]+|\bas\s+[^\s"'`;(){},]+)\s*\bfrom|\bimport)\s*["']([^"'\n]+)["']|\b(?:require|import|(?:require|import)Actual)\s*(?:<[^()]*>)?\(\s*(["'`])([^"'`\n$]+)\2\s*[,)]/g;
 const COMPUTED = /(?<![.\w$])(?:require|import)\s*\(\s*(?!(["'`])[^"'`\n$]*\1\s*[,)])[^)\s]|\bimport\.meta\.glob|\brequire\.context/;
+
+// These copy the shape of a real module. A name that leads to no file can be a virtual module.
+const MOCK = /\b(?:jest|vi)\s*\.\s*(?:(?:do)?mock|unstable_mockModule|(?:require|import)Mock|createMockFromModule)\s*(?:<[^()]*>)?\(\s*(?:import\s*\(\s*)?(["'`])([^"'`\n$]+)\1/gi;
+
+// Another name for require, such as const load = createRequire(import.meta.url).
+const LOADER = /([\w$]+)\s*=\s*(?:(?:\w+\.)?createRequire\s*\(|require\s*(?:[;,\n]|$))/g;
+const LOADED = /(?:(?:[\w$]+|\brequire\s*\([^()]*\))\s*\.\s*)?\bcreateRequire\s*\([^()]*\)\s*\(/g;
+
+// In settings a path can be put together from the folder of the file and from texts.
+const HERE = /^(?:__dirname|import\.meta\.dirname|(?:[\w$]+\.)?dirname\s*\(\s*(?:[\w$]+\.)?fileURLToPath\s*\(\s*import\.meta\.url\s*\)\s*\))$/;
+const PATHS = /(?:([\w$]+)\s*=\s*require\s*\(\s*|import\s+(?:\*\s*as\s+)?([\w$]+)\s+from\s*)["'](?:node:)?path["']/g;
+const BARE = /\{([^{}]*)\}\s*(?:=\s*require\s*\(\s*|from\s*)["'](?:node:)?path["']/g;
+const CALL = "\\s*\\(((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*)\\)";
+const PART = /(?:[^,()"'`]|"[^"]*"|'[^']*'|`[^`]*`|\((?:[^()]|\([^()]*\))*\))+/g;
+
+// A path with a filled in part, unless it only names a folder, a package or a report.
+const FILLED = /^(?:\.{0,2}\/|<rootDir>|\$\{[^}]*\}\/[\w.-])(?!.*\.(?:xml|html?|txt|log|css|svg|map)$)/;
+const SHARED = /config|preset|workspace/i;
 const NAME = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
 
 const hash = data => require("node:crypto").createHash("sha256").update(data).digest("hex");
@@ -26,11 +44,15 @@ const read = file => { try { return fs.readFileSync(file, "utf8"); } catch { ret
 const isFile = file => { try { return !!fs.statSync(file, { throwIfNoEntry: false })?.isFile(); } catch { return false; } };
 const part = name => { try { return JSON.parse(read(name.split("#")[0]))[name.split("#")[1]]; } catch { /* No such part. */ } };
 
-function* walk(folder) {
+// Follows a linked folder only inside a test folder. A link to a folder around it would never end.
+function* walk(folder, side = false, above = []) {
   if (!fs.existsSync(folder)) return;
+  const real = fs.realpathSync(folder);
+  if (above.some(place => (place + path.sep).startsWith(real + path.sep))) return;
   for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-    const file = path.join(folder, entry.name);
-    if (entry.isDirectory()) { if (!SKIP.test(entry.name)) yield* walk(file); } else if (isFile(file)) yield file;
+    const file = path.join(folder, entry.name), inside = side || SIDE.test(entry.name);
+    if (isFile(file)) yield file;
+    else if (!SKIP.test(entry.name) && (entry.isDirectory() || inside && entry.isSymbolicLink())) yield* walk(file, inside, [...above, real]);
   }
 }
 
@@ -38,7 +60,7 @@ function* walk(folder) {
 function digest(root, name) {
   const target = path.join(root, name.replace(/\/\*\*$/, ""));
   if (name.endsWith("/**")) {
-    const names = [...walk(target)].map(file => path.relative(root, file).split(path.sep).join("/"));
+    const names = [...walk(target, true)].map(file => path.relative(root, file).split(path.sep).join("/"));
     return hash(names.filter(file => DATA.test(file) || file.includes("__mocks__/")).sort().join("\0"));
   }
   if (isFile(target) && fs.realpathSync(target).startsWith(fs.realpathSync(root) + path.sep)) {
@@ -48,12 +70,14 @@ function digest(root, name) {
   return hash(value ? "part\0" + JSON.stringify(value) : "missing");
 }
 
-const edited = (root, opened) => Object.keys(opened).find(name => digest(root, name) !== opened[name]);
+// Each plan names this, although no such file exists. A plan without it comes from a lesstests that missed files.
+const RULE = "lesstests rule 2";
+const edited = (root, opened) => RULE in opened ? Object.keys(opened).find(name => digest(root, name) !== opened[name]) : RULE;
 
 // Finds what the tests of a recording use besides their own file and the application.
 class Helpers {
   constructor(runner, args, root = process.cwd()) {
-    Object.assign(this, { runner, args, root, opened: {}, codes: new Map(), found: new Map(), packages: new Map(), bases: new Map() });
+    Object.assign(this, { runner, args, root, opened: {}, codes: new Map(), found: new Map(), packages: new Map(), bases: new Map(), mapped: [], roots: new Set(), declared: new Set() });
     this.files = [...walk(root)];
     this.all = new Set(this.files);
     const paths = ["tsconfig.json", "jsconfig.json"].map(name => read(path.join(root, name))).join("\n");
@@ -66,6 +90,11 @@ class Helpers {
   }
 
   name(file) { return path.relative(this.root, file).split(path.sep).join("/"); }
+
+  // A link in a test folder can also lead out of the project.
+  outside(file) {
+    return this.name(file).startsWith("..") || isFile(file) && !fs.realpathSync(file).startsWith(fs.realpathSync(this.root) + path.sep);
+  }
 
   folder(file) {
     const parts = path.relative(this.root, file).split(path.sep);
@@ -89,6 +118,10 @@ class Helpers {
 
   resolve(from, spec) {
     const plain = spec.replace(/\?.*$/, "");
+    for (const [pattern, folder] of this.mapped) {
+      const target = pattern.test(plain) && this.setting(from, plain.replace(pattern, folder));
+      if (target) return target;
+    }
     if (plain.startsWith(".")) return this.find(path.resolve(path.dirname(from), plain));
     const rest = plain.replace(/^(<rootDir>|[@~]\/|#)\/*/, "");
     const alias = this.aliases.filter(([start]) => plain.startsWith(start)).map(([start, folder]) => folder + plain.slice(start.length));
@@ -108,29 +141,106 @@ class Helpers {
   // Gives the text of a script, the files it imports and the imports that nobody can follow without running it.
   code(file) {
     if (!this.codes.has(file)) {
-      const text = SCRIPT.test(file) ? read(file).replace(/^\s*(\/\/|\*).*$/gm, "") : "";
+      let text = SCRIPT.test(file) ? read(file).replace(/^\s*(\/\/|\*).*$/gm, "").replace(LOADED, "require(") : "";
+      for (const [, name] of text.matchAll(LOADER)) {
+        if (name !== "require") text = text.replaceAll(new RegExp(`(?<![.\\w$])${name.replaceAll("$", "\\$")}\\s*\\(`, "g"), "require(");
+      }
       const found = { text, files: [], lost: COMPUTED.test(text) ? ["a computed import"] : [] };
       for (const match of text.matchAll(IMPORT)) {
         const spec = match[1] ?? match[3], target = this.resolve(file, spec);
         if (target) found.files.push(target);
         else if (/^[\w@.~#/][^\s()$]*$/.test(spec) && (spec.startsWith(".") || !this.installed(file, spec))) found.lost.push(spec);
       }
+      for (const match of text.matchAll(MOCK)) found.files.push(...[this.resolve(file, match[2])].filter(Boolean));
       this.codes.set(file, found);
     }
     return this.codes.get(file);
+  }
+
+  // Settings name files from the root folder that they set, from their own folder or from the working folder.
+  setting(file, word) {
+    const plain = word.replace(/^(<rootDir>)?\/+/, "");
+    if (!plain) return;
+    const near = [path.dirname(file), this.root, ...this.declared];
+    for (const base of /^[.<]/.test(word) ? new Set([...near, ...this.roots]) : near) {
+      for (const name of [plain, plain + "/jest-preset"]) {
+        const target = this.find(path.resolve(base, name));
+        if (this.all.has(target)) return target;
+      }
+    }
+
+    // A package of the same project is a link in node_modules.
+    if (/^@?\w/.test(plain)) {
+      for (const name of [plain, plain + "/jest-preset"]) {
+        try {
+          const target = fs.realpathSync(createRequire(file).resolve(name));
+          if (this.all.has(target)) return target;
+        } catch { /* No such package. */ }
+      }
+    }
+  }
+
+  // Gives the paths that a settings script puts together. One that depends on more than texts can lead anywhere.
+  joined(file) {
+    const { text, lost } = this.code(file), names = [...text.matchAll(PATHS)].map(match => (match[1] || match[2]) + "\\s*\\.\\s*(?:posix\\s*\\.\\s*)?");
+    names.push("require\\s*\\(\\s*[\"'](?:node:)?path[\"']\\s*\\)\\s*\\.\\s*");
+    const bare = [...text.matchAll(BARE)].flatMap(match => match[1].match(/\b(join|resolve)\b(?!\s*(?::|as\b))/g) || []);
+    const start = `(?<![.\\w$])(?:(?:${names.join("|").replaceAll("$", "\\$&")})(?:join|resolve)${bare.map(name => "|" + name).join("")})`;
+    const values = new Map([...text.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*([^;\n]+)/g)].map(match => match.slice(1)));
+    const value = (code, depth = 0) => {
+      const plain = code.trim();
+      if (HERE.test(plain)) return path.dirname(file);
+      if (/^process\.cwd\(\)$/.test(plain)) return this.root;
+      if (/^(["'`])[^"'`$]*\1$/.test(plain)) return plain.slice(1, -1);
+      if (depth > 5) return;
+      if (values.has(plain)) return value(values.get(plain), depth + 1);
+      const call = plain.match(new RegExp(`^${start}${CALL}$`));
+      const parts = call?.[1].match(PART)?.filter(part => part.trim()).map(part => value(part, depth + 1));
+      return parts?.every(part => part !== undefined) ? path.join(...parts) : undefined;
+    };
+    const found = [];
+    for (const [call] of text.matchAll(new RegExp(start + CALL, "g"))) {
+      const target = value(call);
+      if (target !== undefined) found.push(this.find(path.resolve(path.dirname(file), target)));
+      else if (!lost.includes("a computed path")) lost.push("a computed path");
+    }
+    return found;
+  }
+
+  // A base config, a preset or a workspace names files just like the config that loads it.
+  follow(seeds, tests) {
+    this.settings = new Set(seeds);
+    for (const file of this.settings) {
+      const text = file.includes("package.json#") ? JSON.stringify(part(file)) : SCRIPT.test(file) ? this.code(file).text : read(file);
+      this.roots.add(path.dirname(file));
+      for (const match of text.matchAll(/\b(?:rootDir|root)["']?\s*:\s*["']([^"'\n]+)["']/g)) this.declared.add(path.resolve(path.dirname(file), match[1]));
+      for (const [, from, to] of text.matchAll(/(["'][^"'\n]+["'])\s*:\s*\[?\s*["']([^"'\n]*\$\d[^"'\n]*)["']/g)) {
+        try { this.mapped.push([new RegExp(JSON.parse(`"${from.slice(1, -1)}"`)), to]); } catch { /* No pattern. */ }
+      }
+      const loaded = this.code(file).files.filter(target => SCRIPT.test(target));
+      for (const target of [...loaded, ...this.names(file).filter(target => SHARED.test(path.basename(target)))]) {
+        if (this.all.has(target) && !tests.has(target) && !target.endsWith("package.json")) this.settings.add(target);
+      }
+    }
   }
 
   // Settings can name any file. A test or a helper can also name a file of the test folders, such as a mock or an SQL file.
   names(file) {
     const setting = this.settings.has(file);
     const text = file.includes("package.json#") ? JSON.stringify(part(file)) : setting && !SCRIPT.test(file) ? read(file) : "";
-    const words = SCRIPT.test(file) ? [...this.code(file).text.matchAll(NAME)].map(match => match[2]) : text.split(/[\s"',[\]{}]+/);
-    const found = [];
+    const script = SCRIPT.test(file) && this.code(file);
+    const words = script ? [...script.text.matchAll(NAME)].map(match => match[2]) : text.split(/[\s"',[\]{}]+/);
+    const found = setting && script ? this.joined(file) : [];
     for (const word of new Set(words)) {
+      if (setting && word.length < 300 && !/\s|:\/\//.test(word)) {
+        const plain = word.replace(/\$\{\s*(__dirname|import\.meta\.dirname|process\.cwd\(\))\s*\}/g, "");
+        if (!plain.includes("${")) found.push(this.setting(file, plain));
+        else if (script && FILLED.test(plain) && !script.lost.includes("a computed path")) script.lost.push("a computed path");
+      }
       if (!/^\.|\/|\.\w+$/.test(word) || word.length > 300) continue;
       const places = [this.root, path.dirname(file)].map(base => path.resolve(base, word));
       const near = /^[.<]/.test(word) ? this.resolve(file, word) : undefined;
-      found.push(...[near, ...places].filter(target => this.side.has(target) || setting && this.all.has(target)));
+      found.push(...[near, ...places].filter(target => this.side.has(target)));
       if (!SCRIPT.test(word)) found.push(...this.bases.get(path.posix.basename(word)) || []);
       if (near) found.push(path.join(path.dirname(near), "__mocks__", path.basename(near)));
     }
@@ -150,8 +260,9 @@ class Helpers {
       for (let at = path.dirname(file); at.startsWith(this.root + path.sep); at = path.dirname(at)) folders.add(at);
     }
     for (const arg of this.args) {
-      const target = path.resolve(this.root, arg.replace(/^-[^=]*=/, ""));
-      if (!fs.existsSync(target) || tests.has(target)) continue;
+      const named = path.resolve(this.root, arg.replace(/^-[^=]*=/, ""));
+      const target = fs.existsSync(named) ? named : this.find(named);
+      if (!target || tests.has(target)) continue;
       if (isFile(target)) found.push(target);
       else folders.add(target);
     }
@@ -191,7 +302,7 @@ class Helpers {
     const rows = read(marks).split("\n").filter(Boolean).map(line => JSON.parse(line));
     const file = row => path.resolve(this.root, decodeURIComponent(row.test.split("#")[1].split("/")[0]));
     const tests = new Set(rows.map(file)), seeds = this.configure(tests);
-    this.settings = new Set(seeds);
+    this.follow(seeds, tests);
     const folders = new Set([path.join(this.root, "__mocks__"), ...[...tests].map(test => this.folder(test)).filter(Boolean)]);
     for (const folder of folders) this.opened[this.name(folder) + "/**"] = digest(this.root, this.name(folder) + "/**");
     for (const test of tests) seeds.push(path.join(path.dirname(test), "__snapshots__", path.basename(test) + ".snap"));
@@ -214,12 +325,12 @@ class Helpers {
       this.opened[name] = !target.endsWith(".snap") && this.before.get(target) || digest(this.root, name);
 
       // No file has such a name, so the plan never sees it as unchanged.
-      for (const spec of name.startsWith("..") ? ["outside"] : this.code(target).lost) this.opened[name + ": " + spec] = hash("unknown");
+      for (const spec of this.outside(target) ? ["outside"] : this.code(target).lost) this.opened[name + ": " + spec] = hash("unknown");
     }
     for (const row of rows) if (this.code(file(row)).lost.length) row.source = null;
-    if (rows.length) rows[0].opened = this.opened;
+    if (rows.length) rows[0].opened = { ...this.opened, [RULE]: hash("missing") };
     return rows.map(row => JSON.stringify(row) + "\n").join("");
   }
 }
 
-module.exports = { Helpers, edited };
+module.exports = { Helpers, RULE, edited };

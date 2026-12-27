@@ -10,6 +10,7 @@ import pytest
 
 from lesstests.cli import main
 from lesstests.suite.daily_plan import DailyPlan
+from lesstests.suite.plugin.lesstests_marks import OpenedFiles
 from lesstests.suite.watch import Watch
 
 pytestmark = pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
@@ -165,7 +166,8 @@ class PartRun:
         """
         source = hashlib.sha256(b"").hexdigest()
         sources, dropped = {self.part: source, self.closer: source}, {self.closer: [self.part]}
-        plan = {"version": 1, "recorded": 1, "sources": sources, "dropped": dropped}
+        opened = {OpenedFiles.rule: OpenedFiles.digest(self.folder, OpenedFiles.rule)}
+        plan = {"version": 1, "recorded": 1, "sources": sources, "dropped": dropped, "opened": opened}
         (self.folder / "picked").write_text(f"{self.part}\n" if mode == "--file" else DailyPlan.encode(plan))
         (self.folder / "preload.cjs").write_text(preload)
         env = os.environ | {"NODE_OPTIONS": f'--require="{self.folder / "preload.cjs"}"'}

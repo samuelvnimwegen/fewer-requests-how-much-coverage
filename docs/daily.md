@@ -300,7 +300,15 @@ A change of a helper, a data file, a snapshot or the settings brings back every 
 prints the first one that changed. The [table below](#what-counts-as-a-change) lists them. If a helper has an
 import that depends on running the code, such as `require(name)`, or that has no file, every run is a full run. In
 a test file this holds only for the tests of that file. `lesstests daily --run` names such test files.
-Make the plan again after an update of lesstests, since an older JavaScript plan holds only the test files.
+
+The settings count with every file they load, such as a base config, a preset or a setup file. A path of fixed
+parts, such as `path.join(__dirname, "config", "setup.js")`, is followed. If a part is only known while the
+settings run, as in `path.join(process.env.HOME, "setup.js")`, every run is a full run and names the settings file.
+Write such a path out to use the plan. A linked folder inside a test folder counts like a normal one, but a link
+that leads out of the project makes every run a full run.
+
+Make the plan again after an update of lesstests. An older JavaScript plan can miss changed files, so with such a
+plan every test runs and the output asks for a new one.
 
 ### What counts as a change
 
@@ -309,7 +317,7 @@ Application code never counts, because the tests are there to check it.
 | Runner | Brings tests back | Goes unseen |
 | --- | --- | --- |
 | pytest | The test file, its `conftest.py` files and helpers, and in a `test/` or `tests/` folder all JSON, YAML and CSV files. See the [limits](#limits). | Other data files, packages and settings outside the test folder. |
-| Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use. The settings of the runner and the files they name. | Paths that a test builds while it runs, `tsconfig.json`, packages and files that only an environment variable names. |
+| Mocha, Jest, Vitest | The test file. Every script in the test folder that holds no tests, with all JSON, YAML, CSV and snapshot files there. Any file there that a test or helper names. Relative imports outside that folder that the application does not use, also through `jest.requireActual`, `vi.importActual`, a mock with a path or `createRequire`. The settings of the runner and the files they name or load. | Paths that a test builds while it runs, `require.resolve`, a file snapshot outside the test folder, a `__mocks__` folder that only `roots` names, `tsconfig.json`, installed packages and files that only an environment variable names. |
 | JUnit, TestNG | The compiled test class with its nested classes. Every class of the tests that holds no tests, such as a base class, a helper or a provider. Every test class that another class or a test resource names. All resources of the tests, such as JSON, SQL or `application-test.yml`. The same from another module whose test classes this one uses. Every `pom.xml`, Gradle script, `gradle.properties`, version catalog and lock file of the project, `versions.properties`, `gradle/verification-metadata.xml` and all files in `buildSrc`, `build-logic` and `.mvn`. | Data files that a test reads by path outside its compiled classes and resources, such as `fixtures/pets.json` or a `testng.xml` in the project folder. Normal classes of another module that name no test library, options on the command line, environment variables and settings in the home folder. |
 | Playwright, `node:test`, Bun, Deno | No daily plan. Run the full suite. | |
 

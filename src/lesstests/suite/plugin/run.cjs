@@ -342,9 +342,11 @@ async function main() {
   try {
     const output = marks ? path.resolve(marks) : path.resolve(direct || temp, "marks.jsonl");
     if (plan) {
-      const changed = require("./helpers.cjs").edited(process.cwd(), plan.opened || {});
+      const { RULE, edited } = require("./helpers.cjs"), changed = edited(process.cwd(), plan.opened || {});
       if (changed) {
-        console.log(`All tests run, since ${changed} changed or cannot be followed.`);
+        console.log(changed === RULE
+          ? "All tests run, since this plan comes from an older lesstests and can miss changed files. Make the plan again."
+          : `All tests run, since ${changed} changed or cannot be followed.`);
         plan.sources = {};
         plan.dropped = {};
       }

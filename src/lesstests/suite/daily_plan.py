@@ -95,7 +95,15 @@ class DailyPlan:
         """
         if modules := JvmFiles.modules(self.opened, root):
             return sorted(set[str]().union(*(module.edited(self.opened) for module in modules)))
+        if self._older:
+            return [OpenedFiles.rule]
         return [name for name, digest in self.opened.items() if OpenedFiles.digest(root, name) != digest]
+
+    @property
+    def _older(self) -> bool:
+        """Whether helpers.cjs wrote this plan before it could follow all files. Its run then leaves out nothing."""
+        runners = ("jest#", "mocha#", "vitest#")
+        return OpenedFiles.rule not in self.opened and any(test.startswith(runners) for test in self.sources)
 
     def misplaced(self, tests: list[str], root: Path) -> str:
         """Say why a pytest run shares no test with the plan. Its ids start at the root folder that pytest chose.
@@ -262,6 +270,8 @@ class DailyPlan:
         if modules:
             for line in JvmFiles.reasons(edited, "would run"):
                 print(line)
+        elif self._older:
+            print("All tests would run, since this plan comes from an older lesstests and can miss changed files.")
         elif edited and all(name.endswith((".py", "/")) for name in edited):
             print(self.brought_back(edited, len(self.sources), "would run"))
         elif edited:
