@@ -72,12 +72,16 @@ final class SuiteMark {
         mark.test = id;
         mark.end = mark.start;
         mark.outcome = Outcome.omitted;
-        // Surefire can discover methods in a process that never starts a test plan.
+        discover(mark::write);
+        return true;
+    }
+
+    /** Surefire can discover methods in a process that never starts a test plan. */
+    static void discover(Runnable write) {
         boolean discovery = !active;
         if (discovery) begin();
-        mark.write();
+        write.run();
         if (discovery) finish();
-        return true;
     }
 
     static Runnable afterTest;
@@ -352,7 +356,8 @@ final class SuiteFiles {
             edited = !names.isEmpty();
             String path = System.getenv("LESSTESTS_MARKS");
             if (edited && path != null) {
-                SuiteMark.append(Path.of(path), "{\"changed\":" + SuiteMark.text(names.iterator().next()) + "}\n");
+                String line = "{\"changed\":" + SuiteMark.text(names.iterator().next()) + "}\n";
+                SuiteMark.discover(() -> SuiteMark.append(Path.of(path), line));
             }
         }
         return edited;
