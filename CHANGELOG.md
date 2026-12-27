@@ -31,6 +31,7 @@ A new recording can also differ from an old one.
 * `watch --runner scalatest` records [ScalaTest under sbt](docs/jvm.md#scalatest-with-sbt), also route tests of Akka HTTP and Pekko HTTP that open no port. `join` warns about requests of Kotest and MUnit tests, which it cannot select.
 * Older versions work too, from Jest 27, Mocha 6, Behave 1.2.6, Robot Framework 5 and .NET 8. The pytest plugin also works in the environment of a suite with Python 3.10 and pytest 7.
 * There are guides for [Bun and Deno](docs/javascript.md), [Karate](docs/karate.md), [Hurl](docs/hurl.md), [containers](docs/containers.md) and [other REST test tools](docs/rest-tools.md). Any other runner can use the [control port](docs/control.md).
+* With Jest and Vitest, `repair` loads only the test files of your list, so a check of a large suite takes [much less time](docs/javascript.md#check-the-pick).
 * The guides show how to [run the finished list](docs/commands.md#run-the-finished-list), also in a CI job.
 * `postman` runs a Postman collection and exports a smaller one. `har` reads a HAR file.
 * `watch` can record several APIs, parallel workers and an HTTPS API. It lets WebSockets through and notes that they opened.
@@ -46,7 +47,7 @@ A new recording can also differ from an old one.
 * A test sees nearly the same through the proxy as without it. Streams and large uploads go on while they arrive, slow answers have no limit of 60 seconds, and paths, body lengths, trailers and early answers stay as they were. Over HTTP the API also hears at once when a client gives up on a call. IPv6 works too. The guide lists [what it still cannot pass on](docs/any-suite.md#what-the-proxy-cannot-pass-on).
 * `watch` warns when an answer links to the real address of the API, because a test that follows the link skips the proxy.
 * `repair` can check a pick of thousands of pytest tests. The command was too long for Linux before.
-* `repair` stops after one repeat when a run says nothing about a missing test, for example when the test command does not exist or a coverage limit fails. It prints the reason.
+* `repair` stops after one repeat when a run says nothing about a missing test, for example when the test command does not exist or a coverage limit fails. It prints the reason and names each run that did not count, also in the last line.
 * `repair` prints a line when a run takes longer than the tests of the recording did, and at least a minute. A connection that stays open can keep a runner waiting forever. With Jest, Mocha and `node:test`, an open server no longer does. For an open client connection, `repair` looks for the test that closes it.
 * `repair` can find a dropped test whose absence makes the whole test process crash. It first tries tests from the same file or class.
 * `repair` prints a line when the runner uses another order than the list and when no `--before` command resets the API.

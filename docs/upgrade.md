@@ -89,6 +89,8 @@ New recordings of Behave, Karate and RSpec put the title of a test in its id, su
 * A title can hold a `#`. If you use `--scope '^(.*)#'`, change it to `--scope '^([^#]*)#'`.
 * Make each [daily plan](daily.md) again. An older plan misses files that count now, and it can bring back every test.
 * A list for Jest, Mocha or `node:test` that leaves a client connection open, such as one to a database, no longer counts as green. Run `repair` again. It looks for the test that closes the connection, so the list can grow.
+* If you copied the GitHub Actions example, write `--lesstests-daily="$plan"` with the `=`. With a space every test can run and nothing is left out. That costs time and hides no bug.
+* With Jest and Vitest, `--file` now loads only the test files of the list. A test that needs something from another file while it loads can turn red. Run `repair` again. It looks for a test of that file and adds it to the list.
 * An old recording with retried JUnit tests can give a larger pick, since it does not say which data row sent a request. Record again, with the rows of a test one after another.
 * With `watch --in-process` and Maven, copy the printed command again. It now keeps the JVM options of your pom.
 * Remove the old `LessTests.cs` and [install it again](dotnet.md) to record .NET clients that a helper builds with its own handlers.
