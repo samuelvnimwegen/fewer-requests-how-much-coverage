@@ -608,6 +608,9 @@ class MarkWriter:
         self._remaining: set[str] = set()
         self._before: list[str] = []
 
+        # Pytest-rerunfailures starts and ends every attempt, and only the last one gets a row.
+        self._retried: set[str] = set()
+
     def websocket(self, target: str) -> None:
         """Note a WebSocket that the suite opens. A hash keeps secrets in the address out of the marks."""
         noted = next((mark.websockets for mark in self._running.values()), self._before)
@@ -628,6 +631,7 @@ class MarkWriter:
             mark.report(report)
             if report.outcome == "rerun":
                 self._sources.pop(report.nodeid, None)
+                self._retried.add(report.nodeid)
 
     def pytest_runtest_logfinish(self, nodeid: str) -> None:
         """Write the mark, after the last fixture of the test is torn down."""
@@ -640,6 +644,8 @@ class MarkWriter:
                 "outcome": mark.outcome,
                 "end_ns": time.time_ns(),
             }
+            if nodeid in self._retried:
+                row["retried"] = True
             if nodeid in self._sources:
                 row["source"] = self._sources[nodeid]
             if fresh := list(self._opened.items())[self._written :]:

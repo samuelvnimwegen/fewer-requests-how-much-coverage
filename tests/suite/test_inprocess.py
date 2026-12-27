@@ -876,6 +876,7 @@ def pytest_runtest_makereport(item, call):
     assert suite.unowned == 1
     assert [call.target for call in suite.calls] == ["/again"] * 3
     retry, same, copy = suite.tests
+    assert suite.retried == [retry]
     pick = run / "pick"
     keep = tmp_path / "keep.txt"
     keep.write_text(same + "\n")

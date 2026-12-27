@@ -394,6 +394,7 @@ class Mark:
     row: str | None = None
     websockets: tuple[str, ...] = ()
     websockets_before: tuple[str, ...] = ()
+    retried: bool = False
 
 
 class SuiteJoin:
@@ -474,6 +475,7 @@ class SuiteJoin:
                     row.get("row"),
                     tuple(row.get("websockets", ())),
                     tuple(row.get("websockets_before", ())),
+                    row.get("retried") is True,
                 )
             )
         join = cls(marks)
@@ -498,6 +500,11 @@ class SuiteJoin:
     def _final(self, mark: Mark) -> bool:
         return mark.row != "retry" and self._last.get((mark.test, mark.row), mark) is mark
 
+    @property
+    def again(self) -> list[str]:
+        """The tests with more than one attempt, in run order."""
+        return list(dict.fromkeys(mark.test for mark in self.marks if mark.retried or not self._final(mark)))
+
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.
 
@@ -518,6 +525,7 @@ class SuiteJoin:
             self.unanswered,
             incomplete_requests=incomplete,
             unseen_websockets=self._unseen(),
+            retried=self.again,
         )
 
     def _missed(self, opened: Iterable[str], start_ns: int | None) -> int:

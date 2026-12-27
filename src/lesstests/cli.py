@@ -2090,6 +2090,16 @@ class RepairCommand:
         """
         return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
+    @staticmethod
+    def retried(order: Path) -> list[str]:
+        """Read which tests needed a retry in the full run.
+
+        Returns:
+            The list that `reduce` wrote next to the order, or an empty list without one.
+        """
+        summary = order.with_name("reduction.json")
+        return json.loads(summary.read_text(encoding="utf-8")).get("retried", []) if summary.is_file() else []
+
     def run(self, args: argparse.Namespace) -> None:
         """Write the repaired list and print what was added back.
 
@@ -2128,6 +2138,7 @@ class RepairCommand:
             args.max_runs,
             explain_missing=True,
             order=order,
+            retried=self.retried(args.order),
         )
         study = AloneStudy(order, kept, scope, runner, args.repeats)
         try:
@@ -2145,6 +2156,8 @@ class RepairCommand:
             f"{runner.runs} start{'s' if runner.runs != 1 else ''}, {trials} trial run{'s' if trials != 1 else ''}, "
             f"{count} of {len(order)} tests kept{saving}."
         )
+        if not args.before:
+            print(RepairReport.NO_RESET)
         if not summary["green"]:
             raise SystemExit(1)
 
