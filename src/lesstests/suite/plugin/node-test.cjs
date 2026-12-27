@@ -183,9 +183,8 @@ test.run({ files: [], isolation: "none", concurrency: 1, async setup(stream) {
     // The last hook of the file runs after its tests and other hooks.
     if (marks.pick) test.after(() => { release(); });
   } catch (error) {
-    invalid = error;
     console.error(error);
-    process.exitCode = 2;
-    if (marks.pick) release();
+    // Node ends here too. An open server or timer would keep this worker alive. Wait until the error is written.
+    await new Promise(() => process.stderr.write("", () => process.exit(2)));
   }
 } });
