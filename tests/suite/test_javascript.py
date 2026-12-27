@@ -293,6 +293,9 @@ for (const test of tests.slice(0, 2)) {
     }
   }
 }
+if (process.argv.includes("cleanup")) {
+  env.handleTestEvent({ name: "hook_failure", hook: { type: "afterAll", parent: rootDescribeBlock } }, {});
+}
 emit("run_describe_finish");
 emit("run_finish");
 """)
@@ -302,6 +305,10 @@ emit("run_finish");
     assert runner([test]) == {test}
     runner.command += " -- retry"
     assert runner([test]) == set()
+
+    # A cleanup that fails belongs to the last test that ran.
+    runner.command += " cleanup"
+    assert runner([test]) == {test}
     assert runner(["jest#api.test.js/unknown@1"]) is None
 
 
