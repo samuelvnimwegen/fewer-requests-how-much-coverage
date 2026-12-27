@@ -71,9 +71,12 @@ public final class JUnitMarks implements TestExecutionListener {
             MethodSource source = (MethodSource) node.getSource().get();
             SuiteMark mark = new SuiteMark();
             mark.test = source.getClassName() + "#" + source.getMethodName();
+            mark.rows = new StringBuilder();
             running.put(node, mark);
-        } else if (node.isTest() && method(node) == null) {
-            nameless.put(node, SuiteMark.now());
+        } else if (node.isTest()) {
+            SuiteMark mark = running.get(method(node));
+            if (mark != null) mark.startRow(node.getUniqueId());
+            else nameless.put(node, SuiteMark.now());
         }
     }
 
@@ -120,11 +123,12 @@ public final class JUnitMarks implements TestExecutionListener {
                 running.remove(root);
                 // Vintage runs parameter rows as separate methods. A retry replaces only its own row.
                 Map<String, Outcome> rows = cases.computeIfAbsent(mark.test, key -> new HashMap<>());
-                byte[] key = node.getUniqueId().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                mark.row = java.util.UUID.nameUUIDFromBytes(key).toString();
+                mark.row = SuiteMark.key(node.getUniqueId());
                 rows.put(node.getUniqueId(), mark.outcome);
                 rows.values().forEach(mark::include);
                 mark.write();
+            } else if (node.isTest()) {
+                mark.endRow(node.getUniqueId());
             }
         }
     }

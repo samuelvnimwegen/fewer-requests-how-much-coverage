@@ -818,6 +818,13 @@ class JoinCommand:
                 "Keeping all their requests. Record again with the new JVM listener to separate them.",
                 file=sys.stderr,
             )
+        if unsplit := join.unsplit:
+            print(
+                f"Warning: {safe_message(unsplit[0])} was retried and its first attempt does not tell its data rows "
+                "apart. A row that ran only then loses its requests. "
+                "Record again with this version and run the rows one after another.",
+                file=sys.stderr,
+            )
         for engine in sorted(join.unnamed):
             print(
                 f"Warning: Some requests came from {engine} tests. They have no Class#method name, so a pick "

@@ -13,8 +13,8 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass
-from itertools import zip_longest
+from dataclasses import dataclass, replace
+from itertools import chain, zip_longest
 from operator import attrgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
@@ -395,6 +395,23 @@ class Mark:
     websockets: tuple[str, ...] = ()
     websockets_before: tuple[str, ...] = ()
     retried: bool = False
+    rows: tuple[tuple[str, int], ...] | None = None
+
+    def parts(self) -> Iterator["Mark"]:
+        """Split a method at the ends of its rows, so that a repeated row replaces only itself.
+
+        Yields:
+            One mark per row and one for the rest of the method.
+        """
+        if not self.rows:
+            yield self
+            return
+        start = self.start_ns
+        for row, end in self.rows:
+            # A failed row that nothing repeats fails the whole method, which the last mark of the test tells.
+            yield replace(self, start_ns=start, end_ns=end, outcome="passed", row=row, rows=None)
+            start = end
+        yield replace(self, start_ns=start, rows=None)
 
 
 class SuiteJoin:
@@ -421,12 +438,13 @@ class SuiteJoin:
                 raise ValueError("Each test id must be nonempty and fit on one line.")
             if workers.setdefault(mark.test, mark.worker) != mark.worker:
                 raise ValueError(f"Test {mark.test!r} ran on different workers. Use a unique id for each test.")
-            if mark.end_ns < mark.start_ns:
+            parts = list(mark.parts())
+            if any(part.end_ns < part.start_ns for part in parts):
                 raise ValueError(f"{mark.test} ended before it started. Check the clock used for the marks.")
             windows = self._windows.setdefault(mark.worker, [])
             if windows and mark.start_ns < windows[-1].end_ns:
                 raise ValueError(f"Tests {windows[-1].test!r} and {mark.test!r} overlap. Run each worker serially.")
-            windows.append(mark)
+            windows.extend(parts)
         self.unowned = self.unanswered = self.incomplete = 0
         self._starts = {worker: [mark.start_ns for mark in windows] for worker, windows in self._windows.items()}
         self.with_requests: set[str] = set()
@@ -434,7 +452,7 @@ class SuiteJoin:
         self._websockets: dict[int | None, Counter[str]] = {}
         self._last: dict[tuple[str, str | None], Mark] = {}
         old: Counter[str] = Counter()
-        for mark in self.marks:
+        for mark in chain.from_iterable(self._windows.values()):
             if mark.row is None and "#" in mark.test and not any(part in mark.test for part in ("/", "::", "@")):
                 old[mark.test] += 1
             elif mark.row not in ("data", "retry"):
@@ -476,6 +494,7 @@ class SuiteJoin:
                     tuple(row.get("websockets", ())),
                     tuple(row.get("websockets_before", ())),
                     row.get("retried") is True,
+                    tuple((key, int(end)) for key, end in row["rows"]) if "rows" in row else None,
                 )
             )
         join = cls(marks)
@@ -516,7 +535,14 @@ class SuiteJoin:
     @property
     def again(self) -> list[str]:
         """The tests with more than one attempt, in run order."""
-        return list(dict.fromkeys(mark.test for mark in self.marks if mark.retried or not self._final(mark)))
+        parts = sorted(chain.from_iterable(self._windows.values()), key=attrgetter("start_ns"))
+        return list(dict.fromkeys(part.test for part in parts if part.retried or not self._final(part)))
+
+    @property
+    def unsplit(self) -> list[str]:
+        """The retried JUnit methods whose first attempt does not tell which row sent a request."""
+        marks = (mark for mark in self.marks if mark.rows is None and mark.row not in (None, "data", "retry"))
+        return list(dict.fromkeys(mark.test for mark in marks if not self._final(mark)))
 
     def recording(self, exchanges: Path) -> SuiteRecording:
         """Build the layout from the exchanges a watch wrote.

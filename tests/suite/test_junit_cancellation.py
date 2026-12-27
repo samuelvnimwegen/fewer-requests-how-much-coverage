@@ -151,3 +151,76 @@ class Run {
     output = capsys.readouterr()
     assert "1 tests (1 passed), 1 requests with a test, 1 outside every test" in output.out
     assert "Warning: Some requests came from kotest tests." in output.err
+
+
+@pytest.mark.skipif(not shutil.which("javac") or not shutil.which("java"), reason="needs a JDK")
+def test_a_repeated_row_keeps_the_requests_of_the_rows_that_passed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Surefire repeats only the failing row of a parameterized test."""
+    write_stubs(tmp_path)
+    (tmp_path / "Rows.java").write_text("""
+package lesstests;
+import java.nio.file.Path;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.TestExecutionResult.Status;
+import org.junit.platform.launcher.*;
+class Rows {
+    static void send(String log, String target) {
+        SuiteMark.append(Path.of(log), "{\\"ns\\":" + SuiteMark.now()
+                + ",\\"method\\":\\"GET\\",\\"target\\":\\"" + target + "\\",\\"status\\":200}\\n");
+    }
+    public static void main(String[] args) {
+        var listener = new JUnitMarks();
+        var method = new TestIdentifier("visit");
+        for (String[] plan : new String[][] {{"1 /one", "2 /lost", "3 /three"}, {"2 /two"}}) {
+            listener.testPlanExecutionStarted(new TestPlan());
+            listener.executionStarted(method);
+            var open = args[1].equals("parallel") ? new TestIdentifier("visit/0", method, null) : null;
+            if (open != null) listener.executionStarted(open);
+            for (String row : plan) {
+                var node = new TestIdentifier("visit/" + row.charAt(0), method, null);
+                listener.executionStarted(node);
+                send(args[0], row.substring(2));
+                var status = row.endsWith("lost") ? Status.FAILED : Status.SUCCESSFUL;
+                listener.executionFinished(node, new TestExecutionResult(status));
+            }
+            if (open != null) listener.executionFinished(open, new TestExecutionResult());
+            send(args[0], "/after" + plan.length);
+            listener.executionFinished(method, new TestExecutionResult());
+            listener.testPlanExecutionFinished(new TestPlan());
+        }
+    }
+}
+""")
+    sources = [SUPPORT / "SuiteMark.java", SUPPORT / "JUnitMarks.java", *tmp_path.glob("*.java")]
+    subprocess.run(["javac", "-d", tmp_path, *sources], check=True)
+    for kind, targets in (("serial", ["/one", "/three", "/two", "/after1"]), ("parallel", ["/two", "/after1"])):
+        run = tmp_path / kind
+        run.mkdir()
+        environment = {**os.environ, "LESSTESTS_MARKS": str(run / "marks.jsonl")}
+        command = ["java", "-cp", tmp_path, "lesstests.Rows", run / "exchanges.jsonl", kind]
+        subprocess.run(command, env=environment, check=True)
+        join = SuiteJoin.read(run / "marks.jsonl")
+        recording = join.recording(run / "exchanges.jsonl")
+        assert [mark.outcome for mark in join.marks] == ["failed", "passed"]
+        assert (recording.outcomes, recording.retried) == ({"Api#visit": "passed"}, ["Api#visit"])
+        assert [call.target for call in recording.calls] == targets
+        assert recording.unowned == join.retried == 6 - len(targets)
+        cli.main(["join", "--run", str(run)])
+        assert ("Api#visit was retried and its first attempt" in capsys.readouterr().err) == (kind == "parallel")
+
+
+def test_a_test_with_rows_and_no_retry_is_not_retried(tmp_path: Path) -> None:
+    mark = {
+        "test": "Api#many",
+        "start_ns": 1,
+        "end_ns": 9,
+        "row": "m",
+        "outcome": "passed",
+        "rows": [["a", 3], ["b", 6]],
+    }
+    marks = tmp_path / "marks.jsonl"
+    marks.write_text(json.dumps(mark))
+    join = SuiteJoin.read(marks)
+    assert (join.again, join.unsplit) == ([], [])
