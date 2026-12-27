@@ -88,7 +88,8 @@ It reads local files without importing tests, calling the API or starting a runn
 lesstests daily --check daily.json
 ```
 
-For JVM plans, compile first.
+For JVM plans, compile first. With Gradle test fixtures or test jars, build those jars too, for example with
+`./gradlew testClasses testFixturesJar`.
 
 The line shows the age and the number of planned omissions lost, including
 those affected by edits to a covering file. Both percentages use the original
