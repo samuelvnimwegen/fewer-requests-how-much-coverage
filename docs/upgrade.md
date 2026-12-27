@@ -44,7 +44,9 @@ Use the list only on exit code 0. A red or unfinished check now gives exit code 
 
 ## 4. Record again for daily runs
 
-Version 1.0.0 had no daily plans, so you need a new recording. The counter starts on a free port. For your own server, use its port and your test command. Recording with source hashes lets the daily run detect edits.
+Version 1.0.0 had no daily plans, so you need a new recording.
+
+For the counter, copy the new [test_counter.py](../examples/test_counter.py) over your old one first. The old file always uses port 8765 and does not read `COUNTER_PORT`. For your own server, use its port and your test command. Recording with source hashes lets the daily run detect edits.
 
 ```sh
 export COUNTER_PORT=$(python -c 'import socket
