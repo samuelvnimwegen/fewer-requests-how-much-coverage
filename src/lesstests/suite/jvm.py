@@ -31,6 +31,10 @@ class Listener:
         "scalatest": ("ScalaAgent", "SpringCalls"),
     }
 
+    VINTAGE: ClassVar[str] = (
+        "A JUnit 4 suite needs junit-vintage-engine, and useJUnitPlatform() in Gradle. See docs/jvm.md#use-a-proxy."
+    )
+
     # The compiler jar that holds ASM and the package it has there. These test JVMs have no ASM of their own.
     COMPILERS: ClassVar[dict[str, tuple[str, str, str]]] = {
         "ktor": ("Kotlin", r"kotlin-compiler(-embeddable)?-[\d.]+\.jar", "org/jetbrains/org/objectweb/asm"),
@@ -63,8 +67,7 @@ class Listener:
         if not jars:
             hint = f"No {group} jars found. Run your suite first or give --classpath."
             if self.name == "JUnitMarks":
-                hint += " A JUnit 4 suite needs junit-vintage-engine, and useJUnitPlatform() in Gradle."
-                hint += " See docs/jvm.md#use-a-proxy."
+                hint += f" {self.VINTAGE}"
             raise ValueError(hint)
         if self.name == "JUnitMarks":
             jars.extend(maven.glob("org/apiguardian/apiguardian-api/*/*.jar"))

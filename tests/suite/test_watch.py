@@ -9,6 +9,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -248,6 +249,17 @@ def test_the_join_command_stops_without_marks(tmp_path: Path) -> None:
     """Requirement: A run folder the suite never wrote into gives a message, not a trace."""
     with pytest.raises(SystemExit, match="marks plugin"):
         cli.main(["join", "--run", str(tmp_path)])
+
+
+@pytest.mark.parametrize("listener", ["JUnitMarks", "TestNGMarks"])
+def test_join_says_when_a_green_build_never_reached_the_listener(tmp_path: Path, listener: str) -> None:
+    """Requirement: A JUnit 4 build passes without the JUnit Platform, so exit code 0 alone is no recording."""
+    (tmp_path / "build.status").write_text("0\n")
+    with zipfile.ZipFile(tmp_path / "lesstests.jar", "w") as jar:
+        jar.writestr(f"lesstests/{listener}.class", b"")
+    with pytest.raises(SystemExit, match="The build passed, but the listener saw no test") as stop:
+        cli.main(["join", "--run", str(tmp_path)])
+    assert ("junit-vintage-engine" in str(stop.value)) == (listener == "JUnitMarks")
 
 
 def test_watch_parses_bracketed_ipv6() -> None:
