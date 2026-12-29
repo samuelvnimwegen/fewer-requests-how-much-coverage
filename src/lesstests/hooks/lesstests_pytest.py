@@ -25,6 +25,14 @@ def _tell(event, name):
         pytest.exit(f"lesstests: {reason}", returncode=3)
 
 
+def pytest_configure(config):
+    """Refuse a parallel run, and run on after a red test, because `-x` would hide every test behind it."""
+    if CONTROL:
+        config.option.maxfail = 0
+        if getattr(config.option, "numprocesses", None):
+            raise pytest.UsageError("lesstests needs the tests one at a time. Add -n 0 to the pytest command.")
+
+
 @pytest.hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_runtest_protocol(item):
     """Open the test before its fixtures and close it after them."""
@@ -40,12 +48,13 @@ def pytest_runtest_protocol(item):
 def pytest_runtest_logreport(report):
     """Keep the outcome. A setup or teardown error makes a test red, an expected failure keeps it green."""
     before = _outcomes.get(report.nodeid)
+    expected_failure = hasattr(report, "wasxfail")
     if report.failed or before == "failed":
         _outcomes[report.nodeid] = "failed"
-    elif report.skipped and not hasattr(report, "wasxfail"):
+    elif report.skipped and not expected_failure:
         _outcomes[report.nodeid] = "skipped"
-    elif report.when == "call" or before is None:
-        _outcomes[report.nodeid] = before if before == "skipped" else "passed"
+    elif report.when == "call" or expected_failure:
+        _outcomes[report.nodeid] = "passed"
 
 
 @pytest.hookimpl(trylast=True)

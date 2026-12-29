@@ -64,7 +64,7 @@ class ApiDescription:
         return cls(json.loads(text) if path.suffix == ".json" else yaml.safe_load(text), base_path)
 
     def _read(self) -> Iterator[tuple[ApiOperation, dict[str, Any]]]:
-        """Walk the documented paths. Parameters of a path count for each of its operations.
+        """Walk the documented paths. Parameters of a path count for each of its operations, without any `$ref`.
 
         Yields:
             An operation and its description.
@@ -72,8 +72,33 @@ class ApiDescription:
         for path, item in (self.document.get("paths") or {}).items():
             for method, raw in item.items():
                 if method.upper() in self.METHODS:
-                    parameters = [*(item.get("parameters") or []), *(raw.get("parameters") or [])]
-                    yield ApiOperation(method.upper(), path), raw | {"parameters": parameters}
+                    both = [*(item.get("parameters") or []), *(raw.get("parameters") or [])]
+                    parameters = {(found["in"], found["name"]): found for found in map(self.resolve, both) if found}
+                    yield ApiOperation(method.upper(), path), raw | {"parameters": list(parameters.values())}
+
+    def resolve(self, entry: Any) -> Any:
+        """Follow a local `$ref`, such as `#/components/schemas/Pet`.
+
+        Returns:
+            What it points at, an empty dict when that is missing, or the entry itself when it is no reference.
+        """
+        while isinstance(entry, dict) and isinstance(reference := entry.get("$ref"), str):
+            entry = self.document
+            for part in reference.removeprefix("#/").split("/"):
+                name = part.replace("~1", "/").replace("~0", "~")
+                entry = entry[int(name)] if isinstance(entry, list) else entry.get(name, {})
+        return entry
+
+    def path_of(self, request: HttpRequest) -> str:
+        """Read the path of a request without its query and the prefixes of the servers.
+
+        Returns:
+            The path as the templates write it.
+        """
+        path = urlsplit(request.target).path or "/"
+        for prefix in self._prefixes:
+            path = path.removeprefix(prefix) or "/"
+        return path
 
     def match(self, request: HttpRequest) -> ApiOperation | None:
         """Find the operation of a request. The template with the fewest placeholders wins.
@@ -81,9 +106,7 @@ class ApiDescription:
         Returns:
             The operation, or None when the request is not documented.
         """
-        path = urlsplit(request.target).path or "/"
-        for prefix in self._prefixes:
-            path = path.removeprefix(prefix) or "/"
+        path = self.path_of(request)
         found = [operation for operation in self.operations if operation.matches(request.method, path)]
         return min(found, key=lambda operation: operation.path.count("{"), default=None)
 

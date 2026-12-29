@@ -25,7 +25,12 @@ class PickRepair:
 
         Returns:
             The repaired pick, in run order.
+
+        Raises:
+            ValueError: If a picked test is not in the run order.
         """
+        if unknown := set(kept) - set(self.order):
+            raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be in the pick.")
         chosen = set(kept)
         while red := [test for test in self._red(chosen) if test not in self.unrepaired]:
             needed = self._needed(red[0], chosen)

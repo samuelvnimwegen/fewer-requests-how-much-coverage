@@ -77,10 +77,13 @@ class RecordCommand:
             f"Recorded {len(recording.tests)} tests, {len(recording.passed)} passed, "
             f"{sum(recording.requests.values())} requests in {recording.seconds:.1f} s: {path}"
         )
+        if errors := [error for test in recording.tests for error in test.errors]:
+            print(f"{len(errors)} requests got no full answer, such as {errors[0]}", file=sys.stderr)
         if recording.outside:
             print(f"{recording.outside} requests came outside every test and belong to none.")
         if not any(recording.requests.values()):
-            print("No test sent a request through the proxy. Point the tests at LESSTESTS_PROXY.", file=sys.stderr)
+            if not errors:
+                print("No test sent a request through the proxy. Point the tests at LESSTESTS_PROXY.", file=sys.stderr)
             return 1
         return 0
 
@@ -105,10 +108,14 @@ class ReduceCommand:
             The exit code.
 
         Raises:
-            ValueError: If a test in the keep file did not pass.
+            ValueError: If the share is no share, no passed test got an answer or a test in the keep file did not pass.
         """
+        if args.share is not None and not 0 < args.share <= 1:
+            raise ValueError(f"--share is a part of the tests above 0 and up to 1, not {args.share}")
         recording = SuiteRecording.load(args.recording)
         passed = recording.passed
+        if not any(test.exchanges for test in passed):
+            raise ValueError("No passed test got an answer from the API, so there is nothing to pick from.")
         routes = ApiDescription.load(args.openapi) if args.openapi else None
 
         # A request without an answer shows no item, so nothing proves that such a test can go.
@@ -135,6 +142,8 @@ class ReduceCommand:
         )
         if left_out := len(recording.tests) - len(passed):
             print(f"{left_out} tests did not pass and are not in the pick. reduction.json names them.")
+        if silent := [test for test in passed if not test.exchanges and test.name not in always]:
+            print(f"{len(silent)} tests sent no request, so they are not in the pick. Use --keep to hold them.")
         return 0
 
     @staticmethod

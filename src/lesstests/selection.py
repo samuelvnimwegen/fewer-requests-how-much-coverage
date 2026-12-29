@@ -128,7 +128,7 @@ class ExactSolver:
             cost,
             constraints=constraints,
             integrality=np.ones(len(cost)),
-            bounds=Bounds(lowest, np.ones(len(cost))),
+            bounds=Bounds(lowest, 1),  # pyright: ignore[reportArgumentType]
             options=options,
         )
         if not result.success:

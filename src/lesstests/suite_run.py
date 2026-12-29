@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
 from lesstests.http_exchange import Exchange
@@ -53,15 +53,21 @@ class RunJournal:
     _running: RecordedTest | None = None
     _started: float = 0.0
     _wrote: bool = True
-    _lock: threading.RLock = field(default_factory=threading.RLock)
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    # Apart from the other lock, because a reset command can send its own requests through the proxy.
+    _traffic: threading.Lock = field(default_factory=threading.Lock)
 
     def start(self, name: str) -> None:
         """Reset the API when the policy asks for it, then open the test.
 
         Raises:
-            ValueError: If another test still runs or the reset fails.
+            ValueError: If another test still runs, the reset fails or the name does not fit in a list of names.
         """
         with self._lock:
+            if len(name.splitlines()) != 1:
+                self.broken = f"The test name {name!r} is not one line of text. Rename the test."
+                raise ValueError(self.broken)
             if self._running:
                 self.broken = f"{name} started while {self._running.name} still ran. Run the tests one at a time."
                 raise ValueError(self.broken)
@@ -76,10 +82,13 @@ class RunJournal:
         needed = first or policy is ResetPolicy.EVERY_TEST or (policy is ResetPolicy.AFTER_WRITES and self._wrote)
         if not self.settings.reset or not needed:
             return
-        done = subprocess.run(self.settings.reset, shell=True, capture_output=True, text=True)
-        if done.returncode:
-            self.broken = f"The reset command failed: {done.stderr.strip()[-500:]}"
-            raise ValueError(self.broken)
+
+        # A pipe would stay open as long as a server that the command leaves in the background.
+        with TemporaryFile() as output:
+            if subprocess.run(self.settings.reset, shell=True, stdout=output, stderr=output).returncode:
+                output.seek(0)
+                self.broken = f"The reset command failed: {output.read().decode(errors='replace').strip()[-500:]}"
+                raise ValueError(self.broken)
         self.resets += 1
         self._wrote = False
 
@@ -108,7 +117,7 @@ class RunJournal:
 
     def add(self, owner: RecordedTest | None, exchange: Exchange) -> None:
         """Give an exchange to its test."""
-        with self._lock:
+        with self._traffic:
             self._wrote |= exchange.request.method not in ("GET", "HEAD", "OPTIONS")
             if owner:
                 owner.exchanges.append(exchange)
@@ -117,7 +126,7 @@ class RunJournal:
 
     def fail(self, owner: RecordedTest | None, error: str) -> None:
         """Give an unanswered request to its test. The API may have handled it, so it counts as a write."""
-        with self._lock:
+        with self._traffic:
             self._wrote = True
             if owner:
                 owner.errors.append(error)
@@ -228,7 +237,12 @@ class SuiteRunner:
             raise RuntimeError(journal.broken)
         if unfinished:
             raise RuntimeError(f"The run stopped during {unfinished.name} with exit code {status}.")
+        if status < 0:
+            raise RuntimeError(f"Signal {-status} stopped `{command}` before the end.")
         if not journal.tests:
-            raise RuntimeError(f"No test reported to lesstests. Does `{command}` load the hook? See docs/runners.md.")
+            raise RuntimeError(
+                f"No test reported to lesstests and `{command}` gave exit code {status}. "
+                "If it did run tests, load the hook of docs/runners.md."
+            )
         if only is not None and (extra := journal.tests.keys() - set(only)):
             raise RuntimeError(f"The runner also ran {len(extra)} tests that were not asked for, such as {min(extra)}.")
