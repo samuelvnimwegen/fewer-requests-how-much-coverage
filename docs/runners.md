@@ -46,11 +46,14 @@ JUnit also needs `junit-platform-launcher` as a test dependency. Then record wit
 
 ```bash
 lesstests auto --upstream 127.0.0.1:8082 --port 8081 --openapi petstore.json --out run \
-  --reset "docker restart -t 0 petstore && curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://127.0.0.1:8082/v2/swagger.json" \
+  --reset 'docker restart -t 0 petstore && for i in $(seq 300); do
+    curl -fso /dev/null http://127.0.0.1:8082/v2/swagger.json && exit; sleep 0.1; done; exit 1' \
   -- mvn -q test
 ```
 
-All data rows of one method count as one test. Run the finished list with `mvn test "-Dtest=$(paste -sd, run/repaired.txt)"`.
+All data rows of one method count as one test. A reset also removes what `@BeforeClass` or `@BeforeAll` put in the API, so let the reset command add that data again.
+
+Run the finished list with `mvn test "-Dtest=$(paste -sd, run/repaired.txt)"`.
 
 ## Jest, Mocha and Vitest
 
