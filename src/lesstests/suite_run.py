@@ -164,6 +164,9 @@ class _BoundaryHandler(BaseHTTPRequestHandler):
             reason = str(error).encode()
         self.send_response(409 if reason else 204)
         self.send_header("Content-Length", str(len(reason)))
+
+        # Java keeps the connection of an HTTP/1.0 answer for its next call, although this server closes it.
+        self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(reason)
 
