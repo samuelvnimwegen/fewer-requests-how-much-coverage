@@ -131,7 +131,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     server: RecordingProxy  # pyright: ignore[reportIncompatibleVariableOverride]
     protocol_version = "HTTP/1.1"
 
-    # Headers and body leave in two writes. Without this the body waits 40 ms for the client to confirm the headers.
+    # A long answer leaves in parts. Without this the last part can wait 40 ms for the client to confirm the others.
     disable_nagle_algorithm = True
     relayed = False
     HOP_BY_HOP = frozenset({"connection", "keep-alive", "proxy-connection", "transfer-encoding", "te", "upgrade"})
@@ -193,7 +193,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
             The answer with the events that came through.
         """
         self.relayed = self.close_connection = True
-        self._send_head(head, {"Connection": "close"})
+        self.wfile.write(self._head(head, {"Connection": "close"}))
         events = b""
         with suppress(OSError, http.client.HTTPException):
             while part := answer.read1(65536):
@@ -225,17 +225,14 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
     def _answer(self, response: HttpResponse) -> None:
         # The answer to HEAD names a length without a body, so that header has to stay as it is.
         if self.command == "HEAD" or response.status in (204, 304):
-            self._send_head(response, {})
+            self.wfile.write(self._head(response, {}))
         else:
-            self._send_head(response, {"Content-Length": str(len(response.body))})
-            self.wfile.write(response.body)
+            self.wfile.write(self._head(response, {"Content-Length": str(len(response.body))}) + response.body)
 
-    def _send_head(self, response: HttpResponse, own: dict[str, str]) -> None:
-        self.send_response_only(response.status, response.reason)
+    def _head(self, response: HttpResponse, own: dict[str, str]) -> bytes:
         kept = [(name, value) for name, value in self._passed_on(response.headers) if name.title() not in own]
-        for name, value in [*kept, *own.items()]:
-            self.send_header(name, value)
-        self.end_headers()
+        lines = [f"{name}: {value}\r\n" for name, value in [*kept, *own.items()]]
+        return f"HTTP/1.1 {response.status} {response.reason}\r\n{''.join(lines)}\r\n".encode("latin-1")
 
     def log_message(self, format: str, *args: object) -> None:
         """Print nothing, the journal has it all."""

@@ -57,8 +57,11 @@ class ApiDescription:
             ValueError: If the file holds no JSON or YAML.
         """
         text = path.read_text(encoding="utf-8")
+
+        # The C parser is seven times faster, but PyYAML can be built without it.
+        loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
         try:
-            return cls(json.loads(text) if path.suffix == ".json" else yaml.safe_load(text), base_path)
+            return cls(json.loads(text) if path.suffix == ".json" else yaml.load(text, loader), base_path)
         except (ValueError, yaml.YAMLError) as error:
             raise ValueError(f"{path} is not a JSON or YAML file: {error}") from error
 

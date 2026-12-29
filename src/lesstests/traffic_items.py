@@ -48,7 +48,7 @@ class LearnedRoutes:
             words.add(path[0])
             for body in (exchange.request.json, exchange.response.json):
                 values |= {value for _, value in JsonFields.leaves(body) if isinstance(value, str) and len(value) > 2}
-        self._names = {part for part, above in parents.items() if part in values - words and len(above) < 3}
+        self._names = {part for part in values.intersection(parents) - words if len(parents[part]) < 3}
 
     @staticmethod
     def _path(request: HttpRequest) -> list[str]:
@@ -79,9 +79,10 @@ class JsonFields:
         while stack:
             path, value = stack.pop()
             if isinstance(value, dict) and value:
-                stack.extend((f"{path}.{key}", child) for key, child in value.items())
+                stack += [(f"{path}.{key}", child) for key, child in value.items()]
             elif isinstance(value, list) and value:
-                stack.extend((f"{path}[]", child) for child in value)
+                path += "[]"
+                stack += [(path, child) for child in value]
             elif path:
                 yield path, value
 
@@ -163,7 +164,7 @@ class TrafficItems:
                 yield "content type", route, type(message).__name__, kind
         query = parse_qsl(urlsplit(request.target).query, keep_blank_values=True)
         yield from (("parameter", route, name) for name, _ in query)
-        yield from (("answer", route, str(response.status), path) for path, _ in BodyFields.read(response))
+        yield from (("answer", route, str(response.status), path) for path in dict(BodyFields.read(response)))
         fields = BodyFields.read(request)
         yield from (("field", route, path) for path, _ in fields)
         for path, value in [*query, *fields]:

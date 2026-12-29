@@ -25,7 +25,8 @@ class HttpMessage:
         Returns:
             The value, or an empty text when the header is missing.
         """
-        return next((value for key, value in self.headers if key.lower() == name.lower()), "")
+        wanted = name.lower()
+        return next((value for key, value in self.headers if key.lower() == wanted), "")
 
     @property
     def plain(self) -> bytes:
@@ -69,7 +70,7 @@ class HttpMessage:
         """
         body = raw["body"]
         data = base64.b64decode(body["base64"]) if "base64" in body else body.get("text", "").encode()
-        return cls(**raw | {"headers": tuple((name, value) for name, value in raw["headers"]), "body": data})
+        return cls(**raw | {"headers": tuple(map(tuple, raw["headers"])), "body": data})
 
 
 @dataclass(frozen=True, slots=True)

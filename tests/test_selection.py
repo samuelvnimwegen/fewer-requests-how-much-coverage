@@ -51,3 +51,12 @@ def test_a_baseline_picks_the_asked_number_and_repeats_itself() -> None:
 def test_greedy_takes_the_most_new_items_and_starts_over_when_none_are_left() -> None:
     pool = TestPool({"a": [1, 2, 3], "b": [3, 4], "c": [1, 2], "d": [4]}, {"a": 1, "b": 2, "c": 1, "d": 1})
     assert [GreedyPicker().pick(pool, size) for size in (1, 2, 3)] == [["a"], ["a", "d"], ["a", "c", "d"]]
+
+
+def test_the_names_of_the_items_do_not_change_the_pick() -> None:
+    for seed in range(15):
+        draw = random.Random(seed)
+        items = {f"t{number:02}": [fact for fact in range(30) if draw.random() < 0.15] for number in range(20)}
+        renamed = {test: [-fact for fact in facts] for test, facts in items.items()}
+        first, second = (ExactSolver().pick(TestPool(named, dict.fromkeys(items, 1)), 5) for named in (items, renamed))
+        assert first == second, seed

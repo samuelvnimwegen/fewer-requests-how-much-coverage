@@ -1,10 +1,12 @@
 """Picks fewer tests: the smallest set that keeps every item, or the best set of a given size."""
 
+import math
 import random
 import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Hashable, Mapping
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, ClassVar
 
 import numpy as np
@@ -53,7 +55,9 @@ class TestPool:
         for column, test in enumerate(self.tests):
             for item in set(self.items[test]):
                 reachers[item].append(column)
-        groups = Counter(map(tuple, reachers.values()))
+
+        # The solver breaks a tie by row order, and the order of a set of texts differs from run to run.
+        groups = dict(sorted(Counter(map(tuple, reachers.values())).items()))
         rows = np.repeat(np.arange(len(groups)), [len(group) for group in groups])
         columns = [column for group in groups for column in group]
         matrix = csr_array((np.ones(len(columns)), (rows, columns)), shape=(len(groups), len(self.tests)))
@@ -150,16 +154,19 @@ class GreedyPicker:
         Returns:
             The picked tests, sorted.
         """
-        left, taken = {test: set(pool.items[test]) for test in pool.tests}, []
-        reached: set[Hashable] = set()
+        reach, weights = pool.reach_matrix()
+        requests = np.array([pool.requests[test] for test in pool.tests])
+        new, taken = weights.copy(), []
         while len(taken) < size:
-            best = min(left, key=lambda test: (-len(left[test] - reached), pool.requests[test], test))
-            if reached and not left[best] - reached:
-                reached = set()
+            gain = new @ reach
+            gain[taken] = -1
+            best = np.lexsort((requests, -gain))[0]
+            if gain[best] == 0 and (new < weights).any():
+                new = weights.copy()
                 continue
-            reached |= left.pop(best)
+            new[reach[:, [best]].nonzero()[0]] = 0
             taken.append(best)
-        return sorted(taken)
+        return sorted(pool.tests[number] for number in taken)
 
 
 @dataclass(slots=True)
@@ -181,31 +188,34 @@ class FastPlusPlusPicker:
         Returns:
             The picked tests, sorted.
         """
-        vectors, draw = self._vectors(pool.tests), random.Random(self.seed)
+        vectors, draw = self._vectors(tuple(self.texts[test] for test in pool.tests)), random.Random(self.seed)
+        lengths = vectors.multiply(vectors).sum(axis=1)
         taken = [draw.randrange(len(pool.tests))]
         nearest = np.full(len(pool.tests), np.inf)
         while len(taken) < size:
-            nearest = np.minimum(nearest, ((vectors - vectors[taken[-1]]) ** 2).sum(axis=1))
-            nearest[taken] = 0
+            shared = vectors @ vectors[taken[-1:]].toarray()[0]
+            nearest = np.minimum(nearest, lengths + lengths[taken[-1]] - 2 * shared)
+
+            # Two texts with the same words are no distance apart, but the sums leave a tiny rest.
+            nearest[nearest < 1e-9] = 0
             if not nearest.any():
                 taken += draw.sample(sorted(set(range(len(pool.tests))) - set(taken)), size - len(taken))
                 break
             taken += draw.choices(range(len(pool.tests)), weights=nearest.tolist())
         return sorted(pool.tests[number] for number in taken)
 
-    def _vectors(self, tests: list[str]) -> np.ndarray:
+    @staticmethod
+    @lru_cache(maxsize=1)
+    def _vectors(texts: tuple[str, ...]) -> csr_array:
         """Count the words of each text and scale each row to length one.
 
         Returns:
-            One row per test.
+            One row per text and one column per word.
         """
-        counts = [Counter(self.WORD.findall(self.texts[test].lower())) for test in tests]
+        counts = [Counter(FastPlusPlusPicker.WORD.findall(text.lower())) for text in texts]
         columns = {word: number for number, word in enumerate(sorted(set().union(*counts)))}
-        vectors = np.zeros((len(tests), max(1, len(columns))))
-        for row, words in enumerate(counts):
-            for word, count in words.items():
-                vectors[row, columns[word]] = count
-        lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
-
-        # Without the rounding, two texts with the same words get a tiny distance instead of none.
-        return np.round(vectors / np.where(lengths > 0, lengths, 1), 12)
+        rows = [row for row, words in enumerate(counts) for _ in words]
+        places = [columns[word] for words in counts for word in words]
+        lengths = [math.hypot(*words.values()) for words in counts]
+        values = [count / lengths[row] for row, words in enumerate(counts) for count in words.values()]
+        return csr_array((values, (rows, places)), shape=(len(counts), max(1, len(columns))))
