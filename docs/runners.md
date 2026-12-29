@@ -1,6 +1,6 @@
 # Test runners
 
-Two things are needed. The tests send their requests to the URL in the environment variable `LESSTESTS_PROXY`, and a small hook tells `lesstests` when a test starts and ends. The hooks do nothing in a normal run.
+Two things are needed. The tests send their requests to the URL in the environment variable `LESSTESTS_PROXY`, which is only set during a run of `lesstests`, and a small hook tells `lesstests` when a test starts and ends. The hooks do nothing in a normal run.
 
 A suite that calls the app inside its own process, without a real server, has no traffic to record. Start the app on a port first.
 
@@ -50,7 +50,7 @@ lesstests auto --upstream 127.0.0.1:8082 --port 8081 --openapi petstore.json --o
   -- mvn -q test
 ```
 
-All data rows of one method count as one test.
+All data rows of one method count as one test. Run the finished list with `mvn test "-Dtest=$(paste -sd, run/repaired.txt)"`.
 
 ## Jest, Mocha and Vitest
 
@@ -65,6 +65,8 @@ Vitest has no option for a setup file on the command line. Add `setupFiles: proc
 export LESSTESTS_HOOK="$HOOKS/lesstests.cjs"
 lesstests auto --upstream 127.0.0.1:3000 --out run -- npx vitest run --no-file-parallelism
 ```
+
+Run the finished list with the same command, without `lesstests`, and with `LESSTESTS_ONLY=run/repaired.txt` in front.
 
 ## Any other runner
 
