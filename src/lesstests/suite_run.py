@@ -66,11 +66,9 @@ class RunJournal:
         """
         with self._lock:
             if not name.strip() or name.splitlines() != [name]:
-                self.broken = f"The test name {name!r} is not one line of text. Rename the test."
-                raise ValueError(self.broken)
+                raise ValueError(f"The test name {name!r} is not one line of text. Rename the test.")
             if self._running:
-                self.broken = f"{name} started while {self._running.name} still ran. Run the tests one at a time."
-                raise ValueError(self.broken)
+                raise ValueError(f"{name} started while {self._running.name} still ran. Run the tests one at a time.")
             self._reset()
 
             # The same test can start again, for its next data row or as a retry.
@@ -88,8 +86,7 @@ class RunJournal:
             if status := subprocess.run(self.settings.reset, shell=True, stdout=output, stderr=output).returncode:
                 output.seek(0)
                 told = output.read().decode(errors="replace").strip()[-500:]
-                self.broken = f"The reset command failed with exit code {status}: {told}"
-                raise ValueError(self.broken)
+                raise ValueError(f"The reset command failed with exit code {status}: {told}")
         self.resets += 1
         self._wrote = False
 
@@ -102,8 +99,7 @@ class RunJournal:
         with self._lock:
             test = self._running
             if not test or test.name != name:
-                self.broken = f"{name} ended but it was not running. Run the tests one at a time."
-                raise ValueError(self.broken)
+                raise ValueError(f"{name} ended but it was not running. Run the tests one at a time.")
             test.seconds += time.monotonic() - self._started
             test.outcome = max(test.outcome, outcome, key=[Outcome.SKIPPED, Outcome.PASSED, Outcome.FAILED].index)
             self._running = None
@@ -163,6 +159,9 @@ class _BoundaryHandler(BaseHTTPRequestHandler):
                 self.server.journal.end(name, Outcome(event))
         except ValueError as error:
             reason = str(error).encode()
+
+            # The first reason explains the later ones.
+            self.server.journal.broken = self.server.journal.broken or str(error)
         self.send_response(409 if reason else 204)
         self.send_header("Content-Length", str(len(reason)))
 

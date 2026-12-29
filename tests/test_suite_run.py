@@ -114,7 +114,7 @@ for event, _, name in (call.partition(" ") for call in sys.argv[1:]):
 @pytest.mark.parametrize(
     ("calls", "message"),
     [
-        (["start a", "start b"], "b started while a still ran"),
+        (["start a", "start b", "passed b"], "b started while a still ran"),
         (["start a", "passed b"], "b ended but it was not running"),
         (["start a\nb"], "not one line of text"),
         (["start a\n"], "not one line of text"),
