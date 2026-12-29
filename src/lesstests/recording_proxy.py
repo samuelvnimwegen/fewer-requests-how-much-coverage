@@ -202,7 +202,7 @@ class _ForwardingHandler(BaseHTTPRequestHandler):
         return replace(head, body=events)
 
     def _passed_on(self, headers: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
-        """Drop the headers that belong to one connection, and give a chunked body its length.
+        """Drop the headers that belong to one connection only.
 
         Returns:
             The headers for the other side.
