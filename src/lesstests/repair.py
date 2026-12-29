@@ -19,6 +19,7 @@ class PickRepair:
     added: dict[str, list[str]] = field(default_factory=dict)
     unrepaired: list[str] = field(default_factory=list)
     runs: int = 0
+    _known: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
 
     def repair(self, kept: Sequence[str]) -> list[str]:
         """Run the pick and add tests until nothing that can be repaired is red.
@@ -68,8 +69,11 @@ class PickRepair:
         return self._ordered(needed)
 
     def _red(self, tests: set[str]) -> list[str]:
-        self.runs += 1
-        return self.red_tests(self._ordered(tests))
+        names = tuple(self._ordered(tests))
+        if names not in self._known:
+            self.runs += 1
+            self._known[names] = self.red_tests(names)
+        return self._known[names]
 
     def _ordered(self, tests: set[str] | list[str]) -> list[str]:
         wanted = set(tests)

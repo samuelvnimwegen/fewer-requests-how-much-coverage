@@ -1,0 +1,56 @@
+import gzip
+import json
+import zlib
+from typing import Any
+
+from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.recording import RecordedTest
+from lesstests.traffic_items import Item, LearnedRoutes, TrafficItems
+
+
+class Traffic:
+    """Builds tests out of single calls."""
+
+    @staticmethod
+    def call(line: str, sent: Any = None, status: int = 200, answer: bytes | Any = b"", coding: str = "") -> Exchange:
+        method, target = line.split(" ")
+        body = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+        request = HttpRequest(method, target, body=b"" if sent is None else json.dumps(sent).encode())
+        return Exchange(request, HttpResponse(status, headers=(("content-encoding", coding),), body=body))
+
+    @staticmethod
+    def items(*calls: Exchange) -> list[frozenset[Item]]:
+        tests = [RecordedTest(str(number), exchanges=[call]) for number, call in enumerate(calls)]
+        return list(TrafficItems(tests).per_test().values())
+
+
+def test_a_call_shows_its_route_status_fields_and_parameters() -> None:
+    sent, answer = {"name": "Rex", "tags": [{"id": 1}, {"id": 2}]}, {"id": 7, "owner": {}, "list": []}
+    (items,) = Traffic.items(Traffic.call("POST /pets/12?dry=&limit=3", sent, 201, answer))
+    assert {item[1] for item in items} == {"POST /pets/{}"}
+    assert sorted(" ".join((item[0], *item[2:])) for item in items) == [
+        *("answer 201 .id", "answer 201 .list", "answer 201 .owner", "field .name", "field .tags[].id"),
+        *("parameter dry", "parameter limit", "route", "status 201"),
+    ]
+
+
+def test_a_packed_or_broken_body_is_read_as_far_as_possible() -> None:
+    plain = b'{"id": 1}'
+    bodies = [(plain, ""), (gzip.compress(plain), "gzip"), (zlib.compress(plain), "deflate")]
+    bodies += [(gzip.compress(plain)[:-4], "gzip"), (b"[" * 100_000, ""), (b"\xff", "")]
+    calls = [Traffic.call("GET /a", answer=body, coding=coding) for body, coding in bodies]
+    shown = [("answer", "GET /a", "200", ".id") in items for items in Traffic.items(*calls)]
+    assert shown == [True, True, True, False, False, False]
+
+
+def test_only_a_field_with_a_few_values_shows_modes() -> None:
+    calls = [Traffic.call(f"GET /a?sort={n % 2}&order=up&status={n}", {"dry": n > 5}) for n in range(13)]
+    modes = {item[2:] for items in Traffic.items(*calls) for item in items if item[0] == "mode"}
+    assert modes == {("sort", "0"), ("sort", "1"), (".dry", "True"), (".dry", "False")}
+
+
+def test_routes_are_learned_from_the_values_in_the_traffic() -> None:
+    lines = "GET /users/ann%20b/notes, GET /shops/users/notes, GET /teams/users, DELETE /users/12-ab-34-cd/?x=1, GET /"
+    calls = [Traffic.call(line, answer={"name": "ann b", "kind": "users"}) for line in lines.split(", ")]
+    routes = "GET /users/{}/notes, GET /shops/users/notes, GET /teams/users, DELETE /users/{}, GET /"
+    assert ", ".join(LearnedRoutes(calls).route(call.request) for call in calls) == routes

@@ -216,4 +216,6 @@ class FastPlusPlusPicker:
             for word, count in words.items():
                 vectors[row, columns[word]] = count
         lengths = np.linalg.norm(vectors, axis=1, keepdims=True)
-        return vectors / np.where(lengths > 0, lengths, 1)
+
+        # Without the rounding, two texts with the same words get a tiny distance instead of none.
+        return np.round(vectors / np.where(lengths > 0, lengths, 1), 12)

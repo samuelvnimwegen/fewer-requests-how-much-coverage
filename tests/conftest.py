@@ -1,10 +1,10 @@
 """A real API on this machine, and real pytest suites that call it through the proxy."""
 
 import json
+import socket
 import sys
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -17,50 +17,46 @@ from lesstests.suite_run import RunSettings, SuiteRunner
 
 
 class NoteApi(LocalServer):
-    """Keeps notes in memory. `raw` holds paths that answer with exact bytes, and `seen` every request."""
+    """Keeps notes in memory. `raw` holds paths with an exact answer. In `raw` and `seen` one newline ends a line."""
 
-    def __init__(self) -> None:
+    def __init__(self, host: str = "127.0.0.1") -> None:
+        self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         self.notes: list[Any] = []
-        self.raw: dict[str, bytes] = {}
-        self.seen: list[tuple[str, list[tuple[str, str]], bytes]] = []
+        self.raw: dict[str, str] = {}
+        self.seen: list[str] = []
         self.release = threading.Event()
-        super().__init__(("127.0.0.1", 0), NoteHandler)
+        super().__init__((host, 0), NoteHandler)
 
 
 class NoteHandler(BaseHTTPRequestHandler):
     server: NoteApi  # pyright: ignore[reportIncompatibleVariableOverride]
     protocol_version = "HTTP/1.1"
-    disable_nagle_algorithm = True
 
     def _serve(self) -> None:
         api, path = self.server, self.path.partition("?")[0]
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        api.seen.append((self.requestline, self.headers.items(), body))
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("latin-1")
+        head = [self.requestline, *(f"{name}: {value}" for name, value in self.headers.items())]
+        api.seen.append("\n".join([*head, "", body]))
         if path in api.raw:
-            self.wfile.write(api.raw[path])
             self.close_connection = True
-        elif path == "/events":
-            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+            return self._write(api.raw[path])
+        if path == "/events":
+            self._write("HTTP/1.1 200 OK\nContent-Type: text/event-stream\n\n")
             while not api.release.wait(0.01):
-                self.wfile.write(b"data: tick\n\n")
-        else:
-            if path == "/slow":
-                api.release.wait(5)
-            if self.command == "POST":
-                api.notes.append(json.loads(body) if body else None)
-            elif self.command == "DELETE":
-                api.notes.clear()
-            answer = json.dumps({"notes": api.notes}).encode()
-            self.send_response(201 if self.command == "POST" else 200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(answer)))
-            self.end_headers()
-            self.wfile.write(answer)
+                self._write("data: tick\n\n")
+        if path == "/slow":
+            api.release.wait(5)
+        if self.command == "POST":
+            api.notes.append(json.loads(body or "null"))
+        elif self.command == "DELETE":
+            api.notes.clear()
+        answer = json.dumps({"notes": api.notes})
+        self._write(f"HTTP/1.1 200 OK\nContent-Type: application/json\nContent-Length: {len(answer)}\n\n{answer}")
 
-    do_GET = do_POST = do_DELETE = do_HEAD = _serve
+    do_GET = do_POST = do_DELETE = do_HEAD = _serve  # noqa: N815
 
-    def log_message(self, format: str, *args: object) -> None:
-        pass
+    def _write(self, text: str) -> None:
+        self.wfile.write(text.replace("\n", "\r\n").encode("latin-1"))
 
 
 @pytest.fixture
@@ -78,23 +74,28 @@ import json, os, time, urllib.request
 import pytest
 
 def call(method, path="/notes", body=None, timeout=5):
-    data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(os.environ["LESSTESTS_PROXY"] + path, data, method=method)
+    url = os.environ["LESSTESTS_PROXY"] + path
+    request = urllib.request.Request(url, json.dumps(body).encode() if body else None, method=method)
     with urllib.request.urlopen(request, timeout=timeout) as answer:
         return json.load(answer)["notes"]
 """
 
     def __init__(self, folder: Path, upstream: str) -> None:
         self.folder = folder
-        self.settings = RunSettings([sys.executable, "-m", "pytest", "-q", f"--rootdir={folder}", str(folder)], upstream)
-        self.settings.command += ["-p", "no:cacheprovider"]
+        command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", f"--rootdir={folder}", str(folder)]
+        self.settings = RunSettings(command, upstream)
 
-    def write(self, code: str, name: str = "test_notes.py") -> None:
-        (self.folder / name).write_text(self.PRELUDE + code, encoding="utf-8")
+    def write(self, code: str) -> None:
+        (self.folder / "test_notes.py").write_text(self.PRELUDE + code, encoding="utf-8")
 
-    def run(self, *arguments: str, **choices: Any) -> SuiteRecording:
+    def run(self, *arguments: str, only: list[str] | None = None) -> SuiteRecording:
         self.settings.command += arguments
-        return SuiteRunner(self.settings).run(**choices)
+        return SuiteRunner(self.settings).run(only)
+
+    @staticmethod
+    def clear(url: str) -> str:
+        """The shell command that deletes all notes."""
+        return f'{sys.executable} -c \'from urllib.request import *; urlopen(Request("{url}", method="DELETE"))\''
 
 
 @pytest.fixture

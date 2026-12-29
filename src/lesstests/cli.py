@@ -7,9 +7,13 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
+from lesstests.api_coverage import ApiCoverage, CoverageCommand
+from lesstests.benchmark import BenchCommand
 from lesstests.openapi import ApiDescription
 from lesstests.recording import Outcome, SuiteRecording
 from lesstests.repair import PickRepair
+from lesstests.response_faults import FaultsCommand
+from lesstests.run_comparison import CompareCommand
 from lesstests.selection import ExactSolver, TestPool
 from lesstests.suite_run import ResetPolicy, RunSettings, SuiteRunner
 from lesstests.traffic_items import TrafficItems
@@ -100,6 +104,7 @@ class ReduceCommand:
         parser.add_argument("--openapi", type=Path, help="API description, which gives the exact routes")
         parser.add_argument("--keep", type=Path, help="File with tests that always stay")
         parser.add_argument("--share", type=float, help="Keep this share of the tests, like 0.5, and as much as fits")
+        parser.add_argument("--paper-items", action="store_true", help="Pick on the eight criteria of the thesis")
 
     def run(self, args: argparse.Namespace) -> int:
         """Pick, then write `kept.txt` and `reduction.json` into the recording folder.
@@ -108,10 +113,12 @@ class ReduceCommand:
             The exit code.
 
         Raises:
-            ValueError: If the share is no share, no passed test got an answer or a test in the keep file did not pass.
+            ValueError: If the options do not fit together, no passed test got an answer or a kept test did not pass.
         """
         if args.share is not None and not 0 < args.share <= 1:
             raise ValueError(f"--share is a part of the tests above 0 and up to 1, not {args.share}")
+        if args.paper_items and not args.openapi:
+            raise ValueError("--paper-items counts what an API description documents, so it needs --openapi.")
         recording = SuiteRecording.load(args.recording)
         passed = recording.passed
         if not any(test.exchanges for test in passed):
@@ -120,11 +127,15 @@ class ReduceCommand:
 
         # A request without an answer shows no item, so nothing proves that such a test can go.
         always = {test.name for test in passed if test.errors} | set(NameList.read(args.keep) if args.keep else ())
-        pool = TestPool(TrafficItems(passed, routes).per_test(), recording.requests, always)
+        items = ApiCoverage(passed, routes) if routes and args.paper_items else TrafficItems(passed, routes)
+        pool = TestPool(items.per_test(), recording.requests, always)
         if unknown := always - set(pool.tests):
             raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be kept.")
         solver = ExactSolver()
-        kept = solver.pick(pool, max(1, round(args.share * len(passed)))) if args.share else solver.smallest_cover(pool)
+
+        # A half rounds up, as in the thesis.
+        size = max(1, int((args.share or 0) * len(passed) + 0.5))
+        kept = solver.pick(pool, size) if args.share else solver.smallest_cover(pool)
         order = [test.name for test in passed if test.name in set(kept)]
         reached, total = len(pool.reached(kept)), len(pool.reached(pool.tests))
         report = {
@@ -213,11 +224,20 @@ class AutoCommand(RecordCommand):
         Returns:
             The exit code.
         """
-        steps = argparse.Namespace(recording=args.out, openapi=args.openapi, keep=None, share=None)
+        steps = argparse.Namespace(recording=args.out, openapi=args.openapi, keep=None, share=None, paper_items=False)
         return super().run(args) or ReduceCommand().run(steps) or RepairCommand().run(steps)
 
 
-COMMANDS: tuple[Command, ...] = (AutoCommand(), RecordCommand(), ReduceCommand(), RepairCommand())
+COMMANDS: tuple[Command, ...] = (
+    AutoCommand(),
+    RecordCommand(),
+    ReduceCommand(),
+    RepairCommand(),
+    CoverageCommand(),
+    FaultsCommand(),
+    BenchCommand(),
+    CompareCommand(),
+)
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
