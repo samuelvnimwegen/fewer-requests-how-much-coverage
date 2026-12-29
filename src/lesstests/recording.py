@@ -1,14 +1,32 @@
 """The recording of a suite run: every test with its outcome and its requests."""
 
 import json
-import os
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Self
 
-from lesstests.http_exchange import Exchange
+from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
+
+
+class NameList:
+    """A text file with one test name per line."""
+
+    @staticmethod
+    def read(path: Path) -> list[str]:
+        """Read the names.
+
+        Returns:
+            The names in file order.
+        """
+        return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    @staticmethod
+    def write(path: Path, names: Sequence[str]) -> None:
+        """Write the names."""
+        path.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
 
 
 class Outcome(StrEnum):
@@ -39,7 +57,10 @@ class RecordedTest:
             "test": self.name,
             "outcome": self.outcome.value,
             "seconds": round(self.seconds, 3),
-            "exchanges": [exchange.to_dict() for exchange in self.exchanges],
+            "exchanges": [
+                {"request": exchange.request.to_dict(), "response": exchange.response.to_dict()}
+                for exchange in self.exchanges
+            ],
             "errors": self.errors,
         }
 
@@ -50,7 +71,10 @@ class RecordedTest:
         Returns:
             The test.
         """
-        exchanges = [Exchange.from_dict(exchange) for exchange in raw["exchanges"]]
+        exchanges = [
+            Exchange(HttpRequest.from_dict(pair["request"]), HttpResponse.from_dict(pair["response"]))
+            for pair in raw["exchanges"]
+        ]
         return cls(raw["test"], Outcome(raw["outcome"]), raw.get("seconds", 0.0), exchanges, raw.get("errors", []))
 
 
@@ -101,11 +125,10 @@ class SuiteRecording:
         }
 
         # A stop halfway must not leave a file that looks like a full recording.
-        part = path.with_suffix(".part")
-        with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
+        with NamedTemporaryFile("w", dir=folder, encoding="utf-8", delete=False) as file:
             file.write(json.dumps(head) + "\n")
             file.writelines(json.dumps(test.to_dict()) + "\n" for test in self.tests)
-        return part.replace(path)
+        return Path(file.name).replace(path)
 
     @classmethod
     def load(cls, folder: Path) -> Self:

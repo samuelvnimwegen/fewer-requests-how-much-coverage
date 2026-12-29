@@ -94,20 +94,3 @@ class Exchange:
 
     request: HttpRequest
     response: HttpResponse
-
-    def to_dict(self) -> dict[str, Any]:
-        """Turn the exchange into JSON friendly data.
-
-        Returns:
-            The exchange as a dict.
-        """
-        return {"request": self.request.to_dict(), "response": self.response.to_dict()}
-
-    @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> Self:
-        """Read an exchange written by `to_dict`.
-
-        Returns:
-            The exchange.
-        """
-        return cls(HttpRequest.from_dict(raw["request"]), HttpResponse.from_dict(raw["response"]))
