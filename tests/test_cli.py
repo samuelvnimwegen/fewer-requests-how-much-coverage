@@ -55,6 +55,7 @@ def test_auto_gives_a_small_suite_that_passes_alone(lesstests: CommandLine, api:
     assert lesstests.names("repaired.txt") == ["add", "add_second", "timeout"]
     report = json.loads((lesstests.out / "reduction.json").read_text())
     assert report["items"]["kept"] == report["items"]["full"] and list(report["not_passed"].values()) == ["failed"]
+    assert [name.partition("::test_")[2] for name in report["no_request"]] == ["local"]
 
     # A keep file and a share.
     keep = tmp_path / "keep.txt"
