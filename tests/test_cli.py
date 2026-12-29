@@ -69,12 +69,12 @@ def test_auto_gives_a_small_suite_that_passes_alone(lesstests: CommandLine, api:
     for arguments, message in [
         (["reduce", *lesstests.recording, "--share", "50"], "--share is a part"),
         (["reduce", *lesstests.recording, "--share", "0"], "--share is a part"),
-        (["reduce", *lesstests.recording, "--keep", str(keep)], "typo did not pass in this recording"),
+        (["reduce", *lesstests.recording, "--keep", str(keep)], "typo is not a passed test"),
         (["repair", *lesstests.recording], "typo did not pass in this recording"),
         (["reduce", "--recording", str(tmp_path)], "No such file"),
         ([*record, "ftp://a", "--", "b"], "The upstream must be"),
         ([*record, "127.0.0.1:80a", "--", "b"], "Port could not be cast"),
-        ([*record, api.url, "--reset", "echo no database; exit 1", "--", *command], "command failed: no database"),
+        ([*record, api.url, "--reset", "echo no database; exit 1", "--", *command], "command failed with exit code 1: no database"),
     ]:
         assert message in lesstests.run(*arguments)[1]
 

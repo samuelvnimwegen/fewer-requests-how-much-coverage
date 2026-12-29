@@ -9,6 +9,7 @@ This repository holds `lesstests`, the tool of my master's thesis, together with
 It works with pytest, TestNG, JUnit, Jest, Vitest and Mocha, and with any other runner that can send two HTTP calls per test. It needs Python 3.12 or newer on Linux or macOS.
 
 ```bash
+python -m venv .venv && . .venv/bin/activate
 pip install git+https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage
 lesstests auto --upstream 127.0.0.1:8000 --reset "./reset-api.sh" --out run -- python -m pytest -q
 ```

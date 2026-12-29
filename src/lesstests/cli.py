@@ -50,6 +50,7 @@ class RecordCommand:
         )
         if errors := [error for test in recording.tests for error in test.errors]:
             print(f"{len(errors)} requests got no full answer, such as {errors[0]}", file=sys.stderr)
+            print(f"Check that the API runs at {args.upstream}.", file=sys.stderr)
         if recording.outside:
             print(f"{recording.outside} requests came outside every test and belong to none.")
         if not any(recording.requests.values()):
@@ -68,6 +69,11 @@ class ReduceCommand:
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         """Add the options."""
         parser.add_argument("--recording", type=Path, required=True)
+        self.add_pick_options(parser)
+
+    @staticmethod
+    def add_pick_options(parser: argparse.ArgumentParser) -> None:
+        """Add the options that say what to pick, which `auto` has too."""
         parser.add_argument("--openapi", type=Path, help="API description, which gives the exact routes")
         parser.add_argument("--keep", type=Path, help="File with tests that always stay")
         parser.add_argument("--share", type=float, help="Keep this share of the tests, like 0.5, and as much as fits")
@@ -100,7 +106,7 @@ class ReduceCommand:
         per_test = items.per_test()
         pool = TestPool(per_test, recording.requests, always)
         if unknown := always - set(pool.tests):
-            raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be kept.")
+            raise ValueError(f"{min(unknown)} is not a passed test of this recording, so it cannot be kept.")
         if not (total := len(pool.reached(pool.tests))):
             raise ValueError("No request of a passed test fits an operation of the API description.")
         solver = ExactSolver()
@@ -127,6 +133,8 @@ class ReduceCommand:
         )
         if left_out := len(recording.tests) - len(passed):
             print(f"{left_out} tests did not pass and are not in the pick. reduction.json names them.")
+            if recording.settings.get("reset") and recording.settings.get("reset_when") != ResetPolicy.ONCE:
+                print("Do they pass in a normal run? Then they may need earlier tests. Try --reset-when once.")
         if silent := [test for test in passed if not test.exchanges and test.name not in chosen]:
             print(f"{len(silent)} tests sent no request, so they are not in the pick. Use --keep to hold them.")
         return 0
@@ -177,8 +185,8 @@ class AutoCommand(RecordCommand):
     help = "Record, reduce and repair in one go"
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Add the options of `record` and the API description."""
-        parser.add_argument("--openapi", type=Path, help="API description, which gives the exact routes")
+        """Add the options of `record` and `reduce`."""
+        ReduceCommand.add_pick_options(parser)
         super().add_arguments(parser)
 
     def run(self, args: argparse.Namespace) -> int:
@@ -187,8 +195,11 @@ class AutoCommand(RecordCommand):
         Returns:
             The exit code.
         """
-        steps = argparse.Namespace(recording=args.out, openapi=args.openapi, keep=None, share=None, paper_items=False)
-        return super().run(args) or ReduceCommand().run(steps) or RepairCommand().run(steps)
+        # A wrong description should show before the recording, which can take long.
+        if args.openapi:
+            ApiDescription.load(args.openapi)
+        args.recording = args.out
+        return super().run(args) or ReduceCommand().run(args) or RepairCommand().run(args)
 
 
 COMMANDS = (
