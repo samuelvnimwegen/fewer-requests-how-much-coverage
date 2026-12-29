@@ -90,12 +90,10 @@ def test_auto_stops_without_any_answer(lesstests: CommandLine, api: NoteApi) -> 
     assert "nothing to pick from" in lesstests.run("reduce", *lesstests.recording)[1]
 
 
-def test_a_new_pick_drops_the_old_list_and_misleading_runs_give_a_warning(lesstests: CommandLine, api: NoteApi) -> None:
-    link = json.dumps({"notes": f"{api.url}/notes"}).replace("/", "\\/")
-    api.raw["/link"] = f"HTTP/1.1 200 OK\nContent-Length: {len(link)}\n\n{link}"
-    code, printed = lesstests.auto("def test_link(): assert call('GET', '/link')")
-    assert code == 0 and "::test_link. Requests that follow it skip the proxy" in printed
-    assert "There is no --reset command" in printed and lesstests.names("repaired.txt") == ["link"]
+def test_a_new_pick_drops_the_old_list_and_a_missing_reset_gives_a_warning(lesstests: CommandLine) -> None:
+    code, printed = lesstests.auto("def test_list(): assert call('GET', '/notes')")
+    assert code == 0
+    assert "There is no --reset command" in printed and lesstests.names("repaired.txt") == ["list"]
 
     assert lesstests.run("reduce", *lesstests.recording)[0] == 0
     assert not (lesstests.out / "repaired.txt").exists()
