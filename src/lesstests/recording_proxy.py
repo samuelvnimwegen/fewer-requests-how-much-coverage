@@ -76,6 +76,7 @@ class RecordingProxy(LocalServer):
             ValueError: If the upstream is no http or https URL.
         """
         self.upstream = urlsplit(upstream if "://" in upstream else f"http://{upstream}")
+        self.context = ssl.create_default_context() if self.upstream.scheme == "https" else None
         if self.upstream.scheme not in ("http", "https") or not self.upstream.hostname or self.upstream.port == 0:
             raise ValueError(f"The upstream must be an http or https URL, not {upstream}")
         self.journal = journal
@@ -96,8 +97,8 @@ class RecordingProxy(LocalServer):
             The answer.
         """
         host, port = self.upstream.hostname or "", self.upstream.port
-        if self.upstream.scheme == "https":
-            connection = http.client.HTTPSConnection(host, port, context=ssl.create_default_context())
+        if self.context:
+            connection = http.client.HTTPSConnection(host, port, context=self.context)
         else:
             connection = http.client.HTTPConnection(host, port)
         try:
