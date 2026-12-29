@@ -16,7 +16,6 @@ class PickRepair:
 
     order: Sequence[str]
     red_tests: RedTests
-    added: dict[str, list[str]] = field(default_factory=dict)
     unrepaired: list[str] = field(default_factory=list)
     runs: int = 0
     _known: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
@@ -30,43 +29,40 @@ class PickRepair:
         Raises:
             ValueError: If a picked test is not in the run order.
         """
-        if unknown := set(kept) - set(self.order):
-            raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be in the pick.")
         chosen = set(kept)
+        if unknown := chosen.difference(self.order):
+            raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be in the pick.")
         while red := [test for test in self._red(chosen) if test not in self.unrepaired]:
             needed = self._needed(red[0], chosen)
             if needed is None:
                 self.unrepaired.append(red[0])
             else:
-                self.added[red[0]] = needed
                 chosen.update(needed)
         return self._ordered(chosen)
 
-    def _needed(self, red: str, chosen: set[str]) -> list[str] | None:
+    def _needed(self, red: str, chosen: set[str]) -> set[str] | None:
         """Search by halves for the earlier tests that make one test pass.
 
         Returns:
             The tests to add, or None when even all of them do not help.
         """
         earlier = [test for test in self.order[: self.order.index(red)] if test not in chosen]
-        if not earlier or red in self._red(chosen | set(earlier)):
+        if red in self._red(chosen.union(earlier)):
             return None
-        needed: list[str] = []
+        needed: set[str] = set()
 
         # The first `low` tests are too few and the first `high` are enough, so test number `high` is needed.
-        while not needed or red in self._red(chosen | set(needed)):
+        while red in self._red(chosen | needed):
             low, high = 0, len(earlier)
             while high - low > 1:
                 middle = (low + high) // 2
-                if red in self._red(chosen | set(needed) | set(earlier[:middle])):
+                if red in self._red(chosen.union(needed, earlier[:middle])):
                     low = middle
                 else:
                     high = middle
-            if not high:
-                return None
-            needed.append(earlier[high - 1])
+            needed.add(earlier[high - 1])
             earlier = earlier[: high - 1]
-        return self._ordered(needed)
+        return needed
 
     def _red(self, tests: set[str]) -> list[str]:
         names = tuple(self._ordered(tests))
@@ -75,6 +71,5 @@ class PickRepair:
             self._known[names] = self.red_tests(names)
         return self._known[names]
 
-    def _ordered(self, tests: set[str] | list[str]) -> list[str]:
-        wanted = set(tests)
-        return [test for test in self.order if test in wanted]
+    def _ordered(self, tests: set[str]) -> list[str]:
+        return [test for test in self.order if test in tests]

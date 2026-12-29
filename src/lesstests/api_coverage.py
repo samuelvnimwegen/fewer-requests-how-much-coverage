@@ -21,19 +21,17 @@ from xml.etree import ElementTree
 from lesstests.http_exchange import Exchange, HttpRequest
 from lesstests.openapi import ApiDescription, ApiOperation
 from lesstests.recording import RecordedTest, SuiteRecording
-from lesstests.selection import ExactSolver, FastPlusPlusPicker, GreedyPicker, RandomPicker, TestPicker, TestPool
 from lesstests.traffic_items import BodyFields, Item, JsonFields
 
 
 class SentValues:
     """The names and values one request sends, by the place they are in."""
 
-    def __init__(self, request: HttpRequest, path: str, template: str) -> None:
+    def __init__(self, request: HttpRequest, path: str, operation: ApiOperation) -> None:
         """Read every place. `path` is the request path without the prefix of the server."""
         kind = request.header("Content-Type").lower()
-        names = re.findall(r"\{([^/}]+)\}", template)
-        pattern = "([^/]+)".join(map(re.escape, re.split(r"\{[^/}]+\}", template)))
-        found = re.fullmatch(pattern, path)
+        names = re.findall(r"\{([^/}]+)\}", operation.path)
+        found = operation.pattern.fullmatch(path)
 
         # A blank query value is dropped, as RESTCov does.
         self.texts: dict[str, list[tuple[str, str]]] = {
@@ -225,7 +223,7 @@ class ApiCoverage:
         operation = self._api.match(request)
         if operation is None:
             return
-        name, sent = operation.name, SentValues(request, self._api.path_of(request), operation.path)
+        name, sent = operation.name, SentValues(request, self._api.path_of(request), operation)
         yield "path", operation.path
         yield "operation", name
         for parameter in self._api.operations[operation]["parameters"]:
@@ -288,24 +286,29 @@ class CoverageCommand:
         recording = SuiteRecording.load(args.recording)
         coverage = ApiCoverage(recording.passed, ApiDescription.load(args.openapi))
         items = coverage.per_test()
-        pool = TestPool(items, recording.requests)
         covered: set[Item] = set().union(*items.values())
         if not covered:
             print("No request of a passed test fits an operation of the API description.", file=sys.stderr)
             return 1
-        print(f"{len(pool.tests)} of {len(recording.tests)} tests passed, with {pool.cost(pool.tests)} requests.\n")
+        requests = sum(len(test.exchanges) for test in recording.passed)
+        print(f"{len(items)} of {len(recording.tests)} tests passed, with {requests} requests.\n")
         seen, documented = (Counter(item[0] for item in group) for group in (covered, coverage.documented))
         for criterion in ApiCoverage.CRITERIA:
             print(f"{criterion:<16}{seen[criterion]:>5} of {documented[criterion]}")
         print(f"{'all':<16}{len(covered):>5} of {len(coverage.documented)}")
         if args.compare:
-            self._compare(pool, args.compare, {test.name: self._text(test) for test in recording.passed})
+            self._compare(recording, items, args.compare)
         return 0
 
-    def _compare(self, pool: TestPool, names: list[str], texts: dict[str, str]) -> None:
+    def _compare(self, recording: SuiteRecording, items: dict[str, frozenset[Item]], names: list[str]) -> None:
+        from lesstests.selection import ExactSolver, FastPlusPlusPicker, GreedyPicker, RandomPicker, TestPool
+
+        pool = TestPool(items, recording.requests)
+        texts = {test.name: self._text(test) for test in recording.passed} if "fast++" in names else {}
+
         # A half rounds up, as in the thesis.
         sizes = [max(1, int(share * len(pool.tests) + 0.5)) for share in self.SHARES]
-        pickers: dict[str, list[TestPicker]] = {
+        pickers = {
             "reduce": [ExactSolver()],
             "random": [RandomPicker(seed) for seed in self.SEEDS],
             "greedy": [GreedyPicker()],
