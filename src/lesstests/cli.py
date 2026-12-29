@@ -3,54 +3,19 @@
 import argparse
 import json
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Protocol
 
 from lesstests.api_coverage import ApiCoverage, CoverageCommand
 from lesstests.benchmark import BenchCommand
 from lesstests.openapi import ApiDescription
-from lesstests.recording import Outcome, SuiteRecording
+from lesstests.recording import NameList, Outcome, SuiteRecording
 from lesstests.repair import PickRepair
 from lesstests.response_faults import FaultsCommand
 from lesstests.run_comparison import CompareCommand
-from lesstests.selection import ExactSolver, TestPool
 from lesstests.suite_run import ResetPolicy, RunSettings, SuiteRunner
 from lesstests.traffic_items import TrafficItems
-
-
-class Command(Protocol):
-    """One subcommand."""
-
-    name: str
-    help: str
-
-    def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        """Add the options."""
-        ...
-
-    def run(self, args: argparse.Namespace) -> int:
-        """Do the work and give back the exit code."""
-        ...
-
-
-class NameList:
-    """A text file with one test name per line."""
-
-    @staticmethod
-    def read(path: Path) -> list[str]:
-        """Read the names.
-
-        Returns:
-            The names in file order.
-        """
-        return [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-    @staticmethod
-    def write(path: Path, names: Sequence[str]) -> None:
-        """Write the names."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("".join(f"{name}\n" for name in names), encoding="utf-8")
 
 
 class RecordCommand:
@@ -117,6 +82,8 @@ class ReduceCommand:
         Raises:
             ValueError: If the options do not fit together, no passed test got an answer or a kept test did not pass.
         """
+        from lesstests.selection import ExactSolver, TestPool
+
         if args.share is not None and not 0 < args.share <= 1:
             raise ValueError(f"--share is a part of the tests above 0 and up to 1, not {args.share}")
         if args.paper_items and not args.openapi:
@@ -130,52 +97,39 @@ class ReduceCommand:
         # A request without an answer shows no item, so nothing proves that such a test can go.
         always = {test.name for test in passed if test.errors} | set(NameList.read(args.keep) if args.keep else ())
         items = ApiCoverage(passed, routes) if routes and args.paper_items else TrafficItems(passed, routes)
-        pool = TestPool(items.per_test(), recording.requests, always)
+        per_test = items.per_test()
+        pool = TestPool(per_test, recording.requests, always)
         if unknown := always - set(pool.tests):
             raise ValueError(f"{min(unknown)} did not pass in this recording, so it cannot be kept.")
+        if not (total := len(pool.reached(pool.tests))):
+            raise ValueError("No request of a passed test fits an operation of the API description.")
         solver = ExactSolver()
 
         # A half rounds up, as in the thesis.
         size = max(1, int((args.share or 0) * len(passed) + 0.5))
-        kept = solver.pick(pool, size) if args.share else solver.smallest_cover(pool)
-        order = [test.name for test in passed if test.name in set(kept)]
-        reached, total = len(pool.reached(kept)), len(pool.reached(pool.tests))
+        chosen = set(solver.pick(pool, size) if args.share else solver.smallest_cover(pool))
+        kept = [test.name for test in passed if test.name in chosen]
+        counts = Counter(item for test in kept for item in per_test[test])
+        full_cost, kept_cost = pool.cost(pool.tests), pool.cost(kept)
         report = {
             "tests": {"full": len(passed), "kept": len(kept)},
-            "requests": {"full": pool.cost(pool.tests), "kept": pool.cost(kept)},
-            "items": {"full": total, "kept": reached},
+            "requests": {"full": full_cost, "kept": kept_cost},
+            "items": {"full": total, "kept": len(counts)},
             "not_passed": {test.name: test.outcome for test in recording.tests if test.outcome is not Outcome.PASSED},
-            "reasons": self._reasons(pool, order),
+            "only_in": {test: sorted(" ".join(item) for item in per_test[test] if counts[item] == 1) for test in kept},
         }
-        NameList.write(args.recording / "kept.txt", order)
+        NameList.write(args.recording / "kept.txt", kept)
         (args.recording / "repaired.txt").unlink(missing_ok=True)
         (args.recording / "reduction.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         print(
-            f"Kept {len(kept)} of {len(passed)} tests, {pool.cost(kept)} of {pool.cost(pool.tests)} requests "
-            f"and {reached} of {total} items: {args.recording / 'kept.txt'}"
+            f"Kept {len(kept)} of {len(passed)} tests, {kept_cost} of {full_cost} requests "
+            f"and {len(counts)} of {total} items: {args.recording / 'kept.txt'}"
         )
         if left_out := len(recording.tests) - len(passed):
             print(f"{left_out} tests did not pass and are not in the pick. reduction.json names them.")
-        if silent := [test for test in passed if not test.exchanges and test.name not in always]:
+        if silent := [test for test in passed if not test.exchanges and test.name not in chosen]:
             print(f"{len(silent)} tests sent no request, so they are not in the pick. Use --keep to hold them.")
         return 0
-
-    @staticmethod
-    def _reasons(pool: TestPool, kept: Sequence[str]) -> dict[str, list[str]]:
-        """List for every kept test the items that no other kept test has.
-
-        Returns:
-            The items by test, as text.
-        """
-        holders: dict[object, list[str]] = {}
-        for test in kept:
-            for item in pool.items[test]:
-                holders.setdefault(item, []).append(test)
-        own: dict[str, list[str]] = {test: [] for test in kept}
-        for item, tests in holders.items():
-            if len(tests) == 1 and isinstance(item, tuple):
-                own[tests[0]].append(" ".join(item))
-        return {test: sorted(items) for test, items in own.items()}
 
 
 class RepairCommand:
@@ -237,7 +191,7 @@ class AutoCommand(RecordCommand):
         return super().run(args) or ReduceCommand().run(steps) or RepairCommand().run(steps)
 
 
-COMMANDS: tuple[Command, ...] = (
+COMMANDS = (
     AutoCommand(),
     RecordCommand(),
     ReduceCommand(),

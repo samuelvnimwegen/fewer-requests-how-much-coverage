@@ -55,7 +55,7 @@ def api() -> Iterator[None]:
 
 
 def count(method: str) -> int:
-    """Call the API through the proxy during recording and directly during repair.
+    """Use the proxy when lesstests runs the suite and call the API directly otherwise.
 
     Returns:
         The counter after the request.

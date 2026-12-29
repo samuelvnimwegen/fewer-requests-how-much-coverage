@@ -5,9 +5,8 @@
 [examples/test_counter.py](../examples/test_counter.py) has four tests and starts its own small API.
 
 ```bash
-cd examples
 export COUNTER_PORT=18799
-lesstests auto --upstream 127.0.0.1:18799 --out /tmp/run -- python -m pytest -q test_counter.py
+lesstests auto --upstream 127.0.0.1:18799 --out /tmp/run -- python -m pytest -q examples/test_counter.py
 ```
 
 The pick keeps two of the four tests. One of them reads a counter that an earlier test raised, so it fails alone and `repair` adds that earlier test back.
@@ -36,7 +35,7 @@ The pick keeps two of the four tests. One of them reads a counter that an earlie
 
 ## How a pick is made
 
-Every passed test gets a set of items. An item is one fact that its traffic shows, such as a status on a route, a parameter, a field in an answer or an error message. An exact solver then finds the fewest tests that together show every item, and among those the ones with the fewest requests. `reduction.json` says for each kept test which items only that test has.
+Every passed test gets a set of items. An item is one fact that its traffic shows, such as a status on a route, a parameter or a field in an answer. An exact solver then finds the fewest tests that together show every item, and among those the ones with the fewest requests. `reduction.json` says for each kept test which items only that test has.
 
 Tests that failed stay out of the pick, since a red test proves nothing. `reduction.json` names them.
 
