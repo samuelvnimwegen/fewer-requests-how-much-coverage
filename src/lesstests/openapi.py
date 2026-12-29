@@ -52,9 +52,15 @@ class ApiDescription:
 
         Returns:
             The description.
+
+        Raises:
+            ValueError: If the file holds no JSON or YAML.
         """
         text = path.read_text(encoding="utf-8")
-        return cls(json.loads(text) if path.suffix == ".json" else yaml.safe_load(text), base_path)
+        try:
+            return cls(json.loads(text) if path.suffix == ".json" else yaml.safe_load(text), base_path)
+        except (ValueError, yaml.YAMLError) as error:
+            raise ValueError(f"{path} is not a JSON or YAML file: {error}") from error
 
     def _read(self) -> Iterator[tuple[ApiOperation, dict[str, Any]]]:
         """Walk the documented paths. Parameters of a path count for each of its operations, without any `$ref`.

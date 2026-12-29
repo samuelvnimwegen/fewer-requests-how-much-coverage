@@ -13,6 +13,7 @@ class TestRun {
     }
 
     tell(event, name) {
+        if (!control) return Promise.resolve();
         return new Promise((resolve, reject) => {
             const request = require("node:http").request(control + "/" + event, { method: "POST" }, response => {
                 let reason = "";
@@ -101,7 +102,7 @@ class TestRun {
     }
 }
 
-if (control) {
+if (control || only) {
     const run = new TestRun();
     const handlers = globalThis[Symbol.for("EVENT_HANDLERS")];
     if (handlers) run.jest(handlers);
