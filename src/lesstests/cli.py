@@ -10,7 +10,7 @@ from typing import Protocol
 from lesstests.api_coverage import ApiCoverage, CoverageCommand
 from lesstests.benchmark import BenchCommand
 from lesstests.openapi import ApiDescription
-from lesstests.recording import Outcome, SuiteRecording
+from lesstests.recording import Outcome, RecordedTest, SuiteRecording
 from lesstests.repair import PickRepair
 from lesstests.response_faults import FaultsCommand
 from lesstests.run_comparison import CompareCommand
@@ -77,6 +77,8 @@ class RecordCommand:
         settings = RunSettings(args.command, args.upstream, args.port, args.reset, args.reset_when)
         recording = SuiteRunner(settings).run()
         path = recording.save(args.out)
+        for old in ("kept.txt", "repaired.txt"):
+            (args.out / old).unlink(missing_ok=True)
         print(
             f"Recorded {len(recording.tests)} tests, {len(recording.passed)} passed, "
             f"{sum(recording.requests.values())} requests in {recording.seconds:.1f} s: {path}"
@@ -85,11 +87,31 @@ class RecordCommand:
             print(f"{len(errors)} requests got no full answer, such as {errors[0]}", file=sys.stderr)
         if recording.outside:
             print(f"{recording.outside} requests came outside every test and belong to none.")
+        if linked := [test.name for test in recording.tests if self._shows_address(test, args.upstream)]:
+            print(
+                f"{len(linked)} tests got a link to the real address of the API, such as {linked[0]}. "
+                "Requests that follow it skip the proxy and are not in the recording.",
+                file=sys.stderr,
+            )
         if not any(recording.requests.values()):
             if not errors:
                 print("No test sent a request through the proxy. Point the tests at LESSTESTS_PROXY.", file=sys.stderr)
             return 1
         return 0
+
+    @staticmethod
+    def _shows_address(test: RecordedTest, upstream: str) -> bool:
+        """Look for a link to the real address of the API in the answers of a test.
+
+        Returns:
+            True when there is one.
+        """
+        address = upstream.rpartition("//")[2].partition("/")[0]
+        names = {address, address.replace("127.0.0.1", "localhost"), address.replace("localhost", "127.0.0.1")}
+        text = b"".join(one.response.header("Location").encode() + one.response.plain for one in test.exchanges)
+
+        # PHP writes every slash in JSON with a backslash.
+        return any(f"//{name}".encode() in text.replace(b"\\/", b"/") for name in names)
 
 
 class ReduceCommand:
@@ -146,6 +168,7 @@ class ReduceCommand:
             "reasons": self._reasons(pool, order),
         }
         NameList.write(args.recording / "kept.txt", order)
+        (args.recording / "repaired.txt").unlink(missing_ok=True)
         (args.recording / "reduction.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
         print(
             f"Kept {len(kept)} of {len(passed)} tests, {pool.cost(kept)} of {pool.cost(pool.tests)} requests "
@@ -202,6 +225,12 @@ class RepairCommand:
             f"The pick has {len(repaired)} tests after {repair.runs} runs, {len(repaired) - len(kept)} added back: "
             f"{args.recording / 'repaired.txt'}"
         )
+        if not runner.settings.reset:
+            print(
+                "There is no --reset command. If the suite does not start a fresh API itself, "
+                "the pick may lean on data of earlier runs.",
+                file=sys.stderr,
+            )
         for test in repair.unrepaired:
             print(f"{test} stays red without the full suite.", file=sys.stderr)
         return 1 if repair.unrepaired else 0

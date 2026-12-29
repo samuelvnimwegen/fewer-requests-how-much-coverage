@@ -111,7 +111,10 @@ class RecordingProxy(LocalServer):
                 # A public API finds its site by the host name. A local one can put the sent name in its links.
                 same = name.lower() != "host" or self.upstream.scheme == "http"
                 connection.putheader(name, value if same else self.upstream.netloc)
-            connection.endheaders(request.body or None)
+
+            # An API may refuse a large upload before it has read all of it. Its answer is still there to read.
+            with suppress(BrokenPipeError, ConnectionResetError):
+                connection.endheaders(request.body or None)
             answer = connection.getresponse()
             response = HttpResponse(answer.status, answer.reason, headers=tuple(answer.getheaders()))
             if response.header("Content-Type").lower().startswith("text/event-stream"):

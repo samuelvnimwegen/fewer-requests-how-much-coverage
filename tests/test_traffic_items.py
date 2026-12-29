@@ -3,6 +3,8 @@ import json
 import zlib
 from typing import Any
 
+import pytest
+
 from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
 from lesstests.recording import RecordedTest
 from lesstests.traffic_items import Item, LearnedRoutes, TrafficItems
@@ -54,3 +56,24 @@ def test_routes_are_learned_from_the_values_in_the_traffic() -> None:
     calls = [Traffic.call(line, answer={"name": "ann b", "kind": "users"}) for line in lines.split(", ")]
     routes = "GET /users/{}/notes, GET /shops/users/notes, GET /teams/users, DELETE /users/{}, GET /"
     assert ", ".join(LearnedRoutes(calls).route(call.request) for call in calls) == routes
+
+
+@pytest.mark.parametrize(
+    ("kind", "first", "second"),
+    [
+        ("application/x-www-form-urlencoded", b"grant_type=password", b"grant_type=refresh_token"),
+        ("multipart/form-data; boundary=b", b'form-data; name="photo"', b'form-data; name="text"'),
+        ("application/xml", b"<pet><name>a</name></pet>", b'<pet id="1"/>'),
+    ],
+)
+def test_forms_uploads_and_xml_have_fields(kind: str, first: bytes, second: bytes) -> None:
+    requests = [HttpRequest("POST", "/a", headers=(("Content-Type", kind),), body=body) for body in (first, second)]
+    one, two = Traffic.items(*(Exchange(request, HttpResponse(200)) for request in requests))
+    assert one - two and two - one
+
+
+def test_a_collection_keeps_its_name_when_an_answer_holds_that_name() -> None:
+    lines = ["GET /articles", "GET /v1/jobs/1", "GET /v1/pets/2"]
+    calls = [Traffic.call(line, answer=["articles", "jobs", "pets"]) for line in lines]
+    routes = ["GET /articles", "GET /v1/jobs/{}", "GET /v1/pets/{}"]
+    assert [LearnedRoutes(calls).route(call.request) for call in calls] == routes

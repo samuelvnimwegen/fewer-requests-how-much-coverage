@@ -70,7 +70,7 @@ class ApiDescription:
             An operation and its description.
         """
         for path, item in (self.document.get("paths") or {}).items():
-            for method, raw in item.items():
+            for method, raw in self.resolve(item).items():
                 if method.upper() in self.METHODS:
                     both = [*(item.get("parameters") or []), *(raw.get("parameters") or [])]
                     parameters = {(found["in"], found["name"]): found for found in map(self.resolve, both) if found}

@@ -1,5 +1,6 @@
 import http.client
 import socket
+import threading
 import time
 from collections.abc import Callable
 
@@ -103,6 +104,20 @@ def test_a_request_without_a_full_answer_is_an_error(api: NoteApi, answer: str, 
     assert received.startswith("HTTP/1.1 502 ") and error in received
     assert not proxy.test.exchanges
     assert [text.partition(": ")[0] for text in proxy.test.errors] == ["GET /a"] and error in proxy.test.errors[0]
+
+
+def test_the_answer_to_a_refused_upload_reaches_the_test() -> None:
+    def refuse() -> None:
+        connection = api.accept()[0]
+        connection.recv(1000)
+        connection.sendall(b"HTTP/1.1 413 Too Large\r\nContent-Length: 3\r\n\r\nbig")
+        connection.close()
+
+    with socket.create_server(("127.0.0.1", 0)) as api:
+        threading.Thread(target=refuse, daemon=True).start()
+        with ListeningProxy(f"127.0.0.1:{api.getsockname()[1]}") as proxy:
+            answer = proxy.exchange("POST /a", f"Content-Length: 20000000\n\n{'a' * 20_000_000}")
+    assert answer.startswith("HTTP/1.1 413 ") and not proxy.test.errors
 
 
 def test_many_requests_on_one_connection_to_an_ipv6_api_are_fast() -> None:

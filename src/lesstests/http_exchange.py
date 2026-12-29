@@ -28,17 +28,22 @@ class HttpMessage:
         return next((value for key, value in self.headers if key.lower() == name.lower()), "")
 
     @property
-    def json(self) -> Any:
-        """The decoded JSON body, or None when the body holds no JSON."""
+    def plain(self) -> bytes:
+        """The body without its compression, or nothing when it cannot be opened."""
         coding = self.header("Content-Encoding").lower()
         try:
-            data = self.body
             if "gzip" in coding:
-                data = gzip.decompress(data)
-            elif "deflate" in coding:
-                data = zlib.decompress(data)
-            return json.loads(data) if data else None
-        except (ValueError, OSError, EOFError, zlib.error, RecursionError):
+                return gzip.decompress(self.body)
+            return zlib.decompress(self.body) if "deflate" in coding else self.body
+        except (OSError, EOFError, zlib.error):
+            return b""
+
+    @property
+    def json(self) -> Any:
+        """The decoded JSON body, or None when the body holds no JSON."""
+        try:
+            return json.loads(self.plain)
+        except (ValueError, RecursionError):
             return None
 
     def to_dict(self) -> dict[str, Any]:

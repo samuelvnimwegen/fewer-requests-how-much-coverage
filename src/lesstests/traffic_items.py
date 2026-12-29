@@ -3,10 +3,12 @@
 import re
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from contextlib import suppress
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, unquote, urlsplit
+from xml.etree import ElementTree
 
-from lesstests.http_exchange import Exchange, HttpRequest
+from lesstests.http_exchange import Exchange, HttpMessage, HttpRequest
 from lesstests.recording import RecordedTest
 
 type Item = tuple[str, ...]
@@ -24,7 +26,8 @@ class LearnedRoutes:
     """Guesses which path parts are values, for an API without a description.
 
     A part is a value when it looks like a number, a uuid or a long token, or when the same text was sent or
-    answered as a JSON value under one parent. Text under three parents or more is a word of the API.
+    answered as a JSON value under one parent. Text under three parents or more is a word of the API. So is the
+    first part, and a part right before a number or token, because `articles` in `/articles/1` can be a JSON value too.
     """
 
     VALUE = re.compile(
@@ -35,13 +38,17 @@ class LearnedRoutes:
         """Collect the texts that were JSON values and the parents of every path part."""
         parents: dict[str, set[str]] = defaultdict(set)
         values: set[str] = set()
+        words: set[str] = set()
         for exchange in exchanges:
             path = self._path(exchange.request)
             for number, part in enumerate(path):
                 parents[part].add("/".join(path[:number]))
+                if self.VALUE.fullmatch(part):
+                    words.update(path[number - 1 : number])
+            words.add(path[0])
             for body in (exchange.request.json, exchange.response.json):
                 values |= {value for _, value in JsonFields.leaves(body) if isinstance(value, str) and len(value) > 2}
-        self._names = {part for part, above in parents.items() if part in values and len(above) < 3}
+        self._names = {part for part, above in parents.items() if part in values - words and len(above) < 3}
 
     @staticmethod
     def _path(request: HttpRequest) -> list[str]:
@@ -77,6 +84,44 @@ class JsonFields:
                 stack.extend((f"{path}[]", child) for child in value)
             elif path:
                 yield path, value
+
+
+class BodyFields:
+    """Reads the fields of a JSON, form, upload or XML body."""
+
+    UPLOAD = re.compile(rb'form-data;[^\r\n]*?\bname="([^"\r\n]*)"', re.IGNORECASE)
+
+    @classmethod
+    def read(cls, message: HttpMessage) -> list[tuple[str, Any]]:
+        """Read every field with its value. An upload shows only its names.
+
+        Returns:
+            The path and the value of each field.
+        """
+        # Some clients, like curl and urllib, call every body a form, so JSON goes first.
+        if (value := message.json) is not None:
+            return list(JsonFields.leaves(value))
+        kind = message.header("Content-Type").lower()
+        if "x-www-form-urlencoded" in kind:
+            return parse_qsl(message.plain.decode(errors="replace"), keep_blank_values=True)
+        if "multipart/form-data" in kind:
+            return [(name.decode(errors="replace"), None) for name in cls.UPLOAD.findall(message.body)]
+        if "xml" in kind:
+            with suppress(ElementTree.ParseError):
+                return list(cls.xml(ElementTree.fromstring(message.plain)))
+        return []
+
+    @classmethod
+    def xml(cls, node: ElementTree.Element, above: str = "") -> Iterator[tuple[str, str]]:
+        """Walk the attributes and elements below a node.
+
+        Yields:
+            The path, like `tags.tag.name` or `tags.@id`, and the text.
+        """
+        yield from ((f"{above}@{name}", value) for name, value in node.items())
+        for child in node:
+            yield above + child.tag, child.text or ""
+            yield from cls.xml(child, f"{above}{child.tag}.")
 
 
 class TrafficItems:
@@ -118,8 +163,8 @@ class TrafficItems:
                 yield "content type", route, type(message).__name__, kind
         query = parse_qsl(urlsplit(request.target).query, keep_blank_values=True)
         yield from (("parameter", route, name) for name, _ in query)
-        yield from (("answer", route, str(response.status), path) for path, _ in JsonFields.leaves(response.json))
-        fields = list(JsonFields.leaves(request.json))
+        yield from (("answer", route, str(response.status), path) for path, _ in BodyFields.read(response))
+        fields = BodyFields.read(request)
         yield from (("field", route, path) for path, _ in fields)
         for path, value in [*query, *fields]:
             if isinstance(value, bool) or (isinstance(value, (str, int)) and self.MODE.search(path)):

@@ -22,7 +22,7 @@ from lesstests.http_exchange import Exchange, HttpRequest
 from lesstests.openapi import ApiDescription, ApiOperation
 from lesstests.recording import RecordedTest, SuiteRecording
 from lesstests.selection import ExactSolver, FastPlusPlusPicker, GreedyPicker, RandomPicker, TestPicker, TestPool
-from lesstests.traffic_items import Item, JsonFields
+from lesstests.traffic_items import BodyFields, Item, JsonFields
 
 
 class SentValues:
@@ -46,13 +46,7 @@ class SentValues:
         self.json = [(name.removeprefix("."), value) for name, value in JsonFields.leaves(request.json)]
         if "xml" in kind:
             with suppress(ElementTree.ParseError):
-                self.texts["xml"] = list(self._xml_fields(ElementTree.fromstring(request.body)))
-
-    @classmethod
-    def _xml_fields(cls, node: ElementTree.Element, above: str = "") -> Iterator[tuple[str, str]]:
-        for child in node:
-            yield above + child.tag, child.text or ""
-            yield from cls._xml_fields(child, f"{above}{child.tag}.")
+                self.texts["xml"] = list(BodyFields.xml(ElementTree.fromstring(request.body)))
 
 
 @dataclass(frozen=True, slots=True)
