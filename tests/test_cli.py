@@ -91,7 +91,7 @@ def test_auto_stops_without_any_answer(lesstests: CommandLine, api: NoteApi) -> 
 
 
 def test_a_new_pick_drops_the_old_list_and_a_missing_reset_gives_a_warning(lesstests: CommandLine) -> None:
-    code, printed = lesstests.auto("def test_list(): assert call('GET', '/notes')")
+    code, printed = lesstests.auto("def test_list(): assert call('GET', '/notes') == []")
     assert code == 0
     assert "There is no --reset command" in printed and lesstests.names("repaired.txt") == ["list"]
 
