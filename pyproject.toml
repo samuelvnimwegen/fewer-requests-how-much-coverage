@@ -1,7 +1,7 @@
 [project]
 name = "lesstests"
-version = "1.0.0"
-readme = "docs/quick-start.md"
+version = "2.0.0"
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Samuel van Nimwegen" }]
@@ -18,7 +18,6 @@ classifiers = [
 description = "Records REST API test suites through a proxy and cuts them down by black box coverage."
 requires-python = ">=3.12"
 dependencies = [
-    "cryptography>=43",
     "numpy>=2.0",
     "pyyaml>=6.0",
     "scipy>=1.13",
@@ -26,9 +25,8 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage"
-Documentation = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/lesstests-v1.0.0/docs"
+Documentation = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/development/docs"
 Issues = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/issues"
-Changelog = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/CHANGELOG.md"
 
 [project.scripts]
 lesstests = "lesstests.cli:main"
@@ -46,26 +44,22 @@ requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
-source-include = ["tests/**/*.py", "docs/**/*.md"]
+source-include = ["tests/**/*.py", "docs/**/*.md", "examples/test_counter.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# Every test folder imports the fakes in `tests/`, like `fake_restcov`.
-pythonpath = ["tests"]
-# Two test folders may hold a file with the same name, such as `test_study.py`.
-addopts = ["--import-mode=importlib"]
-markers = ["live: needs Docker, Java and Maven, skipped unless LESSTESTS_LIVE=1"]
 
 [tool.ruff]
 line-length = 120
-target-version = "py312"
 
 [tool.ruff.per-file-target-version]
 "replication/scripts/audit.py" = "py310"
+# Pytest loads this in the environment of the suite, which can be older than the one of lesstests.
+"src/lesstests/hooks/*.py" = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "B", "SIM", "D", "DOC"]
-ignore = ["D100", "D104", "D203", "D213", "N803", "N806"]
+ignore = ["D100", "D104", "N803", "N806"]
 preview = true
 
 [tool.ruff.lint.pydocstyle]
@@ -73,12 +67,9 @@ convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["D", "DOC"]
-
-[tool.ruff.format]
-quote-style = "double"
+"src/lesstests/hooks/*.py" = ["DOC"]
 
 [tool.basedpyright]
 include = ["src", "tests"]
-extraPaths = ["tests"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
