@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Collection, Hashable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Protocol
+from typing import Any, ClassVar
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -58,16 +58,6 @@ class TestPool:
         columns = [column for group in groups for column in group]
         matrix = csr_array((np.ones(len(columns)), (rows, columns)), shape=(len(groups), len(self.tests)))
         return matrix, np.array(list(groups.values()), dtype=float)
-
-
-class TestPicker(Protocol):
-    """One way to pick a number of tests."""
-
-    __test__: ClassVar = False
-
-    def pick(self, pool: TestPool, size: int) -> list[str]:
-        """Pick this many tests, sorted by name."""
-        ...
 
 
 class ExactSolver:

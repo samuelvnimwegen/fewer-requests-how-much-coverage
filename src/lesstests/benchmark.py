@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 from statistics import median
 
-from lesstests.recording import SuiteRecording
+from lesstests.recording import NameList, SuiteRecording
 from lesstests.suite_run import RunSettings, SuiteRunner
 
 
@@ -22,7 +22,7 @@ class RecordedSuite:
         self.passed = [test.name for test in self.recording.passed]
         repaired = folder / "repaired.txt"
         path = repaired if repaired.exists() else folder / "kept.txt"
-        self.pick = [name for name in path.read_text(encoding="utf-8").splitlines() if name.strip()]
+        self.pick = NameList.read(path)
         if unknown := set(self.pick) - set(self.passed):
             raise ValueError(f"{min(unknown)} did not pass in this recording.")
 

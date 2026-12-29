@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Any
 
 from lesstests.http_exchange import Exchange
-from lesstests.recording import Outcome, RecordedTest, SuiteRecording
+from lesstests.recording import NameList, Outcome, RecordedTest, SuiteRecording
 from lesstests.recording_proxy import LocalServer, RecordingProxy, ResponseChange
 
 
@@ -65,7 +65,7 @@ class RunJournal:
             ValueError: If another test still runs, the reset fails or the name does not fit in a list of names.
         """
         with self._lock:
-            if len(name.splitlines()) != 1:
+            if not name.strip() or name.splitlines() != [name]:
                 self.broken = f"The test name {name!r} is not one line of text. Rename the test."
                 raise ValueError(self.broken)
             if self._running:
@@ -140,8 +140,6 @@ class TestBoundaryServer(LocalServer):
     `POST /start` holds the test name in its body. `POST /passed`, `/failed` and `/skipped` end that test.
     """
 
-    __test__ = False
-
     def __init__(self, journal: RunJournal) -> None:
         """Take a free port."""
         self.journal = journal
@@ -173,14 +171,13 @@ class _BoundaryHandler(BaseHTTPRequestHandler):
         """Print nothing between the lines of the test runner."""
 
 
+@dataclass(slots=True)
 class SuiteRunner:
     """Runs the whole suite or some of its tests, and gives back a recording."""
 
     HOOKS = Path(__file__).parent / "hooks"
 
-    def __init__(self, settings: RunSettings) -> None:
-        """Keep the settings."""
-        self.settings = settings
+    settings: RunSettings
 
     def run(self, only: Sequence[str] | None = None, change: ResponseChange | None = None) -> SuiteRecording:
         """Run the test command once.
@@ -199,9 +196,10 @@ class SuiteRunner:
             TemporaryDirectory() as folder,
         ):
             environment = self._environment(proxy.url, boundaries.url)
+            environment.pop("LESSTESTS_ONLY", None)
             if only is not None:
                 chosen = Path(folder) / "only.txt"
-                chosen.write_text("".join(f"{name}\n" for name in only), encoding="utf-8")
+                NameList.write(chosen, only)
                 environment["LESSTESTS_ONLY"] = str(chosen)
             command = [part.replace("{proxy}", proxy.url) for part in self.settings.command]
             started = time.monotonic()
