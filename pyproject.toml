@@ -25,9 +25,8 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage"
-Documentation = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/lesstests-v1.0.0/docs"
+Documentation = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/tree/development/docs"
 Issues = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/issues"
-Changelog = "https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage/blob/lesstests-v1.0.0/CHANGELOG.md"
 
 [project.scripts]
 lesstests = "lesstests.cli:main"
