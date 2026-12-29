@@ -117,6 +117,7 @@ for event, _, name in (call.partition(" ") for call in sys.argv[1:]):
         (["start a", "start b"], "b started while a still ran"),
         (["start a", "passed b"], "b ended but it was not running"),
         (["start a\nb"], "not one line of text"),
+        (["start a\n"], "not one line of text"),
         (["start other", "passed other"], "1 tests that were not asked for, such as other"),
     ],
 )

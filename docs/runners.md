@@ -14,7 +14,7 @@ Nothing to install. The hook loads by itself. With `pytest-xdist`, add `-n 0`.
 lesstests auto --upstream 127.0.0.1:8000 --out run -- python -m pytest -q
 ```
 
-Fixtures belong to the test that needs them first. Run the finished list with `python -m pytest @run/repaired.txt` from pytest 8.2 on.
+Fixtures belong to the test that needs them first. With pytest 8.2 or newer, run `python -m pytest @run/repaired.txt` from the pytest root folder.
 
 ## The hook files
 
