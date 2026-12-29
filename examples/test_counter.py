@@ -9,6 +9,8 @@ from threading import Thread
 
 import pytest
 
+PORT = int(os.getenv("COUNTER_PORT", "8765"))
+
 
 class Counter(BaseHTTPRequestHandler):
     """Serve one counter in memory."""
@@ -42,7 +44,7 @@ def api() -> Iterator[None]:
     Yields:
         Control to the tests while the server runs.
     """
-    with HTTPServer(("127.0.0.1", 8765), Counter) as server:
+    with HTTPServer(("127.0.0.1", PORT), Counter) as server:
         thread = Thread(target=server.serve_forever, args=(0.05,))
         thread.start()
         try:
@@ -53,12 +55,13 @@ def api() -> Iterator[None]:
 
 
 def count(method: str) -> int:
-    """Call the API through the proxy during recording and directly during repair.
+    """Use the proxy when lesstests runs the suite and call the API directly otherwise.
 
     Returns:
         The counter after the request.
     """
-    connection = HTTPConnection("127.0.0.1", int(os.getenv("API_PORT", "8765")), timeout=5)
+    address = os.getenv("LESSTESTS_PROXY", f"http://127.0.0.1:{PORT}").removeprefix("http://")
+    connection = HTTPConnection(address, timeout=5)
     try:
         connection.request(method, "/counter")
         return json.load(connection.getresponse())["count"]
