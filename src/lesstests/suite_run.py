@@ -85,9 +85,10 @@ class RunJournal:
 
         # A pipe would stay open as long as a server that the command leaves in the background.
         with TemporaryFile() as output:
-            if subprocess.run(self.settings.reset, shell=True, stdout=output, stderr=output).returncode:
+            if status := subprocess.run(self.settings.reset, shell=True, stdout=output, stderr=output).returncode:
                 output.seek(0)
-                self.broken = f"The reset command failed: {output.read().decode(errors='replace').strip()[-500:]}"
+                told = output.read().decode(errors="replace").strip()[-500:]
+                self.broken = f"The reset command failed with exit code {status}: {told}"
                 raise ValueError(self.broken)
         self.resets += 1
         self._wrote = False
@@ -101,7 +102,7 @@ class RunJournal:
         with self._lock:
             test = self._running
             if not test or test.name != name:
-                self.broken = f"{name} ended but it was not running."
+                self.broken = f"{name} ended but it was not running. Run the tests one at a time."
                 raise ValueError(self.broken)
             test.seconds += time.monotonic() - self._started
             test.outcome = max(test.outcome, outcome, key=[Outcome.SKIPPED, Outcome.PASSED, Outcome.FAILED].index)
@@ -243,7 +244,7 @@ class SuiteRunner:
         if not journal.tests:
             raise RuntimeError(
                 f"No test reported to lesstests and `{command}` gave exit code {status}. "
-                "If it did run tests, load the hook of docs/runners.md."
+                "Look for an error above. If it did run tests, load the hook of docs/runners.md."
             )
         if only is not None and (extra := journal.tests.keys() - set(only)):
             raise RuntimeError(f"The runner also ran {len(extra)} tests that were not asked for, such as {min(extra)}.")
