@@ -13,9 +13,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Protocol, Self
 from urllib.parse import quote, urlsplit
 
-from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.traffic.http_exchange import Exchange, HttpRequest, HttpResponse
 
 type ResponseChange = Callable[[Exchange], HttpResponse]
+
+
 type EventRelay = Callable[[HttpResponse, http.client.HTTPResponse], HttpResponse]
 
 

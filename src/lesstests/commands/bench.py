@@ -1,30 +1,10 @@
-"""Measure the cost of the full suite and the pick."""
+"""The `bench` command."""
 
 import argparse
 from pathlib import Path
 from statistics import median
 
-from lesstests.recording import NameList, SuiteRecording
-from lesstests.suite_run import RunSettings, SuiteRunner
-
-
-class RecordedSuite:
-    """The original run, the current pick and the runner for both measurements."""
-
-    def __init__(self, folder: Path) -> None:
-        """Prefer the repaired pick when it exists.
-
-        Raises:
-            ValueError: If the pick contains a test that did not pass in this recording.
-        """
-        self.recording = SuiteRecording.load(folder)
-        self.runner = SuiteRunner(RunSettings(**self.recording.settings))
-        self.passed = [test.name for test in self.recording.passed]
-        repaired = folder / "repaired.txt"
-        path = repaired if repaired.exists() else folder / "kept.txt"
-        self.pick = NameList.read(path)
-        if unknown := set(self.pick) - set(self.passed):
-            raise ValueError(f"{min(unknown)} did not pass in this recording.")
+from lesstests.measuring.recorded_suite import RecordedSuite
 
 
 class BenchCommand:

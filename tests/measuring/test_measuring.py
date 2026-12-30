@@ -10,13 +10,14 @@ from unittest.mock import call, patch
 
 import pytest
 
-from lesstests.benchmark import BenchCommand
-from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
-from lesstests.recording import Outcome, RecordedTest, SuiteRecording
-from lesstests.response_faults import FaultsCommand, ResponseFault
-from lesstests.run_comparison import CompareCommand
-from lesstests.suite_run import SuiteRunner
-from lesstests.traffic_items import LearnedRoutes
+from lesstests.commands.bench import BenchCommand
+from lesstests.commands.compare import CompareCommand
+from lesstests.commands.faults import FaultsCommand
+from lesstests.items.routes import LearnedRoutes
+from lesstests.measuring.response_faults import ResponseFault
+from lesstests.running.suite_runner import SuiteRunner
+from lesstests.traffic.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.traffic.recording import Outcome, RecordedTest, SuiteRecording
 
 
 class TestMeasuring:

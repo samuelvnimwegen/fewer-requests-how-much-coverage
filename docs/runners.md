@@ -21,7 +21,7 @@ Fixtures belong to the test that needs them first. With pytest 8.2 or newer, run
 The other hooks are in this folder.
 
 ```bash
-HOOKS=$(python -c "from lesstests.suite_run import SuiteRunner; print(SuiteRunner.HOOKS)")
+HOOKS=$(python -c "from lesstests.running.suite_runner import SuiteRunner; print(SuiteRunner.HOOKS)")
 ```
 
 ## TestNG and JUnit 5 or 6

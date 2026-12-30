@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 from conftest import NoteApi, SuiteFolder
 
-from lesstests.recording import SuiteRecording
-from lesstests.suite_run import ResetPolicy
+from lesstests.running.journal import ResetPolicy
+from lesstests.traffic.recording import SuiteRecording
 
 # Does what pytest-rerunfailures does: it calls the first red report a "rerun" and runs the test again.
 RETRY_PLUGIN = """

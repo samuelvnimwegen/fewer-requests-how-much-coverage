@@ -5,9 +5,11 @@ from typing import Any
 
 import pytest
 
-from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
-from lesstests.recording import RecordedTest
-from lesstests.traffic_items import Item, LearnedRoutes, TrafficItems
+from lesstests.items.item import Item
+from lesstests.items.routes import LearnedRoutes
+from lesstests.items.traffic_items import TrafficItems
+from lesstests.traffic.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.traffic.recording import RecordedTest
 
 
 class Traffic:

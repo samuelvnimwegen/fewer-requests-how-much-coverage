@@ -11,9 +11,10 @@ from typing import Any
 
 import pytest
 
-from lesstests.recording import SuiteRecording
-from lesstests.recording_proxy import LocalServer
-from lesstests.suite_run import RunSettings, SuiteRunner
+from lesstests.running.journal import RunSettings
+from lesstests.running.proxy import LocalServer
+from lesstests.running.suite_runner import SuiteRunner
+from lesstests.traffic.recording import SuiteRecording
 
 
 class NoteApi(LocalServer):

@@ -7,10 +7,10 @@ from collections.abc import Callable
 import pytest
 from conftest import NoteApi
 
-from lesstests.http_exchange import HttpResponse
-from lesstests.recording import Outcome
-from lesstests.recording_proxy import RecordingProxy
-from lesstests.suite_run import RunJournal, RunSettings
+from lesstests.running.journal import RunJournal, RunSettings
+from lesstests.running.proxy import RecordingProxy
+from lesstests.traffic.http_exchange import HttpResponse
+from lesstests.traffic.recording import Outcome
 
 CHUNKED, COOKIES = "Transfer-Encoding: chunked\n", "Set-Cookie: a\nSet-Cookie: b\n"
 EXPECT = "Expect: 100-continue\nContent-Length: 2\n"

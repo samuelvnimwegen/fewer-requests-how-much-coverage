@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from lesstests.http_exchange import HttpRequest
+from lesstests.traffic.http_exchange import HttpRequest
 
 
 @dataclass(frozen=True, slots=True)

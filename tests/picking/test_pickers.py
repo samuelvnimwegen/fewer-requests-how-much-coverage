@@ -1,7 +1,9 @@
 import random
 from itertools import combinations
 
-from lesstests.selection import ExactSolver, FastPlusPlusPicker, GreedyPicker, RandomPicker, TestPool
+from lesstests.picking.baselines import FastPlusPlusPicker, GreedyPicker, RandomPicker
+from lesstests.picking.exact_solver import ExactSolver
+from lesstests.picking.pool import TestPool
 
 
 class SmallPool:

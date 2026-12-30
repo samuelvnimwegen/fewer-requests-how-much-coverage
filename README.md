@@ -20,6 +20,7 @@ A pick keeps what the traffic shows, and that is not the same as every bug the f
 
 * [Try the example and read about every command](docs/commands.md)
 * [Set up your test runner](docs/runners.md)
+* [See how the code is laid out](docs/architecture.md)
 
 ## Data and replication
 
