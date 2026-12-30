@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Self
 
-from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.traffic.http_exchange import Exchange, HttpRequest, HttpResponse
 
 
 class NameList:

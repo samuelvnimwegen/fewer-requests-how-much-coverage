@@ -6,10 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from lesstests.api_coverage import ApiCoverage, CoverageCommand
-from lesstests.http_exchange import Exchange, HttpRequest, HttpResponse
-from lesstests.openapi import ApiDescription
-from lesstests.recording import RecordedTest, SuiteRecording
+from lesstests.commands.coverage import CoverageCommand
+from lesstests.items.api_coverage import ApiCoverage
+from lesstests.traffic.http_exchange import Exchange, HttpRequest, HttpResponse
+from lesstests.traffic.openapi import ApiDescription
+from lesstests.traffic.recording import RecordedTest, SuiteRecording
 
 PET = {
     "properties": {

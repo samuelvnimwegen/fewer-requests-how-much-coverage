@@ -1,3 +1,5 @@
+"""The `compare` command."""
+
 import argparse
 import json
 from collections.abc import Iterator
@@ -5,9 +7,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from lesstests.recording import Outcome, SuiteRecording
+from lesstests.traffic.recording import Outcome, SuiteRecording
 
 type Field = tuple[int | str, ...]
+
+
 type Result = tuple[Outcome, list[tuple[str, str, int]], dict[Field, str]]
 
 

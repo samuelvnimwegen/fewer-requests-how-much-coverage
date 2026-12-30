@@ -2,7 +2,7 @@ import math
 import random
 from collections.abc import Sequence
 
-from lesstests.repair import PickRepair
+from lesstests.picking.repair import PickRepair
 
 
 class DependentSuite:
