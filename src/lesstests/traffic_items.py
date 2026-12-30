@@ -48,7 +48,7 @@ class LearnedRoutes:
             words.add(path[0])
             for body in (exchange.request.json, exchange.response.json):
                 values |= {value for _, value in JsonFields.leaves(body) if isinstance(value, str) and len(value) > 2}
-        self._names = {part for part, above in parents.items() if part in values - words and len(above) < 3}
+        self._names = {part for part in values.intersection(parents) - words if len(parents[part]) < 3}
 
     @staticmethod
     def _path(request: HttpRequest) -> list[str]:

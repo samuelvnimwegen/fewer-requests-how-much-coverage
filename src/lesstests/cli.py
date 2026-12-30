@@ -55,7 +55,11 @@ class RecordCommand:
             print(f"{recording.outside} requests came outside every test and belong to none.")
         if not any(recording.requests.values()):
             if not errors:
-                print("No test sent a request through the proxy. Point the tests at LESSTESTS_PROXY.", file=sys.stderr)
+                print(
+                    "No test sent a request through the proxy. Point the tests at LESSTESTS_PROXY, or start the proxy "
+                    "on their fixed port with --port. An app inside the test process needs a real port first.",
+                    file=sys.stderr,
+                )
             return 1
         return 0
 
@@ -117,11 +121,13 @@ class ReduceCommand:
         kept = [test.name for test in passed if test.name in chosen]
         counts = Counter(item for test in kept for item in per_test[test])
         full_cost, kept_cost = pool.cost(pool.tests), pool.cost(kept)
+        silent = [test.name for test in passed if not test.exchanges and test.name not in chosen]
         report = {
             "tests": {"full": len(passed), "kept": len(kept)},
             "requests": {"full": full_cost, "kept": kept_cost},
             "items": {"full": total, "kept": len(counts)},
             "not_passed": {test.name: test.outcome for test in recording.tests if test.outcome is not Outcome.PASSED},
+            "no_request": silent,
             "only_in": {test: sorted(" ".join(item) for item in per_test[test] if counts[item] == 1) for test in kept},
         }
         NameList.write(args.recording / "kept.txt", kept)
@@ -135,8 +141,8 @@ class ReduceCommand:
             print(f"{left_out} tests did not pass and are not in the pick. reduction.json names them.")
             if recording.settings.get("reset") and recording.settings.get("reset_when") != ResetPolicy.ONCE:
                 print("Do they pass in a normal run? Then they may need earlier tests. Try --reset-when once.")
-        if silent := [test for test in passed if not test.exchanges and test.name not in chosen]:
-            print(f"{len(silent)} tests sent no request, so they are not in the pick. Use --keep to hold them.")
+        if silent:
+            print(f"{len(silent)} tests sent no request, so they are not in the pick. reduction.json names them.")
         return 0
 
 

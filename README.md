@@ -10,7 +10,7 @@ It works with pytest, TestNG, JUnit, Jest, Vitest and Mocha, and with any other 
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install git+https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage
+pip install git+https://github.com/samuelvnimwegen/fewer-requests-how-much-coverage@development
 lesstests auto --upstream 127.0.0.1:8000 --reset "./reset-api.sh" --out run -- python -m pytest -q
 ```
 
